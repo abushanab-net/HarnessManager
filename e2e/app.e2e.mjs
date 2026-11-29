@@ -1350,6 +1350,14 @@ try {
     hrm('settings', 'router_port', String(port));
     await nav('#routing');
     await click('[data-testid=provider-add]');
+    for (const [preset, name, format, url] of [
+      ['anthropic', 'Anthropic API', 'anthropic', 'https://api.anthropic.com'],
+      ['openai', 'OpenAI API', 'openai', 'https://api.openai.com/v1'],
+    ]) {
+      await select('#pv-preset', preset);
+      assert.deepEqual(await exec("return ['pv-name','pv-format','pv-url'].map((id) => document.getElementById(id).value)"), [name, format, url]);
+    }
+    await select('#pv-preset', 'custom');
     await type('[data-testid=pv-id]', 'openrouter');
     await select('[data-testid=pv-format]', 'openai');
     await type('[data-testid=pv-url]', 'https://openrouter.ai/api/v1');
@@ -2836,7 +2844,7 @@ description: Bulk skill ${i}
     write(path.join(devDir, 'journal', file), chunk);
     write(path.join(devDir, 'device.json'), JSON.stringify({ id: dev, name: 'LAPTOP', os: 'windows', app_version: '1.3.2', incarnation: inc, roots: { [key]: cwd }, updated_at: Date.now() }));
     write(path.join(devDir, 'manifest.json'), JSON.stringify({ incarnation: inc, last_seq: 3, chunks: [{ file, from: 1, to: 3, sha256: createHash('sha256').update(chunk).digest('hex'), bytes: Buffer.byteLength(chunk) }] }));
-    write(path.join(devDir, 'presence.json'), JSON.stringify({ at: Date.now(), app_version: '1.3.2', running: [{ profile: 'claude-main', harness: 'claude', project: key, project_name: 'platform-gitops', session_id: 'laptop-s2', cwd, started_at: Date.now() - 600000 }], accounts: { 'claude-main': { tokens_5m: 5000, requests_5m: 4 } }, tps_5m: 16 }));
+    write(path.join(devDir, 'presence.json'), JSON.stringify({ at: Date.now(), app_version: '1.3.2', running: [{ profile: 'claude-main', harness: 'claude', project: key, project_name: 'platform-gitops', session_id: 'laptop-s1', cwd, started_at: Date.now() - 600000 }], accounts: { 'claude-main': { tokens_5m: 5000, requests_5m: 4 } }, tps_5m: 16 }));
     // the folder is chosen (what the Change… button does after the picker), then Sync now runs a round
     await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: { sync_mode: 'folder', sync_folder: arguments[0] } })", [sync]);
     assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).sync_mode, 'folder', 'saved in settings');
@@ -2884,7 +2892,7 @@ description: Bulk skill ${i}
     assert.ok((await exec("return document.querySelector('[data-testid=lane-claude-main]').title")).includes('LAPTOP'), 'the account running there names that computer on hover');
     assert.ok((await text('[data-testid=route]')).length > 0, 'and the selected route names its computers');
     assert.ok((await exec("return [...document.querySelectorAll('[data-testid=activity-pc] button')].map((a) => a.title).join(' ')")).includes('LAPTOP'), 'the year clock has a switch per computer, with the name on hover');
-    await hasText('[data-testid=activity] .year-clock-pcs', 'LAPTOP');
+    await hasText('[data-testid=activity] .year-clock-pcs', 'LAPTOP: 3.4k');
     assert.ok((await exec("const s = document.getElementById('sheet'); return s.scrollWidth <= s.clientWidth")), 'nothing on the Overview is wider than the page');
     await shot('19c-overview-all-computers');
     // three computers with long names (the owner's case): the switch stays inside the year clock's card
@@ -2892,6 +2900,7 @@ description: Bulk skill ${i}
     try { const got = await exec("const q = (s) => document.querySelector(s), r = (e) => e.getBoundingClientRect(), seg = q('[data-testid=activity-pc] .seg'), b = seg.lastElementChild; const shown = getComputedStyle(b.querySelector('.pc-name')).display !== 'none'; b.querySelector('.pc-name').textContent = 'DEVELOPMENT-WORKSTATION'; seg.append(b.cloneNode(true), b.cloneNode(true)); const out = [shown, Math.round(r(seg).right) <= Math.round(r(q('[data-testid=activity]')).right), Math.round(r(seg.lastElementChild).right) <= Math.round(r(seg).right), r(q('[data-testid=activity] .panel-title')).height < 30]; seg.lastElementChild.remove(); seg.lastElementChild.remove(); return out"); assert.equal(got.join(), 'true,true,true,true', 'the switch of the year clock shows the names, stays inside its card with long ones, keeps its buttons inside itself, and the title stays on one line: ' + got); } finally { await page.setViewportSize({ width: 1280, height: 800 }); }
     await click('[data-testid=activity-pc-' + dev + ']');
     await hasText('[data-testid=activity] .year-clock-center', 'LAPTOP');
+    await hasText('[data-testid=activity] .year-clock-center', '3.4k');
     await click('[data-testid=scope]');
     await click('[data-testid=scope-here]');
     await waitFor(async () => (await text('[data-testid=scope]')).includes('This computer'), 'This computer picked');
@@ -2911,7 +2920,9 @@ description: Bulk skill ${i}
     await click('[data-testid=pc-here]');
     await waitFor(async () => (await exec("return !!document.querySelector('[data-testid=session-s-main-1]')")) && !(await exec("return !!document.querySelector('[data-testid=session-laptop-s1]')")), 'only this computer\'s sessions');
     await click('[data-testid=pc-all]');
-    await $('[data-testid=session-laptop-s1]');
+    await hasText('[data-testid=session-laptop-s1] [data-act=open-session]', 'Follow');
+    await click('[data-testid=read-laptop-s1]');
+    await hasText('[data-testid=pane-primary]', 'Follow live');
     // Projects: the repository both computers have carries two dots; the counts sum both
     await nav('#projects?days=all');
     const card = () => exec("return [...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops'))?.querySelector('[data-testid=pcard-pcs]')?.outerHTML || ''");

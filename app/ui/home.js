@@ -344,8 +344,10 @@ function draw(sheet) {
       <div class="route-right">${st.selected ? '<span class="esc-hint"><kbd class="kbd">Esc</kbd> resets selection</span>' : ''}<a class="btn sm" href="#account?name=${encodeURIComponent(selected.id)}" data-testid="route-open">Open ${esc(selected.name)}</a></div></div>` : ''}</section>`;
 
   // ---- below the table, as before: the year clock and the latest replies
-  const yc = yearClock(o.heatmap, pcs, pcl.some((c) => c.id === st.device) ? st.device : '');
-  const byDev = pcl.map((c) => ({ ...c, tokens: o.heatmap.reduce((s, dd) => s + ((dd.by_device || {})[c.id] || 0), 0) }));
+  const split = new Map(d.activity.days.map(({ day, by_device }) => [day, by_device]));
+  const heatmap = o.heatmap.map((day) => ({ ...day, by_device: split.get(day.day) || {} }));
+  const yc = yearClock(heatmap, pcs, pcl.some((c) => c.id === st.device) ? st.device : '');
+  const byDev = pcl.map((c) => ({ ...c, tokens: heatmap.reduce((s, dd) => s + (dd.by_device[c.id] || 0), 0) }));
   patch(sheet, `<div class="page-body ov">${pageHead('home', status, seg('Readout range', RANGES.map(([r]) => [r, RANGE_LABEL[r]]), st.range, (v) => `data-act="home-range" data-v="${v}" data-testid="range-${v}"`) + readouts(k, pcl.length))}
     <div class="ov-deck">${useCard}${attention(m, accts, d, now)}${runCard}</div>
     ${runway}
