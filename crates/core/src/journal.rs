@@ -1132,6 +1132,35 @@ mod tests {
     }
 
     #[test]
+    fn a_quota_login_backfill_matches_the_original_device_and_reset_window() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
+        let _k = keys(&[&a, &b]);
+        a.db.quota_point("work", "week", 58.0, Some(9_000), 1_000).unwrap();
+        b.db.quota_point_of("work", "week", 58.0, Some(20_000), 10_000, Some("other@example.com")).unwrap();
+        round(&b).unwrap();
+        round(&a).unwrap();
+        round(&b).unwrap();
+
+        a.db.quota_point_of("work", "week", 58.0, Some(20_000), 10_000, Some("me@example.com")).unwrap();
+        a.db.quota_point_of("work", "week", 58.0, Some(20_000), 1_000, Some("me@example.com")).unwrap();
+        assert_eq!(count(&a, "select count(*) from quota_hist where ts=1000 and resets_at=9000 and account is null"), 1);
+        let outbox = |c: &Ctx| count(c, "select count(*) from outbox where op='quota' and json_extract(data,'$.account')='me@example.com'");
+        assert_eq!(outbox(&a), 1, "the sample with a distinct reset time was inserted");
+
+        for _ in 0..2 { a.db.quota_point_of("work", "week", 58.0, Some(9_000), 1_000, Some("me@example.com")).unwrap(); }
+        a.db.quota_point_of("work", "week", 58.0, Some(9_000), 1_000, Some("someone-else@example.com")).unwrap();
+        round(&a).unwrap();
+        round(&b).unwrap();
+        for c in [&a, &b] {
+            assert_eq!(count(c, "select count(*) from quota_hist where ts=1000 and resets_at=9000 and account='me@example.com'"), 1);
+        }
+        assert_eq!(outbox(&a), 2, "the existing sample's login was sent once");
+    }
+
+    #[test]
     fn an_idle_accounts_old_reading_is_stored_once_while_the_others_move_on() {
         let t = tempfile::tempdir().unwrap();
         let ctx = Ctx::open_at(&t.path().join("A"), &t.path().join("home")).unwrap();
