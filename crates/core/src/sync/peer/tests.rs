@@ -351,6 +351,27 @@ fn a_transcript_comes_from_a_connected_peer_before_the_folder() {
     let bytes = Client::connect(&identity::load(&c.ctx).unwrap(), &b_cert, "127.0.0.1", port(&b)).unwrap().bytes(&format!("/v1/transcript/{}/claude/claude-main/s1", a.ctx.settings.device_id), crate::transcripts::MAX_FETCH_BYTES).unwrap();
     assert_eq!(zstd::decode_all(&bytes[..]).unwrap(), std::fs::read(&f).unwrap());
     assert!(Client::connect(&identity::load(&c.ctx).unwrap(), &b_cert, "127.0.0.1", port(&b)).unwrap().bytes("/v1/transcript/nobody/claude/claude-main/s1", crate::transcripts::MAX_FETCH_BYTES).is_err());
+
+    // A live read sees a new turn without replacing the already verified copy.
+    let original = std::fs::read_to_string(&f).unwrap();
+    let next = json!({"type": "user", "sessionId": "s1", "cwd": cwd, "timestamp": "2026-11-05T10:01:00.000Z", "message": {"role": "user", "content": "check the installer"}});
+    std::fs::write(&f, format!("{original}{next}\n")).unwrap();
+    let origin = &a.ctx.settings.device_id;
+    let now = crate::util::now_ms();
+    let active = json!({"at": now, "running": [{"session_id": "s1"}]}).to_string();
+    b.ctx.db.with(|db| {
+        db.execute("update peers set presence=?, presence_seen=? where device_id=?", rusqlite::params![active, now, origin])?;
+        Ok(())
+    }).unwrap();
+    let read = || crate::transcripts::remote_transcript(&b.ctx, origin, "claude-main", "s1").unwrap();
+    let live = read();
+    assert!(live.meta.open_elsewhere);
+    assert!(live.turns.iter().any(|t| t.prompt == "check the installer"));
+    assert_eq!(std::fs::read_to_string(&fetched.path).unwrap(), original);
+
+    std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_len(crate::transcripts::MAX_FETCH_BYTES + 1).unwrap();
+    assert!(crate::sync::transcripts::own_zst(&a.ctx, "claude", "claude-main", "s1").is_err());
+    assert!(!read().turns.iter().any(|t| t.prompt == "check the installer"), "an oversized live copy falls back to the verified snapshot");
 }
 
 #[test]
