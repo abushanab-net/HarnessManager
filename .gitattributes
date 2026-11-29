@@ -2,3 +2,4 @@
 .githooks/* text eol=lf
 # the Oh My Pi fixture starts with a title slot of exactly 256 bytes, newline included
 crates/core/tests/fixtures/** text eol=lf
+graphify-out/graph.json merge=graphify
