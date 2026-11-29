@@ -3995,28 +3995,6 @@
       "why": "inferred connection - not explicitly stated in source; connects across different repos/directories; bridges separate communities; peripheral node `tags` unexpectedly reaches hub `two_computers_that_tag_the_same_item_before_syncing_end_with_the_same_tags()`"
     },
     {
-      "source": "unix_a_key_kept_as_a_file_is_its_owners_alone()",
-      "target": "mode",
-      "source_files": [
-        "crates/core/src/util.rs",
-        ".github/illustration-theme.yml"
-      ],
-      "confidence": "INFERRED",
-      "relation": "references",
-      "why": "inferred connection - not explicitly stated in source; connects across different repos/directories; bridges separate communities"
-    },
-    {
-      "source": "remote_control_is_added_last_for_a_claude_subscription_account_only()",
-      "target": "args",
-      "source_files": [
-        "crates/core/tests/session_hooks.rs",
-        ".github/workflows/release.yml"
-      ],
-      "confidence": "INFERRED",
-      "relation": "references",
-      "why": "inferred connection - not explicitly stated in source; connects across different repos/directories; bridges separate communities"
-    },
-    {
       "source": "state_of()",
       "target": "s()",
       "source_files": [
@@ -4037,10 +4015,65 @@
       "confidence": "INFERRED",
       "relation": "calls",
       "why": "inferred connection - not explicitly stated in source; connects across different repos/directories; bridges separate communities"
+    },
+    {
+      "source": "peers()",
+      "target": "s()",
+      "source_files": [
+        "crates/core/src/journal.rs",
+        "app/src-tauri/src/main.rs"
+      ],
+      "confidence": "INFERRED",
+      "relation": "calls",
+      "why": "inferred connection - not explicitly stated in source; connects across different repos/directories; bridges separate communities"
+    },
+    {
+      "source": "unix_a_key_kept_as_a_file_is_its_owners_alone()",
+      "target": "mode",
+      "source_files": [
+        "crates/core/src/util.rs",
+        ".github/illustration-theme.yml"
+      ],
+      "confidence": "INFERRED",
+      "relation": "references",
+      "why": "inferred connection - not explicitly stated in source; connects across different repos/directories; bridges separate communities"
     }
   ],
-  "tokens": {
-    "input": 0,
-    "output": 0
-  }
+  "questions": [
+    {
+      "type": "bridge_node",
+      "question": "Why does `Ctx` connect `Ctx` to `SessionMeta`, `bench.rs`, `util.rs`, `hooks.rs`, `router/src/lib.rs`, `agy.rs`, `data_safety.rs`, `listener.rs`, `secrets.rs`, `journal.rs`, `src/transcripts.rs`, `apps.rs`, `Profile`, `client.rs`, `src-tauri/src/main.rs`, `claude.rs`, `service.rs`, `backup.rs`, `hub.rs`, `pairing.rs`, `Registry`, `cli/src/main.rs`, `codex.rs`, `terminal/windows.rs`, `result`, `index.rs`, `control.rs`, `AppState`, `items.rs`, `peer/tests.rs`, `Db`, `write_atomic`, `restore.rs`, `mcp_safety.rs`, `LaunchSpec`, `warn`, `sessions.rs`, `now_ms`, `joined`, `s`, `dash.rs`, `sweep.rs`, `watch.rs`, `join`, `ops.rs`, `PiLike`, `run`, `archive.rs`, `pricing.rs`, `shared.rs`, `identity.rs`, `router_e2e.rs`, `sessions`, `Runtime`, `computers.rs`, `model.rs`, `last_days`, `post_msg`, `valid_name`, `skill_store`, `of`, `ensure_router`, `arc`, `profile_view`, `session_hooks.rs`, `import_powershell`, `watch`, `usage.rs`, `.open_at`?",
+      "why": "High betweenness centrality (0.290) - this node is a cross-community bridge."
+    },
+    {
+      "type": "verify_inferred",
+      "question": "Are the 17 inferred relationships involving `Ctx` (e.g. with `check()` and `recount()`) actually correct?",
+      "why": "`Ctx` has 17 INFERRED edges - model-reasoned connections that need verification."
+    },
+    {
+      "type": "isolated_nodes",
+      "question": "What connects `Add`, `Archive`, `Backup` to the rest of the system?",
+      "why": "149 weakly-connected nodes found - possible documentation gaps or missing edges."
+    },
+    {
+      "type": "low_cohesion",
+      "question": "Should `accounts.js` be split into smaller, more focused modules?",
+      "why": "Cohesion score 0.04973302822273074 - nodes in this community are weakly interconnected."
+    },
+    {
+      "type": "bridge_node",
+      "question": "Why does `Cmd` connect `Cmd` to `cli/src/main.rs`, `Json`, `SkillCmd`, `McpCmd`, `arc`?",
+      "why": "High betweenness centrality (0.033) - this node is a cross-community bridge."
+    },
+    {
+      "type": "verify_inferred",
+      "question": "Are the 3 inferred relationships involving `Profile` (e.g. with `import_mcp_from()` and `own_plain()`) actually correct?",
+      "why": "`Profile` has 3 INFERRED edges - model-reasoned connections that need verification."
+    },
+    {
+      "type": "low_cohesion",
+      "question": "Should `call` be split into smaller, more focused modules?",
+      "why": "Cohesion score 0.07195017182130584 - nodes in this community are weakly interconnected."
+    }
+  ]
 }
