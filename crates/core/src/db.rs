@@ -77,7 +77,7 @@ pub fn upsert_usage(c: &Connection, r: &UsageRow, device: &str, cost: Option<f64
 /// Not compared with the newest: another computer's later reading would make every older one look new, and
 /// each page open and each merge stored and journaled it again, between the computers, without end.
 fn quota_known(c: &Connection, profile: &str, tier: &str, used: f64, resets_at: Option<i64>, at: i64) -> rusqlite::Result<bool> {
-    if c.prepare_cached("select 1 from quota_hist where profile=? and tier=? and ts=? and used=?")?.exists(params![profile, tier, at, used])? { return Ok(true); }
+    if c.prepare_cached("select 1 from quota_hist where profile=? and tier=? and ts=? and used=? and resets_at is ?")?.exists(params![profile, tier, at, used, resets_at])? { return Ok(true); }
     // older than the history keeps: stored it would only be dropped again, and offered as new again, from a computer that sits idle
     let newest: Option<i64> = c.query_row("select max(ts) from quota_hist where profile=? and tier=?", params![profile, tier], |r| r.get(0))?;
     if newest.is_some_and(|n| at < n - QUOTA_KEEP_MS) { return Ok(true); }
@@ -86,18 +86,31 @@ fn quota_known(c: &Connection, profile: &str, tier: &str, used: f64, resets_at: 
     Ok(before == Some((used, resets_at)))
 }
 
+/// A replay of the original sample can add its login. Device-less legacy rows belong to the local history.
+fn quota_unclaimed(c: &Connection, profile: &str, tier: &str, used: f64, resets_at: Option<i64>, at: i64, device: Option<&str>) -> rusqlite::Result<Option<i64>> {
+    c.prepare_cached("select rowid from quota_hist where profile=? and tier=? and ts=? and used=? and resets_at is ? and device is ? and account is null limit 1")?
+        .query_row(params![profile, tier, at, used, resets_at, device], |r| r.get(0)).optional()
+}
+
 /// How far back one limit's history goes, from its newest reading.
 const QUOTA_KEEP_MS: i64 = 60 * 86_400_000;
 
 /// How long a request the router handled stays in its log.
 const ROUTER_LOG_KEEP_MS: i64 = 30 * 86_400_000;
 
-/// A limit reading into the history, unless it is known already (`quota_known`); true when it was new. `device`:
+/// A limit reading into the history; true when added or given a login. `device`:
 /// the computer it was read on; `account`: the login it was read for (a profile name can be another account on
 /// another computer); either None when not known (a restore, an older version).
 #[allow(clippy::too_many_arguments)]
 pub fn quota_point_in(c: &Connection, profile: &str, tier: &str, used: f64, resets_at: Option<i64>, at: i64, device: Option<&str>, account: Option<&str>) -> rusqlite::Result<bool> {
-    if quota_known(c, profile, tier, used, resets_at, at)? { return Ok(false); }
+    if quota_known(c, profile, tier, used, resets_at, at)? {
+        if let Some(account) = account.filter(|a| !a.is_empty()) {
+            if let Some(row) = quota_unclaimed(c, profile, tier, used, resets_at, at, device)? {
+                return Ok(c.execute("update quota_hist set account=? where rowid=? and account is null", params![account, row])? > 0);
+            }
+        }
+        return Ok(false);
+    }
     c.execute("insert into quota_hist(ts, profile, tier, used, resets_at, device, account) values(?,?,?,?,?,?,?)", params![at, profile, tier, used, resets_at, device, account])?;
     // this limit's own old readings only: an idle account's last reading stays while the others move on
     c.execute("delete from quota_hist where profile=? and tier=? and ts < ?", params![profile, tier, at - QUOTA_KEEP_MS])?;
@@ -660,12 +673,26 @@ impl Db {
 
     /// `quota_point` with the login it was read for (its email), which goes to the other computers with it.
     pub fn quota_point_of(&self, profile: &str, tier: &str, used: f64, resets_at: Option<i64>, at: i64, account: Option<&str>) -> Result<()> {
+        let device = Some(self.device.as_str());
+        let account = account.filter(|a| !a.is_empty());
         // every page open offers every account's reading, nearly always a known one: that answer never waits behind a write
-        if self.read(|c| Ok(quota_known(c, profile, tier, used, resets_at, at)?))? { return Ok(()); }
+        if self.read(|c| {
+            Ok(quota_known(c, profile, tier, used, resets_at, at)? && (account.is_none()
+                || (quota_unclaimed(c, profile, tier, used, resets_at, at, device)?.is_none()
+                    && quota_unclaimed(c, profile, tier, used, resets_at, at, None)?.is_none())))
+        })? { return Ok(()); }
         self.with(|c| {
-            if quota_point_in(c, profile, tier, used, resets_at, at, Some(&self.device), account)? && self.journal {
-                crate::journal::record(c, "quota", &format!("{profile}/{tier}"), &serde_json::json!({"used": used, "resets_at": resets_at, "at": at, "account": account}))?;
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let mut changed = quota_point_in(&tx, profile, tier, used, resets_at, at, device, account)?;
+            if let Some(account) = account.filter(|_| !changed) {
+                if let Some(row) = quota_unclaimed(&tx, profile, tier, used, resets_at, at, None)? {
+                    changed = tx.execute("update quota_hist set account=?, device=? where rowid=? and account is null and device is null", params![account, device, row])? > 0;
+                }
             }
+            if changed && self.journal {
+                crate::journal::record(&tx, "quota", &format!("{profile}/{tier}"), &serde_json::json!({"used": used, "resets_at": resets_at, "at": at, "account": account}))?;
+            }
+            tx.commit()?;
             Ok(())
         })
     }
