@@ -1,0 +1,1 @@
+{"nodes": [{"id": "architecture", "label": "Harness Manager Architecture and Design", "file_type": "document", "source_file": "docs/architecture.md"}], "edges": [{"source": "architecture", "target": "readme", "relation": "references", "confidence": "EXTRACTED", "confidence_score": 1.0, "source_file": "docs/architecture.md"}], "hyperedges": []}
