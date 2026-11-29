@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.svg" alt="Harness Manager logo" width="104">
+<img src="app/src-tauri/icons/128x128.png" alt="Harness Manager logo" width="104">
 
 # Harness Manager
 
@@ -16,8 +16,6 @@ prompts for all of them.
 
 [Install](#install) · [Quick start](#quick-start) · [Features](#features) · [Supported tools](#supported-tools) ·
 [Command line](#command-line) · [FAQ](#faq) · [Contributing](#contributing)
-
-<img src="docs/img/overview-1.10.png" alt="The Overview page with sample data: which account to use next, the accounts that need attention, the sessions running now, and every account's limits on one line from now to seven days ahead" width="900">
 
 </div>
 
@@ -364,12 +362,11 @@ your own MCP servers, skills or settings.
 
 The app and `hrm` are thin; the rules are in `hrm-core`, and `crates/core/src/service.rs` holds the
 operations both call, so the window and the command line behave the same.
-[docs/architecture.md](docs/architecture.md) walks through each part. These diagrams show three flows as they
-run on Windows:
-- [Starting an account](docs/diagrams/launch.png): each account gets its own folder through its environment.
-- [Shared MCP servers, skills and prompts](docs/diagrams/shared-items.png): kept once, written into each
+[The architecture guide](docs/architecture.md) walks through each part, including three common flows:
+- [Starting an account](docs/architecture.md#how-a-start-works): each account gets its own folder through its environment.
+- [Shared MCP servers, skills and prompts](docs/architecture.md#mcp-servers-skills-and-prompts): kept once, written into each
   tool in its own format, with a ledger of what was written.
-- [The local router](docs/diagrams/router.png): failover, the token, and the format conversion.
+- [The local router](docs/architecture.md#the-local-router): failover, the token, and the format conversion.
 
 The pages read an index, not the tools' folders. The `sessions` table in `hm.db` holds every session the
 tools' scans found (this computer's, the other computers' merged journals, and the archived ones) with the
