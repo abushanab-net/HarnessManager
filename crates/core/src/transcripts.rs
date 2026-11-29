@@ -80,20 +80,28 @@ pub(crate) fn place(src: &Path, dest: &Path, replace: bool) -> Result<()> {
 
 /// Where a fetched copy lives: `<data>/transcripts/<origin>/<harness>/<profile>/<file without .zst>`.
 pub(crate) fn local_path(ctx: &Ctx, device: &str, harness: &str, profile: &str, file: &str) -> Result<PathBuf> {
+    transcript_path(&ctx.data.join("transcripts"), device, harness, profile, file)
+}
+
+fn transcript_path(root: &Path, device: &str, harness: &str, profile: &str, file: &str) -> Result<PathBuf> {
     let name = Path::new(file).file_name().and_then(|n| n.to_str()).unwrap_or("transcript");
     // the names came from another computer, and a row merged before they were checked may hold any text
     if !crate::sync::peer::store::safe_origin(device) || harness::by_id(harness).is_none() || !safe_name(profile) || !safe_name(name) { bail!("this transcript's names cannot be used as a path on this computer"); }
-    Ok(ctx.data.join("transcripts").join(device).join(harness).join(profile).join(name.strip_suffix(".zst").unwrap_or(name)))
+    Ok(root.join(device).join(harness).join(profile).join(name.strip_suffix(".zst").unwrap_or(name)))
 }
 
 /// A carried transcript opened, read up to the limit: a few kilobytes can open to any size.
-fn unpack(raw: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn unpack(raw: &[u8]) -> Result<Vec<u8>> {
     zstd::Decoder::new(raw).map_err(anyhow::Error::from).and_then(|d| read_capped(d, None, MAX_PLAIN_BYTES, "the transcript, opened,")).context("decompress the transcript")
 }
 
 /// The transcript of a session from another computer, fetched from the folder the first time (or again after
 /// a newer entry), then kept until the entry is tombstoned.
 pub fn fetch(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &str) -> Result<FetchedTranscript> {
+    fetch_preferred(ctx, device, harness, profile, id, false)
+}
+
+fn fetch_preferred(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &str, live: bool) -> Result<FetchedTranscript> {
     let key = format!("{harness}/{profile}/{id}");
     // they go on into paths, requests and the tool's arguments
     if !crate::journal::session_key_ok(&key) || !crate::sync::peer::store::safe_origin(device) { bail!("this session's names cannot be used on this computer"); }
@@ -103,6 +111,12 @@ pub fn fetch(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &str) ->
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?)
     })?;
     let name = crate::journal::device_names(ctx).get(device).cloned().unwrap_or_else(|| device.to_string());
+    if live {
+        match fetch_direct(ctx, device, &name, harness, profile, id) {
+            result if result.is_ok() || row.is_none() => return result,
+            _ => {} // A disconnected or older origin can still have a carried copy.
+        }
+    }
     let Some((file, _, sha, source_rel, fetched_at)) = row else { return fetch_direct(ctx, device, &name, harness, profile, id) };
     if !crate::sync::transcripts::safe_rel(&file) { bail!("transcript entry names a path outside the folder"); }
     let path = local_path(ctx, device, harness, profile, &file)?;
@@ -132,10 +146,11 @@ pub fn fetch(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &str) ->
 /// current; keep one with its sha256 if reading remote sessions over the direct connection gets slow.
 fn fetch_direct(ctx: &Ctx, device: &str, name: &str, harness: &str, profile: &str, id: &str) -> Result<FetchedTranscript> {
     let raw = crate::sync::peer::client::transcript_from_peers(ctx, device, harness, profile, id, None)
-        .with_context(|| format!("could not get this session's transcript from {name}: it is not connected now, or the session is over {} MB; it also comes through a sync folder or a hub", MAX_TRANSCRIPT_BYTES >> 20))?;
+        .with_context(|| format!("could not get this session's transcript from {name}: it is not connected now, or the transcript exceeds its size limit; it also comes through a sync folder or a hub"))?;
     let plain = unpack(&raw)?;
     let ext =if harness == "opencode" { "json" } else { "jsonl" };
-    let path = local_path(ctx, device, harness, profile, &format!("{id}.{ext}.zst"))?;
+    // A live snapshot has no journal hash and must not replace the verified copy used for resume.
+    let path = transcript_path(&ctx.data.join("transcripts-direct"), device, harness, profile, &format!("{id}.{ext}.zst"))?;
     write_atomic(&path, &plain)?;
     // the file's name where it ran is all the tools need of it (Codex and Pi keep it)
     let key = format!("{harness}/{profile}/{id}");
@@ -273,7 +288,7 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
 pub fn remote_transcript(ctx: &Ctx, device: &str, profile: &str, id: &str) -> Result<Transcript> {
     let f = crate::service::SessionFilter { profile: Some(profile.into()), ..Default::default() };
     let s = crate::service::sessions(ctx, &f)?.into_iter().find(|s| s.id == id && s.device == device).context("session not found")?;
-    let t = fetch(ctx, device, &s.harness, profile, id)?;
+    let t = fetch_preferred(ctx, device, &s.harness, profile, id, s.open_elsewhere && !s.archived)?;
     let text = || std::fs::read_to_string(&t.path).with_context(|| format!("read {}", t.path.display()));
     let mut out = match s.harness.as_str() {
         "claude" => harness::claude::parse_session(&text()?, profile, &t.path, true),

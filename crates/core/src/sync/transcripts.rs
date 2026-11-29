@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::harness::{self, Harness};
 use crate::journal::{record, Entry};
-use crate::transcripts::{tables, CAP_BYTES, MAX_TRANSCRIPT_BYTES};
-use crate::util::{now_ms, sha256_hex, write_atomic};
+use crate::transcripts::{tables, unpack, CAP_BYTES, MAX_FETCH_BYTES, MAX_PLAIN_BYTES, MAX_TRANSCRIPT_BYTES};
+use crate::util::{now_ms, read_capped, sha256_hex, write_atomic};
 use crate::Ctx;
 
 /// The source of one session's transcript: its bytes, where the tool keeps it, and a stamp that changes
@@ -20,16 +20,21 @@ use crate::Ctx;
 struct Source { bytes: Vec<u8>, ext: &'static str, source_rel: String, stamp: i64 }
 
 /// What this computer would carry for one of its sessions, or None when the tool has nothing to copy.
-fn source(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile, meta: &Value) -> Result<Option<Source>> {
+fn source(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile, meta: &Value, limit: u64) -> Result<Option<Source>> {
     let home = h.home(ctx, p);
     let rel = |path: &Path| path.strip_prefix(&home).unwrap_or(path).display().to_string().replace('\\', "/");
     match h.id() {
         "claude" | "codex" | "pi" | "omp" => {
             let path = Path::new(meta["source_path"].as_str().unwrap_or(""));
             let Some((mtime, len)) = crate::util::file_sig(path) else { return Ok(None) };
-            if len > MAX_TRANSCRIPT_BYTES { bail!("too big"); }
+            if len > limit { bail!("too big"); }
+            let raw = read_capped(std::fs::File::open(path)?, Some(len), limit, "the transcript")?;
             // Codex keeps older rollouts compressed: carried plain, so every copy is zstd of the log itself
-            let bytes = if path.extension().map(|e| e == "zst").unwrap_or(false) { harness::parse::read_text(path)?.into_bytes() } else { std::fs::read(path)? };
+            let bytes = if path.extension().is_some_and(|e| e == "zst") {
+                let plain = unpack(&raw)?;
+                String::from_utf8(plain).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()).into_bytes()
+            } else { raw };
+            if bytes.len() as u64 > MAX_PLAIN_BYTES { bail!("the decoded transcript is too big"); }
             Ok(Some(Source { bytes, ext: "jsonl", source_rel: rel(path), stamp: mtime }))
         }
         "opencode" => {
@@ -39,14 +44,17 @@ fn source(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile, meta: &Value
             let mut out = None;
             for args in [vec!["session", "export", id], vec!["export", id]] {
                 let mut c = h.launch(ctx, p, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>())?.command();
-                c.stdin(Stdio::null());
+                c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
                 #[cfg(windows)]
                 { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
-                let o = c.output()?;
-                if o.status.success() && serde_json::from_slice::<Value>(&o.stdout).is_ok() { out = Some(o.stdout); break; }
+                let mut child = c.spawn()?;
+                let output = read_capped(child.stdout.take().context("read OpenCode export")?, None, limit, "the OpenCode export");
+                if output.is_err() { let _ = child.kill(); }
+                let status = child.wait()?;
+                let bytes = output?;
+                if status.success() && serde_json::from_slice::<Value>(&bytes).is_ok() { out = Some(bytes); break; }
             }
             let Some(bytes) = out else { bail!("opencode export gave no session JSON") };
-            if bytes.len() as u64 > MAX_TRANSCRIPT_BYTES { bail!("too big"); }
             Ok(Some(Source { bytes, ext: "json", source_rel: format!("export/{id}.json"), stamp }))
         }
         _ => Ok(None),
@@ -70,8 +78,10 @@ pub fn own_zst(ctx: &Ctx, harness_id: &str, profile: &str, id: &str) -> Result<V
     let json: String = ctx.db.with(|c| Ok(c.query_row("select json from sessions where key=? and device=?", [&key, &ctx.db.device], |r| r.get(0))?))?;
     let meta: Value = serde_json::from_str(&json)?;
     let (h, p) = (harness::by_id(harness_id).context("tool")?, reg.profiles.iter().find(|p| p.name == profile).context("account")?);
-    let src = source(ctx, h, p, &meta)?.context("nothing to carry")?;
-    Ok(zstd::encode_all(&src.bytes[..], 3)?)
+    let src = source(ctx, h, p, &meta, MAX_FETCH_BYTES)?.context("nothing to carry")?;
+    let packed = zstd::encode_all(&src.bytes[..], 3)?;
+    if packed.len() as u64 > MAX_FETCH_BYTES { bail!("the compressed transcript is too big"); }
+    Ok(packed)
 }
 
 /// One of this computer's own transcripts, plain, as a tool on this computer can read it: `(bytes, ext, source_rel)`.
@@ -84,7 +94,7 @@ pub(crate) fn own_plain(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile
         let home = h.home(ctx, p);
         return Ok((bytes, "jsonl", path.strip_prefix(&home).unwrap_or(path).display().to_string().replace('\\', "/")));
     }
-    let src = source(ctx, h, p, &serde_json::to_value(meta)?)?.with_context(|| format!("{} keeps no transcript to copy", h.label()))?;
+    let src = source(ctx, h, p, &serde_json::to_value(meta)?, MAX_TRANSCRIPT_BYTES)?.with_context(|| format!("{} keeps no transcript to copy", h.label()))?;
     Ok((src.bytes, src.ext, src.source_rel))
 }
 
@@ -115,7 +125,7 @@ pub fn carry_to(ctx: &Ctx, cap: i64, put: &dyn Fn(&str, &str, &[u8]) -> Result<(
             _ => continue,
         };
         if carried_stamp == Some(stamp) { continue; }
-        let src = match source(ctx, h, p, &meta) {
+        let src = match source(ctx, h, p, &meta, MAX_TRANSCRIPT_BYTES) {
             Ok(Some(s)) => s,
             Ok(None) => continue,
             Err(e) => {
