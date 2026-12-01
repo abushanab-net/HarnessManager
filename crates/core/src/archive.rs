@@ -671,6 +671,9 @@ mod tests {
 
     #[test]
     fn sealed_copies_hold_nothing_readable_and_still_list_read_restore_and_come_back_from_a_backup() {
+        // the ring key goes into the credential store: under the tests' prefix, as every test that writes there sets it
+        // (one that sets it while this runs would otherwise move this test's key away mid-way)
+        std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id()));
         let t = tempfile::tempdir().unwrap();
         let (ctx, cwd, chosen) = archiving(t.path(), 30);
         assert!(!crate::sync::hub::has_ring(&ctx));
