@@ -60,18 +60,34 @@ pub fn ring_show(ctx: &Ctx) -> Result<String> {
 
 /// The 32-byte key the hub's blobs are sealed with.
 pub fn ring_key(ctx: &Ctx) -> Result<[u8; 32]> {
-    let seed = ring_seed(ctx).context("no ring key on this computer: enter the recovery key on the Computers page")?;
-    let raw = data_encoding::BASE32_NOPAD.decode(seed.as_bytes()).context("the ring key kept here is not valid")?;
+    seed_key(&ring_seed(ctx).context("no ring key on this computer: enter the recovery key on the Computers page")?)
+}
+
+/// The 32-byte key a seed stands for: the SHA-256 of its 20 bytes. The vault key (`sync::vault`) is made the same way.
+pub(crate) fn seed_key(seed: &str) -> Result<[u8; 32]> {
+    let raw = data_encoding::BASE32_NOPAD.decode(seed.as_bytes()).context("the key kept here is not valid")?;
     Ok(Sha256::digest(&raw).into())
+}
+
+/// A new seed: 20 random bytes as 32 base32 characters.
+pub(crate) fn new_seed() -> Result<String> {
+    let mut s = [0u8; SEED_BYTES];
+    getrandom::fill(&mut s).map_err(|e| anyhow!("random bytes: {e}"))?;
+    Ok(data_encoding::BASE32_NOPAD.encode(&s))
+}
+
+/// A recovery key as typed: spaces, dashes and case do not matter.
+pub(crate) fn parse_seed(key: &str) -> Result<String> {
+    let seed: String = key.to_ascii_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| match c { '0' => 'O', '1' => 'I', '8' => 'B', c => c }).collect();
+    if seed.len() != 32 || data_encoding::BASE32_NOPAD.decode(seed.as_bytes()).is_err() { bail!("the recovery key is 8 groups of 4 letters and digits (A to Z, 2 to 7)"); }
+    Ok(seed)
 }
 
 fn store_seed(ctx: &Ctx, seed: &str) -> Result<()> { write_secret(ctx, &ring_target(&ctx.settings.device_id), "ring.key", seed) }
 
 /// A new ring key, on the first computer that turns the hub on. Returns the recovery form.
 pub fn ring_make(ctx: &Ctx) -> Result<String> {
-    let mut s = [0u8; SEED_BYTES];
-    getrandom::fill(&mut s).map_err(|e| anyhow!("random bytes: {e}"))?;
-    let seed = data_encoding::BASE32_NOPAD.encode(&s);
+    let seed = new_seed()?;
     store_seed(ctx, &seed)?;
     ctx.db.kv_set("ring:shown", "0")?;
     crate::log::info("hub: a ring key was made on this computer");
@@ -80,8 +96,7 @@ pub fn ring_make(ctx: &Ctx) -> Result<String> {
 
 /// The recovery key as typed: spaces, dashes and case do not matter.
 pub fn ring_enter(ctx: &Ctx, key: &str) -> Result<()> {
-    let seed: String = key.to_ascii_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| match c { '0' => 'O', '1' => 'I', '8' => 'B', c => c }).collect();
-    if seed.len() != 32 || data_encoding::BASE32_NOPAD.decode(seed.as_bytes()).is_err() { bail!("the recovery key is 8 groups of 4 letters and digits (A to Z, 2 to 7)"); }
+    let seed = parse_seed(key)?;
     store_seed(ctx, &seed)?;
     ctx.db.kv_set("ring:shown", "1")?;
     Ok(())
@@ -109,7 +124,7 @@ fn bound(origin: &str, kind: &str, name: &str) -> Vec<u8> { format!("{origin}\n{
 /// chunk sealed the bound way. This version opens both; the next one turns this on.
 const SEAL_BOUND: bool = false;
 
-fn seal(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn seal(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|e| anyhow!("random bytes: {e}"))?;
     let ct = ChaCha20Poly1305::new_from_slice(key)?.encrypt(&Nonce::from(nonce), Payload { msg: plain, aad }).map_err(|_| anyhow!("seal"))?;
@@ -370,6 +385,7 @@ pub fn round(ctx: &Ctx) -> Result<()> {
         if let Err(e) = journal::pull_noted(ctx, &src, &id) { crate::log::warn(&format!("hub: pulling {id}: {e:#}")); }
     }
     journal::take_presence(ctx, &src)?;
+    if ctx.settings.sync_keys { if let Err(e) = vault_round(ctx, &hub) { crate::log::warn(&format!("key sync: the hub: {e:#}")); } }
     // rendezvous: where this computer can be reached, and where the others can
     if ctx.settings.direct_connection {
         let mine = my_addresses(ctx);
@@ -377,6 +393,29 @@ pub fn round(ctx: &Ctx) -> Result<()> {
         if let Some(r) = hub.get_json("/v1/rendezvous")? { ctx.db.kv_set("hub:rendezvous", &r.to_string())?; }
     }
     note(ctx, "hub:last_pull");
+    Ok(())
+}
+
+/// Key sync on the hub: this computer's sealed snapshot up when it changed (each write is an event to every
+/// computer), every other one's down. A hub of a version before key sync answers 404 and is left alone.
+fn vault_round(ctx: &Ctx, hub: &Hub) -> Result<()> {
+    let Some(all) = hub.get_json("/v1/vault")? else {
+        crate::log::info("key sync: this hub does not carry keys yet; update it to sync keys through it");
+        return Ok(());
+    };
+    let me = &ctx.settings.device_id;
+    if let Some(mine) = crate::sync::vault::sealed(ctx) {
+        let sha = crate::util::sha256_hex(&mine);
+        // also when the hub has none of this computer's (joined again, or a hub that lost its data)
+        if ctx.db.kv_get("hub:vault_sent")?.as_deref() != Some(&sha) || all.get(me).is_none() {
+            hub.put("/v1/vault", mine, &[])?;
+            ctx.db.kv_set("hub:vault_sent", &sha)?;
+        }
+    }
+    for (id, v) in all.as_object().into_iter().flatten().filter(|(id, _)| *id != me) {
+        let Some(blob) = v["blob"].as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()) else { continue };
+        if let Err(e) = crate::sync::vault::take(ctx, id, &blob) { crate::log::warn(&format!("key sync: {id} on the hub: {e:#}")); }
+    }
     Ok(())
 }
 

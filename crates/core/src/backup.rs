@@ -505,8 +505,8 @@ pub fn restore_file(ctx: &Ctx, zip_path: &Path) -> Result<Value> {
         let mut b: crate::ctx::Settings = serde_json::from_str(&s).context("the backup's settings are not valid")?;
         let here = ctx.settings.clone();
         (b.device_id, b.device_name, b.incarnation, b.registry_path) = (here.device_id, here.device_name, here.incarnation, here.registry_path);
-        (b.sync_mode, b.sync_folder, b.hub_url, b.sync_transcripts, b.sync_presence, b.direct_connection, b.listen_port) =
-            (here.sync_mode, here.sync_folder, here.hub_url, here.sync_transcripts, here.sync_presence, here.direct_connection, here.listen_port);
+        (b.sync_mode, b.sync_folder, b.hub_url, b.sync_transcripts, b.sync_presence, b.direct_connection, b.listen_port, b.sync_keys) =
+            (here.sync_mode, here.sync_folder, here.hub_url, here.sync_transcripts, here.sync_presence, here.direct_connection, here.listen_port, here.sync_keys);
         write_atomic(&ctx.data.join("settings.json"), serde_json::to_string_pretty(&b)?.as_bytes())?;
     }
     ctx.db.with(|c| {

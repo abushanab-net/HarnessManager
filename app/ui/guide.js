@@ -70,7 +70,7 @@ const TOURS = {
   ],
   computers: [
     ['[data-testid=computer-cards]', 'Your computers', 'A card per computer: how it is reached, when it was last seen and what runs there. Its ⋯ renames this computer, and syncs with or forgets another.'],
-    ['[data-testid=computers]', 'How your computers sync', 'Pick a shared folder your other computers also sync, or join a hub you host with a code. Each computer writes its own history there and reads the others\', so the Overview, Sessions and Projects add them all up. Keys and logins never go in either; the hub only ever holds sealed data.'],
+    ['[data-testid=computers]', 'How your computers sync', 'Pick a shared folder your other computers also sync, or join a hub you host with a code. Each computer writes its own history there and reads the others\', so the Overview, Sessions and Projects add them all up. Logins never go in either, and API keys only sealed, with Sync API keys on; the hub only ever holds sealed data.'],
     ['[data-key=setting-direct]', 'Direct connection', 'With this on, your computers find each other on this network or at an address you give and talk directly: what runs there within ten seconds, their history the moment it is written. The folder keeps working underneath.'],
     ['[data-testid=pair-head]', 'Pair a computer', 'Once per pair of computers: one shows a six-digit code, the other types it. Each card then says how that computer is reached, and Forget in its ⋯ drops it again.'],
   ],

@@ -490,3 +490,65 @@ fn the_address_a_paired_computer_last_answered_at_is_tried_first() {
     let order: Vec<(String, u16)> = super::client::candidates(&a.ctx, &p).into_iter().map(|(h, port, _)| (h, port)).collect();
     assert_eq!(order, [("127.0.0.1".to_string(), port(&b)), ("127.0.0.1".to_string(), 1)]);
 }
+
+/// The names of the keys a computer's vault holds, with whether each is deleted.
+fn vault_items(ctx: &Ctx) -> Vec<(String, bool)> {
+    crate::sync::vault::status(ctx)["items"].as_array().unwrap().iter().map(|i| (i["name"].as_str().unwrap().to_string(), i["deleted"] == true)).collect()
+}
+
+fn provider(id: &str) -> crate::registry::Provider {
+    crate::registry::Provider { id: id.into(), name: id.into(), base_url: "https://openrouter.ai/api/v1".into(), format: "openai".into(), models: vec![] }
+}
+
+#[test]
+fn a_key_reaches_a_paired_computer_with_the_vault_key_and_no_other() {
+    use crate::sync::vault;
+    let t = tempfile::tempdir().unwrap();
+    let (a, b, c) = (computer(t.path(), "A"), computer(t.path(), "B"), computer(t.path(), "C"));
+    pair(&a, &b);
+    pair(&a, &c);
+    let (a_ctx, shown) = vault::turn_on(&a.ctx, None).unwrap();
+    let a_ctx = Arc::new(a_ctx);
+    let (b_ctx, none) = vault::turn_on(&b.ctx, shown.as_deref()).unwrap();
+    let b_ctx = Arc::new(b_ctx);
+    assert!(shown.is_some() && none.is_none(), "the first computer makes the key, the second takes it");
+    let id = format!("or-{}", crate::util::uuid4());
+    crate::service::provider_add(&a_ctx, provider(&id), Some("pk-one")).unwrap();
+    assert_eq!(vault_items(&a_ctx), [(id.clone(), false)]);
+    assert!(!String::from_utf8_lossy(&std::fs::read(a_ctx.data.join("vault.bin")).unwrap()).contains("pk-one"), "sealed on disk");
+    // C is paired with A, and key sync is off there: nothing to fetch, nothing taken
+    c.rt.tick(&c.ctx);
+    assert!(vault_items(&c.ctx).is_empty());
+    // B fetches A's vault over the direct connection; the provider is not on B's list yet, so the key waits
+    b.rt.tick(&b_ctx);
+    assert_eq!(vault_items(&b_ctx), [(id.clone(), false)]);
+    assert_eq!(vault::status(&b_ctx)["waiting"], 1);
+    let mut reg = b_ctx.registry().unwrap();
+    reg.providers.push(provider(&id));
+    b_ctx.save_registry(&reg).unwrap();
+    b.rt.tick(&b_ctx);
+    let st = vault::status(&b_ctx);
+    assert_eq!((st["waiting"].as_u64(), st["items"][0]["applied"].as_bool()), (Some(0), Some(true)), "{st}");
+    // removed on A: B deletes its copy too
+    crate::service::provider_remove(&a_ctx, &id).unwrap();
+    b.rt.tick(&b_ctx);
+    assert_eq!(vault_items(&b_ctx), [(id.clone(), true)]);
+    assert_eq!(vault::status(&b_ctx)["items"][0]["applied"], true);
+    // C turns key sync on with a vault key of its own: A's vault is told apart, never merged
+    let (c_ctx, _) = vault::turn_on(&c.ctx, None).unwrap();
+    let c_ctx = Arc::new(c_ctx);
+    c.rt.tick(&c_ctx);
+    let st = vault::status(&c_ctx);
+    assert!(st["items"].as_array().unwrap().is_empty() && st["other_keys"].as_array().unwrap().iter().any(|o| o == &json!(a_ctx.settings.device_id)), "{st}");
+    // and once it enters A's key, it catches up
+    vault::turn_on(&c_ctx, Some(&vault::show(&a_ctx).unwrap())).unwrap();
+    c.rt.tick(&c_ctx);
+    assert_eq!(vault_items(&c_ctx), [(id.clone(), true)]);
+    assert!(vault::status(&c_ctx)["other_keys"].as_array().unwrap().is_empty());
+    // turned off on A: its route answers nothing at once
+    vault::turn_off(&a_ctx).unwrap();
+    let id_a = identity::load(&b_ctx).unwrap();
+    let cert = journal::peers(&b_ctx).unwrap().into_iter().find(|p| p.id == a_ctx.settings.device_id).unwrap().cert_pem;
+    assert!(Client::connect(&id_a, &cert, "127.0.0.1", port(&a)).unwrap().bytes("/v1/vault", 1 << 20).is_err());
+    for x in [&a_ctx, &b_ctx, &c_ctx] { let _ = crate::secrets::delete(&format!("{}:vault-key:{}", crate::secrets::prefix(), x.settings.device_id)); }
+}
