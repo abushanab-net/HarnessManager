@@ -200,7 +200,7 @@ export async function inviteDialog() {
   } catch (e) { if (el.isConnected) el.innerHTML = `<p class="b-danger" data-testid="hub-error">${esc(errText(e))}</p>`; }
 }
 /** The recovery key, shown once at the first hub use (and again from the Computers page behind a confirm). */
-async function ringShowDialog(first = false) {
+export async function ringShowDialog(first = false) {
   openDialog(`${dlgHead('Your recovery key')}<div class="b-dialog-content" id="ring-body" data-testid="ring-body"><p class="muted">Reading…</p></div>${foot('<button class="btn-primary" data-act="dialog-close" data-testid="ring-saved">I saved it in my password manager</button>')}`, { size: 'sm', label: 'Your recovery key' });
   const el = document.getElementById('ring-body');
   try {

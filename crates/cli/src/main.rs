@@ -220,6 +220,18 @@ enum ArchiveCmd {
     Status { #[command(flatten)] j: Json },
     /// Run the step now with the archive_days setting
     Now { #[command(flatten)] j: Json },
+    /// What the step would move and the space it would free, moving nothing
+    Preview { /// Sessions older than this many days (default: the archive_days setting)
+        #[arg(long)] days: Option<u32>, #[command(flatten)] j: Json },
+    /// The archived sessions, and whether each can be restored here
+    List { #[command(flatten)] j: Json },
+    /// Put an archived session back where its tool looks for it (a file already there is kept)
+    Restore { profile: String, id: String,
+        /// Open it in this folder instead of the session's own
+        #[arg(long)] cwd: Option<PathBuf>,
+        /// Then resume it in a new terminal
+        #[arg(long)] resume: bool,
+        #[command(flatten)] j: Json },
 }
 
 #[derive(Subcommand)]
@@ -976,14 +988,40 @@ fn real_main(cli: Cli) -> Result<i32> {
             let (v, j) = match cmd {
                 ArchiveCmd::Status { j } => (hrm_core::archive::status(&ctx)?, j),
                 ArchiveCmd::Now { j } => (hrm_core::archive::archive_now(&ctx)?, j),
+                ArchiveCmd::Preview { days, j } => {
+                    let v = hrm_core::archive::preview(&ctx, days)?;
+                    if j.json { return print_json(&v).map(|_| 0); }
+                    for r in v["list"].as_array().into_iter().flatten() { println!("{:<14} {:<38} {:<11} {:>8.1} MB  {}", r["profile"].as_str().unwrap_or(""), r["id"].as_str().unwrap_or(""), fmt_reset(r["last_active_at"].as_i64()), r["bytes"].as_f64().unwrap_or(0.0) / 1_048_576.0, r["title"].as_str().unwrap_or("")); }
+                    println!("{} {} older than {} days would move, freeing {:.1} MB in the tools' folders{}", v["sessions"], if v["sessions"] == 1 { "session" } else { "sessions" }, v["days"], v["bytes"].as_f64().unwrap_or(0.0) / 1_048_576.0,
+                        if v["on"] == false { "; the archive is off: hrm settings archive_days <days> turns it on" } else if v["has_location"] == false { "; no archive location yet" } else { "" });
+                    return Ok(0);
+                }
+                ArchiveCmd::List { j } => {
+                    let list: Vec<_> = service::sessions(&ctx, &Default::default())?.into_iter().filter(|s| s.archived).collect();
+                    if j.json { return print_json(&list).map(|_| 0); }
+                    if list.is_empty() { println!("no archived sessions"); }
+                    for s in &list { println!("{:<14} {:<38} {:<11} {}  {}", s.profile, s.id, fmt_reset(Some(s.last_active_at)), s.title, s.resumable.as_ref().and_then(|r| r.as_str()).map(|r| format!("({r})")).unwrap_or_default()); }
+                    return Ok(0);
+                }
+                ArchiveCmd::Restore { profile, id, cwd, resume, j } => {
+                    let v = hrm_core::archive::restore(&ctx, &profile, &id, cwd.as_deref(), resume)?;
+                    if j.json { return print_json(&v).map(|_| 0); }
+                    println!("Restored {id} of {profile} in {}{}", v["cwd"].as_str().unwrap_or(""), if resume { "; resumed in a new terminal" } else { "" });
+                    if !resume { println!("resume it with: hrm run {profile} -- {}", v["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect::<Vec<_>>().join(" ")); }
+                    return Ok(0);
+                }
             };
             if j.json { return print_json(&v).map(|_| 0); }
             if v.get("locations").is_some() {
                 println!("{} archived ({:.1} MB); sessions older than {} days{}", v["archived"], v["bytes"].as_f64().unwrap_or(0.0) / 1_048_576.0, v["days"], if v["days"] == 0 { " (never)" } else { "" });
                 for l in v["locations"].as_array().into_iter().flatten() { println!("  {:<12} {} ({} sessions, {:.1} MB){}", l["kind"].as_str().unwrap_or(""), l["path"].as_str().unwrap_or(""), l["sessions"], l["bytes"].as_f64().unwrap_or(0.0) / 1_048_576.0, if l["on"] == false { ", off" } else { "" }); }
                 if let Some(at) = v["last"]["at"].as_i64() { println!("  last run {}: {} moved", fmt_reset(Some(at)), v["last"]["archived"]); }
+                for r in v["cleanup"].as_array().into_iter().flatten() {
+                    println!("  warning: {} keeps sessions {} days (Claude Code's cleanupPeriodDays): {}", r["profile"].as_str().unwrap_or(""), r["keeps_days"], r["why"].as_str().unwrap_or(""));
+                }
             } else {
                 println!("{} {} moved to the archive ({:.1} MB){}", v["archived"], if v["archived"] == 1 { "session" } else { "sessions" }, v["bytes"].as_f64().unwrap_or(0.0) / 1_048_576.0, v["why"].as_str().map(|w| format!("; {w}")).unwrap_or_default());
+                if v["failed"].as_u64().unwrap_or(0) > 0 { println!("{} could not be archived and stay where they are; the log says why", v["failed"]); }
             }
         }
     }

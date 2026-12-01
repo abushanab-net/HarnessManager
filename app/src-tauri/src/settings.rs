@@ -120,6 +120,8 @@ pub fn archive_status(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm
 
 pub fn archive_now(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_core::archive::archive_now(ctx) }
 
+pub fn archive_preview(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hrm_core::archive::preview(ctx, a["days"].as_u64().map(|d| d as u32)) }
+
 // a record written by the version before an update offers the version now running: not an offer
 pub fn self_latest(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
     Ok(ctx.db.kv_get("self:latest")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).filter(|v| v["current"] == env!("CARGO_PKG_VERSION")).unwrap_or(Value::Null))

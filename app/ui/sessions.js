@@ -5,7 +5,7 @@
 // the drawing's zone 3); its page stays one step away. The tags shared with Projects and Accounts live here too.
 // Every redraw goes through patch(), so a live arrival keeps the reader's scroll, focus and open folds.
 
-import { S, call, view, go, toast, attempt, mutate, changed, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
+import { S, call, view, go, toast, attempt, mutate, changed, pickFolder, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, ic, md } from './lib.js';
 import { computersStatus, syncOn, nameOf, cdot } from './computers.js';
 import { resumeData, reasonShort, canResume, resumeAsItems } from './resume.js';
@@ -87,7 +87,7 @@ function sessionRow(s, pcs, running, sel = '', paned = false) {
   const path = s.cwd ? s.cwd.split(/[\\/]/).slice(-2).join('\\') : '';
   // where it ran (its messages and the last two folders): shown when the title leaves it room, whole on hover
   // archived: read only; open: follow; from another computer: resume here when its repository and account are here, else why not
-  const act = s.archived ? '' : s.open || (remote && s.open_elsewhere) ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" ${remote ? `data-device="${esc(s.device)}"` : ''}>Follow</button>`
+  const act = s.archived ? (s.resumable ? '' : restoreBtn(s, 'btn sm', `arestore-${esc(s.id)}`)) : s.open || (remote && s.open_elsewhere) ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" ${remote ? `data-device="${esc(s.device)}"` : ''}>Follow</button>`
     : remote ? (canResume(s.resumable) ? `<button class="btn sm" data-act="resume-here" data-s="${resumeData(s)}" data-testid="resume-here-${esc(s.id)}">Resume here</button>` : `<span class="a-reason" title="${esc(s.resumable || '')}" data-testid="reason-${esc(s.id)}">${esc(reasonShort(s.resumable) || 'on ' + device)}</span>`)
     : `<button class="btn sm" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}">Resume</button>`;
   const at = running ? when(s.started_at) : far ? 'running on ' + far : s.open ? 'live' : when(s.last_active_at);
@@ -283,9 +283,9 @@ function paneParts(s, pcs) {
     : s.open ? ['', '<i class="live-pulse-dot"></i>', '<span class="acT">live · following</span>', `last step ${esc(hm(endedAt))}`]
     : s.open_elsewhere ? ['', '<i class="live-pulse-dot"></i>', `<span class="acT">live on ${esc(device)}</span>`, `last step ${esc(hm(endedAt))}`]
     : ['plain', `<i class="a-dot ${failed ? 'bad' : ''}"></i>`, `ended ${esc(when(endedAt))}`, failed ? `<b class="negT">${failed} failed</b>` : ''];
-  // ONE primary for the state, as on the row and on the session's page: archived, read only; running here, follow;
+  // ONE primary for the state, as on the row and on the session's page: archived, Restore (or why not); running here, follow;
   // from another computer, resume here or why not; else resume
-  const primary = s.archived ? '<span class="reason" data-testid="pane-reason">archived: it can be read, not resumed</span>'
+  const primary = s.archived ? (s.resumable ? `<span class="reason" title="${esc(s.resumable)}" data-testid="pane-reason">${esc(s.resumable)}</span>` : restoreBtn(s, 'btn primary grow', 'pane-primary'))
     : live ? `<a class="btn primary grow" href="${hash}" data-testid="pane-primary">${ic.play}Follow live</a>`
     : remote ? (canResume(s.resumable) ? `<button class="btn primary grow" data-act="resume-here" data-s="${resumeData(s)}" data-testid="pane-primary">Resume here</button>` : `<span class="reason" title="${esc(s.resumable || '')}" data-testid="pane-reason">${esc(reasonShort(s.resumable) || 'on ' + device)}</span>`)
     : `<button class="btn primary grow" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" title="Resume in ${esc(termName())}" data-testid="pane-primary">Resume</button>`;
@@ -420,7 +420,7 @@ function drawSession(sheet) {
   // the rest behind ⋯. Archived: read only. From another computer: Resume here, or why not. Running here: Follow live
   // (Resume moves into ⋯). Else: Resume in the terminal of the setting, with its ▾ to change the terminal.
   const local = !m.archived && !params.device;
-  const primary = m.archived ? '<span class="muted" data-testid="resume-reason">archived: it can be read, not resumed</span>'
+  const primary = m.archived ? (typeof m.resumable === 'string' ? `<span class="muted" data-testid="resume-reason">${esc(m.resumable)}</span>` : restoreBtn(m, 'btn primary', 'archive-restore'))
     : live ? '<button class="btn primary" data-act="follow-end" data-testid="follow-live">Follow live</button>'
     : params.device ? (canResume(m.resumable) ? `<button class="btn primary" data-act="resume-here" data-s="${resumeData(m)}" data-testid="resume-here">Resume here</button>` : `<span class="muted" title="${esc(m.resumable || '')}" data-testid="resume-reason">${esc(reasonShort(m.resumable))}</span>`)
     : `<span class="a-split"><button class="btn primary" data-act="resume" data-profile="${esc(m.profile)}" data-id="${esc(m.id)}" data-cwd="${esc(m.cwd)}" data-testid="resume">Resume in ${termName()}</button>${win ? `<button class="btn primary" data-act="terminal-menu" aria-label="Choose terminal" aria-haspopup="menu">▾</button>` : ''}</span>`;
@@ -584,4 +584,22 @@ action('export-md', async (el) => {
   // (the pane's button carries the title of the session it shows; the session's page has its transcript)
   const path = await saveFile(`${(el.dataset.title || (S.cache.transcript && S.cache.transcript.meta.title) || 'session').replace(/[^\w -]+/g, '').slice(0, 60)}.md`);
   if (path) attempt(() => call('export_markdown', { profile: el.dataset.profile, id: el.dataset.id, path }), 'Exported');
+});
+
+// ---------- restore from the archive ----------
+
+// The archived session's one action: back in its tool, then resumed in a terminal.
+function restoreBtn(s, cls, testid) {
+  return `<button class="${cls}" data-act="archive-restore" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" title="Put it back where its tool keeps it, then resume it in ${esc(termName())}" data-testid="${testid}">Restore</button>`;
+}
+
+// its own folder first; when that one is gone, the owner picks where it opens
+action('archive-restore', async (el) => {
+  const a = { profile: el.dataset.profile, id: el.dataset.id, resume: true };
+  const ok = 'Restored, and resumed in a new terminal';
+  const r = await call('archive_restore', a).then(() => true, (e) => String(e).replace(/^Error: /, ''));
+  if (r === true) { toast(ok); await changed(); return; }
+  if (!/choose a folder/.test(r)) { await mutate(() => Promise.reject(new Error(r))); return; }
+  const cwd = await pickFolder();
+  if (cwd) await mutate(() => call('archive_restore', { ...a, cwd }), ok);
 });
