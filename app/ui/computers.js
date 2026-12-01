@@ -264,7 +264,7 @@ export async function vaultRotate() {
 export function vaultListDialog(k) {
   const items = (k && k.items) || [];
   const rows = items.map((i) => `<tr><td>${i.kind === 'provider' ? 'Provider' : 'Account'}</td><td class="mono">${esc(i.name)}</td><td>${i.deleted ? 'Deleted' : i.applied ? 'Here' : 'Waiting'}${i.error ? ` <span class="b-danger">${esc(i.error)}</span>` : ''}</td></tr>`).join('');
-  openDialog(`${dlgHead('Keys in the vault')}<div class="b-dialog-content" data-testid="vault-list">${items.length ? `<span class="muted">A key waits while its account or provider is not on this computer.</span><div class="scroll"><table><thead><tr><th>Kind</th><th>Name</th><th>Here</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<span class="muted">No keys yet.</span>'}</div>
+  openDialog(`${dlgHead('Keys in the vault')}<div class="b-dialog-content" data-testid="vault-list">${items.length ? `<span class="muted">A key waits while its account or provider is not on this computer.</span><div class="scroll"><table class="replies-table"><thead><tr><th>Kind</th><th>Name</th><th>Here</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<span class="muted">No keys yet.</span>'}</div>
     ${foot('<button class="btn-secondary" data-act="dialog-close">Close</button>')}`, { size: 'sm', label: 'Keys in the vault' });
 }
 

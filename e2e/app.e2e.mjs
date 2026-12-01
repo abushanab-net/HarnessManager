@@ -2761,16 +2761,21 @@ description: Bulk skill ${i}
     await page.keyboard.press('Escape');
     await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === false, 'back to off');
     await click('[data-testid=st-keys]');
+    await $('[data-testid=keys-in]');
+    await shot('70-keys-on');
     await click('[data-testid=keys-ok]');
     await hasText('[data-testid=vault-body]', 'This computer made the vault key');
     assert.match(await exec("return document.querySelector('[data-testid=vault-key]').textContent"), /^([A-Z2-7]{4} ){7}[A-Z2-7]{4}$/, 'the key in 8 groups of 4');
+    await shot('71-vault-key');
     await click('[data-testid=vault-saved]');
     await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === true, 'the switch is on');
     await hasText('[data-testid=keys-line]', 'in the vault');
+    await shot('72-keys-on-row');
     await click('[data-testid=keys-menu]');
     assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent)"), ['Keys in the vault…', 'Show the vault key…', 'Enter another vault key…', 'Make a new vault key…']);
     await click('.menu [data-testid=keys-list]');
     await $('[data-testid=vault-list]');
+    await shot('73-vault-list');
     await page.keyboard.press('Escape');
     // off again behind a confirm; the setting is the backend's
     await click('[data-testid=st-keys]');

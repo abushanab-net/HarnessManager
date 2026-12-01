@@ -357,8 +357,8 @@ and deletes a probe credential and tells you which of the two a computer uses.
 `~/Library/Application Support/HarnessManager` on macOS and `~/.local/share/HarnessManager` on Linux. It holds
 `profiles.json` (the account list), `settings.json` (this computer's settings), `hm.db` (usage, sessions, the
 ledger, the journal), `backups/`, `logs/`, and with sync on `device.crt`, `journal-cache/` and `transcripts/`.
-In Settings you can point the account list at a OneDrive folder to share accounts between computers; keys and
-logins never leave the computer.
+In Settings you can point the account list at a OneDrive folder to share accounts between computers. Logins never
+leave the computer, and API keys only with Sync API keys on, sealed.
 
 **What goes over the network?** Update checks for Harness Manager (GitHub releases, every hour) and for the tools
 on the Apps page, the model price list (models.dev, once a day), and the skill repositories you browse in
