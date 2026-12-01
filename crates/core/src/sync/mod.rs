@@ -1,6 +1,8 @@
-//! How journals travel between computers: a shared folder, and the direct connection between paired computers.
+//! How journals travel between computers: a shared folder, the hub, and the direct connection between paired
+//! computers; and, for the computers that turn it on, the API keys (`vault`).
 
 pub mod folder;
 pub mod hub;
 pub mod peer;
 pub mod transcripts;
+pub mod vault;

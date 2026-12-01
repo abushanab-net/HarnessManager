@@ -272,3 +272,18 @@ async fn delete_a_device_by_its_owner_and_by_the_admin() {
     let list: Value = b.req(reqwest::Method::GET, &hub, "/v1/devices").send().await.unwrap().json().await.unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn each_computer_keeps_one_vault_slot_and_deleting_the_computer_takes_it() {
+    let hub = start(2048).await;
+    let (a, b) = joined(&hub).await;
+    assert_eq!(a.req(reqwest::Method::PUT, &hub, "/v1/vault").body(b"sealed-a1".to_vec()).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(a.req(reqwest::Method::PUT, &hub, "/v1/vault").body(b"sealed-a2".to_vec()).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(b.req(reqwest::Method::PUT, &hub, "/v1/vault").body(b"sealed-b".to_vec()).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let v: Value = b.req(reqwest::Method::GET, &hub, "/v1/vault").send().await.unwrap().json().await.unwrap();
+    assert_eq!((&v["aaaa"]["blob"], &v["bbbb"]["blob"]), (&json!(b64(b"sealed-a2")), &json!(b64(b"sealed-b"))), "the newer write replaces its own slot, never another's");
+    assert_eq!(reqwest::Client::new().get(format!("{}/v1/vault", hub.url)).send().await.unwrap().status(), StatusCode::UNAUTHORIZED, "{v}");
+    assert_eq!(a.req(reqwest::Method::DELETE, &hub, "/v1/devices/aaaa").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let v: Value = b.req(reqwest::Method::GET, &hub, "/v1/vault").send().await.unwrap().json().await.unwrap();
+    assert!(v.get("aaaa").is_none() && v.get("bbbb").is_some(), "{v}");
+}

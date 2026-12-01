@@ -1,6 +1,7 @@
 //! The direct connection's server: HTTPS on `listen_port` with mutual TLS, where the only client certificates
 //! let in are those of paired computers (read from `peers` at each handshake, so a forgotten computer is refused
-//! at once). Four routes: who this is, an origin's chunk list, a chunk, and what runs here now.
+//! at once). Its routes: who this is, an origin's chunk list, a chunk, what runs here now, a transcript, and this
+//! computer's sealed key vault.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -107,6 +108,7 @@ pub fn start(ctx: Arc<Ctx>, rt: &tokio::runtime::Handle, bind: IpAddr, port: u16
         .route("/v1/chunk/{origin}/{file}", get(chunk))
         .route("/v1/presence", get(presence))
         .route("/v1/transcript/{origin}/{harness}/{profile}/{id}", get(transcript))
+        .route("/v1/vault", get(vault))
         .with_state(Served { ctx, record: Kept::default(), presence: Kept::default() });
     let _in_runtime = rt.enter();
     let server = axum_server::from_tcp_rustls(l, axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg)))?.handle(handle.clone());
@@ -182,6 +184,18 @@ async fn presence(State(s): State<Served>) -> Response {
         match kept(&s.presence, || folder::presence(&s.ctx)) {
             Ok(v) => Json(v).into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+        }
+    }).await
+}
+
+/// This computer's key vault, sealed with the vault key: any paired computer may fetch it, only one that was given
+/// that key opens it. Not there while key sync is off here.
+async fn vault(State(ctx): State<Arc<Ctx>>) -> Response {
+    blocking(move || {
+        if !switch(&ctx, "sync_keys", ctx.settings.sync_keys) { return StatusCode::NOT_FOUND.into_response(); }
+        match std::fs::read(ctx.data.join("vault.bin")) {
+            Ok(b) => (StatusCode::OK, b).into_response(),
+            Err(_) => StatusCode::NOT_FOUND.into_response(),
         }
     }).await
 }
