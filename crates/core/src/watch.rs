@@ -22,6 +22,32 @@ const SETTLE: Duration = Duration::from_millis(500);
 const SETTLE_MOST: Duration = Duration::from_secs(3);
 const RECHECK: Duration = Duration::from_secs(60);
 
+/// How long a file Harness Manager wrote itself stays quiet to the watcher.
+const QUIET_FOR: Duration = Duration::from_secs(15);
+
+/// Files Harness Manager put into a tool's folder and indexed in the same call (a restore, Resume here): the
+/// path, its time and size then, and when. The watcher's round for them would only read them again, after the
+/// call has said it is done.
+static QUIET: std::sync::Mutex<Vec<(PathBuf, Option<(i64, u64)>, Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// `file` was just written by Harness Manager, and the caller indexes it before it returns: the watcher passes
+/// over the events of it, of the folders it may have made for it and of its temporary file. A later change by the
+/// tool (another time or size) is seen as usual.
+pub fn quiet(file: &std::path::Path) {
+    let now = Instant::now();
+    let mut q = QUIET.lock().unwrap_or_else(|e| e.into_inner());
+    q.retain(|(_, _, at)| now.duration_since(*at) < QUIET_FOR);
+    q.push((file.to_path_buf(), crate::util::file_sig(file), now));
+    for p in [file.with_extension("hrm-tmp")].into_iter().chain(file.ancestors().skip(1).take(2).map(PathBuf::from)) { q.push((p, None, now)); }
+}
+
+/// The event of `p` is one `quiet` covers: a folder or temporary file named, or the file as it was written.
+fn is_quiet(p: &std::path::Path) -> bool {
+    let now = Instant::now();
+    QUIET.lock().unwrap_or_else(|e| e.into_inner()).iter()
+        .any(|(q, sig, at)| now.duration_since(*at) < QUIET_FOR && q == p && (sig.is_none() || crate::util::file_sig(p) == *sig))
+}
+
 /// The folders to watch now: every account's session folders that exist.
 fn dirs_of(ctx: &Ctx) -> BTreeSet<PathBuf> {
     ctx.registry().map(|reg| reg.profiles.iter().flat_map(|p| harness::of(p).session_dirs(ctx, p)).collect()).unwrap_or_default()
@@ -64,8 +90,10 @@ fn run(ctx_of: CtxOf, on_refresh: OnRefresh) {
         let mut paths = BTreeSet::from([first]);
         let most = Instant::now() + SETTLE_MOST;
         while let Ok(p) = rx.recv_timeout(SETTLE.min(most.saturating_duration_since(Instant::now()))) { paths.insert(p); }
+        // what Harness Manager wrote and indexed itself is not read again
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !is_quiet(p)).collect();
+        if paths.is_empty() { continue; }
         let ctx = ctx_of();
-        let paths: Vec<PathBuf> = paths.into_iter().collect();
         if let Some(r) = changed(&ctx, paths) { on_refresh(&r); }
     }
 }
@@ -88,6 +116,19 @@ mod tests {
     use super::*;
     use crate::index::tests::{claude_file, computer};
     use crate::service::{sessions, SessionFilter};
+
+    #[test]
+    fn a_file_harness_manager_wrote_and_indexed_is_passed_over_until_the_tool_changes_it() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("projects").join("C--app").join("s1.jsonl");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "{}\n").unwrap();
+        quiet(&f);
+        assert!(is_quiet(&f) && is_quiet(f.parent().unwrap()) && is_quiet(&f.with_extension("hrm-tmp")), "the file, its folder and its temporary file");
+        assert!(!is_quiet(&f.with_file_name("s2.jsonl")), "another session in the same folder is not");
+        std::fs::write(&f, "{}\n{\"more\": 1}\n").unwrap();
+        assert!(!is_quiet(&f), "the tool wrote to it since: read as usual");
+    }
 
     #[test]
     fn what_a_tool_writes_beside_its_sessions_starts_no_refresh() {

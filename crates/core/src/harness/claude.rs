@@ -190,13 +190,13 @@ impl Claude {
                 Some((_, _, meta)) if !parse_now() => {
                     out.push(stale(meta, mtime));
                     let name = p.name.clone();
-                    refresh_session_later(ctx, key, f, mtime, len, move |f| std::fs::read_to_string(f).ok().map(|t| parse_session(&t, &name, f, false).meta));
+                    refresh_session_later(ctx, key, f, mtime, len, move |f| crate::harness::parse::read_text(f).ok().map(|t| parse_session(&t, &name, f, false).meta));
                 }
                 _ => todo.push((f, mtime, len)),
             }
         }
         each_file_parallel_sig(&todo, |f, mtime, len| {
-            let text = std::fs::read_to_string(f).ok()?;
+            let text = crate::harness::parse::read_text(f).ok()?;
             Some((mtime, len, parse_session(&text, &p.name, f, false).meta))
         }, |r| {
             let Some((mtime, len, meta)) = r.filter(|(_, _, m)| m.started_at != 0) else { return Ok(()) };
@@ -478,7 +478,7 @@ impl Harness for Claude {
 
     fn transcript(&self, _ctx: &Ctx, p: &Profile, s: &SessionMeta) -> Result<Transcript> {
         let path = PathBuf::from(&s.source_path);
-        let text = std::fs::read_to_string(&path)?;
+        let text = crate::harness::parse::read_text(&path)?;
         Ok(parse_session(&text, &p.name, &path, true))
     }
 

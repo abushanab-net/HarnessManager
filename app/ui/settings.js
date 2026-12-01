@@ -6,9 +6,9 @@
 // have a button beside them. Computers is a page of its own (computers-page.js, which draws its rows with the parts
 // exported here). Harness Manager's own update lives here.
 
-import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore } from './core.js';
+import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName } from './core.js';
 import { esc, when } from './lib.js';
-import { computersStatus } from './computers.js';
+import { computersStatus, ringShowDialog } from './computers.js';
 import { pageHead, seg, plural } from './parts.js';
 
 // ---------- the parts ----------
@@ -144,21 +144,30 @@ window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#se
 // ---------- Backups ----------
 function backupsSection(b, ar, s) {
   const folderOn = !!(S.cache.computers && S.cache.computers.mode === 'folder');
-  const days = s.archive_days ?? 30, loc = (ar && ar.locations) || [], shared = b.in_sync_folder || [];
+  // off until the owner picks an age: the archive deletes the tools' files, so no default turns it on
+  const days = s.archive_on ? (s.archive_days ?? 30) : 0, loc = (ar && ar.locations) || [], shared = b.in_sync_folder || [];
   return row('data', 'Data folder', info('data', 'The account list (unless it lives elsewhere), settings, the usage database, backups and the log.<br><b>Default: this computer\'s app data.</b>'), 'The local usage index and shared setup.', `<span class="mono trunc" title="${esc(b.data)}">${esc(b.data)}</span>${btn('Open', 'open-folder', `data-path="${esc(b.data)}"`)}`)
     + row('bk', 'Automatic backups', info('bk', 'A backup holds the account list, settings, what Harness Manager wrote into each tool, the folders of the skills it manages, and the history: every request, session, limit reading and tag, with the computer each came from, and the archived sessions. API keys and saved logins stay in ' + esc(keyStore()) + ' and are never in a backup.<br><b>Default: every 24 hours, keeping 10.</b>'), 'Registry, usage and limits; keys and logins never enter backups.',
       `${pick('backup_hours', s.backup_hours, [[0, 'Off'], [6, '6 h'], [12, '12 h'], [24, '24 h'], [168, 'Week']], 'st-bkhours')}<label class="chk">Keep <select data-act="set-now" data-key="backup_keep" aria-label="Backups kept" data-testid="st-bkkeep">${[3, 5, 10, 20, 50].map((v) => `<option value="${v}" ${s.backup_keep === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`)
     + row('bkfolder', 'Also in the sync folder', info('bkfolder', 'Every backup is also copied to <span class="mono">backups\\&lt;this computer&gt;</span> in the sync folder, keeping as many there as here, so a fresh computer finds its history beside the journal.<br><b>Default: on.</b>'), folderOn ? `Copy backups to ${esc(s.sync_folder)}.` : 'Once a sync folder is chosen.', sw('backup_in_sync_folder', s.backup_in_sync_folder !== false, 'Copy backups there', 'st-bk-folder'))
-    + row('bktr', 'Include transcripts', info('bktr', 'The zip also holds this computer\'s session transcripts, compressed, so a restore brings the conversations back too. Backups get larger.<br><b>Default: off.</b>'), 'Include session transcripts in backups.', sw('backup_transcripts', !!s.backup_transcripts, 'Include transcripts', 'st-bk-transcripts'))
+    + row('bktr', 'Include transcripts', info('bktr', 'The zip also holds this computer\'s session transcripts, compressed, so a restore brings the conversations back too, including sessions a tool has deleted since. Backups get larger. <b>Transcripts are not encrypted:</b> prompts and tool output can hold keys, code and customer data, and anyone who can read the backups (or the sync folder they are copied to) can read them.<br><b>Default: off.</b>'), 'Include session transcripts in backups.', sw('backup_transcripts', !!s.backup_transcripts, 'Include transcripts', 'st-bk-transcripts'))
     + block('backups', 'Backups', `${b.list.length} · ${kb(b.list.reduce((a, x) => a + x.size, 0))}`, `${btn('Import…', 'backup-import', 'data-testid="backup-import"')}${btn('Export…', 'backup-export', 'data-testid="backup-export"')}${btn('Back up now', 'backup-now', 'data-testid="backup-now"')}`)
     + `<div class="set-list" data-key="list-backups">${b.list.map((x) => `<div class="set-item" data-key="backup-${esc(x.name)}" data-testid="backup-${esc(x.label)}"><div class="grow"><b>${esc(x.label)}</b><p>${esc(stamp(x.at))} · ${kb(x.size)}</p></div>${btn('Rename', 'backup-rename', `data-name="${esc(x.name)}" data-label="${esc(x.label)}"`)}${btn('Restore…', 'backup-restore', `data-name="${esc(x.name)}" data-testid="restore-${esc(x.label)}"`)}<button class="btn sm danger" data-act="backup-delete" data-name="${esc(x.name)}">Delete…</button></div>`).join('') || '<p class="set-none">No backups yet.</p>'}</div>`
     + block('folder-backups', 'In the sync folder', `${shared.length} · every computer's`, '')
     + `<div class="set-list" data-key="list-folder-backups">${shared.map((x) => `<div class="set-item" data-key="folder-backup-${esc(x.path)}" data-testid="folder-backup-${esc(x.label)}"><div class="grow"><b>${esc(x.label)} · ${esc(x.device_name)}</b><p>${esc(stamp(x.at))} · ${kb(x.size)}</p></div>${btn('Restore…', 'restore-src', `data-zip="${esc(x.path)}"`)}</div>`).join('') || '<p class="set-none">No shared backups.</p>'}</div>`
-    + row('arch', 'Archive sessions older than', info('arch', 'Transcripts of sessions older than this move from the tools\' folders into the archive, compressed by project and month, once a day while the app runs and with Archive now. Each copy is checked before the original is deleted. The session stays in the list with its numbers and stays readable; it cannot be resumed from the archive. Usage is never touched.<br><b>Default: 30 days.</b> Never keeps every transcript where its tool put it.'), 'Archive old transcripts; keep the usage index.',
+    + row('arch', 'Archive sessions older than', info('arch', 'Transcripts of sessions older than this move from the tools\' folders into the archive, compressed by project and month, once a day while the app runs and with Archive now. Each copy is checked, byte for byte, before the original is deleted. The session stays in the list with its numbers and stays readable; Restore puts it back where its tool keeps it and resumes it. Usage is never touched.<br><b>Default: Never.</b> Archiving deletes the files the tools keep, so it starts only when you pick an age.'), 'Archive old transcripts; keep the usage index.',
       `${pick('archive_days', days, [[0, 'Never'], [30, '30 days'], [90, '90 days'], [365, '1 year']], 'st-archive-days')}${field('st-archive-custom', 'Custom days', `class="mono" type="number" min="0" max="36500" value="${days}" data-testid="st-archive-custom"`)}${btn('Save', 'archive-days-custom', 'data-testid="st-archive-custom-save"')}`)
-    + row('archloc', 'Archive location', info('archloc', 'Where the copies go: the sync folder (<span class="mono">archive\\&lt;this computer&gt;</span>, so every computer and a fresh install can read them), a folder of your choice, or both.<br><b>Default: the sync folder.</b> With neither, nothing is archived.'), 'Copy archived transcripts to these locations.',
+    + cleanupRow(ar)
+    + excludeRow(s)
+    + row('archbig', 'Also archive big sessions', info('archbig', 'A session bigger than this is archived once it has been idle for a day, whatever its age, so a few very long sessions do not fill the disk. It can be restored like any other.<br><b>Default: Off.</b>'), 'Archive very large sessions early.',
+      pick('archive_big_mb', s.archive_big_mb || 0, [[0, 'Off'], [50, '50 MB'], [200, '200 MB'], [1000, '1 GB']], 'st-archive-big'))
+    + row('archkeep', 'Keep archived sessions', info('archkeep', 'Archived sessions older than this, counted from the day they were archived, are deleted for good: their copies in the archive locations, their sidecars and their rows. Only this computer\u2019s own copies are deleted, and each one is named in the log.<br><b>Default: Forever.</b>'), 'Delete archived sessions after a while.',
+      pick('archive_keep_days', s.archive_keep_days || 0, [[0, 'Forever'], [90, '90 days'], [365, '1 year'], [1095, '3 years']], 'st-archive-keep'))
+    + row('archseal', 'Encrypt the copies', info('archseal', 'Archive copies, their sidecars and the transcripts in backups are sealed with the ring key (ChaCha20-Poly1305), so the sync folder and the cloud that syncs it hold nothing readable without it. The ring key is the one the hub uses; paired computers share it, and a new computer needs the recovery key typed in. <b>Without the recovery key, sealed copies cannot be opened.</b> Copies made before stay as they are.<br><b>Default: off.</b>'), 'Seal archive copies and backup transcripts with the ring key.',
+      `<label class="chk"><input type="checkbox" data-act="archive-seal" ${s.archive_seal ? 'checked' : ''} data-testid="st-archive-seal"> Encrypt</label>`)
+    + row('archloc', 'Archive location', info('archloc', 'Where the copies go: the sync folder (<span class="mono">archive\\&lt;this computer&gt;</span>, so every computer and a fresh install can read them), a folder of your choice, or both. <b>The copies are not encrypted:</b> anyone who can read that folder, or the cloud account that syncs it, can read the conversations.<br><b>Default: the sync folder.</b> With neither, nothing is archived.'), 'Copy archived transcripts to these locations.',
       `${sw('archive_in_sync_folder', s.archive_in_sync_folder !== false, `Sync folder${folderOn ? '' : ' (none chosen yet)'}`, 'st-archive-sync')}<span class="${s.archive_dir ? 'mono trunc' : 'muted'}" title="${esc(s.archive_dir)}" data-testid="st-archive-dir">${esc(s.archive_dir || 'No folder chosen')}</span>${btn(s.archive_dir ? 'Change…' : 'Choose…', 'archive-dir-pick', 'data-testid="st-archive-dir-pick"')}${s.archive_dir ? btn('None', 'archive-dir-clear', 'data-testid="st-archive-dir-clear"') : ''}`)
-    + block('archive', 'Archive', (ar ? `${ar.archived} archived · ${kb(ar.bytes)}${ar.last && ar.last.at ? ` · last run ${esc(when(ar.last.at))}` : ''}` : 'Nothing archived yet.') + (loc.length ? ' · ' + loc.map((l) => `${l.kind === 'sync_folder' ? 'sync folder' : 'folder'}: ${l.sessions} (${l.on ? 'on' : 'off'})`).join(' · ') : ''), btn('Archive now', 'archive-now', 'data-testid="archive-now"'))
+    + block('archive', 'Archive', (ar ? `${ar.archived} archived · ${kb(ar.bytes)}${ar.last && ar.last.at ? ` · last run ${esc(when(ar.last.at))}` : ''}` : 'Nothing archived yet.') + (loc.length ? ' · ' + loc.map((l) => `${l.kind === 'sync_folder' ? 'sync folder' : 'folder'}: ${l.sessions} (${l.on ? 'on' : 'off'})`).join(' · ') : ''), btn('Preview', 'archive-preview', 'data-testid="archive-preview"') + btn('Archive now', 'archive-now', 'data-testid="archive-now"'))
     + block('restore', 'Restore', "Merge a backup or the sync folder's history into this computer.", btn('Restore…', 'restore-pick', 'data-testid="restore-open"'));
 }
 action('archive-now', async () => {
@@ -252,4 +261,44 @@ action('relink', async () => {
   if (!(await confirmDialog('Link copies to the main profile', 'Existing copies move to .hrm-backup; the main profile is linked in their place.', 'Replace', false))) return;
   const r = await mutate(() => call('sync', { relink: true }));
   if (r) toast(r.relinked.length ? `Linked: ${r.relinked.join('; ')}` : 'Nothing to link; accounts are in step');
+});
+
+// Claude Code deletes transcripts after cleanupPeriodDays: the accounts nothing here copies in time, and why
+function cleanupRow(ar) {
+  const risks = (ar && ar.cleanup) || [];
+  if (!risks.length) return '';
+  const tip = 'Claude Code deletes session transcripts older than <span class="mono">cleanupPeriodDays</span> (30 days unless the account sets it) each time it starts. Turn on the archive at a shorter age, or include transcripts in automatic backups, so a copy is made first.';
+  const text = risks.map((r) => `${esc(acctName(r.profile))} keeps ${r.keeps_days} days: ${esc(r.why)}`).join('<br>');
+  // a warning, not a setting: not counted with the section's settings
+  return line('note-cleanup', 'Claude Code deletes old sessions', info('cleanup', tip), `<span data-testid="st-cleanup-risk">${text}</span>`, '');
+}
+
+// what the step would move and free, nothing moved; with the archive off, at the age it would use
+action('archive-preview', async () => {
+  const v = await attempt(() => call('archive_preview', {}));
+  if (!v) return;
+  const off = !v.on ? ' The archive is off: pick an age to start it.' : !v.has_location ? ' Choose a location first.' : '';
+  toast((v.sessions ? `${plural(v.sessions, 'session')} older than ${v.days} days would move, freeing ${kb(v.bytes)}.` : `Nothing older than ${v.days} days to move.`) + off);
+});
+
+// accounts whose conversations never leave the tool's folder: not archived, not in backups
+function excludeRow(s) {
+  const out = s.archive_exclude || [];
+  const accts = ((S.state && S.state.profiles) || []).filter((p) => ['claude', 'codex', 'pi', 'omp'].includes(p.harness));
+  if (!accts.length) return '';
+  const boxes = accts.map((p) => `<label class="chk"><input type="checkbox" data-act="archive-exclude" data-name="${esc(p.name)}" ${out.includes(p.name) ? 'checked' : ''} data-testid="st-exclude-${esc(p.name)}"> ${esc(p.label || p.name)}</label>`).join('');
+  return row('archexcl', 'Leave out accounts', info('archexcl', 'The sessions of a ticked account are never archived and never put into a backup: they stay only where the tool keeps them, as for a work account whose conversations must not go to a personal folder or cloud.<br><b>Default: none.</b>'), 'Keep the sessions of these accounts out of the archive and backups.', boxes);
+}
+
+action('archive-exclude', (el) => {
+  const cur = (S.state && S.state.settings && S.state.settings.archive_exclude) || [];
+  const name = el.dataset.name, next = el.checked ? [...new Set([...cur, name])] : cur.filter((n) => n !== name);
+  mutate(() => call('settings_set', { key: 'archive_exclude', value: next }), 'Saved');
+});
+
+// sealing needs the ring key: the first time, one is made and its recovery key shown, as the copies open with it only
+action('archive-seal', async (el) => {
+  const had = el.checked && !!(await call('archive_status').catch(() => null))?.ring;
+  const r = await mutate(() => call('settings_set', { key: 'archive_seal', value: el.checked }), el.checked ? 'Copies will be encrypted' : 'Saved');
+  if (r && el.checked && !had) ringShowDialog(true);
 });

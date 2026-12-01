@@ -211,6 +211,9 @@ function attention(m, accts, d, now) {
   }
   for (const [id, b] of Object.entries(d.dash.live.breakers || {})) if (b.state === 'open' && (!b.retry_at || b.retry_at > now)) items.push({ key: 'provider-' + id, rank: 3, at: 0, icon: '<span class="dot bad"></span>', name: id, tone: 'negT', title: 'A provider the router paused',
     text: `Paused after ${b.failures || 'repeated'} ${b.failures === 1 ? 'error' : 'errors'}${b.retry_at ? ' · retry in ' + fmtDuration(b.retry_at - now) : ''}`, btn: open('#routing') });
+  // a Claude account whose own cleanup can delete history that nothing keeps: Settings turns the archive or backups on
+  for (const c of d.cleanup || []) items.push({ key: 'cleanup-' + c.profile, rank: 3.5, at: 0, icon: toolIcon('claude', 16), name: acctName(c.profile), tone: 'warnT',
+    title: `Claude Code deletes sessions older than ${c.keeps_days} days, and ${c.why}`, text: `History deleted after ${c.keeps_days} days`, btn: open('#settings') });
   const upd = (S.state && S.state.app_updates) || 0;
   for (const u of updates) items.push({ key: 'update-' + u.id, rank: 4, at: 0, icon: toolIcon(u.id, 16), name: u.label, tone: 'muted', title: `${u.label} ${u.to} is out; ${u.from} is installed`, text: `Update ${u.from} → ${u.to}`,
     btn: `<button class="btn sm" data-act="app-update" data-id="${esc(u.id)}" data-label="${esc(u.label)}" data-to="${esc(u.to)}">Update</button>` });

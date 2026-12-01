@@ -152,11 +152,22 @@ you are on. The **?** button replays the page's tour.
   rules sync uses, so nothing is counted twice and restoring again adds nothing. When the source names this
   computer, "Restore and continue as <name>" takes over that identity (its id, a new incarnation, so the other
   computers see a continuation); otherwise the restored computer stays a past computer in the lists. **The
-  archive** moves the transcripts of sessions older than an age you choose (30 days by default; Never keeps
-  everything where it is) out of the tools' folders into `archive\<this computer>` in the sync folder and into
-  a folder of your choice, compressed, each copy checked before the original is deleted, once a day while the
-  app runs and with Archive now. The session stays in the list with an "archived" pill and its numbers, and
-  reads from the archive; it cannot be resumed from there. Usage is never touched. **Welcome back:** when a
+  archive** is off until you choose an age (Never by default, since it deletes the tools' files); then it moves
+  the transcripts of sessions older than that out of the tools' folders into `archive\<this computer>` in the
+  sync folder and into a folder of your choice, compressed, each copy checked byte for byte before the original
+  is deleted, once a day while the app runs and with Archive now. The session stays in the list with an
+  "archived" pill and its numbers, and reads from the archive. **Restore** (or `hrm archive restore <account>
+  <id> [--resume]`) puts it back where its tool keeps it, a file already there is never overwritten, and
+  resumes it. A backup made with transcripts brings back the sessions a tool has deleted since (Claude Code
+  deletes transcripts after `cleanupPeriodDays`): they are listed as archived and restore the same way.
+  Settings and the Overview's Needs attention warn about a Claude account whose sessions nothing copies before Claude Code deletes them, Preview
+  (`hrm archive preview`) shows what an age would move and free, and "Leave out accounts" keeps an account's
+  sessions out of the archive and backups. Optional rules archive very large sessions early and delete
+  archived sessions after a while (this computer's own copies only). Archive copies and backups are not
+  encrypted unless "Encrypt the copies" is on: then copies, their sidecars and the transcripts in backups are
+  sealed with the ring key the hub uses, and open only on a computer that holds it (keep the recovery key).
+  Usage is never touched.
+  The checks to run with the real tools are in [docs/session-recovery-checks.md](docs/session-recovery-checks.md). **Welcome back:** when a
   sync folder is chosen and it holds history, the app offers to restore it and continue as the computer of
   that name, to restore it as a new computer, or to start fresh.
 - **Computers:** the Computers page connects your computers in up to three ways. **A shared folder**

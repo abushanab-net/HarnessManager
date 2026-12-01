@@ -67,6 +67,19 @@ pub struct Settings {
     pub sync_keys: bool,
     /// Sessions older than this many days have their transcript moved to the archive; 0: never.
     pub archive_days: u32,
+    /// The archive runs only once the owner turned it on: it deletes the tool's files, so choosing a sync folder
+    /// (whose archive location is on by default) never starts it. Set with `archive_days` (on when above 0).
+    pub archive_on: bool,
+    /// Accounts whose sessions are never archived nor put into backups (a work account whose conversations must not
+    /// leave the tool's folder, say), by name.
+    pub archive_exclude: Vec<String>,
+    /// Also archive a session bigger than this many MB once it has been idle for a day, whatever its age; 0: off.
+    pub archive_big_mb: u32,
+    /// Archived sessions are deleted for good this many days after they were archived; 0: kept for good.
+    pub archive_keep_days: u32,
+    /// Archive copies, their sidecars and the transcripts in backups are sealed with the ring key, so the folder
+    /// (or the cloud that syncs it) holds nothing readable without it.
+    pub archive_seal: bool,
     /// A folder of the owner's choice for the archive; "" means none.
     pub archive_dir: String,
     /// Archive copies also go to `<sync_folder>/archive/<device_id>/` when a folder is set.
@@ -95,7 +108,7 @@ impl Default for Settings {
             backup_hours: 24, backup_keep: 10, log_enabled: true, log_level: "warn".into(),
             moving_routes: true, pinned_projects: vec![],
             device_id: String::new(), device_name: String::new(), incarnation: String::new(), sync_mode: "off".into(), sync_folder: String::new(),
-            hub_url: String::new(), sync_transcripts: true, sync_presence: true, direct_connection: false, listen_port: 0, sync_keys: false, archive_days: 30, archive_dir: String::new(),
+            hub_url: String::new(), sync_transcripts: true, sync_presence: true, direct_connection: false, listen_port: 0, sync_keys: false, archive_days: 30, archive_on: false, archive_exclude: vec![], archive_big_mb: 0, archive_keep_days: 0, archive_seal: false, archive_dir: String::new(),
             archive_in_sync_folder: true, backup_in_sync_folder: true, backup_transcripts: false, agent_hint: false, session_hooks: true, request_seconds: 300, own_terminal: false }
     }
 }

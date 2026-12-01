@@ -86,9 +86,14 @@ pub fn i64_at(v: &Value, path: &[&str]) -> i64 {
 
 /// Whole file as text; `.zst` files are decompressed (Codex stores rollouts that way).
 pub fn read_text(path: &Path) -> Result<String> {
-    let raw = std::fs::read(path)?;
-    let bytes = if path.extension().map(|e| e == "zst").unwrap_or(false) { zstd::decode_all(&raw[..])? } else { raw };
+    let bytes = read_plain(path)?;
     Ok(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// Whole file as its bytes, `.zst` decompressed: what a copy keeps, so a restore puts back exactly what was there.
+pub fn read_plain(path: &Path) -> Result<Vec<u8>> {
+    let raw = std::fs::read(path)?;
+    Ok(if path.extension().map(|e| e == "zst").unwrap_or(false) { zstd::decode_all(&raw[..])? } else { raw })
 }
 
 /// The lines of a log as they are asked for, the file never held whole (`.zst` decompressed as it is read); text
