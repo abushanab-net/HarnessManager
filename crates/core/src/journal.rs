@@ -493,11 +493,14 @@ pub fn round(ctx: &Ctx) -> Result<Value> {
             folder::write_device(ctx, root)?;
             folder::write_presence(ctx, root)?;
             merge(ctx, root)?;
+            crate::sync::vault::folder(ctx, root);
         }
         if ctx.settings.sync_mode == "hub" { crate::sync::hub::round(ctx)?; }
         if ctx.settings.direct_connection { peer::pull_all(ctx); }
         Ok(())
     })();
+    // what the transports brought of the keys goes in even when one of them failed
+    crate::sync::vault::round(ctx);
     let error = r.err().map(|e| format!("{e:#}"));
     if let Some(e) = &error { crate::log::warn(&format!("computers: {e}")); }
     ctx.db.kv_set("computers:last", &json!({"at": now_ms(), "error": error}).to_string())?;
@@ -559,11 +562,11 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
         "relayed_by": p.relayed_by, "direct": !p.cert_pem.is_empty(), "error": p.last_error, "gap": if p.gap.is_object() { json!({"from": p.gap["from"], "to": p.gap["to"]}) } else { Value::Null }})).collect();
     Ok(json!({"mode": s.sync_mode, "folder": s.sync_folder, "direct_connection": s.direct_connection,
         "this": {"id": s.device_id, "name": s.device_name, "incarnation": s.incarnation, "last_seq": last_seq, "published_seq": published, "port": s.listen_port, "pubkey": identity::pubkey(ctx), "pairing": pairing},
-        "last_run": last["at"], "error": last["error"], "peers": peers, "hub": crate::sync::hub::status(ctx)}))
+        "last_run": last["at"], "error": last["error"], "peers": peers, "hub": crate::sync::hub::status(ctx), "keys": crate::sync::vault::status(ctx)}))
 }
 
 /// Change the Computers settings from `{device_name?, sync_mode?, sync_folder?, sync_transcripts?, sync_presence?,
-/// direct_connection?, listen_port?}`, saved and reopened so the journal follows the mode; turning sync on queues
+/// direct_connection?, listen_port?, sync_keys?}`, saved and reopened so the journal follows the mode; turning sync on queues
 /// a backfill for the next round.
 pub fn configure(data: &Path, home: &Path, a: &Value) -> Result<Ctx> {
     let mut ctx = Ctx::open_at(data, home)?;
@@ -585,6 +588,7 @@ pub fn configure(data: &Path, home: &Path, a: &Value) -> Result<Ctx> {
     if let Some(b) = a["sync_transcripts"].as_bool() { s.sync_transcripts = b; }
     if let Some(b) = a["sync_presence"].as_bool() { s.sync_presence = b; }
     if let Some(b) = a["direct_connection"].as_bool() { s.direct_connection = b; }
+    if let Some(b) = a["sync_keys"].as_bool() { s.sync_keys = b; }
     if let Some(p) = a["listen_port"].as_i64() {
         if !(0..=65535).contains(&p) { bail!("the port is a number up to 65535, or 0 to pick one"); }
         s.listen_port = p as u16;
@@ -594,6 +598,7 @@ pub fn configure(data: &Path, home: &Path, a: &Value) -> Result<Ctx> {
         if s.sync_folder.is_empty() || !p.is_absolute() || !p.is_dir() { bail!("choose an existing folder (its full path) to sync through"); }
     }
     if s.sync_mode == "hub" && (s.hub_url.is_empty() || crate::sync::hub::token(&ctx).is_none()) { bail!("join a hub first: Join with a code… on the hub card"); }
+    if ctx.settings.sync_keys && !crate::sync::vault::has_key(&ctx) { bail!("key sync needs the vault key: turn it on with `hrm computers keys on`"); }
     ctx.save_settings()?;
     if on(&ctx) != before { ctx.db.kv_set("journal:backfilled", "0")?; }
     Ctx::open_at(data, home)

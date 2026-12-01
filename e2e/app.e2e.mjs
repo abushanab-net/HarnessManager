@@ -2725,7 +2725,7 @@ description: Bulk skill ${i}
     assert.deepEqual(d.cards, [d.name], 'only this computer');
     assert.deepEqual(d.facts, ['System', 'App version', 'Last seen', 'Connection'], 'the four facts of a card');
     assert.match(d.count, /^\d+ sessions? running$/, 'and its one key number');
-    assert.deepEqual(d.switches, ['Carry transcripts', 'Share what runs here', 'Connect directly'], 'three rows of switches');
+    assert.deepEqual(d.switches, ['Carry transcripts', 'Share what runs here', 'Connect directly', 'Sync API keys'], 'four rows of switches');
     assert.equal(d.syncNow, false, 'no Sync now and no last round while sync is off');
     assert.equal(d.chip, true, 'no computers chip while sync is off');
     assert.equal(d.status, 'Sync is off: only this computer.', 'the status says the plain fact');
@@ -2750,6 +2750,33 @@ description: Bulk skill ${i}
     await nav('#projects');
     await $('[data-testid=project-cards] .a-pcard');
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=pcard-pcs]')")), 'Projects as before');
+  });
+
+  await test('computers: key sync turns on with a new vault key, shown once, and its menu lists the vault', async () => {
+    await nav('#computers');
+    assert.equal(await exec("return document.querySelector('[data-testid=st-keys]').checked"), false, 'off by default');
+    await click('[data-testid=st-keys]');
+    await $('[data-testid=keys-in]');
+    // closed without turning it on, the switch goes back
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === false, 'back to off');
+    await click('[data-testid=st-keys]');
+    await click('[data-testid=keys-ok]');
+    await hasText('[data-testid=vault-body]', 'This computer made the vault key');
+    assert.match(await exec("return document.querySelector('[data-testid=vault-key]').textContent"), /^([A-Z2-7]{4} ){7}[A-Z2-7]{4}$/, 'the key in 8 groups of 4');
+    await click('[data-testid=vault-saved]');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === true, 'the switch is on');
+    await hasText('[data-testid=keys-line]', 'in the vault');
+    await click('[data-testid=keys-menu]');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent)"), ['Keys in the vault…', 'Show the vault key…', 'Enter another vault key…', 'Make a new vault key…']);
+    await click('.menu [data-testid=keys-list]');
+    await $('[data-testid=vault-list]');
+    await page.keyboard.press('Escape');
+    // off again behind a confirm; the setting is the backend's
+    await click('[data-testid=st-keys]');
+    await click('#confirm-ok');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === false, 'the switch is off');
+    assert.equal(JSON.parse(hrm('computers', 'keys', 'status', '--json')).on, false);
   });
 
   await test("computers: a card says when part of another computer's history is missing here", async () => {
@@ -3578,8 +3605,8 @@ description: Bulk skill ${i}
     assert.ok(lay.n >= 2 && lay.row && lay.widths.length === 1 && lay.heads, 'a card per computer, three to a row and equally wide, each with its dot, its ⋯, four facts and a key number: ' + JSON.stringify(lay));
     assert.deepEqual(lay.ways, [true, true], 'the two ways side by side');
     assert.ok(lay.order, 'the cards, then how the computers sync: the ways over the switches');
-    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 3, 'three switches in one column: ' + lay.ctl);
-    assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Connect directly,switch,true'], 'each switch is named and says On or Off');
+    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 4, 'four switches in one column: ' + lay.ctl);
+    assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Connect directly,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
     assert.deepEqual(lay.primary, ['Pair a computer…'], 'one primary button');
     assert.deepEqual(lay.low, [], 'every control at least 28 px tall');
     assert.ok(lay.wide, 'nothing wider than the page');

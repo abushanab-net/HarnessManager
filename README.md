@@ -191,6 +191,17 @@ you are on. The **?** button replays the page's tour.
   computers are, how much each sent and when. What it cannot: a single request, session, prompt or transcript.
   [deploy/hub/README.md](deploy/hub/README.md) sets one up.
 
+  **Sync API keys:** off by default. Turn it on (Computers › Sync API keys) and the API keys of your accounts
+  and your router providers reach your other computers that turn it on too, through the folder, the hub or the
+  direct connection. They travel sealed with a **vault key**: the first computer makes it and shows it once,
+  and you type it on each other one. Pairing does not carry it, so a computer you paired but did not give the
+  key to gets nothing it can read, and neither does the hub or the folder. Each computer saves the keys in its
+  own credential store. A key changed or deleted on one computer is changed or deleted on the others at their
+  next round. Logins stay on each computer: sign in there. If a computer with key sync is lost, make a new
+  vault key (⋯ › Make a new vault key…), type it on the computers you keep, forget the lost one, and replace
+  at each provider the keys listed under ⋯ › Keys in the vault…: Harness Manager cannot take back what that
+  computer already holds.
+
   **Resuming elsewhere.** With Carry transcripts on, each computer also shares its session transcripts
   (compressed; a transcript over 20 MB stays home, and up to 200 MB per computer is kept, the oldest going
   first). A session from another computer can then be read here, fetched the first time, and resumed here
@@ -285,6 +296,7 @@ Computers
   hrm hub join <url> --code <c> | --admin    --admin asks for the token (in a script: --admin <token>)
   hrm hub invite|status|leave
   hrm ring show|enter [<key>]                the recovery key
+  hrm computers keys on|enter|off|status|show|rotate   key sync: API keys between your computers
 
 Upkeep
   hrm settings [<key> [<value>]]             read or change a setting

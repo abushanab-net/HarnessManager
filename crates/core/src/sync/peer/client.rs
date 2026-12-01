@@ -171,6 +171,12 @@ pub fn pull_all(ctx: &Ctx) {
         let src = Via { c, id: &p.id };
         if let Err(e) = journal::pull_noted(ctx, &src, &p.id) { crate::log::warn(&format!("computers: pulling {}: {e:#}", p.name)); }
         if let Err(e) = journal::take_presence(ctx, &src) { crate::log::info(&format!("computers: presence of {}: {e:#}", p.name)); }
+        // its key vault: a computer with key sync off, or of a version before it, has none to give
+        if ctx.settings.sync_keys {
+            if let Ok(b) = c.bytes("/v1/vault", crate::sync::vault::MAX_BYTES) {
+                if let Err(e) = crate::sync::vault::take(ctx, &p.id, &b) { crate::log::warn(&format!("key sync: {}: {e:#}", p.name)); }
+            }
+        }
     }
     let connected: HashSet<&str> = via.iter().map(|v| v.0.id.as_str()).collect();
     let mut known: BTreeSet<String> = peers.iter().map(|p| p.id.clone()).collect();

@@ -63,6 +63,8 @@ pub struct Settings {
     pub direct_connection: bool,
     /// The direct connection's port; 0: a free one is picked once and saved here.
     pub listen_port: u16,
+    /// API keys travel to and from the other computers that turn this on (`sync::vault`); off by default.
+    pub sync_keys: bool,
     /// Sessions older than this many days have their transcript moved to the archive; 0: never.
     pub archive_days: u32,
     /// A folder of the owner's choice for the archive; "" means none.
@@ -93,7 +95,7 @@ impl Default for Settings {
             backup_hours: 24, backup_keep: 10, log_enabled: true, log_level: "warn".into(),
             moving_routes: true, pinned_projects: vec![],
             device_id: String::new(), device_name: String::new(), incarnation: String::new(), sync_mode: "off".into(), sync_folder: String::new(),
-            hub_url: String::new(), sync_transcripts: true, sync_presence: true, direct_connection: false, listen_port: 0, archive_days: 30, archive_dir: String::new(),
+            hub_url: String::new(), sync_transcripts: true, sync_presence: true, direct_connection: false, listen_port: 0, sync_keys: false, archive_days: 30, archive_dir: String::new(),
             archive_in_sync_folder: true, backup_in_sync_folder: true, backup_transcripts: false, agent_hint: false, session_hooks: true, request_seconds: 300, own_terminal: false }
     }
 }

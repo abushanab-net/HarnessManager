@@ -259,6 +259,24 @@ enum ComputersCmd {
     Peers { #[command(flatten)] j: Json },
     /// Run the direct connection's listener (and mDNS) for n seconds without the app
     Serve { #[arg(long)] seconds: u64 },
+    /// Key sync: API keys and router provider keys travel to the other computers that turn it on
+    Keys { #[command(subcommand)] cmd: KeysCmd },
+}
+
+#[derive(Subcommand)]
+enum KeysCmd {
+    /// Turn key sync on here; the first computer makes the vault key and prints it once
+    On,
+    /// Turn key sync on with the vault key printed on another computer (or replace the one kept here)
+    Enter { #[arg(help = "The vault key. Leave it out to be asked for it (or to pipe it in): safer, since a key typed as an argument stays in the shell history")] key: Option<String> },
+    /// Turn key sync off here; the keys already here stay
+    Off,
+    /// On or off, the vault key's id, and every key the vault holds (never a value)
+    Status { #[command(flatten)] j: Json },
+    /// Print the vault key, to type on another computer
+    Show,
+    /// Make a new vault key, after a computer that had the old one is lost; type it on each computer that keeps key sync
+    Rotate,
 }
 
 #[derive(Subcommand)]
@@ -424,6 +442,55 @@ fn secret_input(prompt: &str) -> Result<String> {
     Ok(k)
 }
 
+/// `hrm computers keys …`.
+fn keys_cmd(ctx: hrm_core::Ctx, cmd: KeysCmd) -> Result<i32> {
+    use hrm_core::sync::vault;
+    let travels = |c: &hrm_core::Ctx| if hrm_core::journal::on(c) { "" } else { "
+This computer does not sync yet: keys travel once it does (`hrm computers set --mode folder`, a hub, or the direct connection)." };
+    match cmd {
+        KeysCmd::On | KeysCmd::Enter { .. } => {
+            let key = match cmd { KeysCmd::Enter { key } => Some(match key { Some(k) => k, None => secret_line("vault key: ")? }), _ => None };
+            let (fresh, shown) = vault::turn_on(&ctx, key.as_deref())?;
+            match shown {
+                Some(k) => println!("key sync is on, with a new vault key:
+
+    {k}
+
+Type it on each other computer with `hrm computers keys enter`, and keep it in your password manager.{}", travels(&fresh)),
+                None => println!("key sync is on{}", travels(&fresh)),
+            }
+            if hrm_core::journal::on(&fresh) { hrm_core::journal::round(&fresh)?; }
+        }
+        KeysCmd::Off => { vault::turn_off(&ctx)?; println!("key sync is off; the keys already here stay"); }
+        KeysCmd::Show => println!("{}", vault::show(&ctx)?),
+        KeysCmd::Rotate => {
+            let k = vault::rotate(&ctx)?;
+            println!("a new vault key:
+
+    {k}
+
+Type it soon on each computer that keeps key sync (`hrm computers keys enter`): until then they keep sealing their vault with the old key, which the lost computer has.");
+            println!("Forget the lost computer (`hrm computers forget`, and remove it from the hub), then replace at each provider every key `hrm computers keys status` lists: the lost computer may hold them.");
+        }
+        KeysCmd::Status { j } => {
+            let st = vault::status(&ctx);
+            if j.json { return print_json(&st).map(|_| 0); }
+            println!("key sync   {}{}", if st["on"] == true { "on" } else { "off" }, if st["key"] == true { format!(", vault key {}", st["kid"].as_str().unwrap_or("")) } else { ", no vault key here".into() });
+            if let Some(o) = st["other_keys"].as_array().filter(|o| !o.is_empty()) {
+                let names = hrm_core::journal::device_names(&ctx);
+                let o: Vec<String> = o.iter().filter_map(|i| i.as_str()).map(|i| names.get(i).cloned().unwrap_or_else(|| i.to_string())).collect();
+                println!("another vault key on {}: enter the current one there, or this one here", o.join(", "));
+            }
+            if st["waiting"].as_u64().unwrap_or(0) > 0 { println!("waiting    {} (their account or provider is not on this computer yet, or the store refused them)", st["waiting"]); }
+            for i in st["items"].as_array().into_iter().flatten() {
+                let state = if i["deleted"] == true { "deleted" } else if i["applied"] == true { "here" } else { "waiting" };
+                println!("{:<9} {:<32} {:<8} {}", i["kind"].as_str().unwrap_or(""), i["name"].as_str().unwrap_or(""), state, i["error"].as_str().unwrap_or(""));
+            }
+        }
+    }
+    Ok(0)
+}
+
 /// A secret that was not given as an argument: typed at a prompt that does not show it, or one line of piped input.
 fn secret_line(prompt: &str) -> Result<String> {
     use std::io::IsTerminal;
@@ -531,7 +598,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                 println!("Saved the key for {name}");
             }
             KeyCmd::Delete { name } => {
-                hrm_core::secrets::delete(&hrm_core::secrets::key_target(&name))?;
+                service::delete_api_key(&ctx, &name)?;
                 println!("Deleted the key for {name}");
             }
         },
@@ -781,6 +848,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                     rt.stop();
                     return Ok(0);
                 }
+                ComputersCmd::Keys { cmd } => return keys_cmd(ctx, cmd),
                 ComputersCmd::Serve { seconds } => {
                     let (rt, ctx) = peers_runtime(ctx)?;
                     let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
