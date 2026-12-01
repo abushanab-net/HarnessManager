@@ -136,7 +136,8 @@ servers in `.claude.json` follow the main list. `projects/` is not linked, so us
 `HarnessManager:provider:<id>` (router provider keys), `HarnessManager:mcp:<server>:env|header:<name>` (MCP
 values), `HarnessManager:agy:<account>` (saved Antigravity logins, `harness/agy.rs`),
 `HarnessManager:device-key:<id>` (the direct connection's signing key, `sync/peer/identity.rs`),
-`HarnessManager:ring-key:<id>` and `HarnessManager:hub-token:<id>` (`sync/hub.rs`). `HRM_CRED_PREFIX` replaces
+`HarnessManager:ring-key:<id>` and `HarnessManager:hub-token:<id>` (`sync/hub.rs`), `HarnessManager:vault-key:<id>`
+(key sync, `sync/vault.rs`). `HRM_CRED_PREFIX` replaces
 `HarnessManager` for tests.
 
 - **Windows:** Credential Manager generic credentials, through the Win32 API, behind a named lock with a
@@ -321,6 +322,30 @@ travel compressed with a `transcript` entry; another computer fetches one when i
 and `Harness::materialize` copies it where the tool looks, so resuming is a fork and the original is never
 written.
 
+**Key sync** (`sync/vault.rs`, issue #3): account API keys and router provider keys travel between the computers
+that turn it on (`settings.sync_keys`, off by default). Logins and MCP values do not. Each computer keeps one
+snapshot, `vault.bin` in its data folder, replaced as a whole: the journal is append-only, mirrored in plain text to
+the folder and cached by relays, so a key written there could never be taken back. The snapshot is sealed with
+ChaCha20-Poly1305 under the **vault key**, with the publisher, the format and the key id as associated data that
+is always checked (no fallback, unlike the hub's `decrypt`). The vault key is a recovery key of its own, made on
+the first computer and typed on each other one; pairing never carries it, so a paired computer that did not turn
+key sync on gets ciphertext only. The same sealed bytes travel on all three transports: `GET /v1/vault` on the
+direct connection, one slot per computer on the hub (`GET`/`PUT /v1/vault`, written only when it changed), and
+`devices/<id>/vault.bin` in the folder.
+
+Items are named `key:<account>#<created_at>` or `provider:<id>`; the account's creation time keeps two accounts
+of one name on computers without a shared list apart. Each item carries a counter, and the higher `(counter,
+computer id)` wins, so clocks do not matter and every computer ends the same. A deleted key stays as a marker, so a
+computer that was away deletes it too and an older snapshot cannot bring it back. Every computer publishes what it
+merged, which carries keys on through any computer. `vault::note` records each change made here (`service.rs`:
+adding and removing accounts and providers, `key set`, `key delete`, the PowerShell import); turning sync on adds
+the keys this computer holds that the vault does not know. At the end of a round (and of the direct connection's
+ten-second tick) `vault::round` writes newer items into the credential store, where the router and the tools read
+them as before; a key whose account or provider is not on this computer yet waits. A lost computer: make a new
+vault key (`hrm computers keys rotate`), type it on the others, forget the lost one and remove it from the hub,
+then replace at each provider the keys `hrm computers keys status` lists. What it already holds cannot be taken
+back.
+
 ## The sweep
 
 `crates/core/src/sweep.rs`. Harness Manager names its own temporary files (`write_atomic`'s
@@ -438,3 +463,5 @@ stay). When a build fails or is cancelled, the draft is deleted.
   sign-in and the Antigravity account swap are Windows only, and on Linux the terminal launcher tries only
   `x-terminal-emulator`.
 - OpenCode, Pi and Oh My Pi show no limits; Antigravity shows no usage.
+- Logins do not travel between computers: each computer signs in on its own. Whether a copied login survives
+  the other computer renewing it is still to be measured per tool (issue #3); key sync covers API keys only.

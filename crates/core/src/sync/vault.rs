@@ -1,0 +1,422 @@
+//! Key sync (issue #3): account API keys and router provider keys, carried between the owner's computers that turn
+//! it on. Each computer keeps one snapshot, `vault.bin` in its data folder: every item it knows, sealed with the
+//! **vault key** and bound to the computer that sealed it. The vault key is its own recovery key, made on the first
+//! computer and typed on each other one; pairing never carries it, so turning key sync on is the opt-in. The same
+//! sealed bytes travel on every transport: `GET /v1/vault` on the direct connection, one slot per computer on the
+//! hub, `devices/<id>/vault.bin` in the shared folder. A computer without the vault key sees ciphertext.
+//!
+//! Items merge by counter, not by clock: the higher `(n, by)` wins, and a deleted key stays as a marker (`val`
+//! None), so a computer that was away deletes it too and an older snapshot cannot bring it back. Each computer
+//! publishes what it merged, so keys also reach a computer through any other one. Received keys go into this
+//! computer's credential store, where the router and the tools read them as before. Logins and MCP values stay out.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{anyhow, bail, Context, Result};
+use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::registry::{Kind, Profile, Registry};
+use crate::sync::hub;
+use crate::util::now_ms;
+use crate::{secrets, Ctx};
+
+const FILE: &str = "vault.bin";
+/// The snapshot's format; a newer one is refused, never half read.
+const FORMAT: u32 = 1;
+/// No more than this is read of another computer's snapshot.
+pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// The key id that leads every sealed snapshot: 8 hex characters of the key's own hash.
+const KID: usize = 8;
+
+/// One key as the vault knows it: its counter, the computer that set it, when (shown only), and the value, or None
+/// once deleted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub n: u64,
+    pub by: String,
+    pub at: i64,
+    pub val: Option<String>,
+}
+
+/// Items by name: `key:<account>#<created_at>` or `provider:<id>`. The account's `created_at` keeps two accounts that
+/// share a name on computers without a shared account list apart, and an account made again under an old name.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Snapshot {
+    v: u32,
+    items: BTreeMap<String, Item>,
+}
+
+fn key_target(device_id: &str) -> String { format!("{}:vault-key:{device_id}", secrets::prefix()) }
+
+fn seed(ctx: &Ctx) -> Option<String> {
+    secrets::read(&key_target(&ctx.settings.device_id)).map(|(_, b)| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| s.len() == 32)
+}
+
+pub fn has_key(ctx: &Ctx) -> bool { seed(ctx).is_some() }
+
+fn key(ctx: &Ctx) -> Result<[u8; 32]> {
+    hub::seed_key(&seed(ctx).context("no vault key on this computer: turn key sync on, or enter the key shown on the computer that turned it on first")?)
+}
+
+fn kid(key: &[u8; 32]) -> String { hex::encode(&Sha256::digest(key)[..KID / 2]) }
+
+/// Sealed in as associated data: a snapshot opens only as the one `origin` sealed with this key, in this format.
+fn aad(origin: &str, kid: &str) -> Vec<u8> { format!("hrm-vault\n{FORMAT}\n{origin}\n{kid}").into_bytes() }
+
+/// `kid ++ nonce ++ ciphertext`.
+fn seal(key: &[u8; 32], origin: &str, s: &Snapshot) -> Result<Vec<u8>> {
+    let k = kid(key);
+    Ok([k.as_bytes(), &hub::seal(key, &serde_json::to_vec(s)?, &aad(origin, &k))?].concat())
+}
+
+enum Opened {
+    Snapshot(Snapshot),
+    /// Sealed with another vault key, by this id.
+    OtherKey(String),
+}
+
+/// Never without the associated data: unlike the hub's `decrypt`, no fallback for blobs sealed before it was bound.
+fn open(key: &[u8; 32], origin: &str, bytes: &[u8]) -> Result<Opened> {
+    if bytes.len() < KID + 12 + 16 { bail!("the vault of {origin} is too short to be one"); }
+    let (k, rest) = bytes.split_at(KID);
+    let k = String::from_utf8_lossy(k).into_owned();
+    if k != kid(key) { return Ok(Opened::OtherKey(k)); }
+    let (nonce, ct) = rest.split_at(12);
+    let plain = ChaCha20Poly1305::new_from_slice(key)?.decrypt(&Nonce::from(<[u8; 12]>::try_from(nonce)?), Payload { msg: ct, aad: &aad(origin, &k) })
+        .map_err(|_| anyhow!("the vault of {origin} does not open: it was sealed as another computer's, or changed on the way"))?;
+    let s: Snapshot = serde_json::from_slice(&plain).with_context(|| format!("the vault of {origin}"))?;
+    if s.v != FORMAT { bail!("the vault of {origin} is format {}, this version reads {FORMAT}: update Harness Manager", s.v); }
+    Ok(Opened::Snapshot(s))
+}
+
+fn path(ctx: &Ctx) -> PathBuf { ctx.data.join(FILE) }
+
+fn empty() -> Snapshot { Snapshot { v: FORMAT, items: BTreeMap::new() } }
+
+/// This computer's snapshot; none yet is an empty one.
+fn load(ctx: &Ctx, key: &[u8; 32]) -> Result<Snapshot> {
+    let bytes = match std::fs::read(path(ctx)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty()),
+        Err(e) => return Err(e).with_context(|| format!("read {}", path(ctx).display())),
+    };
+    match open(key, &ctx.settings.device_id, &bytes)? {
+        Opened::Snapshot(s) => Ok(s),
+        Opened::OtherKey(_) => bail!("{} was sealed with another vault key", path(ctx).display()),
+    }
+}
+
+fn save(ctx: &Ctx, key: &[u8; 32], s: &Snapshot) -> Result<()> { crate::util::write_atomic_private(&path(ctx), &seal(key, &ctx.settings.device_id, s)?) }
+
+/// Load, change and save under the lock every Harness Manager process shares; saved only when `f` says it changed.
+fn change(ctx: &Ctx, key: &[u8; 32], f: impl FnOnce(&mut Snapshot) -> Result<bool>) -> Result<()> {
+    let _lock = crate::util::NamedLock::take("vault");
+    let mut s = load(ctx, key)?;
+    if f(&mut s)? { save(ctx, key, &s)?; }
+    Ok(())
+}
+
+fn applied_kv(name: &str) -> String { format!("vault:applied:{name}") }
+fn error_kv(name: &str) -> String { format!("vault:error:{name}") }
+fn applied(ctx: &Ctx, name: &str) -> u64 { ctx.db.kv_get(&applied_kv(name)).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0) }
+
+/// The higher counter wins; of two equal ones, the higher computer id, so every computer picks the same.
+fn wins(a: &Item, b: &Item) -> bool { (a.n, &a.by) > (b.n, &b.by) }
+
+/// `theirs` into `mine`: how many items changed. Items of kinds this version does not apply are kept, so they
+/// travel on to computers that do.
+fn merge(mine: &mut Snapshot, theirs: Snapshot) -> usize {
+    let mut n = 0;
+    for (k, it) in theirs.items {
+        if mine.items.get(&k).is_none_or(|m| wins(&it, m)) { mine.items.insert(k, it); n += 1; }
+    }
+    n
+}
+
+pub fn account_item(p: &Profile) -> String { format!("key:{}#{}", p.name, p.created_at) }
+pub fn provider_item(id: &str) -> String { format!("provider:{id}") }
+
+/// A key set (`Some`) or deleted (`None`) on this computer, into the vault when key sync is on. Never fails the
+/// change it follows: a vault that cannot take it says so in the log, and the next turn-on seeds it.
+fn note(ctx: &Ctx, name: &str, val: Option<&str>) {
+    if !ctx.settings.sync_keys { return; }
+    let r = key(ctx).and_then(|key| change(ctx, &key, |s| {
+        let n = match s.items.get(name) {
+            Some(i) if i.val.as_deref() == val => return Ok(false),
+            Some(i) => i.n + 1,
+            None if val.is_none() => return Ok(false),
+            None => 1,
+        };
+        s.items.insert(name.into(), Item { n, by: ctx.settings.device_id.clone(), at: now_ms(), val: val.map(String::from) });
+        // this computer's store holds it already
+        ctx.db.kv_set(&applied_kv(name), &n.to_string())?;
+        Ok(true)
+    }));
+    if let Err(e) = r { crate::log::warn(&format!("key sync: the change to {name} did not reach the vault: {e:#}")); }
+}
+
+pub fn note_account(ctx: &Ctx, p: &Profile, val: Option<&str>) { note(ctx, &account_item(p), val) }
+pub fn note_provider(ctx: &Ctx, id: &str, val: Option<&str>) { note(ctx, &provider_item(id), val) }
+
+/// The keys this computer holds that the vault does not know yet, added as its own: run at each turn-on, so a key
+/// another computer already set keeps its value.
+fn seed_here(ctx: &Ctx, key: &[u8; 32]) -> Result<usize> {
+    let reg = ctx.registry()?;
+    let mut found: Vec<(String, String)> = reg.profiles.iter().filter(|p| p.kind == Kind::ApiKey)
+        .filter_map(|p| secrets::get_key(&secrets::key_target(&p.name)).map(|v| (account_item(p), v))).collect();
+    found.extend(reg.providers.iter().filter_map(|p| secrets::get_key(&secrets::provider_target(&p.id)).map(|v| (provider_item(&p.id), v))));
+    let mut added = 0;
+    change(ctx, key, |s| {
+        for (name, val) in found {
+            if s.items.contains_key(&name) { continue; }
+            s.items.insert(name.clone(), Item { n: 1, by: ctx.settings.device_id.clone(), at: now_ms(), val: Some(val) });
+            ctx.db.kv_set(&applied_kv(&name), "1")?;
+            added += 1;
+        }
+        Ok(added > 0)
+    })?;
+    Ok(added)
+}
+
+/// What an item means here.
+enum Here {
+    /// Write or delete this credential.
+    Apply(String),
+    /// Its account or provider is not here (yet): kept, and tried again each round.
+    Wait,
+    /// Nothing to do here, ever: an account by that name here is another one.
+    Skip,
+}
+
+fn here(reg: &Registry, name: &str, deleted: bool) -> Here {
+    if let Some(rest) = name.strip_prefix("key:") {
+        let Some((acct, made)) = rest.rsplit_once('#') else { return Here::Skip };
+        let mine = reg.profiles.iter().find(|p| p.name == acct);
+        return match mine {
+            Some(p) if p.created_at.to_string() == made => if deleted || p.kind == Kind::ApiKey { Here::Apply(secrets::key_target(acct)) } else { Here::Wait },
+            Some(_) => Here::Skip,
+            // a deleted key of an account that is not here: whatever this computer kept of it goes too
+            None if deleted => Here::Apply(secrets::key_target(acct)),
+            None => Here::Wait,
+        };
+    }
+    if let Some(id) = name.strip_prefix("provider:") {
+        return if deleted || reg.providers.iter().any(|p| p.id == id) { Here::Apply(secrets::provider_target(id)) } else { Here::Wait };
+    }
+    // a kind a newer version applies
+    Here::Skip
+}
+
+/// Items newer than what this computer applied, into its credential store: `(applied, waiting)`. A store that
+/// refuses one keeps it waiting with the reason (never the value), tried again next round.
+fn apply(ctx: &Ctx, s: &Snapshot) -> Result<(usize, usize)> {
+    let reg = ctx.registry()?;
+    let (mut done, mut waiting) = (0, 0);
+    for (name, it) in &s.items {
+        if it.n <= applied(ctx, name) { continue; }
+        let target = match here(&reg, name, it.val.is_none()) {
+            Here::Apply(t) => t,
+            Here::Wait => { waiting += 1; continue; }
+            Here::Skip => { ctx.db.kv_set(&applied_kv(name), &it.n.to_string())?; continue; }
+        };
+        let r = match &it.val { Some(v) => secrets::set_key(&target, v), None => secrets::delete(&target) };
+        match r {
+            Ok(()) => {
+                ctx.db.kv_set(&applied_kv(name), &it.n.to_string())?;
+                ctx.db.with(|c| { c.execute("delete from kv where k = ?", [error_kv(name)])?; Ok(()) })?;
+                done += 1;
+            }
+            Err(e) => { waiting += 1; ctx.db.kv_set(&error_kv(name), &format!("{e:#}"))?; }
+        }
+    }
+    Ok((done, waiting))
+}
+
+// ---------- the transports ----------
+
+/// This computer's sealed snapshot as it is published, when key sync is on.
+pub fn sealed(ctx: &Ctx) -> Option<Vec<u8>> { if ctx.settings.sync_keys { std::fs::read(path(ctx)).ok() } else { None } }
+
+/// Another computer's snapshot, as a transport brought it, merged into this one's: how many items changed. One
+/// sealed with another vault key is noted for the status and changes nothing.
+pub fn take(ctx: &Ctx, origin: &str, bytes: &[u8]) -> Result<usize> {
+    if !ctx.settings.sync_keys || origin == ctx.settings.device_id { return Ok(0); }
+    let key = key(ctx)?;
+    let theirs = match open(&key, origin, bytes)? {
+        Opened::Snapshot(s) => s,
+        Opened::OtherKey(k) => { ctx.db.kv_set(&format!("vault:other:{origin}"), &k)?; return Ok(0); }
+    };
+    ctx.db.with(|c| { c.execute("delete from kv where k = ?", [format!("vault:other:{origin}")])?; Ok(()) })?;
+    let mut n = 0;
+    change(ctx, &key, |s| { n = merge(s, theirs); Ok(n > 0) })?;
+    Ok(n)
+}
+
+/// The shared folder: this computer's snapshot out, the others' in. Nothing here fails the round.
+pub fn folder(ctx: &Ctx, root: &std::path::Path) {
+    let Some(mine) = sealed(ctx) else { return };
+    let dir = crate::sync::folder::mine(ctx, root);
+    if std::fs::read(dir.join(FILE)).ok().as_deref() != Some(&mine[..]) {
+        if let Err(e) = crate::util::write_atomic(&dir.join(FILE), &mine) { crate::log::warn(&format!("key sync: the folder: {e:#}")); }
+    }
+    for (id, dir) in crate::sync::folder::others(ctx, root) {
+        let Ok(f) = std::fs::File::open(dir.join(FILE)) else { continue };
+        if let Err(e) = crate::util::read_capped(f, None, MAX_BYTES, FILE).and_then(|b| take(ctx, &id, &b)) { crate::log::warn(&format!("key sync: {id} in the folder: {e:#}")); }
+    }
+}
+
+/// The end of a sync round: what the transports brought, into the credential store.
+pub fn round(ctx: &Ctx) {
+    if !ctx.settings.sync_keys { return; }
+    let r = key(ctx).and_then(|key| { let _lock = crate::util::NamedLock::take("vault"); apply(ctx, &load(ctx, &key)?) });
+    let last = match r {
+        Ok((done, waiting)) => {
+            if done > 0 { crate::log::info(&format!("key sync: {done} keys applied here")); }
+            json!({"at": now_ms(), "applied": done, "waiting": waiting, "error": null})
+        }
+        Err(e) => { crate::log::warn(&format!("key sync: {e:#}")); json!({"at": now_ms(), "error": format!("{e:#}")}) }
+    };
+    let _ = ctx.db.kv_set("vault:last", &last.to_string());
+}
+
+// ---------- turning it on and off ----------
+
+/// A vault key for this computer: the snapshot kept here is sealed again with it (or starts empty), and the notes
+/// about other computers' keys go, as they were about the old one.
+fn set_seed(ctx: &Ctx, seed: &str) -> Result<()> {
+    let new = hub::seed_key(seed)?;
+    let _lock = crate::util::NamedLock::take("vault");
+    let old = key(ctx).ok().and_then(|k| load(ctx, &k).ok()).unwrap_or_else(empty);
+    secrets::write(&key_target(&ctx.settings.device_id), "hrm", seed.as_bytes()).context("the vault key could not be saved")?;
+    save(ctx, &new, &old)?;
+    ctx.db.with(|c| { c.execute("delete from kv where k like 'vault:other:%'", [])?; Ok(()) })
+}
+
+/// Turn key sync on here. `key`: the recovery key shown on another computer; without one this computer keeps its
+/// vault key, or makes one, which is returned once in its recovery form. Then the keys held here join the vault.
+pub fn turn_on(ctx: &Ctx, key: Option<&str>) -> Result<(Ctx, Option<String>)> {
+    let shown = match key.map(str::trim).filter(|k| !k.is_empty()) {
+        Some(k) => { set_seed(ctx, &hub::parse_seed(k)?)?; None }
+        None if has_key(ctx) => None,
+        None => { let s = hub::new_seed()?; set_seed(ctx, &s)?; Some(hub::ring_display(&s)) }
+    };
+    let fresh = crate::journal::configure(&ctx.data, &ctx.home, &json!({"sync_keys": true}))?;
+    let added = seed_here(&fresh, &self::key(&fresh)?)?;
+    crate::log::info(&format!("key sync: on; {added} keys of this computer joined the vault"));
+    Ok((fresh, shown))
+}
+
+/// Turn key sync off here: nothing is published, fetched or applied from now on. The keys already here stay, and
+/// so do the vault key and the snapshot, sealed, for turning it on again.
+pub fn turn_off(ctx: &Ctx) -> Result<Ctx> { crate::journal::configure(&ctx.data, &ctx.home, &json!({"sync_keys": false})) }
+
+/// The vault key in its recovery form, for another computer.
+pub fn show(ctx: &Ctx) -> Result<String> {
+    Ok(hub::ring_display(&seed(ctx).context("no vault key on this computer: turn key sync on first")?))
+}
+
+/// A new vault key, for when a computer that had the old one is lost: the snapshot here is sealed with the new one,
+/// and every other computer that keeps key sync needs it typed in. Returns its recovery form.
+pub fn rotate(ctx: &Ctx) -> Result<String> {
+    if !has_key(ctx) { bail!("no vault key on this computer: turn key sync on first"); }
+    let s = hub::new_seed()?;
+    set_seed(ctx, &s)?;
+    crate::log::info("key sync: a new vault key was made on this computer");
+    Ok(hub::ring_display(&s))
+}
+
+// ---------- status ----------
+
+/// `{on, key, kid, items: [{kind, name, deleted, at, by, applied, error}], waiting, other_keys: [id], last}`. Every
+/// item, deleted ones too, is a key a computer that had the vault may hold: the list to revoke at the providers
+/// when one is lost. Never a value.
+pub fn status(ctx: &Ctx) -> Value {
+    let kv = |k: &str| ctx.db.kv_get(k).ok().flatten();
+    let key = key(ctx).ok();
+    let snap = key.as_ref().and_then(|k| load(ctx, k).ok());
+    let reg = ctx.registry().ok();
+    let mut waiting = 0;
+    let items: Vec<Value> = snap.iter().flat_map(|s| s.items.iter()).map(|(name, it)| {
+        let (kind, shown) = match name.split_once(':') {
+            Some(("key", rest)) => ("account", rest.rsplit_once('#').map(|(a, _)| a).unwrap_or(rest)),
+            Some((k, rest)) => (k, rest),
+            None => ("", name.as_str()),
+        };
+        let done = it.n <= applied(ctx, name);
+        if !done && reg.as_ref().is_some_and(|r| !matches!(here(r, name, it.val.is_none()), Here::Skip)) { waiting += 1; }
+        json!({"kind": kind, "name": shown, "deleted": it.val.is_none(), "at": it.at, "by": it.by, "applied": done, "error": kv(&error_kv(name))})
+    }).collect();
+    let other_keys: Vec<String> = ctx.db.with(|c| {
+        let v = c.prepare("select substr(k, 13) from kv where k like 'vault:other:%'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }).unwrap_or_default();
+    json!({"on": ctx.settings.sync_keys, "key": key.is_some(), "kid": key.as_ref().map(kid), "items": items, "waiting": waiting, "other_keys": other_keys,
+        "last": kv("vault:last").and_then(|v| serde_json::from_str::<Value>(&v).ok())})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn it(n: u64, by: &str, val: Option<&str>) -> Item { Item { n, by: by.into(), at: 0, val: val.map(String::from) } }
+    fn snap(items: &[(&str, Item)]) -> Snapshot { Snapshot { v: FORMAT, items: items.iter().map(|(k, i)| (k.to_string(), i.clone())).collect() } }
+
+    #[test]
+    fn merging_ends_the_same_in_any_order_and_an_older_snapshot_never_undoes_a_deletion() {
+        let a = snap(&[("key:w#1", it(2, "A", Some("sk-a"))), ("provider:p", it(1, "A", Some("pa")))]);
+        let b = snap(&[("key:w#1", it(2, "B", Some("sk-b"))), ("provider:p", it(2, "B", None))]);
+        let (mut ab, mut ba) = (empty(), empty());
+        merge(&mut ab, snap(&[("key:w#1", a.items["key:w#1"].clone()), ("provider:p", a.items["provider:p"].clone())]));
+        merge(&mut ab, b);
+        merge(&mut ba, snap(&[("key:w#1", it(2, "B", Some("sk-b"))), ("provider:p", it(2, "B", None))]));
+        merge(&mut ba, a);
+        assert_eq!(ab.items, ba.items, "the same whatever came first");
+        assert_eq!(ab.items["key:w#1"].val.as_deref(), Some("sk-b"), "equal counters: the higher computer id");
+        assert_eq!(ab.items["provider:p"].val, None, "the deletion is newer");
+        // replayed: A's first snapshot again changes nothing
+        assert_eq!(merge(&mut ab, snap(&[("provider:p", it(1, "A", Some("pa")))])), 0);
+        assert_eq!(ab.items["provider:p"].val, None);
+        // a key set again after its deletion counts past it
+        assert_eq!(merge(&mut ab, snap(&[("provider:p", it(3, "A", Some("pa2")))])), 1);
+        // kinds this version does not apply are kept to pass on
+        assert_eq!(merge(&mut ab, snap(&[("login:x", it(1, "C", Some("t")))])), 1);
+    }
+
+    #[test]
+    fn a_snapshot_opens_only_as_its_own_computers_and_only_with_its_key() {
+        let k1 = hub::seed_key(&hub::new_seed().unwrap()).unwrap();
+        let k2 = hub::seed_key(&hub::new_seed().unwrap()).unwrap();
+        let s = snap(&[("key:w#1", it(1, "A", Some("sk-secret")))]);
+        let b = seal(&k1, "A", &s).unwrap();
+        assert!(!String::from_utf8_lossy(&b).contains("sk-secret"), "sealed");
+        assert!(matches!(open(&k1, "A", &b).unwrap(), Opened::Snapshot(o) if o.items == s.items));
+        assert!(open(&k1, "B", &b).is_err(), "handed out as B's, it does not open");
+        assert!(matches!(open(&k2, "A", &b).unwrap(), Opened::OtherKey(k) if k == kid(&k1)), "another key is told apart, not an error");
+        let mut bent = b.clone();
+        *bent.last_mut().unwrap() ^= 1;
+        assert!(open(&k1, "A", &bent).is_err(), "changed on the way");
+        assert!(open(&k1, "A", &b[..20]).is_err());
+    }
+
+    #[test]
+    fn an_item_applies_only_to_its_own_account_and_a_deletion_of_one_not_here_still_clears() {
+        let mut reg = Registry::default();
+        let p = |name: &str, kind: Kind, at: i64| Profile { name: name.into(), label: None, harness: "claude".into(), kind, email: None, main: false, base_url: None, model: None,
+            route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: at };
+        reg.profiles = vec![p("work", Kind::ApiKey, 5), p("sub", Kind::Subscription, 7)];
+        assert!(matches!(here(&reg, "key:work#5", false), Here::Apply(t) if t == secrets::key_target("work")));
+        assert!(matches!(here(&reg, "key:work#9", false), Here::Skip), "another account named work");
+        assert!(matches!(here(&reg, "key:work#9", true), Here::Skip), "nor is its key deleted");
+        assert!(matches!(here(&reg, "key:new#3", false), Here::Wait), "not on the account list yet");
+        assert!(matches!(here(&reg, "key:gone#3", true), Here::Apply(_)));
+        assert!(matches!(here(&reg, "key:sub#7", false), Here::Wait), "not an API-key account here");
+        assert!(matches!(here(&reg, "provider:or", false), Here::Wait));
+        assert!(matches!(here(&reg, "provider:or", true), Here::Apply(_)));
+        assert!(matches!(here(&reg, "login:x", false), Here::Skip));
+    }
+}
