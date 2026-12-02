@@ -14,7 +14,7 @@ are what other packages rely on. The plan's review page is `docs/plans/mobile/pl
   you"); the phone fetches the details after unlock.
 - **Grants per computer:** Summaries and Transcripts on by default, **Control** granted on the computer. In wave 1
   Control answers requests; a phone's Reply and Stop come later, with their own design (WP-M8).
-- **Question window:** 60 s when a phone with Control is paired, 15 s otherwise. A phone answers a permission request up to 300 s
+- **Question window:** 60 s when a phone that may answer (Control and Transcripts) is paired, 15 s otherwise. A phone answers a permission request up to 300 s
   after it opened; the desktop waits as long as `request_seconds` says (up to 15 min), as in 1.13.2.
 - **Game layer: balanced.** XP, harvest, streak, levels (Connected → Organized → Planner → Strategist), badges with
   their rule, weekly recap. Points only for saving room or time. It can be switched off.
@@ -131,32 +131,28 @@ refused on `/c1`, and phone certificates on `/v1`.
 | `GET /c1/hello` | any | computer, app version, `api: 1`, grants, server time; with Summaries, `computers`: the other computers this one knows (id, name, os, last seen) |
 | `GET /c1/overview` | summaries | needs-you count and soonest expiry, `at_computer` count, running (sessions working, waiting or at their prompt, seen by their console or reported by `hrm run`, each once), next reset, today, `today_cost` (list prices, USD, null when no price is known), `daily_tokens` (the last 30 days here, oldest first), `use_next` with its reason, the desktop's `why` line, its window (label, left, reset, `out_at`) and `runner_up` (profile, name, left, `out_at`, the desktop's line) |
 | `GET /c1/accounts`, `/c1/accounts/{profile}` | summaries | windows (left %, reset at, `hours` long, the forecast: `left_at_reset`, `runs_out_at` before the reset), plan, reading age, login attention, 7-day tokens |
-| `GET /c1/sessions?cursor=` | summaries | sessions with state, project, account, computer and optional `project_key` for the project detail route |
+| `GET /c1/sessions?cursor=` | summaries | sessions with state, project, account, computer and optional `project_key` for the project detail route; the title only with Transcripts |
 | `GET /c1/projects/{key}` | summaries | 30-day usage for one project across the merged request log, including per-model counts and the daily token series (below) |
 | `GET /c1/sessions/{harness}/{profile}/{id}/transcript?after=` | transcripts | transcript pages, bounded |
-| `GET /c1/requests` | summaries | open requests: kind, tool, what (command or question), expires, state version, `opened_at`, `session_id`, `cwd`, the session's `title`, a permission's `description`, and Claude's `last_line` before the request (from the transcript; only with Transcripts); `title` and `last_line` are null without a transcript, and the request is listed all the same. A question whose window ended is listed for ten minutes more with `state: "expired"` and `ended_at`; open ones say `state: "open"` |
+| `GET /c1/requests` | summaries | open requests: kind, expires, state version, `opened_at`, `session_id`, `cwd`, the account; with Transcripts also tool, what (command or question), the question's options, the session's `title`, a permission's `description` and Claude's `last_line` before the request (from the transcript), and without it `at_computer`: "Open it at the computer to see what it asks"; `title` and `last_line` are null without a transcript, and the request is listed all the same. A question whose window ended is listed for ten minutes more with `state: "expired"` and `ended_at`; open ones say `state: "open"` |
 | `GET /c1/events` | summaries | WebSocket: `needs`, `changed`, `run-state`, `revoked` (`revoked_at`, `why`: revoked, paired again, summaries withdrawn or removed, `by`: the computer) |
-| `POST /c1/actions` | control | a receipt (see below) |
+| `POST /c1/actions` | control | a receipt (see below); an answer also needs Transcripts |
 | `GET /c1/actions/{action_id}` | control | the stored receipt, for "delivery unknown" |
 | `PUT /c1/push` / `DELETE /c1/push` | any | registers or removes the phone's relay handle |
 
 Nothing of a request's tool input reaches a phone beyond its command or file (`what`), a permission's `description`,
-and a question's text and options. Each of these, and every session title a phone is shown (`/c1/requests`,
-`/c1/sessions`; a title can be the session's first prompt), goes through one redaction (`core::companion::redact`)
-before it leaves the desktop for any phone, on `/c1` and in the hub mailbox's snapshot alike: a value that looks like
-a credential becomes `[hidden]`. Masked are the value after a known key prefix (`sk-`, `sk-ant-`, `ghp_`, `AIza`,
-...); the whole value, quoted or not, of `NAME=value` and `--name value` whose name holds token, secret, password,
-passwd, apikey, api_key, api-key, auth (not author), credential or private (`--key 2` stays); an `Authorization:`
-header's credential, and the word after `Bearer` or `Basic` when it is token-shaped (prose keeps "basic"); a token of
-32 characters or more mixing upper case, lower case and digits (a plain git hash stays); and the arguments of
-`hrm ring enter`, `hrm computers keys enter` and `hrm key set <name>` up to the end of that command. It works on whole
-characters of any script, and redacting twice changes nothing more. The desktop's own view shows the text as stored.
-A question whose text, or one of whose option labels or descriptions, lost something to the redaction is the
-computer's to answer: the
-phone is shown it with `at_computer` ("Answer it at the computer: this question holds text kept from phones"), it
-counts in the overview's `at_computer`, and an answer a phone sends for it is `unavailable` with that reason. A
-permission stays answerable (its answer is allow or deny). A snapshot that cannot be built is skipped, logged, and the
-mailbox pass goes on.
+and a question's text and options; and these, every session title (one can be the session's first prompt) and
+Claude's last line reach a phone only with **Transcripts**. A phone with Transcripts already reads the transcripts,
+which hold the same commands word for word, so hiding parts of a request from it protects nothing; a phone with
+Summaries alone gets none of that content, and no attempt is made to guess what in it is a credential. Without
+Transcripts a request shows its kind (permission or question), the computer, the project, the account, the time left
+and `at_computer` "Open it at the computer to see what it asks"; a session shows its tool, project, account, computer
+and state, and no title. `/c1` and the hub mailbox's snapshot build these with the same function
+(`core::companion::requests_of`), with the phone's own grant. Answering needs Control **and** Transcripts (a phone
+answers only what it can read): an answer from a phone without Transcripts is `unavailable` with that reason, checked
+at the claim and again where the answer is written. This serves the release criterion that a Summaries-only phone
+receives no command, question or title, a credential typed into one included. A snapshot that cannot be built is
+skipped, logged, and the mailbox pass goes on.
 
 ### Game history under Summaries
 
@@ -225,7 +221,7 @@ POST /c1/actions
   When the phone gets no answer, it asks `GET /c1/actions/{id}`, and shows **delivery unknown** if that fails too.
 - `answer` goes through `hooks::answer()` with the phone's guard. An accepted answer's receipt reads "Sent to the
   session. If the terminal answered first, nothing changed."
-- **Question window:** the wait variable carries 60 when a phone with Control is paired, else 15
+- **Question window:** the wait variable carries 60 when a phone that may answer (Control and Transcripts) is paired, else 15
   (`QUESTION_SECONDS` becomes a function of the phones table); the hook entry's timeout is then 70 s, 10 s beyond the
   window for the hook's start and for printing an answer taken at the window's end, and 15 s without one, as before.
   The desktop's permission wait is `request_seconds` (up to 15 min) and its hook entry 30 s more, as in 1.13.2; a
@@ -468,6 +464,9 @@ answer path and taught these inputs:
   **Later work:** hrm owns the terminal of a session it launched, so it could read the prompt's state from the screen
   (the prompt gone means the terminal answered) and close the request at once as already handled; the spike suggests
   it and did not build it.
+- A summaries-only phone receives no request or session content (no command, question, option, description, title or
+  last line), on `/c1` and through the hub, so no credential typed into one reaches it; a phone with Control but not
+  Transcripts answers nothing.
 - A summaries-only phone gets 403 on transcripts, actions and every `/v1` route; two computers with the same account
   and session names stay apart.
 - A revoked phone loses its connection, its hub token and its push handle within one minute while the computer is on.

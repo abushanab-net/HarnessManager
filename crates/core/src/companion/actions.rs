@@ -88,10 +88,18 @@ pub fn act(ctx: &Ctx, p: &Phone, a: &Action) -> Result<Receipt> {
 
 fn un(why: &str) -> Option<(Status, String)> { Some((Status::Unavailable, why.to_string())) }
 
-/// The phone's enrollment as it stands, with Control.
-fn may_act(c: &Connection, p: &Phone) -> Result<bool> {
+pub(crate) const NO_CONTROL: &str = "Control is not granted to this phone";
+pub(crate) const NO_TRANSCRIPTS: &str = "Transcripts is not granted to this phone, and a phone answers only what it can read";
+
+/// Why the phone's enrollment as it stands may not answer: it needs Control, and Transcripts to read what it answers.
+fn may_not_act(c: &Connection, p: &Phone) -> Result<Option<&'static str>> {
     let row: Option<(String, String, Option<i64>)> = c.query_row("select coalesce(grants, ''), generation, revoked_at from phones where phone_id = ?", [&p.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
-    Ok(row.is_some_and(|(g, generation, revoked)| revoked.is_none() && generation == p.generation && serde_json::from_str::<companion_proto::api::Grants>(&g).is_ok_and(|g| g.control)))
+    let g = row.filter(|(_, generation, revoked)| revoked.is_none() && *generation == p.generation).and_then(|(g, _, _)| serde_json::from_str::<companion_proto::api::Grants>(&g).ok());
+    Ok(match g {
+        Some(g) if g.control && g.transcripts => None,
+        Some(g) if g.control => Some(NO_TRANSCRIPTS),
+        _ => Some(NO_CONTROL),
+    })
 }
 
 /// A run as the claim reads it: version, pid, start.
@@ -101,7 +109,7 @@ type RunNow = (i64, u32, i64);
 /// then consumed.
 fn claim(c: &Connection, p: &Phone, a: &Action) -> Result<Option<(Status, String)>> {
     if a.kind != ActionKind::Answer { return Ok(un(NOT_YET)); }
-    if !may_act(c, p)? { return Ok(un("Control is not granted to this phone")); }
+    if let Some(no) = may_not_act(c, p)? { return Ok(un(no)); }
     if a.expires_at <= now_ms() { return Ok(Some((Status::Expired, "the action expired before it arrived".into()))); }
     let run = &a.target.run;
     // the terminal answering first moves the version too: an answer looks at its request before the version
@@ -116,7 +124,7 @@ fn claim(c: &Connection, p: &Phone, a: &Action) -> Result<Option<(Status, String
 
 /// Just before dispatch: the grant, the deadline and the state the claim left (a hook moving the run since stops it).
 fn last_check(c: &Connection, p: &Phone, a: &Action) -> Result<Option<(Status, String)>> {
-    if !may_act(c, p)? { return Ok(un("Control is not granted to this phone")); }
+    if let Some(no) = may_not_act(c, p)? { return Ok(un(no)); }
     if a.expires_at <= now_ms() { return Ok(Some((Status::Expired, "the action expired before it could be delivered".into()))); }
     let v: Option<i64> = c.query_row("select version from run_state where run = ?", [&a.target.run], |r| r.get(0)).optional()?;
     if v != Some(a.state_version + 1) { return Ok(Some((Status::Expired, "the session changed while this was on its way; look again".into()))); }
@@ -139,13 +147,7 @@ fn dispatch(ctx: &Ctx, p: &Phone, a: &Action) -> (Status, String) {
 
 /// Why an answer's request is no longer open: the terminal or another phone answered it, or it expired.
 fn ask_gone(c: &Connection, run: &str, ask_id: &str) -> Result<Option<(Status, String)>> {
-    let row: Option<(String, i64, i64, String, String)> = c.query_row("select state, expires, created, kind, input from run_ask where id = ?1 and run = ?2", [ask_id, run],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?;
-    // a question with masked text was never the phone's to answer: the labels it was shown are not the question's
-    if row.as_ref().is_some_and(|(state, _, _, kind, input)| state == "open" && super::hides_text(kind, &serde_json::from_str(input).unwrap_or_default())) {
-        return Ok(un(super::AT_COMPUTER_HIDDEN));
-    }
-    let row = row.map(|(state, expires, created, _, _)| (state, expires, created));
+    let row: Option<(String, i64, i64)> = c.query_row("select state, expires, created from run_ask where id = ?1 and run = ?2", [ask_id, run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     Ok(match row {
         None => un("that request is gone with its session"),
         Some((state, _, _)) if state == "expired" => Some((Status::Expired, "the request expired".into())),

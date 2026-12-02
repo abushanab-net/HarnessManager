@@ -294,11 +294,11 @@ enum PhonesCmd {
     Grants {
         /// The phone's name or id
         phone: String,
-        /// on or off: limits, sessions and usage
+        /// on or off: limits, usage, and that a request waits (not what it asks)
         #[arg(long)] summaries: Option<String>,
-        /// on or off: what each session said and did
+        /// on or off: what sessions said and did, and what a request asks
         #[arg(long)] transcripts: Option<String>,
-        /// on or off: answer requests, reply and Stop
+        /// on or off: answer requests (needs Transcripts too), reply and Stop
         #[arg(long)] control: Option<String>,
         #[command(flatten)] j: Json,
     },
@@ -1117,9 +1117,9 @@ fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
                         println!("\n{} ({}) wants access.", st["phone"]["name"].as_str().unwrap_or("A phone"), st["phone"]["platform"].as_str().unwrap_or("phone"));
                         println!("Check the phone shows the same words:   {}\n", words.join("   "));
                         let grants = serde_json::json!({
-                            "summaries": ask_yes("Summaries: limits, sessions and usage?", true)?,
-                            "transcripts": ask_yes("Transcripts: what each session said and did?", true)?,
-                            "control": ask_yes("Control: answer requests, reply and Stop?", false)?,
+                            "summaries": ask_yes("Summaries: limits, usage, and that a request waits (not what it asks)?", true)?,
+                            "transcripts": ask_yes("Transcripts: what sessions said and did, and what a request asks?", true)?,
+                            "control": ask_yes("Control: answer requests (needs Transcripts too), reply and Stop?", false)?,
                         });
                         let r = if ask_yes("Do the words match? Approve this phone?", false)? { rt.phone_pair_approve(&ctx, attempt, &grants)? } else { rt.phone_pair_refuse(attempt)? };
                         if matches!(r["state"].as_str(), Some("paired" | "refused")) {
