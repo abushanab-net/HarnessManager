@@ -8,7 +8,7 @@
 // first-run choice "Add this computer to your others". The dialogs are drawn as the reference draws them. Phones:
 // Pair a phone… (a QR code, then the phone's three words and its grants to approve), as the S24 frames draw it.
 
-import { S, call, action, render, openDialog, closeDialog, dlgHead, toast, changed, confirmDialog, pickFolder, mutate, redrawLive, shown } from './core.js';
+import { S, call, action, render, openDialog, closeDialog, dlgHead, toast, notice, changed, confirmDialog, pickFolder, mutate, redrawLive, shown } from './core.js';
 import { esc, dur } from './lib.js';
 
 const OFF = { mode: 'off', folder: '', this: null, peers: [], last_run: null, error: null };
@@ -360,7 +360,10 @@ action('ring-enter', ringEnterDialog);
 /** Show the recovery key again, and leave the hub: each behind a confirm. (The ⋯ of the hub on the Computers page runs these.) */
 export async function ringShowAgain() { if (await confirmDialog('Show the recovery key', 'Anyone who reads it can read your hub. Show it on screen?', 'Show', false)) ringShowDialog(); }
 export async function hubLeave() {
-  if (await confirmDialog('Stop syncing', 'Leave the hub? Merged history and the recovery key stay on this computer; this computer\'s record and token go from the hub.', 'Leave')) mutate(() => call('hub_leave'), 'Left the hub');
+  if (!(await confirmDialog('Stop syncing', 'Leave the hub? Merged history and the recovery key stay on this computer; this computer\'s record and token go from the hub.', 'Leave'))) return;
+  const r = await mutate(() => call('hub_leave'));
+  // syncing stopped here; a removal the hub did not make is said as such, never as "Left the hub"
+  if (r) r.still_listed ? notice(`Stopped syncing through the hub, but it still lists this computer. ${r.still_listed}`) : toast('Left the hub');
 }
 
 // ---------- the two ways to sync, as cards that say what each one is: the first-run dialog (the Computers page draws

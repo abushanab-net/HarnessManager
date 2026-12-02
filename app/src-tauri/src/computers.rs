@@ -40,10 +40,14 @@ pub fn computers_set_peer(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
 
 // the hub (phase 5): joining with a code or the admin token, inviting, leaving, the recovery key
 fn hub_join_or_hub_leave(state: &AppState, ctx: &Ctx, a: &Value, op: &str) -> Result<Value> {
-    let fresh = Arc::new(if op == "hub_join" { hrm_core::sync::hub::join(ctx, &s(a, "url")?, opt(a, "code").as_deref(), opt(a, "admin_token").as_deref())? } else { hrm_core::sync::hub::leave(ctx)? });
+    let (fresh, still) = if op == "hub_join" { (hrm_core::sync::hub::join(ctx, &s(a, "url")?, opt(a, "code").as_deref(), opt(a, "admin_token").as_deref())?, None) } else { hrm_core::sync::hub::leave(ctx)? };
+    let fresh = Arc::new(fresh);
     *state.ctx.lock().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
     *state.settings_mtime.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    Ok(if hrm_core::journal::on(&fresh) { hrm_core::journal::round(&fresh)? } else { hrm_core::journal::status(&fresh)? })
+    let mut st = if hrm_core::journal::on(&fresh) { hrm_core::journal::round(&fresh)? } else { hrm_core::journal::status(&fresh)? };
+    // the hub still lists this computer: the page says so, and how to remove it, instead of "Left the hub"
+    st["still_listed"] = json!(still);
+    Ok(st)
 }
 pub fn hub_join(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_join_or_hub_leave(state, ctx, a, "hub_join") }
 pub fn hub_leave(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_join_or_hub_leave(state, ctx, a, "hub_leave") }
