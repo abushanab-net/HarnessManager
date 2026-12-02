@@ -18,13 +18,21 @@ const PREFIXES: &[(&str, usize)] = &[
     ("github_pat_", 16), ("glpat-", 16), ("AIza", 20), ("xoxb-", 8), ("xoxp-", 8), ("xoxa-", 8), ("xoxs-", 8), ("AKIA", 16), ("hf_", 16), ("rk_live_", 8), ("sk_live_", 8),
 ];
 
-/// A name that says its value is secret: `OPENAI_API_KEY`, `--token`, `x-api-key`, `DB_PASSWORD`; not `--key`.
+/// A name that says its value is secret: `OPENAI_API_KEY`, `--token`, `x-api-key`, `DB_PASSWORD`, `PHPSESSID`; not
+/// `--key` or `--side`.
 fn secret_name(name: &str) -> bool {
     let n = name.trim_start_matches(['-', '$', '{', '"', '\'']).to_ascii_lowercase();
     let n = n.strip_prefix("env:").unwrap_or(&n);
-    ["token", "secret", "password", "passwd", "apikey", "api_key", "api-key", "credential", "private"].iter().any(|w| n.contains(w))
+    ["token", "secret", "password", "passwd", "apikey", "api_key", "api-key", "credential", "private", "cookie", "session"].iter().any(|w| n.contains(w))
         || (n.contains("auth") && (!n.contains("author") || n.contains("authoriz")))
+        || n == "sid" || ["sessid", "_sid", "-sid", ".sid"].iter().any(|e| n.ends_with(e))
 }
+
+/// A header whose value is secret: a secret name, or one that holds `key` (`X-Api-Key`, `X-Auth-Token`, `Cookie`).
+fn secret_header(name: &str) -> bool { secret_name(name) || name.to_ascii_lowercase().contains("key") }
+
+/// A cookie header (`Cookie`, `Set-Cookie`): every value it carries is masked.
+fn cookie_header(name: &str) -> bool { name.trim_start_matches(['"', '\'']).to_ascii_lowercase().ends_with("cookie") }
 
 fn name_char(c: char) -> bool { c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') }
 /// What a key or token is made of.
@@ -50,11 +58,11 @@ fn opens(v: &str) -> Option<char> {
     (v.chars().filter(|c| *c == q).count() == 1).then_some(q)
 }
 
-/// Token-shaped: what a `Bearer` or `Basic` credential looks like, not a word of prose.
+/// Token-shaped: what a `Bearer` or `Basic` credential looks like, not a word of prose (`basic Markdown`): 16
+/// characters or more of a token's, with a digit or one of `+ / = _ -`.
 fn token_shaped(w: &str) -> bool {
     let w = w.trim_matches(|c: char| quote(c) || matches!(c, ';' | ')' | ','));
-    w.chars().count() >= 8 && w.chars().all(|c| c.is_ascii_alphanumeric() || "._~+/=-".contains(c))
-        && (w.chars().any(|c| c.is_ascii_digit()) || (w.chars().any(|c| c.is_ascii_uppercase()) && w.chars().any(|c| c.is_ascii_lowercase())))
+    w.chars().count() >= 16 && w.chars().all(|c| c.is_ascii_alphanumeric() || "._~+/=-".contains(c)) && w.chars().any(|c| c.is_ascii_digit() || "+/=_-".contains(c))
 }
 
 /// One whitespace-free word with its credentials masked, and the quote a masked value left open.
@@ -65,17 +73,21 @@ fn word(w: &str) -> (String, Option<char>) {
     let mut k = 0;
     while k < cs.len() {
         let (i, ch) = cs[k];
-        // `name=value`: the name is the run of name characters just before the `=`
-        if ch == '=' {
+        // `name=value`, and a header written `Name:value`: the name is the run of name characters just before
+        let header = ch == ':' && !w[i..].starts_with("://");
+        if ch == '=' || header {
             let mut j = k;
             while j > 0 && name_char(cs[j - 1].1) { j -= 1; }
-            if secret_name(&w[at(j)..i]) {
-                // in a query string the value ends at the next parameter
-                let query = j > 0 && matches!(cs[j - 1].1, '?' | '&');
-                let mut e = k + 1;
-                while e < cs.len() && !(query && cs[e].1 == '&') { e += 1; }
+            let name = &w[at(j)..i];
+            if if header { secret_header(name) } else { secret_name(name) } {
+                // a quoted value runs to its closing quote; else an assignment's ends at `;`, `&` or a quote (what
+                // follows it is the command's), a header's at a quote (a cookie carries `;` and `=` in its values)
+                let e = match cs.get(k + 1).map(|c| c.1).filter(|c| quote(*c)) {
+                    Some(q) => cs[k + 2..].iter().position(|c| c.1 == q).map_or(cs.len(), |p| k + 3 + p),
+                    None => cs[k + 1..].iter().position(|c| quote(c.1) || (!header && matches!(c.1, ';' | '&'))).map_or(cs.len(), |p| k + 1 + p),
+                };
                 let v = &w[at(k + 1)..at(e)];
-                out.push('=');
+                out.push(ch);
                 out.push_str(&masked(v));
                 if e == cs.len() { if let Some(q) = opens(v) { return (out, Some(q)); } }
                 k = e;
@@ -123,6 +135,8 @@ enum Hide {
     Next,
     /// The next word, when it is token-shaped (after `Bearer` or `Basic`, which prose uses too).
     NextToken,
+    /// A cookie header's values: each word goes, and the next one too while this one ends with `;`.
+    Cookie,
     /// After `Authorization:`: a scheme word stays and the one after it goes, or the next word goes.
     Scheme,
     /// One word stays (`hrm key set <name>`), the rest of the command goes.
@@ -176,6 +190,11 @@ fn once(s: &str) -> String {
             },
             Hide::Next if !ends_command => { hide = secret(&mut out); continue; }
             Hide::NextToken if token_shaped(w) => { hide = secret(&mut out); continue; }
+            Hide::Cookie if !ends_command => {
+                out.push_str(&masked(w));
+                hide = if w.trim_end_matches(quote).ends_with(';') { Hide::Cookie } else { opens(w).map_or(Hide::No, Hide::Quoted) };
+                continue;
+            }
             Hide::Scheme if !ends_command => {
                 if matches!(b.as_str(), "bearer" | "basic" | "token" | "digest" | "negotiate") { out.push_str(w); hide = Hide::Next; } else { hide = secret(&mut out); }
                 continue;
@@ -198,7 +217,9 @@ fn once(s: &str) -> String {
             Hide::Scheme
         } else if matches!(b.as_str(), "bearer" | "basic") {
             Hide::NextToken
-        } else if (b.ends_with(':') || (b.starts_with('-') && !b.contains('='))) && secret_name(b.trim_end_matches(':')) {
+        } else if b.ends_with(':') && cookie_header(b.trim_end_matches(':')) {
+            Hide::Cookie
+        } else if (b.ends_with(':') && secret_header(b.trim_end_matches(':'))) || (b.starts_with('-') && !b.contains('=') && secret_name(&b)) {
             Hide::Next
         } else {
             Hide::No
@@ -234,6 +255,14 @@ mod tests {
             ("use Q2xhdWRlQ29kZUhhcm5lc3NNYW5hZ2VyMTIzNDU2 here", "use [hidden] here"),
             ("curl -H Basic dXNlcjpwYXNzd29yZDEyMw== y", "curl -H Basic [hidden] y"),
             ("PRIVATE_KEY=-----BEGIN x", "PRIVATE_KEY=[hidden] x"),
+            ("curl -H 'Cookie: sid=abc; theme=dark' https://x.io", "curl -H 'Cookie: [hidden]; [hidden]' https://x.io"),
+            ("curl -H Set-Cookie:SESSIONID=xyz;Path=/ x", "curl -H Set-Cookie:[hidden] x"),
+            ("curl -H X-Api-Key:abc123 x", "curl -H X-Api-Key:[hidden] x"),
+            ("curl -H \"X-Auth-Token: abc\" x", "curl -H \"X-Auth-Token: [hidden]\" x"),
+            ("PHPSESSID=abc123 session_id=s1 run", "PHPSESSID=[hidden] session_id=[hidden] run"),
+            ("TOKEN=abc;pwd", "TOKEN=[hidden];pwd"),
+            ("TOKEN='a;b';pwd", "TOKEN='[hidden]';pwd"),
+            ("Bearer dGhpcyBpcyBhIHRva2Vu=", "Bearer [hidden]"),
         ];
         for (text, want) in cases { assert_eq!(redact(text), want, "{text}"); }
     }
@@ -243,7 +272,7 @@ mod tests {
         for text in ["cargo test --workspace", "git show 4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39", "rm -rf target/debug/build", "notes.txt",
             "pip install scikit-learn sk-video", "D:\\Projects\\abushanab-net\\HarnessManager\\crates\\core\\src\\companion\\redact.rs", "npm run build -- --mode=production",
             "Which colour?", "git commit -m \"Keep the monkey keyboard\"", "sort --key 2 data.txt", "Use the basic layout or the bearer of bad news",
-            "git log --author alice", "sha256sum 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  file"] {
+            "git log --author alice", "Write it in basic Markdown", "a basic token-free answer", "--side left", "https://x.io/a?b=1", "sha256sum 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  file"] {
             assert_eq!(redact(text), text);
         }
     }
@@ -252,7 +281,7 @@ mod tests {
     #[test]
     fn any_text_redacts_without_a_panic_and_twice_is_once() {
         let pieces = ["=", "&", "?", "'", "\"", " ", "\u{3000}", "\u{2028}", "é", "名前", "🔑", "TOKEN", "--token", "Bearer", "Authorization:", "sk-", "ghp_",
-            "hrm", "ring", "enter", "key", "set", "a", "Z9", "abcdefghijklmnopqrstuvwxyzABCDEF0123456789", ";", "&&", "\u{a0}", "＝", "؟"];
+            "hrm", "ring", "enter", "key", "set", "a", "Z9", "abcdefghijklmnopqrstuvwxyzABCDEF0123456789", ";", "&&", "\u{a0}", "＝", "؟", ":", "Cookie:", "X-Api-Key:", "sid", "://", "Basic"];
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut next = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
         for _ in 0..5000 {
