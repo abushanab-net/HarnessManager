@@ -535,3 +535,28 @@ async fn each_computer_keeps_one_vault_slot_and_deleting_the_computer_takes_it()
     let v: Value = b.req(reqwest::Method::GET, &hub, "/v1/vault").send().await.unwrap().json().await.unwrap();
     assert!(v.get("aaaa").is_none() && v.get("bbbb").is_some(), "{v}");
 }
+
+/// A vault upload or a phone invite that authenticated just before its computer was deleted writes nothing after
+/// the deletion: no vault slot and no phone come back for a computer that is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_that_authenticated_before_its_computer_was_deleted_brings_nothing_back() {
+    let hub = start(2048).await;
+    let (_a, b) = joined(&hub).await;
+    for (method, path) in [(reqwest::Method::PUT, "/v1/vault"), (reqwest::Method::POST, "/v1/phones/invite")] {
+        let mut dev = Dev::new(if path == "/v1/vault" { "cccc" } else { "dddd" });
+        assert_eq!(dev.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
+        let (told, told_rx) = tokio::sync::oneshot::channel();
+        let (go, go_rx) = tokio::sync::oneshot::channel();
+        *super::AFTER_AUTH.lock().unwrap() = Some((hub._dir.path().to_path_buf(), told, go_rx));
+        let write = tokio::spawn(dev.req(method, &hub, path).body(b"sealed".to_vec()).send());
+        told_rx.await.unwrap();
+        assert_eq!(dev.req(reqwest::Method::DELETE, &hub, &format!("/v1/devices/{}", dev.id)).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+        go.send(()).unwrap();
+        assert_eq!(write.await.unwrap().unwrap().status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let v: Value = b.req(reqwest::Method::GET, &hub, "/v1/vault").send().await.unwrap().json().await.unwrap();
+    assert!(v.get("cccc").is_none(), "{v}");
+    let db = rusqlite::Connection::open(hub._dir.path().join("hub.db")).unwrap();
+    let orphans: i64 = db.query_row("select count(*) from phones where device not in (select id from devices)", [], |r| r.get(0)).unwrap();
+    assert_eq!(orphans, 0);
+}
