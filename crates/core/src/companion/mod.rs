@@ -220,7 +220,7 @@ async fn sessions(State(ctx): State<Arc<Ctx>>, Extension(_p): Extension<Phone>, 
         let me = computer(&ctx);
         let items: Vec<Value> = list.iter().map(|s| {
             let run = runs.iter().find(|r| !s.id.is_empty() && r.session_id == s.id && r.profile == s.profile);
-            let mut v = json!(api::Session { harness: s.harness.clone(), profile: s.profile.clone(), id: s.id.clone(), title: s.title.clone(), project: s.project_name.clone(),
+            let mut v = json!(api::Session { harness: s.harness.clone(), profile: s.profile.clone(), id: s.id.clone(), title: redact(&s.title), project: s.project_name.clone(),
                 project_key: (!s.project_key.is_empty()).then(|| history::project_key(&s.project_key)), computer: me.clone(),
                 state: run.map(|r| r.state.clone()).unwrap_or_default(), open: s.open, last_active_at: s.last_active_at });
             if let Some(r) = run { v["run"] = json!(r.run); v["state_version"] = json!(r.version); v["actions"] = run_actions(); }
@@ -350,7 +350,7 @@ fn summary(kind: &str, input: &Value) -> Value {
     if kind != "question" { return json!({}); }
     let qs: Vec<Value> = input["questions"].as_array().into_iter().flatten().map(|q| json!({
         "question": redact(q["question"].as_str().unwrap_or("")), "multiSelect": q["multiSelect"] == true,
-        "options": q["options"].as_array().into_iter().flatten().map(|o| json!({"label": o["label"].as_str().unwrap_or(""), "description": redact(o["description"].as_str().unwrap_or(""))})).collect::<Vec<_>>(),
+        "options": q["options"].as_array().into_iter().flatten().map(|o| json!({"label": redact(o["label"].as_str().unwrap_or("")), "description": redact(o["description"].as_str().unwrap_or(""))})).collect::<Vec<_>>(),
     })).collect();
     json!({"questions": qs})
 }
@@ -360,12 +360,22 @@ fn summary(kind: &str, input: &Value) -> Value {
 pub(crate) fn phone_expiry(created: i64, expires: i64) -> i64 { expires.min(created + i64::from(hooks::MAX_REQUEST_SECONDS) * 1000) }
 
 pub(crate) const AT_COMPUTER: &str = "Answer it at the computer: a phone answers a request within 5 minutes of its opening";
+pub(crate) const AT_COMPUTER_HIDDEN: &str = "Answer it at the computer: this question holds text kept from phones";
+
+/// A question whose text or one of whose option labels had something masked (see `redact`): the phone cannot name
+/// the answer the desktop checks, so it is the computer's to answer. A permission's answer is allow or deny.
+pub(crate) fn hides_text(kind: &str, input: &Value) -> bool {
+    let changed = |v: &Value| v.as_str().is_some_and(|t| redact(t) != t);
+    kind == "question" && input["questions"].as_array().into_iter().flatten()
+        .any(|q| changed(&q["question"]) || q["options"].as_array().into_iter().flatten().any(|o| changed(&o["label"])))
+}
 
 /// A request as every phone view shows it (list, `needs` event, overview): its phone expiry, and why it is the
-/// computer's to answer once that passed.
+/// computer's to answer once that passed, or from the start when its question holds masked text.
 pub(crate) fn phone_view(a: &hooks::Ask, now: i64) -> (i64, Option<String>) {
     let expires = phone_expiry(a.created, a.expires);
-    (expires, (expires <= now).then(|| AT_COMPUTER.to_string()))
+    let why = if hides_text(&a.kind, &a.input) { Some(AT_COMPUTER_HIDDEN) } else { (expires <= now).then_some(AT_COMPUTER) };
+    (expires, why.map(str::to_string))
 }
 
 /// How long a question whose window ended stays listed, as expired.
@@ -388,7 +398,7 @@ pub(crate) fn requests_of(ctx: &Ctx, transcripts: bool) -> anyhow::Result<Vec<ap
 fn request(ctx: &Ctx, r: &hooks::Run, a: &hooks::Ask, now: i64, transcripts: bool, ended: bool) -> api::Request {
     let (expires, at_computer) = if ended { (a.expires, None) } else { phone_view(a, now) };
     let t = (!r.session_id.is_empty()).then(|| transcript_of(ctx, &r.harness, &r.profile, &r.session_id).ok()).flatten();
-    let title = t.as_ref().map(|t| t.meta.title.chars().take(200).collect::<String>()).filter(|s| !s.is_empty());
+    let title = t.as_ref().map(|t| redact(&t.meta.title.chars().take(200).collect::<String>())).filter(|s| !s.is_empty());
     let last_line = t.filter(|_| transcripts).and_then(|t| {
         let text = t.turns.last()?.answer.iter().rev().find(|s| !s.trim().is_empty())?;
         Some(text.lines().rev().map(str::trim).find(|l| !l.is_empty())?.chars().take(300).collect())

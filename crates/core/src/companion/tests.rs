@@ -706,6 +706,49 @@ fn a_credential_in_a_requests_command_reaches_no_phone() {
     assert_eq!(crate::hooks::runs(&d.ctx).unwrap().into_iter().find_map(|r| r.ask).unwrap().what, cmd);
 }
 
+/// A session's title (from its first prompt), a question's text and its option labels are masked like a command. A
+/// question whose text or labels lost something is the computer's to answer: the phone is told so, and an answer it
+/// sends anyway is refused, as for a request past its window. A permission stays answerable.
+#[test]
+fn titles_and_labels_are_masked_and_a_masked_question_is_answered_at_the_computer() {
+    let t = tempfile::tempdir().unwrap();
+    let d = desk(t.path(), "A");
+    claude_account(&d.ctx);
+    let cwd = t.path().join("proj");
+    std::fs::create_dir_all(&cwd).unwrap();
+    session_file(&d.ctx, &cwd, "s-key", "deploy with OPENAI_API_KEY=sk-proj-abcdefghijklmnop please");
+    crate::index::refresh(&d.ctx, crate::index::Scope::All).unwrap();
+    let rt = phone_rt();
+    let p = pair(&rt, &d, json!({"control": true}));
+    let pid = std::process::id();
+    let started = crate::procs::start_ms(pid).unwrap();
+    let q = |label: &str| json!({"questions": [{"question": "Which one?", "options": [{"label": label}, {"label": "No"}]}]}).to_string();
+    d.ctx.db.with(|c| {
+        for r in ["r1", "r2", "r3"] {
+            c.execute("insert into run_state(run, pid, started, profile, harness, session_id, cwd, state) values(?1, ?2, ?3, 'claude-main', 'claude', 's-key', ?4, 'waiting')", params![r, pid, started, cwd.to_string_lossy()])?;
+        }
+        c.execute("insert into run_ask(id, run, kind, tool, what, input, created, expires, hook_pid, hook_started) values('k1', 'r1', 'permission', 'Bash', 'npm test', '{}', ?3, ?4, ?5, ?6),
+            ('k2', 'r2', 'question', 'AskUserQuestion', 'Which one?', ?1, ?3, ?4, ?5, ?6), ('k3', 'r3', 'question', 'AskUserQuestion', 'Which one?', ?2, ?3, ?4, ?5, ?6)",
+            params![q("Use TOKEN=abc123"), q("Yes"), now_ms(), now_ms() + 60_000, pid, started])?;
+        Ok(())
+    }).unwrap();
+    let sessions = serde_json::to_string(&rt.block_on(p.c.sessions(None)).unwrap()).unwrap();
+    assert!(!sessions.contains("abcdefghijklmnop") && sessions.contains("OPENAI_API_KEY=[hidden]"), "{sessions}");
+    let r = rt.block_on(p.c.requests()).unwrap();
+    let text = serde_json::to_string(&r).unwrap();
+    assert!(!text.contains("abcdefghijklmnop") && !text.contains("abc123"), "{text}");
+    let at = |id: &str| r.requests.iter().find(|x| x.ask_id == id).unwrap().at_computer.clone();
+    assert_eq!((at("k1"), at("k2").as_deref(), at("k3")), (None, Some(super::AT_COMPUTER_HIDDEN), None));
+    let o = rt.block_on(p.c.overview()).unwrap();
+    assert_eq!((o.needs_you, o.at_computer), (2, 1));
+    // an answer to it anyway, with the label as the phone was shown it: refused before it reaches the session
+    let k2 = r.requests.iter().find(|x| x.ask_id == "k2").unwrap();
+    let a = Action { action_id: "a-k2".into(), kind: ActionKind::Answer, target: Target { run: "r2".into(), ask_id: Some("k2".into()) }, state_version: k2.state_version,
+        expires_at: now_ms() + 30_000, payload: json!({"answers": {"Which one?": ["Use TOKEN=[hidden]"]}}) };
+    let rec = rt.block_on(p.c.act(&a)).unwrap();
+    assert_eq!((rec.status, rec.detail.as_str()), (Status::Unavailable, super::AT_COMPUTER_HIDDEN));
+}
+
 /// #8: grant changes are read and written in one transaction: taking Control away is not undone by another change.
 #[test]
 fn two_grant_changes_at_once_do_not_undo_each_other() {
