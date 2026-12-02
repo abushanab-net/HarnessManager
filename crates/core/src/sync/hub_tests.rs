@@ -701,6 +701,8 @@ fn leaving_tells_a_refused_removal_from_an_unanswered_one() {
     let still = leave(&gone).unwrap().1.expect("no answer is not a success");
     assert!(still.starts_with(&format!("No answer from the hub at {dead}")) && still.contains("not confirmed") && still.contains("To check"), "{still}");
     assert!(!still.contains("still lists it") && !still.contains("did not remove"), "unconfirmed, never said as certain: {still}");
+    // the check is the hub's own list (its admin token), not a computer's merged one
+    assert!(still.contains(&format!("GET {dead}/v1/devices")) && still.contains("admin token") && !still.contains("computers peers"), "{still}");
     let _ = secrets::delete(&token_target_of(&gone));
 }
 
@@ -730,4 +732,13 @@ fn a_removal_owed_on_one_hub_stays_when_another_hub_is_left_or_joined() {
     let back = Ctx::open_at(&off_b.data, &off_b.home).unwrap();
     assert_eq!(leave_owed(&back).as_deref(), Some(owed_a.as_str()));
     assert_eq!(status(&back)["leave_owed"].as_str(), Some(owed_a.as_str()));
+    // kept under hub A's own key, so writers on two hubs never overwrite each other's
+    assert_eq!(back.db.kv_get(&owed_key(&url_a)).unwrap().as_deref(), Some(owed_a.as_str()));
+    let (c1, c2) = (Ctx::open_at(&back.data, &back.home).unwrap(), Ctx::open_at(&back.data, &back.home).unwrap());
+    std::thread::scope(|s| {
+        s.spawn(|| for n in 0..50 { set_owed(&c1, "https://one.example", Some(&format!("one {n}"))); });
+        s.spawn(|| for n in 0..50 { set_owed(&c2, "https://two.example", Some(&format!("two {n}"))); });
+    });
+    assert_eq!((c1.db.kv_get(&owed_key("https://one.example")).unwrap().as_deref(), c1.db.kv_get(&owed_key("https://two.example")).unwrap().as_deref()), (Some("one 49"), Some("two 49")));
+    assert_eq!(leave_owed(&back).as_deref(), Some(owed_a.as_str()), "hub A's untouched");
 }

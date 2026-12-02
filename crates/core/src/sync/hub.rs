@@ -313,26 +313,19 @@ pub fn phone_invite(ctx: &Ctx) -> Result<Value> {
 /// A phone's token and mailbox gone from the hub (already gone counts).
 pub fn delete_phone(ctx: &Ctx, mailbox: &str) -> Result<()> { Hub::open(ctx)?.delete(&format!("/v1/phones/{mailbox}")) }
 
-/// The removals from hubs that `leave` could not make or confirm, each kept until a removal or a join on that very
-/// hub settles it: `{<hub url>: <what leave said>}`, so one hub's never settles another's.
-const LEAVE_OWED: &str = "hub:leave_owed";
-
-fn owed_all(ctx: &Ctx) -> serde_json::Map<String, Value> {
-    ctx.db.kv_get(LEAVE_OWED).ok().flatten().and_then(|v| serde_json::from_str::<Value>(&v).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
-}
+/// A removal from a hub that `leave` could not make or confirm, one key per hub (`hub:leave_owed:<hub url>`, holding
+/// what leave said), each kept until a removal or a join on that very hub settles it: one hub's never settles
+/// another's, and two writers on two hubs never overwrite each other.
+pub(crate) fn owed_key(base: &str) -> String { format!("hub:leave_owed:{base}") }
 
 /// What is owed on hub `base` now: the text, or None to settle it.
-fn set_owed(ctx: &Ctx, base: &str, text: Option<&str>) {
-    let mut all = owed_all(ctx);
-    match text { Some(t) => { all.insert(base.to_string(), json!(t)); } None => { all.remove(base); } }
-    let _ = ctx.db.kv_set(LEAVE_OWED, &Value::Object(all).to_string());
-}
+fn set_owed(ctx: &Ctx, base: &str, text: Option<&str>) { let _ = ctx.db.kv_set(&owed_key(base), text.unwrap_or("")); }
 
 /// What an earlier leave said about the hub these settings name possibly still listing this computer; None when
 /// nothing is owed there.
 pub fn leave_owed(ctx: &Ctx) -> Option<String> {
     let base = normalize_url(&ctx.settings.hub_url).ok()?;
-    owed_all(ctx).get(&base)?.as_str().map(String::from)
+    ctx.db.kv_get(&owed_key(&base)).ok().flatten().filter(|t| !t.is_empty())
 }
 
 /// Leave the hub: this computer's record and token go there, the token here; the settings fall back to off.
@@ -341,8 +334,11 @@ pub fn leave_owed(ctx: &Ctx) -> Option<String> {
 /// earlier version kept without its hub (never sent). That stays owed: leaving again says it again.
 pub fn leave(ctx: &Ctx) -> Result<(Ctx, Option<String>)> {
     let url = &ctx.settings.hub_url;
-    let how = "To remove it, join that hub again (a code from a computer on it) and leave once more, or delete it there with the hub's admin token; only this computer or the admin may remove it.";
-    let check = "To check, look at the computers another computer on that hub lists (its Computers page, or hrm computers peers there): if this one is still there, join that hub again (a code from a computer on it) and leave once more, or delete it with the hub's admin token.";
+    // the hub's own list is the one that counts: the computers' lists are what each one last merged, and keep a
+    // computer that left; neither the app nor the CLI reads the hub's list, so its admin token is the way to see it
+    let id = &ctx.settings.device_id;
+    let how = format!("To remove it, join that hub again (a code from a computer on it) and leave once more, or delete it there with the hub's admin token (DELETE {url}/v1/devices/{id}); only this computer or the admin may remove it.");
+    let check = format!("To check, list the hub's own computers with its admin token (GET {url}/v1/devices, with Authorization: Bearer <admin token>): if this computer ({id}) is still there, join that hub again (a code from a computer on it) and leave once more, or delete it with the admin token (DELETE {url}/v1/devices/{id}).");
     let (removed, still) = match Hub::open(ctx) {
         Ok(h) => match h.delete(&format!("/v1/devices/{}", ctx.settings.device_id)) {
             Ok(()) => (true, None),
