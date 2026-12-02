@@ -547,7 +547,7 @@ async fn a_write_that_authenticated_before_its_computer_was_deleted_brings_nothi
         assert_eq!(dev.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
         let (told, told_rx) = tokio::sync::oneshot::channel();
         let (go, go_rx) = tokio::sync::oneshot::channel();
-        *super::AFTER_AUTH.lock().unwrap() = Some((hub._dir.path().to_path_buf(), told, go_rx));
+        super::AFTER_AUTH.lock().unwrap().push((hub._dir.path().to_path_buf(), told, go_rx));
         let write = tokio::spawn(dev.req(method, &hub, path).body(b"sealed".to_vec()).send());
         told_rx.await.unwrap();
         assert_eq!(dev.req(reqwest::Method::DELETE, &hub, &format!("/v1/devices/{}", dev.id)).send().await.unwrap().status(), StatusCode::NO_CONTENT);
@@ -559,4 +559,29 @@ async fn a_write_that_authenticated_before_its_computer_was_deleted_brings_nothi
     let db = rusqlite::Connection::open(hub._dir.path().join("hub.db")).unwrap();
     let orphans: i64 = db.query_row("select count(*) from phones where device not in (select id from devices)", [], |r| r.get(0)).unwrap();
     assert_eq!(orphans, 0);
+}
+
+/// The same with the computer deleted and joined again under its id before the write goes on: the write showed the
+/// old token, so it takes nothing from the new enrollment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_authenticated_by_a_token_replaced_since_brings_nothing() {
+    let hub = start(2048).await;
+    let (_a, b) = joined(&hub).await;
+    for (method, path) in [(reqwest::Method::PUT, "/v1/vault"), (reqwest::Method::POST, "/v1/phones/invite")] {
+        let mut dev = Dev::new(if path == "/v1/vault" { "eeee" } else { "ffff" });
+        assert_eq!(dev.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
+        let (told, told_rx) = tokio::sync::oneshot::channel();
+        let (go, go_rx) = tokio::sync::oneshot::channel();
+        super::AFTER_AUTH.lock().unwrap().push((hub._dir.path().to_path_buf(), told, go_rx));
+        let write = tokio::spawn(dev.req(method, &hub, path).body(b"sealed-old".to_vec()).send());
+        told_rx.await.unwrap();
+        assert_eq!(dev.req(reqwest::Method::DELETE, &hub, &format!("/v1/devices/{}", dev.id)).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(dev.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK, "joined again, same id, a new token");
+        go.send(()).unwrap();
+        assert_eq!(write.await.unwrap().unwrap().status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let v: Value = b.req(reqwest::Method::GET, &hub, "/v1/vault").send().await.unwrap().json().await.unwrap();
+    assert!(v.get("eeee").is_none(), "{v}");
+    let db = rusqlite::Connection::open(hub._dir.path().join("hub.db")).unwrap();
+    assert_eq!(db.query_row("select count(*) from phones where device = 'ffff'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
