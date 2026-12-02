@@ -116,7 +116,7 @@ pub(crate) fn redact(s: &str) -> String {
                 if w.ends_with(';') { hide = Hide::No; }
                 continue;
             }
-            _ => hide = Hide::No,
+            _ => {}
         }
         out.push_str(&word(w));
         let prev = |n: usize| seen.len().checked_sub(n).map(|j| seen[j].clone()).unwrap_or_default();
