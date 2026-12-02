@@ -552,3 +552,24 @@ fn a_key_reaches_a_paired_computer_with_the_vault_key_and_no_other() {
     assert!(Client::connect(&id_a, &cert, "127.0.0.1", port(&a)).unwrap().bytes("/v1/vault", 1 << 20).is_err());
     for x in [&a_ctx, &b_ctx, &c_ctx] { let _ = crate::secrets::delete(&format!("{}:vault-key:{}", crate::secrets::prefix(), x.settings.device_id)); }
 }
+
+/// Pairing beside a listener is only for this computer's own one (another process of it). A port held by another
+/// program, or by another computer's listener, is the bind error it is: no pairing that saves an unusable address.
+#[test]
+fn pairing_on_a_port_another_program_holds_fails_with_the_bind_error() {
+    let t = tempfile::tempdir().unwrap();
+    let other = computer(t.path(), "B");
+    let squatter = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    for held in [squatter.local_addr().unwrap().port(), port(&other)] {
+        let data = t.path().join(format!("A{held}"));
+        let mut ctx = Ctx::open_at(&data, &t.path().join("home")).unwrap();
+        (ctx.settings.device_name, ctx.settings.direct_connection, ctx.settings.listen_port) = ("A".into(), true, held);
+        ctx.save_settings().unwrap();
+        let ctx = Arc::new(Ctx::open_at(&data, &t.path().join("home")).unwrap());
+        let rt = Runtime::new(Ipv4Addr::LOCALHOST.into(), Arc::new(|_, _| {})).unwrap();
+        let e = rt.pair_start(&ctx, Some("127.0.0.1")).unwrap_err();
+        assert!(e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse)), "port {held}: {e:#}");
+        rt.stop();
+        let _ = crate::secrets::delete(&identity::target(&ctx.settings.device_id));
+    }
+}

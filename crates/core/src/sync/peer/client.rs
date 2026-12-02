@@ -40,6 +40,56 @@ impl ServerCertVerifier for Pinned {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { self.provider.signature_verification_algorithms.supported_schemes() }
 }
 
+/// `Pinned`, noting whether the server proved it holds that certificate's key (its handshake signature checked).
+#[derive(Debug)]
+struct Proven {
+    pinned: Pinned,
+    proven: std::sync::atomic::AtomicBool,
+}
+
+impl Proven {
+    fn note(&self, cert: &CertificateDer<'_>, r: Result<HandshakeSignatureValid, Error>) -> Result<HandshakeSignatureValid, Error> {
+        if r.is_ok() && cert.as_ref() == self.pinned.der.as_slice() { self.proven.store(true, std::sync::atomic::Ordering::SeqCst); }
+        r
+    }
+}
+
+impl ServerCertVerifier for Proven {
+    fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>], server_name: &ServerName<'_>, ocsp: &[u8], now: UnixTime) -> Result<ServerCertVerified, Error> {
+        self.pinned.verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
+    }
+
+    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+        self.note(cert, self.pinned.verify_tls12_signature(message, cert, dss))
+    }
+
+    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+        self.note(cert, self.pinned.verify_tls13_signature(message, cert, dss))
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { self.pinned.supported_verify_schemes() }
+}
+
+/// Whether what listens on `addr` is this computer's own listener: it shows this computer's certificate and proves
+/// it holds its key. The handshake goes only that far (this side shows no certificate, so the listener then refuses
+/// it); anything else on the port, TLS or not, answers false.
+pub fn is_own_listener(id: &identity::Identity, addr: std::net::SocketAddr) -> bool {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let v = Arc::new(Proven { pinned: Pinned { der: id.cert_der.clone(), provider: provider.clone() }, proven: false.into() });
+    let probe = || -> Result<()> {
+        let cfg = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions()?
+            .dangerous().with_custom_certificate_verifier(v.clone()).with_no_client_auth();
+        let mut conn = rustls::ClientConnection::new(Arc::new(cfg), ServerName::try_from("localhost")?.to_owned())?;
+        let mut sock = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        sock.set_read_timeout(Some(Duration::from_secs(2)))?;
+        sock.set_write_timeout(Some(Duration::from_secs(2)))?;
+        conn.complete_io(&mut sock)?;
+        Ok(())
+    };
+    let _ = probe();
+    v.proven.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub struct Client {
     http: reqwest::blocking::Client,
     base: String,
