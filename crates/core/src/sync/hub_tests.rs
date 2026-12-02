@@ -29,7 +29,7 @@ mod fake {
         admin: String,
         tokens: Mutex<HashMap<String, String>>,
         codes: Mutex<HashSet<String>>,
-        devices: Mutex<BTreeMap<String, Value>>,
+        pub devices: Mutex<BTreeMap<String, Value>>,
         pub chunks: Mutex<HashMap<String, Vec<Value>>>,
         pub blobs: Mutex<HashMap<String, Vec<u8>>>,
         presence: Mutex<HashMap<String, (i64, String)>>,
@@ -349,7 +349,7 @@ fn two_computers_join_a_pushes_and_b_pulls_and_applies_once() {
     assert_eq!(count(&a.ctx, "select count(*) from usage"), 3);
     assert_eq!(crate::service::overview(&a.ctx, None, None, Some("here")).unwrap().requests, 2);
     // leaving: the token goes and the mode falls back to off
-    a.ctx = leave(&a.ctx).unwrap();
+    a.ctx = leave(&a.ctx).unwrap().0;
     assert_eq!((a.ctx.settings.sync_mode.as_str(), token(&a.ctx).is_none(), status(&a.ctx)["joined"].as_bool()), ("off", true, Some(false)));
 }
 
@@ -651,4 +651,94 @@ fn a_key_travels_through_the_hub_sealed_and_a_replaced_one_wins() {
     assert!(vault::take(&b.ctx, "someone-else", &base64::engine::general_purpose::STANDARD.decode(a_blob).unwrap()).is_err());
     let _ = crate::secrets::delete(&crate::secrets::provider_target(&id));
     for x in [&a.ctx, &b.ctx] { let _ = crate::secrets::delete(&format!("{}:vault-key:{}", crate::secrets::prefix(), x.settings.device_id)); }
+}
+
+/// A computer upgraded from 1.15.0 holds a token kept under the computer alone, its hub not recorded. Leaving never
+/// sends it (it may be another hub's), and says the hub still lists the computer instead of reporting it left.
+#[test]
+fn leaving_with_a_token_of_unknown_hub_says_the_hub_still_lists_this_computer() {
+    let rt = runtime();
+    let (url, hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = joined(t.path(), &url);
+    // B's token as 1.15.0 kept it: under the computer alone, with no hub recorded
+    let tok = token(&b.ctx).unwrap();
+    secrets::delete(&token_target_of(&b.ctx)).unwrap();
+    secrets::write(&token_target(&b.ctx.settings.device_id), "hrm", tok.as_bytes()).unwrap();
+    let (off, still) = leave(&b.ctx).unwrap();
+    let still = still.expect("not a success: the hub was not asked to remove it");
+    assert!(still.contains("still lists this computer") && still.contains("admin token"), "{still}");
+    assert_eq!(off.settings.sync_mode, "off", "syncing stops here all the same");
+    assert!(hub.devices.lock().unwrap().contains_key(&b.ctx.settings.device_id), "the hub still has it, as said");
+    // leaving again (the token is gone by now) says the same, and so does the status, until a join settles it
+    assert_eq!(leave(&off).unwrap().1.as_deref(), Some(still.as_str()));
+    assert_eq!(status(&off)["leave_owed"].as_str(), Some(still.as_str()));
+    // with its own hub's token, leaving removes it there and says nothing more
+    let (_, still) = leave(&a.ctx).unwrap();
+    assert_eq!(still, None);
+    assert!(!hub.devices.lock().unwrap().contains_key(&a.ctx.settings.device_id));
+}
+
+/// A removal the hub refused, and one it never answered, are each said as what they are; neither is a success.
+#[test]
+fn leaving_tells_a_refused_removal_from_an_unanswered_one() {
+    let rt = runtime();
+    let (url, hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = joined(t.path(), &url);
+    // A's token no longer the hub's: the hub answers, and refuses
+    write_secret(&a.ctx, &token_target_of(&a.ctx), NO_FILE, "not-a-token").unwrap();
+    let still = leave(&a.ctx).unwrap().1.expect("refused is not a success");
+    assert!(still.contains("did not remove this computer") && still.contains("still lists it"), "{still}");
+    assert!(hub.devices.lock().unwrap().contains_key(&a.ctx.settings.device_id));
+    // B's hub gone quiet (nothing listens at its address any more): no answer, so not confirmed either way
+    let dead = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", l.local_addr().unwrap()) };
+    let mut gone = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
+    gone.settings.hub_url = dead.clone();
+    gone.save_settings().unwrap();
+    let gone = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
+    write_secret(&gone, &token_target_of(&gone), NO_FILE, &token(&b.ctx).unwrap()).unwrap();
+    let still = leave(&gone).unwrap().1.expect("no answer is not a success");
+    assert!(still.starts_with(&format!("No answer from the hub at {dead}")) && still.contains("not confirmed") && still.contains("To check"), "{still}");
+    assert!(!still.contains("still lists it") && !still.contains("did not remove"), "unconfirmed, never said as certain: {still}");
+    // the check is the hub's own list (its admin token), not a computer's merged one
+    assert!(still.contains(&format!("GET {dead}/v1/devices")) && still.contains("admin token") && !still.contains("computers peers"), "{still}");
+    let _ = secrets::delete(&token_target_of(&gone));
+}
+
+/// What is owed on one hub is kept for that hub: leaving or joining another hub settles only its own.
+#[test]
+fn a_removal_owed_on_one_hub_stays_when_another_hub_is_left_or_joined() {
+    let rt = runtime();
+    let (url_a, _hub_a) = start_hub(rt.handle(), "admin-secret");
+    let (url_b, _hub_b) = start_hub(rt.handle(), "admin-b");
+    let t = tempfile::tempdir().unwrap();
+    let (_a, b) = joined(t.path(), &url_a);
+    // B owes a removal on hub A (its token of unknown hub, never sent)
+    let tok = token(&b.ctx).unwrap();
+    secrets::delete(&token_target_of(&b.ctx)).unwrap();
+    secrets::write(&token_target(&b.ctx.settings.device_id), "hrm", tok.as_bytes()).unwrap();
+    let (off, owed_a) = leave(&b.ctx).unwrap();
+    let owed_a = owed_a.unwrap();
+    // B joins hub B, and leaves it for good
+    let on_b = join(&off, &url_b, None, Some("admin-b")).unwrap();
+    let (off_b, none) = leave(&on_b).unwrap();
+    assert_eq!(none, None);
+    assert_eq!(leave_owed(&off_b), None, "nothing owed on hub B");
+    // what is owed on hub A is still owed, and said there
+    let mut back = Ctx::open_at(&off_b.data, &off_b.home).unwrap();
+    back.settings.hub_url = url_a.clone();
+    back.save_settings().unwrap();
+    let back = Ctx::open_at(&off_b.data, &off_b.home).unwrap();
+    assert_eq!(leave_owed(&back).as_deref(), Some(owed_a.as_str()));
+    assert_eq!(status(&back)["leave_owed"].as_str(), Some(owed_a.as_str()));
+    // kept under hub A's own key, so writers on two hubs never overwrite each other's
+    assert_eq!(back.db.kv_get(&owed_key(&url_a)).unwrap().as_deref(), Some(owed_a.as_str()));
+    let (c1, c2) = (Ctx::open_at(&back.data, &back.home).unwrap(), Ctx::open_at(&back.data, &back.home).unwrap());
+    std::thread::scope(|s| {
+        s.spawn(|| for n in 0..50 { set_owed(&c1, "https://one.example", Some(&format!("one {n}"))); });
+        s.spawn(|| for n in 0..50 { set_owed(&c2, "https://two.example", Some(&format!("two {n}"))); });
+    });
+    assert_eq!((c1.db.kv_get(&owed_key("https://one.example")).unwrap().as_deref(), c1.db.kv_get(&owed_key("https://two.example")).unwrap().as_deref()), (Some("one 49"), Some("two 49")));
+    assert_eq!(leave_owed(&back).as_deref(), Some(owed_a.as_str()), "hub A's untouched");
 }

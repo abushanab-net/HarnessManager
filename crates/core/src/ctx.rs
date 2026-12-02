@@ -56,11 +56,16 @@ pub struct Settings {
     pub sync_folder: String,
     /// The hub's address when `sync_mode` is "hub"; its token lives in the credential store.
     pub hub_url: String,
+    /// Origin of this computer's push relay. An empty address disables wakes.
+    pub push_relay_url: String,
     pub sync_transcripts: bool,
     /// Tell the other computers what runs here, once a minute.
     pub sync_presence: bool,
     /// Talk to paired computers straight over the network (mDNS or an address), besides the folder.
     pub direct_connection: bool,
+    /// Experimental, off: phones paired and served through the hub's mailbox. Off, this computer makes no phone call
+    /// to the hub (no invite, no mailbox pass, no snapshot); only a deletion already owed there is still sent.
+    pub phones_via_hub: bool,
     /// The direct connection's port; 0: a free one is picked once and saved here.
     pub listen_port: u16,
     /// API keys travel to and from the other computers that turn this on (`sync::vault`); off by default.
@@ -95,7 +100,7 @@ impl Default for Settings {
             backup_hours: 24, backup_keep: 10, log_enabled: true, log_level: "warn".into(),
             moving_routes: true, pinned_projects: vec![],
             device_id: String::new(), device_name: String::new(), incarnation: String::new(), sync_mode: "off".into(), sync_folder: String::new(),
-            hub_url: String::new(), sync_transcripts: true, sync_presence: true, direct_connection: false, listen_port: 0, sync_keys: false, archive_days: 30, archive_dir: String::new(),
+            hub_url: String::new(), push_relay_url: String::new(), sync_transcripts: true, sync_presence: true, direct_connection: false, phones_via_hub: false, listen_port: 0, sync_keys: false, archive_days: 30, archive_dir: String::new(),
             archive_in_sync_folder: true, backup_in_sync_folder: true, backup_transcripts: false, agent_hint: false, session_hooks: true, request_seconds: 300, own_terminal: false }
     }
 }
