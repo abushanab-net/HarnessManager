@@ -180,7 +180,9 @@ fn every_route_answers_a_phone_with_its_grants_and_nothing_outside_them() {
     let t = tempfile::tempdir().unwrap();
     let d = desk(t.path(), "A");
     let rt = phone_rt();
-    // one account with one session on this computer, for the lists and a transcript
+    // one account with one session on this computer, for the lists and a transcript; its tool counts as installed
+    // here whatever the machine running the test has (the lists leave out tools this computer cannot run)
+    crate::recommend::INSTALLED_FOR_TEST.lock().unwrap().push((d.ctx.data.clone(), "claude".into()));
     let mut reg = d.ctx.registry().unwrap();
     reg.add_profile(crate::registry::Profile { name: "claude-main".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
         base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
