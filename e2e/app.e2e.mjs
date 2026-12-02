@@ -2760,6 +2760,8 @@ description: Bulk skill ${i}
 
   await test('computers: key sync turns on with a new vault key, shown once, and its menu lists the vault', async () => {
     await nav('#computers');
+    // the page draws its cards as their answers come: the switch is read once it is there
+    await $('[data-testid=st-keys]');
     assert.equal(await exec("return document.querySelector('[data-testid=st-keys]').checked"), false, 'off by default');
     await click('[data-testid=st-keys]');
     await $('[data-testid=keys-in]');
@@ -2786,8 +2788,12 @@ description: Bulk skill ${i}
     // off again behind a confirm; the setting is the backend's
     await click('[data-testid=st-keys]');
     await click('#confirm-ok');
+    // the click unticks the switch at once: the backend is off only once keys_off returned (a busy runner takes a while),
+    // and a keys_off that failed puts the switch back and says why in the notice
+    const notice = () => exec("return (document.getElementById('notice-text') || {}).textContent || ''");
+    await waitFor(() => JSON.parse(hrm('computers', 'keys', 'status', '--json')).on === false, 'key sync off in the backend')
+      .catch(async (e) => { throw new Error(`${e.message}; the notice: ${await notice()}`); });
     await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === false, 'the switch is off');
-    assert.equal(JSON.parse(hrm('computers', 'keys', 'status', '--json')).on, false);
   });
 
   await test("computers: a card says when part of another computer's history is missing here", async () => {
