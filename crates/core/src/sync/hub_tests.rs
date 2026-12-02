@@ -699,6 +699,35 @@ fn leaving_tells_a_refused_removal_from_an_unanswered_one() {
     let gone = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
     write_secret(&gone, &token_target_of(&gone), NO_FILE, &token(&b.ctx).unwrap()).unwrap();
     let still = leave(&gone).unwrap().1.expect("no answer is not a success");
-    assert!(still.starts_with(&format!("No answer from the hub at {dead}")) && still.contains("not confirmed"), "{still}");
+    assert!(still.starts_with(&format!("No answer from the hub at {dead}")) && still.contains("not confirmed") && still.contains("To check"), "{still}");
+    assert!(!still.contains("still lists it") && !still.contains("did not remove"), "unconfirmed, never said as certain: {still}");
     let _ = secrets::delete(&token_target_of(&gone));
+}
+
+/// What is owed on one hub is kept for that hub: leaving or joining another hub settles only its own.
+#[test]
+fn a_removal_owed_on_one_hub_stays_when_another_hub_is_left_or_joined() {
+    let rt = runtime();
+    let (url_a, _hub_a) = start_hub(rt.handle(), "admin-secret");
+    let (url_b, _hub_b) = start_hub(rt.handle(), "admin-b");
+    let t = tempfile::tempdir().unwrap();
+    let (_a, b) = joined(t.path(), &url_a);
+    // B owes a removal on hub A (its token of unknown hub, never sent)
+    let tok = token(&b.ctx).unwrap();
+    secrets::delete(&token_target_of(&b.ctx)).unwrap();
+    secrets::write(&token_target(&b.ctx.settings.device_id), "hrm", tok.as_bytes()).unwrap();
+    let (off, owed_a) = leave(&b.ctx).unwrap();
+    let owed_a = owed_a.unwrap();
+    // B joins hub B, and leaves it for good
+    let on_b = join(&off, &url_b, None, Some("admin-b")).unwrap();
+    let (off_b, none) = leave(&on_b).unwrap();
+    assert_eq!(none, None);
+    assert_eq!(leave_owed(&off_b), None, "nothing owed on hub B");
+    // what is owed on hub A is still owed, and said there
+    let mut back = Ctx::open_at(&off_b.data, &off_b.home).unwrap();
+    back.settings.hub_url = url_a.clone();
+    back.save_settings().unwrap();
+    let back = Ctx::open_at(&off_b.data, &off_b.home).unwrap();
+    assert_eq!(leave_owed(&back).as_deref(), Some(owed_a.as_str()));
+    assert_eq!(status(&back)["leave_owed"].as_str(), Some(owed_a.as_str()));
 }
