@@ -312,13 +312,22 @@ pub fn phone_invite(ctx: &Ctx) -> Result<Value> {
 pub fn delete_phone(ctx: &Ctx, mailbox: &str) -> Result<()> { Hub::open(ctx)?.delete(&format!("/v1/phones/{mailbox}")) }
 
 /// Leave the hub: this computer's record and token go there, the token here; the settings fall back to off.
-pub fn leave(ctx: &Ctx) -> Result<Ctx> {
-    if let Ok(h) = Hub::open(ctx) { if let Err(e) = h.delete(&format!("/v1/devices/{}", ctx.settings.device_id)) { crate::log::warn(&format!("hub: leaving: {e:#}")); } }
+/// Answers the fresh context, and when the hub still lists this computer (its removal failed, or its only token is
+/// one an earlier version kept without its hub, which is never sent), what to say about it: never a success.
+pub fn leave(ctx: &Ctx) -> Result<(Ctx, Option<String>)> {
+    let url = &ctx.settings.hub_url;
+    let still = match Hub::open(ctx) {
+        Ok(h) => h.delete(&format!("/v1/devices/{}", ctx.settings.device_id)).err().map(|e| format!("The hub at {url} could not remove this computer ({e:#}), so it still lists it")),
+        Err(_) if needs_rejoin(ctx) => Some(format!("The hub at {url} still lists this computer: its token comes from an earlier version that did not record which hub gave it, so it was not sent")),
+        // never joined: there is nothing on a hub to remove
+        Err(_) => None,
+    }.map(|s| format!("{s}. To remove it, join that hub again (a code from a computer on it) and leave once more, or delete it there with the hub's admin token; only this computer or the admin may remove it."));
+    if let Some(s) = &still { crate::log::warn(&format!("hub: leaving: {s}")); }
     if let Ok(base) = normalize_url(&ctx.settings.hub_url) { let _ = secrets::delete(&token_target_for(&ctx.settings.device_id, &base)); }
     let _ = secrets::delete(&token_target(&ctx.settings.device_id));
     let _ = ctx.db.kv_set(TOKEN_OF, "");
     let _ = std::fs::remove_file(ctx.data.join("hub.token"));
-    journal::configure(&ctx.data, &ctx.home, &json!({"sync_mode": "off"}))
+    Ok((journal::configure(&ctx.data, &ctx.home, &json!({"sync_mode": "off"}))?, still))
 }
 
 // ---------- the round ----------

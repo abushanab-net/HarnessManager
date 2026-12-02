@@ -29,7 +29,7 @@ mod fake {
         admin: String,
         tokens: Mutex<HashMap<String, String>>,
         codes: Mutex<HashSet<String>>,
-        devices: Mutex<BTreeMap<String, Value>>,
+        pub devices: Mutex<BTreeMap<String, Value>>,
         pub chunks: Mutex<HashMap<String, Vec<Value>>>,
         pub blobs: Mutex<HashMap<String, Vec<u8>>>,
         presence: Mutex<HashMap<String, (i64, String)>>,
@@ -349,7 +349,7 @@ fn two_computers_join_a_pushes_and_b_pulls_and_applies_once() {
     assert_eq!(count(&a.ctx, "select count(*) from usage"), 3);
     assert_eq!(crate::service::overview(&a.ctx, None, None, Some("here")).unwrap().requests, 2);
     // leaving: the token goes and the mode falls back to off
-    a.ctx = leave(&a.ctx).unwrap();
+    a.ctx = leave(&a.ctx).unwrap().0;
     assert_eq!((a.ctx.settings.sync_mode.as_str(), token(&a.ctx).is_none(), status(&a.ctx)["joined"].as_bool()), ("off", true, Some(false)));
 }
 
@@ -651,4 +651,27 @@ fn a_key_travels_through_the_hub_sealed_and_a_replaced_one_wins() {
     assert!(vault::take(&b.ctx, "someone-else", &base64::engine::general_purpose::STANDARD.decode(a_blob).unwrap()).is_err());
     let _ = crate::secrets::delete(&crate::secrets::provider_target(&id));
     for x in [&a.ctx, &b.ctx] { let _ = crate::secrets::delete(&format!("{}:vault-key:{}", crate::secrets::prefix(), x.settings.device_id)); }
+}
+
+/// A computer upgraded from 1.15.0 holds a token kept under the computer alone, its hub not recorded. Leaving never
+/// sends it (it may be another hub's), and says the hub still lists the computer instead of reporting it left.
+#[test]
+fn leaving_with_a_token_of_unknown_hub_says_the_hub_still_lists_this_computer() {
+    let rt = runtime();
+    let (url, hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = joined(t.path(), &url);
+    // B's token as 1.15.0 kept it: under the computer alone, with no hub recorded
+    let tok = token(&b.ctx).unwrap();
+    secrets::delete(&token_target_of(&b.ctx)).unwrap();
+    secrets::write(&token_target(&b.ctx.settings.device_id), "hrm", tok.as_bytes()).unwrap();
+    let (off, still) = leave(&b.ctx).unwrap();
+    let still = still.expect("not a success: the hub was not asked to remove it");
+    assert!(still.contains("still lists this computer") && still.contains("admin token"), "{still}");
+    assert_eq!(off.settings.sync_mode, "off", "syncing stops here all the same");
+    assert!(hub.devices.lock().unwrap().contains_key(&b.ctx.settings.device_id), "the hub still has it, as said");
+    // with its own hub's token, leaving removes it there and says nothing more
+    let (_, still) = leave(&a.ctx).unwrap();
+    assert_eq!(still, None);
+    assert!(!hub.devices.lock().unwrap().contains_key(&a.ctx.settings.device_id));
 }

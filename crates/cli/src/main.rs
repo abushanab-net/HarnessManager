@@ -942,7 +942,12 @@ fn real_main(cli: Cli) -> Result<i32> {
                 println!("  last push  {}   last pull  {}   events {}", fmt_reset(st["last_push"].as_i64()), fmt_reset(st["last_pull"].as_i64()), if st["ws"] == true { "live" } else { "polling" });
                 if let Some(e) = st["error"].as_str() { println!("  last run   {e}"); }
             }
-            HubCmd::Leave => { hrm_core::sync::hub::leave(&ctx)?; println!("left the hub; what was merged from the other computers stays"); }
+            HubCmd::Leave => match hrm_core::sync::hub::leave(&ctx)? {
+                (_, None) => println!("left the hub; what was merged from the other computers stays"),
+                // syncing stopped here, but the hub still lists this computer: not a success
+                (_, Some(still)) => { eprintln!("stopped syncing through the hub on this computer, but it is not removed from the hub.
+{still}"); return Ok(1); }
+            },
         },
         Cmd::Ring { cmd } => match cmd {
             RingCmd::Show => println!("{}", hrm_core::sync::hub::ring_show(&ctx)?),
