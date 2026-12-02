@@ -76,8 +76,18 @@ pub fn recommended_for<'a, 'b>(accts: &'b [Acct<'a>], tool: &str, prefer_expirin
 
 /// The tools whose accounts this computer lists: shown in Settings and installed (`listedTools`), in their order.
 pub fn listed(ctx: &crate::Ctx) -> Vec<String> {
-    crate::service::harnesses().into_iter().filter(|h| h.installed && !ctx.settings.hidden_tools.contains(&h.id)).map(|h| h.id).collect()
+    crate::service::harnesses().into_iter().filter(|h| (h.installed || installed_for_test(ctx, &h.id)) && !ctx.settings.hidden_tools.contains(&h.id)).map(|h| h.id).collect()
 }
+
+/// Test seam: tools a test's data folder counts as installed on this computer, whatever the machine running the
+/// tests has on its PATH (a CI runner has none). Keyed by the data folder, so tests running side by side never meet.
+#[cfg(test)]
+pub(crate) static INSTALLED_FOR_TEST: std::sync::Mutex<Vec<(std::path::PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn installed_for_test(ctx: &crate::Ctx, id: &str) -> bool { INSTALLED_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(d, t)| *d == ctx.data && t == id) }
+#[cfg(not(test))]
+fn installed_for_test(_: &crate::Ctx, _: &str) -> bool { false }
 
 /// Where the owner's "5h first" choice is kept, so the desktop and the phone rank with the same one.
 const FIVE_HOUR_FIRST: &str = "use_next:five_hour_first";
