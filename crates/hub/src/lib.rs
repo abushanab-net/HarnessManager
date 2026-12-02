@@ -75,13 +75,13 @@ type Reply = Result<Response, Response>;
 #[cfg(test)]
 type Pause = (PathBuf, tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
 #[cfg(test)]
-static AFTER_AUTH: Mutex<Option<Pause>> = Mutex::new(None);
+static AFTER_AUTH: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
 
 #[cfg_attr(not(test), allow(clippy::unused_async))]
 async fn after_auth(_hub: &Hub) {
     #[cfg(test)]
     {
-        let mine = { let mut p = AFTER_AUTH.lock().unwrap_or_else(|e| e.into_inner()); if p.as_ref().is_some_and(|p| p.0 == _hub.cfg.data_dir) { p.take() } else { None } };
+        let mine = { let mut p = AFTER_AUTH.lock().unwrap_or_else(|e| e.into_inner()); p.iter().position(|p| p.0 == _hub.cfg.data_dir).map(|i| p.remove(i)) };
         if let Some((_, told, go)) = mine { let _ = told.send(()); let _ = go.await; }
     }
 }
@@ -206,6 +206,12 @@ impl Hub {
         let Some(id) = id else { return Err(fail(StatusCode::UNAUTHORIZED, "unknown token")) };
         db.execute("update devices set last_seen = ? where id = ?", params![now_ms(), id]).map_err(internal)?;
         Ok(Who::Device(id))
+    }
+
+    /// The hash of the bearer token a request shows: a write names it, so a computer deleted, or joined again under the
+    /// same id, since the request authenticated takes nothing from it.
+    fn token_hash(headers: &HeaderMap) -> String {
+        sha_hex(headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::trim).unwrap_or("").as_bytes())
     }
 
     /// The caller's own id, or 403: the admin owns nothing.
@@ -475,8 +481,10 @@ async fn put_presence(State(hub): St, headers: HeaderMap, body: Bytes) -> Reply 
 async fn put_vault(State(hub): St, headers: HeaderMap, body: Bytes) -> Reply {
     let Who::Device(id) = hub.who(&headers)? else { return Err(fail(StatusCode::FORBIDDEN, "a computer's token is needed")) };
     after_auth(&hub).await;
-    // only while the computer is still on the hub: a write that authenticated before its deletion never brings it back
-    let n = hub.lock().execute("insert or replace into vaults(id, at, blob) select ?1, ?2, ?3 where exists (select 1 from devices where id = ?1)", params![id, now_ms(), body.as_ref()]).map_err(internal)?;
+    // only while the computer is still on the hub under the token this write showed: one that authenticated before its
+    // deletion (or before it joined again) never brings a slot back
+    let n = hub.lock().execute("insert or replace into vaults(id, at, blob) select ?1, ?2, ?3 where exists (select 1 from devices where id = ?1 and token_hash = ?4)",
+        params![id, now_ms(), body.as_ref(), Hub::token_hash(&headers)]).map_err(internal)?;
     if n == 0 { return Err(fail(StatusCode::UNAUTHORIZED, "unknown token")); }
     hub.emit("vault", &id);
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -591,8 +599,9 @@ async fn phone_invite(State(hub): St, headers: HeaderMap) -> Reply {
     getrandom::fill(&mut raw).map_err(internal)?;
     let id = format!("ph-{}", hex::encode(raw));
     let expires_at = now_ms() + INVITE_MS;
-    // under the same lock as the check: a computer deleted since it authenticated invites nobody
-    let n = db.execute("insert into phones(id, device, code, expires_at) select ?1, ?2, ?3, ?4 where exists (select 1 from devices where id = ?2)", params![id, device, code, expires_at]).map_err(internal)?;
+    // under the same lock as the check: a computer deleted (or joined again) since it authenticated invites nobody
+    let n = db.execute("insert into phones(id, device, code, expires_at) select ?1, ?2, ?3, ?4 where exists (select 1 from devices where id = ?2 and token_hash = ?5)",
+        params![id, device, code, expires_at, Hub::token_hash(&headers)]).map_err(internal)?;
     if n == 0 { return Err(fail(StatusCode::UNAUTHORIZED, "unknown token")); }
     Ok(Json(json!({"code": code, "phone_id": id, "expires_at": expires_at})).into_response())
 }
