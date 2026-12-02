@@ -292,7 +292,7 @@ pub fn join(ctx: &Ctx, url: &str, code: Option<&str>, admin_token: Option<&str>)
     let _ = std::fs::remove_file(ctx.data.join("hub.token"));
     if secrets::read(&legacy).is_none() && !ctx.data.join("hub.token").exists() { let _ = ctx.db.kv_set(TOKEN_OF, ""); }
     // joined again: this computer is on that hub by its own choice, and leaving it is a fresh removal
-    if ctx.db.kv_get(LEAVE_OWED).ok().flatten().and_then(|v| serde_json::from_str::<Value>(&v).ok()).is_some_and(|v| v["url"].as_str() == Some(base.as_str())) { let _ = ctx.db.kv_set(LEAVE_OWED, ""); }
+    set_owed(ctx, &base, None);
     // the first computer makes the ring; any other gets it by pairing or the recovery key, whichever way it joined:
     // with a ring of its own it could read nothing of theirs, nor they of it
     let others = r["devices"].as_array().into_iter().flatten().any(|d| split_device(d).0["id"].as_str().is_some_and(|i| i != ctx.settings.device_id));
@@ -313,16 +313,26 @@ pub fn phone_invite(ctx: &Ctx) -> Result<Value> {
 /// A phone's token and mailbox gone from the hub (already gone counts).
 pub fn delete_phone(ctx: &Ctx, mailbox: &str) -> Result<()> { Hub::open(ctx)?.delete(&format!("/v1/phones/{mailbox}")) }
 
-/// A removal from a hub that `leave` could not make or confirm, kept until a removal or a join there settles it:
-/// `{url, text}`, the text as `leave` said it.
+/// The removals from hubs that `leave` could not make or confirm, each kept until a removal or a join on that very
+/// hub settles it: `{<hub url>: <what leave said>}`, so one hub's never settles another's.
 const LEAVE_OWED: &str = "hub:leave_owed";
 
-/// What an earlier leave said about the hub these settings name still listing this computer; None when nothing is owed.
+fn owed_all(ctx: &Ctx) -> serde_json::Map<String, Value> {
+    ctx.db.kv_get(LEAVE_OWED).ok().flatten().and_then(|v| serde_json::from_str::<Value>(&v).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+/// What is owed on hub `base` now: the text, or None to settle it.
+fn set_owed(ctx: &Ctx, base: &str, text: Option<&str>) {
+    let mut all = owed_all(ctx);
+    match text { Some(t) => { all.insert(base.to_string(), json!(t)); } None => { all.remove(base); } }
+    let _ = ctx.db.kv_set(LEAVE_OWED, &Value::Object(all).to_string());
+}
+
+/// What an earlier leave said about the hub these settings name possibly still listing this computer; None when
+/// nothing is owed there.
 pub fn leave_owed(ctx: &Ctx) -> Option<String> {
-    let v: Value = serde_json::from_str(&ctx.db.kv_get(LEAVE_OWED).ok()??).ok()?;
     let base = normalize_url(&ctx.settings.hub_url).ok()?;
-    if v["url"].as_str() != Some(base.as_str()) { return None; }
-    v["text"].as_str().map(String::from)
+    owed_all(ctx).get(&base)?.as_str().map(String::from)
 }
 
 /// Leave the hub: this computer's record and token go there, the token here; the settings fall back to off.
@@ -332,22 +342,22 @@ pub fn leave_owed(ctx: &Ctx) -> Option<String> {
 pub fn leave(ctx: &Ctx) -> Result<(Ctx, Option<String>)> {
     let url = &ctx.settings.hub_url;
     let how = "To remove it, join that hub again (a code from a computer on it) and leave once more, or delete it there with the hub's admin token; only this computer or the admin may remove it.";
+    let check = "To check, look at the computers another computer on that hub lists (its Computers page, or hrm computers peers there): if this one is still there, join that hub again (a code from a computer on it) and leave once more, or delete it with the hub's admin token.";
     let (removed, still) = match Hub::open(ctx) {
         Ok(h) => match h.delete(&format!("/v1/devices/{}", ctx.settings.device_id)) {
             Ok(()) => (true, None),
             // the request never got its answer: removed or not, nobody knows
             Err(e) if e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some()) =>
-                (false, Some(format!("No answer from the hub at {url} ({e:#}), so it is not confirmed that it removed this computer. {how}"))),
+                (false, Some(format!("No answer from the hub at {url} ({e:#}), so its removal of this computer is not confirmed. {check}"))),
             Err(e) => (false, Some(format!("The hub at {url} did not remove this computer ({e:#}), so it still lists it. {how}"))),
         },
         Err(_) if needs_rejoin(ctx) => (false, Some(format!("The hub at {url} still lists this computer: its token comes from an earlier version that did not record which hub gave it, so it was not sent. {how}"))),
         // nothing to send the removal with: one an earlier leave could not make is still owed, and said again
         Err(_) => (false, leave_owed(ctx)),
     };
-    if removed { let _ = ctx.db.kv_set(LEAVE_OWED, ""); }
-    if let (Some(text), Ok(base)) = (&still, normalize_url(url)) {
-        let _ = ctx.db.kv_set(LEAVE_OWED, &json!({"url": base, "text": text}).to_string());
-        crate::log::warn(&format!("hub: leaving: {text}"));
+    if let Ok(base) = normalize_url(url) {
+        if removed { set_owed(ctx, &base, None); }
+        if let Some(text) = &still { set_owed(ctx, &base, Some(text)); crate::log::warn(&format!("hub: leaving: {text}")); }
     }
     if let Ok(base) = normalize_url(&ctx.settings.hub_url) { let _ = secrets::delete(&token_target_for(&ctx.settings.device_id, &base)); }
     let _ = secrets::delete(&token_target(&ctx.settings.device_id));

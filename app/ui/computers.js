@@ -363,7 +363,8 @@ export async function hubLeave() {
   if (!(await confirmDialog('Stop syncing', 'Leave the hub? Merged history and the recovery key stay on this computer; this computer\'s record and token go from the hub.', 'Leave'))) return;
   const r = await mutate(() => call('hub_leave'));
   // syncing stopped here; a removal the hub did not make is said as such, never as "Left the hub"
-  if (r) r.still_listed ? notice(`Stopped syncing through the hub, but it still lists this computer. ${r.still_listed}`) : toast('Left the hub');
+  // the core's text says whether the hub still lists this computer or its removal is unconfirmed
+  if (r) r.still_listed ? notice(`Stopped syncing through the hub. ${r.still_listed}`) : toast('Left the hub');
 }
 
 // ---------- the two ways to sync, as cards that say what each one is: the first-run dialog (the Computers page draws

@@ -3048,7 +3048,7 @@ description: Bulk skill ${i}
       const legacy = (c) => ({ ...c, mode: 'hub', hub: { ...(c.hub || {}), url: 'https://hub.example', joined: false, rejoin: true, rejoin_text: 'Join your hub again to keep syncing', ring: false } });
       t.core = { ...real, invoke: async (cmd, a, o) => {
         if (a && a.op === 'computers_status') return legacy(await real.invoke(cmd, a, o));
-        if (a && a.op === 'hub_leave') return { ...(await real.invoke(cmd, { ...a, op: 'computers_status' }, o)), still_listed: said };
+        if (a && a.op === 'hub_leave') return { ...(await real.invoke(cmd, { ...a, op: 'computers_status' }, o)), still_listed: window.__hubSaid || said };
         return real.invoke(cmd, a, o);
       } };`);
     try {
@@ -3061,7 +3061,14 @@ description: Bulk skill ${i}
       await hasText('#notice-text', 'still lists this computer');
       assert.ok(!(await text('#notice-text')).includes('Left the hub'));
       await shot('56-hub-leave-still-listed');
-    } finally { await exec('if (window.__hubReal) { window.__TAURI__.core = window.__hubReal; window.__hubReal = null; }'); }
+      // a removal the hub never answered is unconfirmed, and the notice says only that
+      await exec(`window.__hubSaid = 'No answer from the hub at https://hub.example (timed out), so its removal of this computer is not confirmed. To check, look at the computers another computer on that hub lists.'`);
+      await click('[data-testid=sync-hub-menu]');
+      await click('.menu [data-testid=hub-leave]');
+      await click('#confirm-ok');
+      await hasText('#notice-text', 'not confirmed');
+      assert.ok(!(await text('#notice-text')).includes('still lists'), await text('#notice-text'));
+    } finally { await exec('if (window.__hubReal) { window.__TAURI__.core = window.__hubReal; window.__hubReal = null; } window.__hubSaid = null;'); }
   });
 
   await test('phones (needs the phone operations): Pair a phone… shows the core\'s own QR code and six digits, and Cancel ends the pairing', async () => {

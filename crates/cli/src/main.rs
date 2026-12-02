@@ -938,14 +938,16 @@ fn real_main(cli: Cli) -> Result<i32> {
                 let n = st["devices"].as_i64().unwrap_or(0);
                 println!("{}  {}", st["url"].as_str().filter(|u| !u.is_empty()).unwrap_or("no hub"), if st["joined"] == true { format!("joined, {n} {}", if n == 1 { "computer" } else { "computers" }) } else { "not joined".into() });
                 if st["rejoin"] == true { println!("  {}: hrm hub join {} --code <code from another computer>", hrm_core::sync::hub::REJOIN, st["url"].as_str().unwrap_or("<url>")); }
+                // a removal an earlier leave could not make or confirm, as JSON status gives it
+                if let Some(owed) = st["leave_owed"].as_str() { println!("  left, but  {owed}"); }
                 println!("  ring key   {}", if st["ring"] == true { "on this computer" } else { "missing: hrm ring enter" });
                 println!("  last push  {}   last pull  {}   events {}", fmt_reset(st["last_push"].as_i64()), fmt_reset(st["last_pull"].as_i64()), if st["ws"] == true { "live" } else { "polling" });
                 if let Some(e) = st["error"].as_str() { println!("  last run   {e}"); }
             }
             HubCmd::Leave => match hrm_core::sync::hub::leave(&ctx)? {
                 (_, None) => println!("left the hub; what was merged from the other computers stays"),
-                // syncing stopped here, but the hub still lists this computer: not a success
-                (_, Some(still)) => { eprintln!("stopped syncing through the hub on this computer, but it is not removed from the hub.
+                // syncing stopped here; the removal on the hub did not happen or is not confirmed (the text says which): not a success
+                (_, Some(still)) => { eprintln!("stopped syncing through the hub on this computer.
 {still}"); return Ok(1); }
             },
         },
