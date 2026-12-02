@@ -11,6 +11,7 @@ pub mod mailbox;
 #[cfg(test)]
 mod mailbox_tests;
 pub mod push;
+mod redact;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +33,7 @@ use crate::util::now_ms;
 use crate::{hooks, recommend, Ctx};
 
 use conn::Caller;
+use redact::redact;
 
 /// Sessions a page of `/c1/sessions` holds.
 const SESSIONS_PER_PAGE: i64 = 50;
@@ -347,8 +349,8 @@ async fn transcript(State(ctx): State<Arc<Ctx>>, Path((harness, profile, id)): P
 fn summary(kind: &str, input: &Value) -> Value {
     if kind != "question" { return json!({}); }
     let qs: Vec<Value> = input["questions"].as_array().into_iter().flatten().map(|q| json!({
-        "question": q["question"].as_str().unwrap_or(""), "multiSelect": q["multiSelect"] == true,
-        "options": q["options"].as_array().into_iter().flatten().map(|o| json!({"label": o["label"].as_str().unwrap_or(""), "description": o["description"].as_str().unwrap_or("")})).collect::<Vec<_>>(),
+        "question": redact(q["question"].as_str().unwrap_or("")), "multiSelect": q["multiSelect"] == true,
+        "options": q["options"].as_array().into_iter().flatten().map(|o| json!({"label": o["label"].as_str().unwrap_or(""), "description": redact(o["description"].as_str().unwrap_or(""))})).collect::<Vec<_>>(),
     })).collect();
     json!({"questions": qs})
 }
@@ -391,8 +393,9 @@ fn request(ctx: &Ctx, r: &hooks::Run, a: &hooks::Ask, now: i64, transcripts: boo
         let text = t.turns.last()?.answer.iter().rev().find(|s| !s.trim().is_empty())?;
         Some(text.lines().rev().map(str::trim).find(|l| !l.is_empty())?.chars().take(300).collect())
     });
-    let description = (a.kind == "permission").then(|| a.input["description"].as_str()).flatten().map(|d| d.chars().take(500).collect());
-    api::Request { input: summary(&a.kind, &a.input), run: r.run.clone(), ask_id: a.id.clone(), kind: a.kind.clone(), tool: a.tool.clone(), what: a.what.clone(), profile: r.profile.clone(),
+    let description = (a.kind == "permission").then(|| a.input["description"].as_str()).flatten().map(|d| redact(&d.chars().take(500).collect::<String>()));
+    // the command or file as stored, with any credential in it masked: Summaries alone shows it (see `redact`)
+    api::Request { input: summary(&a.kind, &a.input), run: r.run.clone(), ask_id: a.id.clone(), kind: a.kind.clone(), tool: a.tool.clone(), what: redact(&a.what), profile: r.profile.clone(),
         expires, state_version: r.version, at_computer, state: if ended { "expired" } else { "open" }.into(), ended_at: ended.then_some(a.expires), opened_at: a.created,
         session_id: r.session_id.clone(), cwd: r.cwd.clone(), title, last_line, description }
 }

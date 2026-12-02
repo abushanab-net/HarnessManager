@@ -678,6 +678,34 @@ fn summaries_show_a_requests_question_and_options_but_never_its_tool_input() {
     assert_eq!(q.input, json!({"questions": [{"question": "Which?", "multiSelect": false, "options": [{"label": "A", "description": "a"}]}]}));
 }
 
+/// A permission's command may hold a credential: a phone with Summaries alone gets it masked, the desktop as typed.
+#[test]
+fn a_credential_in_a_requests_command_reaches_no_phone() {
+    let t = tempfile::tempdir().unwrap();
+    let d = desk(t.path(), "A");
+    let rt = phone_rt();
+    let p = pair(&rt, &d, json!({"summaries": true, "transcripts": false, "control": false}));
+    let pid = std::process::id();
+    let started = crate::procs::start_ms(pid).unwrap();
+    let cmd = "hrm ring enter ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567 && OPENAI_API_KEY=sk-proj-abcdefghijklmnop curl -H 'Authorization: Bearer tok-1234' https://x.io";
+    d.ctx.db.with(|c| {
+        c.execute("insert into run_state(run, pid, started, profile, harness, state) values('r1', ?1, ?2, 'w', 'claude', 'waiting')", params![pid, started])?;
+        c.execute("insert into run_ask(id, run, kind, tool, what, input, created, expires, hook_pid, hook_started) values('k1', 'r1', 'permission', 'Bash', ?1, ?2, ?3, ?4, ?5, ?6)",
+            params![cmd, json!({"command": cmd, "description": "Use the key sk-ant-api03-abcdefgh"}).to_string(), now_ms(), now_ms() + 60_000, pid, started])?;
+        Ok(())
+    }).unwrap();
+    let r = rt.block_on(p.c.requests()).unwrap();
+    let text = serde_json::to_string(&r).unwrap();
+    for secret in ["ABCD-EFGH", "abcdefghijklmnop", "tok-1234", "api03"] { assert!(!text.contains(secret), "{secret} in {text}"); }
+    let k1 = r.requests.iter().find(|x| x.ask_id == "k1").unwrap();
+    assert_eq!(k1.what, "hrm ring enter [hidden] && OPENAI_API_KEY=[hidden] curl -H 'Authorization: [hidden] [hidden]' https://x.io");
+    // the mailbox's snapshot is built from the same list
+    let listed = serde_json::to_string(&super::requests_of(&d.ctx, true).unwrap()).unwrap();
+    assert!(!listed.contains("ABCD-EFGH") && !listed.contains("tok-1234"), "{listed}");
+    // the desktop's own view is the command as typed
+    assert_eq!(crate::hooks::runs(&d.ctx).unwrap().into_iter().find_map(|r| r.ask).unwrap().what, cmd);
+}
+
 /// #8: grant changes are read and written in one transaction: taking Control away is not undone by another change.
 #[test]
 fn two_grant_changes_at_once_do_not_undo_each_other() {
