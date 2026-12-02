@@ -698,7 +698,7 @@ fn a_credential_in_a_requests_command_reaches_no_phone() {
     let text = serde_json::to_string(&r).unwrap();
     for secret in ["ABCD-EFGH", "abcdefghijklmnop", "tok-1234", "api03"] { assert!(!text.contains(secret), "{secret} in {text}"); }
     let k1 = r.requests.iter().find(|x| x.ask_id == "k1").unwrap();
-    assert_eq!(k1.what, "hrm ring enter [hidden] && OPENAI_API_KEY=[hidden] curl -H 'Authorization: [hidden] [hidden]' https://x.io");
+    assert_eq!(k1.what, "hrm ring enter [hidden] && OPENAI_API_KEY=[hidden] curl -H 'Authorization: Bearer [hidden]' https://x.io");
     // the mailbox's snapshot is built from the same list
     let listed = serde_json::to_string(&super::requests_of(&d.ctx, true).unwrap()).unwrap();
     assert!(!listed.contains("ABCD-EFGH") && !listed.contains("tok-1234"), "{listed}");

@@ -1079,3 +1079,17 @@ fn m_revoke_forgets_the_push_key_and_owes_the_hub_deletion() {
     pass(&w.ctx).unwrap();
     assert_eq!(raw(&w, &j.token, reqwest::Method::GET, &format!("/v1/mail/{}/down", j.mailbox), None), 401);
 }
+
+/// One snapshot that cannot be built (a panic while it is made) is skipped: the pass ends normally and the next one
+/// delivers.
+#[test]
+fn a_snapshot_that_cannot_be_built_is_skipped_and_the_next_one_goes() {
+    let w = world();
+    let me = PhoneIdentity::generate().unwrap();
+    let (_j, _desk, m) = paired(&w, &me, Grants { summaries: true, transcripts: false, control: false });
+    let (_, ask, _) = waiting(&w.ctx, 60_000);
+    super::mailbox::IN_SNAPSHOT.with(|s| *s.borrow_mut() = Some(Box::new(|| panic!("a request that cannot be shown"))));
+    pass(&w.ctx).unwrap();
+    pass(&w.ctx).unwrap();
+    assert!(w.rt.block_on(m.requests()).unwrap().requests.iter().any(|q| q.ask_id == ask), "the next snapshot went");
+}
