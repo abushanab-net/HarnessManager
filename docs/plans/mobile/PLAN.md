@@ -141,13 +141,21 @@ refused on `/c1`, and phone certificates on `/v1`.
 | `PUT /c1/push` / `DELETE /c1/push` | any | registers or removes the phone's relay handle |
 
 Nothing of a request's tool input reaches a phone beyond its command or file (`what`), a permission's `description`,
-and a question's text and options. Each of these goes through one redaction (`core::companion::redact`) before it
-leaves the desktop for any phone, on `/c1` and in the hub mailbox's snapshot alike: a value that looks like a
-credential becomes `[hidden]`. Masked are the value after a known key prefix (`sk-`, `sk-ant-`, `ghp_`, `AIza`, ...),
-a token of 32 characters or more mixing upper case, lower case and digits, `NAME=value` and `--name value` where the
-name speaks of a key, token, secret, password or credential, what follows `Bearer`, `Basic` or an `Authorization:`
-header, and the arguments of `hrm ring enter`, `hrm computers keys enter` and `hrm key set <name>` up to the end of
-that command. The desktop's own view shows the request as stored.
+and a question's text and options. Each of these, and every session title a phone is shown (`/c1/requests`,
+`/c1/sessions`; a title can be the session's first prompt), goes through one redaction (`core::companion::redact`)
+before it leaves the desktop for any phone, on `/c1` and in the hub mailbox's snapshot alike: a value that looks like
+a credential becomes `[hidden]`. Masked are the value after a known key prefix (`sk-`, `sk-ant-`, `ghp_`, `AIza`,
+...); the whole value, quoted or not, of `NAME=value` and `--name value` whose name holds token, secret, password,
+passwd, apikey, api_key, api-key, auth (not author), credential or private (`--key 2` stays); an `Authorization:`
+header's credential, and the word after `Bearer` or `Basic` when it is token-shaped (prose keeps "basic"); a token of
+32 characters or more mixing upper case, lower case and digits (a plain git hash stays); and the arguments of
+`hrm ring enter`, `hrm computers keys enter` and `hrm key set <name>` up to the end of that command. It works on whole
+characters of any script, and redacting twice changes nothing more. The desktop's own view shows the text as stored.
+A question whose text or one of whose option labels lost something to the redaction is the computer's to answer: the
+phone is shown it with `at_computer` ("Answer it at the computer: this question holds text kept from phones"), it
+counts in the overview's `at_computer`, and an answer a phone sends for it is `unavailable` with that reason. A
+permission stays answerable (its answer is allow or deny). A snapshot that cannot be built is skipped, logged, and the
+mailbox pass goes on.
 
 ### Game history under Summaries
 
@@ -412,6 +420,10 @@ of WP-M5:
 - **Handset pruning of resumed listings.** The phone lets go of handled slots below the first slot of a listing that
   reached the end; after a resumed listing that slot is only the oldest of the last part, so earlier receipts are
   read again (harmless today, but not intended).
+- **Hub writes after a computer's deletion.** The hub's presence, rendezvous and chunk writes authenticate first and
+  write after; one that authenticated just before its computer was deleted (or joined again under the same id) can
+  bring a row back for a computer that is gone. Bind each write to the token it authenticated with, in the same
+  statement, as the vault upload and the phone invite already are. (This came with develop, before the mailbox.)
 - **Handset listing budget.** The phone's six-second listing share is checked only between calls, so one slow listing
   call can take the whole look and leave nothing for fetching; the look's ten seconds are not enforced around each
   awaited call either.
