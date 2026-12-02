@@ -1453,3 +1453,23 @@ fn with_key_sync_an_api_key_saved_on_one_computer_starts_the_tool_on_another() {
     // the setting is not changed through `settings`
     assert!(b.fail(&["settings", "sync_keys", "true"]).contains("hrm computers keys"));
 }
+
+/// A leave whose removal the hub never answered says it is unconfirmed (never that the hub surely still lists this
+/// computer) and exits 1; plain `hrm hub status` then says it too, as its JSON does.
+#[test]
+fn hub_leave_with_no_answer_says_unconfirmed_and_plain_status_repeats_it() {
+    let e = Env::new();
+    e.ok(&["hub", "status"]);
+    let dead = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", l.local_addr().unwrap()) };
+    let mut ctx = hrm_core::Ctx::open_at(&e.data, &e.home).unwrap();
+    (ctx.settings.sync_mode, ctx.settings.hub_url) = ("hub".into(), dead.clone());
+    ctx.save_settings().unwrap();
+    let target = format!("{}:hub-token:{}:{}", e.prefix, ctx.settings.device_id, &hrm_core::util::sha256_hex(dead.as_bytes())[..16]);
+    hrm_core::secrets::write(&target, "hrm", b"a-token").unwrap();
+    let said = e.fail(&["hub", "leave"]);
+    assert!(said.contains("not confirmed") && !said.contains("still lists") && !said.contains("not removed"), "{said}");
+    let st = e.ok(&["hub", "status"]);
+    assert!(st.contains("not confirmed"), "{st}");
+    assert!(e.json(&["hub", "status"])["leave_owed"].as_str().is_some_and(|o| o.contains("not confirmed")));
+    let _ = hrm_core::secrets::delete(&target);
+}
