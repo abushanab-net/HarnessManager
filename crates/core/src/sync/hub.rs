@@ -291,6 +291,8 @@ pub fn join(ctx: &Ctx, url: &str, code: Option<&str>, admin_token: Option<&str>)
     let _ = secrets::delete(&legacy);
     let _ = std::fs::remove_file(ctx.data.join("hub.token"));
     if secrets::read(&legacy).is_none() && !ctx.data.join("hub.token").exists() { let _ = ctx.db.kv_set(TOKEN_OF, ""); }
+    // joined again: this computer is on that hub by its own choice, and leaving it is a fresh removal
+    if ctx.db.kv_get(LEAVE_OWED).ok().flatten().and_then(|v| serde_json::from_str::<Value>(&v).ok()).is_some_and(|v| v["url"].as_str() == Some(base.as_str())) { let _ = ctx.db.kv_set(LEAVE_OWED, ""); }
     // the first computer makes the ring; any other gets it by pairing or the recovery key, whichever way it joined:
     // with a ring of its own it could read nothing of theirs, nor they of it
     let others = r["devices"].as_array().into_iter().flatten().any(|d| split_device(d).0["id"].as_str().is_some_and(|i| i != ctx.settings.device_id));
@@ -311,18 +313,42 @@ pub fn phone_invite(ctx: &Ctx) -> Result<Value> {
 /// A phone's token and mailbox gone from the hub (already gone counts).
 pub fn delete_phone(ctx: &Ctx, mailbox: &str) -> Result<()> { Hub::open(ctx)?.delete(&format!("/v1/phones/{mailbox}")) }
 
+/// A removal from a hub that `leave` could not make or confirm, kept until a removal or a join there settles it:
+/// `{url, text}`, the text as `leave` said it.
+const LEAVE_OWED: &str = "hub:leave_owed";
+
+/// What an earlier leave said about the hub these settings name still listing this computer; None when nothing is owed.
+pub fn leave_owed(ctx: &Ctx) -> Option<String> {
+    let v: Value = serde_json::from_str(&ctx.db.kv_get(LEAVE_OWED).ok()??).ok()?;
+    let base = normalize_url(&ctx.settings.hub_url).ok()?;
+    if v["url"].as_str() != Some(base.as_str()) { return None; }
+    v["text"].as_str().map(String::from)
+}
+
 /// Leave the hub: this computer's record and token go there, the token here; the settings fall back to off.
-/// Answers the fresh context, and when the hub still lists this computer (its removal failed, or its only token is
-/// one an earlier version kept without its hub, which is never sent), what to say about it: never a success.
+/// Answers the fresh context, and when the hub may still list this computer, what to say about it, never a success:
+/// the hub refused the removal, did not answer (not confirmed), or was not asked because the only token is one an
+/// earlier version kept without its hub (never sent). That stays owed: leaving again says it again.
 pub fn leave(ctx: &Ctx) -> Result<(Ctx, Option<String>)> {
     let url = &ctx.settings.hub_url;
-    let still = match Hub::open(ctx) {
-        Ok(h) => h.delete(&format!("/v1/devices/{}", ctx.settings.device_id)).err().map(|e| format!("The hub at {url} could not remove this computer ({e:#}), so it still lists it")),
-        Err(_) if needs_rejoin(ctx) => Some(format!("The hub at {url} still lists this computer: its token comes from an earlier version that did not record which hub gave it, so it was not sent")),
-        // never joined: there is nothing on a hub to remove
-        Err(_) => None,
-    }.map(|s| format!("{s}. To remove it, join that hub again (a code from a computer on it) and leave once more, or delete it there with the hub's admin token; only this computer or the admin may remove it."));
-    if let Some(s) = &still { crate::log::warn(&format!("hub: leaving: {s}")); }
+    let how = "To remove it, join that hub again (a code from a computer on it) and leave once more, or delete it there with the hub's admin token; only this computer or the admin may remove it.";
+    let (removed, still) = match Hub::open(ctx) {
+        Ok(h) => match h.delete(&format!("/v1/devices/{}", ctx.settings.device_id)) {
+            Ok(()) => (true, None),
+            // the request never got its answer: removed or not, nobody knows
+            Err(e) if e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some()) =>
+                (false, Some(format!("No answer from the hub at {url} ({e:#}), so it is not confirmed that it removed this computer. {how}"))),
+            Err(e) => (false, Some(format!("The hub at {url} did not remove this computer ({e:#}), so it still lists it. {how}"))),
+        },
+        Err(_) if needs_rejoin(ctx) => (false, Some(format!("The hub at {url} still lists this computer: its token comes from an earlier version that did not record which hub gave it, so it was not sent. {how}"))),
+        // nothing to send the removal with: one an earlier leave could not make is still owed, and said again
+        Err(_) => (false, leave_owed(ctx)),
+    };
+    if removed { let _ = ctx.db.kv_set(LEAVE_OWED, ""); }
+    if let (Some(text), Ok(base)) = (&still, normalize_url(url)) {
+        let _ = ctx.db.kv_set(LEAVE_OWED, &json!({"url": base, "text": text}).to_string());
+        crate::log::warn(&format!("hub: leaving: {text}"));
+    }
     if let Ok(base) = normalize_url(&ctx.settings.hub_url) { let _ = secrets::delete(&token_target_for(&ctx.settings.device_id, &base)); }
     let _ = secrets::delete(&token_target(&ctx.settings.device_id));
     let _ = ctx.db.kv_set(TOKEN_OF, "");
@@ -524,7 +550,7 @@ pub fn status(ctx: &Ctx) -> Value {
     let joined = token(ctx).is_some() && !ctx.settings.hub_url.is_empty();
     let last = kv("computers:last").and_then(|v| serde_json::from_str::<Value>(&v).ok()).unwrap_or(Value::Null);
     let rejoin = ctx.settings.sync_mode == "hub" && needs_rejoin(ctx);
-    json!({"url": ctx.settings.hub_url, "joined": joined, "rejoin": rejoin, "rejoin_text": if rejoin { json!(REJOIN) } else { Value::Null }, "devices": if joined { devices + 1 } else { 0 },
+    json!({"url": ctx.settings.hub_url, "joined": joined, "rejoin": rejoin, "rejoin_text": if rejoin { json!(REJOIN) } else { Value::Null }, "leave_owed": if joined { None } else { leave_owed(ctx) }, "devices": if joined { devices + 1 } else { 0 },
         "last_push": kv("hub:last_push").and_then(|v| v.parse::<i64>().ok()), "last_pull": kv("hub:last_pull").and_then(|v| v.parse::<i64>().ok()),
         "ws": kv("hub:ws").as_deref() == Some("1"), "error": if ctx.settings.sync_mode == "hub" { last["error"].clone() } else { Value::Null },
         "ring": has_ring(ctx), "ring_shown": kv("ring:shown").as_deref() != Some("0")})
