@@ -670,8 +670,35 @@ fn leaving_with_a_token_of_unknown_hub_says_the_hub_still_lists_this_computer() 
     assert!(still.contains("still lists this computer") && still.contains("admin token"), "{still}");
     assert_eq!(off.settings.sync_mode, "off", "syncing stops here all the same");
     assert!(hub.devices.lock().unwrap().contains_key(&b.ctx.settings.device_id), "the hub still has it, as said");
+    // leaving again (the token is gone by now) says the same, and so does the status, until a join settles it
+    assert_eq!(leave(&off).unwrap().1.as_deref(), Some(still.as_str()));
+    assert_eq!(status(&off)["leave_owed"].as_str(), Some(still.as_str()));
     // with its own hub's token, leaving removes it there and says nothing more
     let (_, still) = leave(&a.ctx).unwrap();
     assert_eq!(still, None);
     assert!(!hub.devices.lock().unwrap().contains_key(&a.ctx.settings.device_id));
+}
+
+/// A removal the hub refused, and one it never answered, are each said as what they are; neither is a success.
+#[test]
+fn leaving_tells_a_refused_removal_from_an_unanswered_one() {
+    let rt = runtime();
+    let (url, hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = joined(t.path(), &url);
+    // A's token no longer the hub's: the hub answers, and refuses
+    write_secret(&a.ctx, &token_target_of(&a.ctx), NO_FILE, "not-a-token").unwrap();
+    let still = leave(&a.ctx).unwrap().1.expect("refused is not a success");
+    assert!(still.contains("did not remove this computer") && still.contains("still lists it"), "{still}");
+    assert!(hub.devices.lock().unwrap().contains_key(&a.ctx.settings.device_id));
+    // B's hub gone quiet (nothing listens at its address any more): no answer, so not confirmed either way
+    let dead = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", l.local_addr().unwrap()) };
+    let mut gone = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
+    gone.settings.hub_url = dead.clone();
+    gone.save_settings().unwrap();
+    let gone = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
+    write_secret(&gone, &token_target_of(&gone), NO_FILE, &token(&b.ctx).unwrap()).unwrap();
+    let still = leave(&gone).unwrap().1.expect("no answer is not a success");
+    assert!(still.starts_with(&format!("No answer from the hub at {dead}")) && still.contains("not confirmed"), "{still}");
+    let _ = secrets::delete(&token_target_of(&gone));
 }

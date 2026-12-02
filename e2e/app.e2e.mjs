@@ -3039,6 +3039,31 @@ description: Bulk skill ${i}
     } finally { await phonesFakeOff(); await nav('#home'); }
   });
 
+  // ---- leaving a hub whose token an earlier version kept without its hub: offered, and said honestly ----
+  await test('hub: with a token of unknown hub the ⋯ still offers Leave the hub…, and leaving says the hub still lists this computer, never "Left the hub"', async () => {
+    await exec(`
+      const t = window.__TAURI__, real = window.__hubReal || t.core;
+      window.__hubReal = real;
+      const said = 'The hub at https://hub.example still lists this computer: its token comes from an earlier version that did not record which hub gave it, so it was not sent.';
+      const legacy = (c) => ({ ...c, mode: 'hub', hub: { ...(c.hub || {}), url: 'https://hub.example', joined: false, rejoin: true, rejoin_text: 'Join your hub again to keep syncing', ring: false } });
+      t.core = { ...real, invoke: async (cmd, a, o) => {
+        if (a && a.op === 'computers_status') return legacy(await real.invoke(cmd, a, o));
+        if (a && a.op === 'hub_leave') return { ...(await real.invoke(cmd, { ...a, op: 'computers_status' }, o)), still_listed: said };
+        return real.invoke(cmd, a, o);
+      } };`);
+    try {
+      await nav('#computers');
+      await hasText('[data-testid=hub-rejoin]', 'Join your hub again');
+      await click('[data-testid=sync-hub-menu]');
+      await click('.menu [data-testid=hub-leave]');
+      await hasText('.modal-card', 'Leave the hub?');
+      await click('#confirm-ok');
+      await hasText('#notice-text', 'still lists this computer');
+      assert.ok(!(await text('#notice-text')).includes('Left the hub'));
+      await shot('56-hub-leave-still-listed');
+    } finally { await exec('if (window.__hubReal) { window.__TAURI__.core = window.__hubReal; window.__hubReal = null; }'); }
+  });
+
   await test('phones (needs the phone operations): Pair a phone… shows the core\'s own QR code and six digits, and Cancel ends the pairing', async () => {
     await nav('#home');
     await nav('#computers');
