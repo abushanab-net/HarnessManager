@@ -1,8 +1,8 @@
 //! The direct connection's server: HTTPS on `listen_port` with mutual TLS, where the only client certificates
 //! let in are those of paired computers and phones (read from `peers` and `phones` at each handshake, so a
 //! forgotten computer or a revoked phone is refused at once). A computer gets the `/v1` routes: who this is, an
-//! origin's chunk list, a chunk, what runs here now and a transcript. A phone gets only the companion API (`/c1`,
-//! `crate::companion`): each connection carries who showed which certificate.
+//! origin's chunk list, a chunk, what runs here now, a transcript and this computer's sealed key vault. A phone
+//! gets only the companion API (`/c1`, `crate::companion`): each connection carries who showed which certificate.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -120,6 +120,7 @@ pub fn start(ctx: Arc<Ctx>, rt: &tokio::runtime::Handle, bind: IpAddr, port: u16
         .route("/v1/chunk/{origin}/{file}", get(chunk))
         .route("/v1/presence", get(presence))
         .route("/v1/transcript/{origin}/{harness}/{profile}/{id}", get(transcript))
+        .route("/v1/vault", get(vault))
         .route_layer(axum::middleware::from_fn(crate::companion::peers_only))
         .with_state(Served { ctx: ctx.clone(), record: Kept::default(), presence: Kept::default() })
         .merge(crate::companion::router(ctx.clone()));
@@ -210,6 +211,18 @@ async fn presence(State(s): State<Served>) -> Response {
         match kept(&s.presence, || folder::presence(&s.ctx)) {
             Ok(v) => Json(v).into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+        }
+    }).await
+}
+
+/// This computer's key vault, sealed with the vault key: any paired computer may fetch it, only one that was given
+/// that key opens it. Not there while key sync is off here.
+async fn vault(State(ctx): State<Arc<Ctx>>) -> Response {
+    blocking(move || {
+        if !switch(&ctx, "sync_keys", ctx.settings.sync_keys) { return StatusCode::NOT_FOUND.into_response(); }
+        match std::fs::read(ctx.data.join("vault.bin")) {
+            Ok(b) => (StatusCode::OK, b).into_response(),
+            Err(_) => StatusCode::NOT_FOUND.into_response(),
         }
     }).await
 }

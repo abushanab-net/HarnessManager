@@ -133,7 +133,31 @@ write(path.join(home, 'my-skill', 'SKILL.md'), '---\nname: my-skill\n---\nDo thi
 // ---------- driving the window: Playwright over the WebView2 DevTools protocol ----------
 // (Microsoft's documented way to automate WebView2 apps; the app is started with remote debugging on.)
 let page;
-const exec = (script, args = []) => page.evaluate(([s, a]) => new Function(s).apply(null, a), [script, args]);
+/** What the watcher below reported: "where: the element that sticks out", once each. */
+const wide = [], dialogs = new Set();
+// Any box that scrolls (a dialog, the page, a pane) and is wider than its frame logs where and what sticks out; a
+// row of a long folder path once pushed Start in a folder's button out of its dialog this way.
+const WIDE_WATCH = `if (!window.__wideWatch) {
+  window.__wideWatch = true;
+  const said = new Set(), log = (m) => { if (!said.has(m)) { said.add(m); console.log(m); } };
+  const say = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (e.dataset.testid ? '[' + e.dataset.testid + ']' : '') + [...e.classList].slice(0, 2).map((c) => '.' + c).join('');
+  const check = () => {
+    for (const d of document.querySelectorAll('.modal-card')) log('HRM-DLG ' + (d.getAttribute('aria-label') || d.querySelector('h2')?.textContent || '?'));
+    for (const c of document.querySelectorAll('body *')) {
+      if (c.scrollWidth <= c.clientWidth + 1 || !c.clientWidth || !/auto|scroll/.test(getComputedStyle(c).overflowX)) continue;
+      const lim = c.getBoundingClientRect().left + c.clientLeft + c.clientWidth + 1;
+      const out = [...c.querySelectorAll('*')].filter((d) => d.getBoundingClientRect().right > lim && d.parentElement.getBoundingClientRect().right <= lim);
+      const dlg = c.closest('.modal-card');
+      log('HRM-WIDE ' + (dlg ? 'dialog "' + (dlg.getAttribute('aria-label') || '') + '"' : location.hash) + ' ' + say(c) + ': ' + (out.slice(0, 2).map(say).join(', ') || '?'));
+    }
+  };
+  let t = 0;
+  // a throttle, not a debounce: a page that redraws every few ms would otherwise never be checked
+  const soon = () => { if (!t) t = requestAnimationFrame(() => { t = 0; check(); }); };
+  const go = () => { new MutationObserver(soon).observe(document.body, { childList: true, subtree: true, characterData: true }); addEventListener('resize', soon); };
+  document.body ? go() : addEventListener('DOMContentLoaded', go);
+}`;
+const exec =(script, args = []) => page.evaluate(([s, a]) => new Function(s).apply(null, a), [script, args]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn, what, ms = 15000) {
   const end = Date.now() + ms;
@@ -194,6 +218,11 @@ try {
   await page.setViewportSize({ width: 1280, height: 800 }).catch(() => {});
   page.on('console', (m) => { if (m.type() === 'error') console.log('     [window] ' + m.text()); });
   page.on('pageerror', (e) => console.log('     [window] ' + e.message));
+  // every dialog and page the run draws, watched for content wider than its frame (a sideways scroll bar)
+  page.on('console', (m) => { const t = m.text(); if (t.startsWith('HRM-WIDE ') && !wide.includes(t.slice(9))) wide.push(t.slice(9)); if (t.startsWith('HRM-DLG ')) dialogs.add(t.slice(8)); });
+  await page.addInitScript(WIDE_WATCH);
+  // the window may still be loading its page when it is first reached: a script run then is lost with the old page, so it is tried again
+  await waitFor(() => exec(WIDE_WATCH).then(() => true), 'the window ready for scripts', 30000);
   await waitFor(() => exec(`return !!document.querySelector('nav.nav a')`), 'the window drawn');
   await exec(`localStorage.setItem('hm.firstrun', '1'); document.querySelector('[data-testid=firstrun-later]')?.click();`);
 
@@ -407,7 +436,7 @@ try {
           tall: [...document.querySelectorAll('.ov-table tbody :is(.ov-name, .pill, .ov-lim .t span, .ov-lim .t b, .ov-verdict, .ov-unread, .ov-more)')].filter((e) => h(e) > 22).map((e) => e.className + ' ' + e.textContent),
           // and nothing reaches into the next column
           over: rows.flatMap((r) => [...r.cells].filter((td) => [...td.querySelectorAll('*')].some((e) => e.getBoundingClientRect().right > td.getBoundingClientRect().right + 0.5)).map((td) => r.dataset.name + ' col ' + td.cellIndex)),
-          lims: [...long.querySelectorAll('.ov-lim')].map((l) => l.querySelector('.t span').textContent), cut: (() => { const s = long.querySelectorAll('.ov-lim .t span')[2]; return [s.scrollWidth > s.clientWidth, s.closest('.ov-lim').title]; })(),
+          lims: [...long.querySelectorAll('.ov-lim')].map((l) => l.querySelector('.t span').textContent), cut: (() => { const s = long.querySelectorAll('.ov-lim .t span')[1]; return [s.scrollWidth > s.clientWidth, s.closest('.ov-lim').title]; })(),
           more: [long.querySelector('.ov-more').textContent, long.querySelector('.ov-more').title], name: (() => { const n = long.querySelector('.ov-name'); return n.scrollWidth > n.clientWidth; })(),
           plan: (() => { const p = long.querySelector('.ov-plan'); return [p.getBoundingClientRect().width <= 104, p.title]; })(), wide: sheet.scrollWidth > sheet.clientWidth };`, [long]);
       assert.equal(d.names.length, 9, 'one row per account');
@@ -415,7 +444,7 @@ try {
       assert.deepEqual([...new Set(d.rows)], [48], 'every row is 48 px: ' + d.rows);
       assert.deepEqual(d.tall, [], 'nothing wraps to a second line');
       assert.deepEqual(d.over, [], 'nothing reaches into the next column');
-      assert.deepEqual(d.lims, ['5h', 'Wk', 'Gemini 3 Pro High and Low thinking'], 'three limits in the line');
+      assert.deepEqual(d.lims, ['Wk', 'Gemini 3 Pro High and Low thinking', '5h'], 'three limits in the line: week, model, 5-hour');
       assert.ok(d.cut[0] && d.cut[1].startsWith('Week · Gemini 3 Pro High and Low thinking: 55% left'), 'a long label is cut with an ellipsis, whole on hover: ' + d.cut);
       assert.equal(d.more[0], '+2', 'the fourth and fifth behind +N');
       assert.ok(d.more[1].includes('Gemini 3 Flash and Flash Lite: 90% left') && d.more[1].includes('Claude models through Antigravity: 20% left'), 'listed on hover: ' + d.more[1]);
@@ -430,20 +459,20 @@ try {
     try {
       await overview();
       await $('[data-testid=lane-agy-main]');
-      const read = `const row = (r) => ({ limits: [...r.querySelectorAll('.ov-lim')].map((l) => l.textContent.trim()).join(' ') || r.cells[1].textContent.trim(), verdict: r.querySelector('.ov-verdict').textContent, tone: r.querySelector('.ov-verdict').className.replace(/ov-verdict|trunc/g, '').trim(),
+      const read = `const row = (r) => ({ limits: [...r.querySelectorAll('.ov-lim:not(.gap)')].map((l) => l.textContent.trim()).join(' ') || r.cells[1].textContent.trim(), verdict: r.querySelector('.ov-verdict').textContent, tone: r.querySelector('.ov-verdict').className.replace(/ov-verdict|trunc/g, '').trim(),
           lane: ['fill', 'warn', 'starve', 'tick'].filter((c) => r.querySelector('.ov-lane .' + c)).join(' ') || r.querySelector('.ov-lane').getAttribute('class'),
           acts: [...r.querySelectorAll('button, a')].map((b) => [b.textContent, b.dataset.act, b.disabled, b.title].join('|')) });
         return Object.fromEntries([...document.querySelectorAll('.ov-table tbody tr')].map((r) => [r.dataset.name, row(r)]));`;
       const d = await exec(read);
       const want = {
-        'work-max': ['5h64% Wk41% Fable35%', /^≈ Out \w{3} \d\d:\d\d$/, 'warnT', 'fill warn starve tick', /^Start\|start\|false\|/],
-        'claude-main': ['5h100% Wk78% Fable80%', /^Lasts until \w{3} \d\d:\d\d$/, '', 'fill tick', /^Start\|start\|false\|/],
+        'work-max': ['Wk41% Fable35% 5h64%', /^≈ Out \w{3} \d\d:\d\d$/, 'warnT', 'fill warn starve tick', /^Start\|start\|false\|/],
+        'claude-main': ['Wk78% Fable80% 5h100%', /^Lasts until \w{3} \d\d:\d\d$/, '', 'fill tick', /^Start\|start\|false\|/],
         'client-acme': ['—', /^Login expired$/, 'negT', 'ov-lane none', /^Log in\|login\|false\|/],
         'team-ci': ['—', /^Pay per use · ≈ \$4\.20 today$/, 'plain', 'ov-lane none', /^Start\|start\|false\|/],
-        'codex-main': ['5h90% Wk0%', /^Used up · back \d\d:\d\d$/, 'negT', 'fill warn starve tick', /^Start\|start\|true\|Used up · back \d\d:\d\d$/],
-        'codex-personal': ['5h100% Wk88%', /^Lasts until \w{3} \d\d:\d\d$/, '', 'fill tick', /^Start\|start\|false\|/],
+        'codex-main': ['Wk0% 5h90%', /^Used up · back \d\d:\d\d$/, 'negT', 'fill warn starve tick', /^Start\|start\|true\|Used up · back \d\d:\d\d$/],
+        'codex-personal': ['Wk88% 5h100%', /^Lasts until \w{3} \d\d:\d\d$/, '', 'fill tick', /^Start\|start\|false\|/],
         'opencode-main': ['—', /^No plan limits$/, 'plain', 'ov-lane none', /^Start\|start\|false\|/],
-        'agy-main': ['5h100% Wk100%', /^Lasts until next \w{3}$/, '', 'fill tick', /^Start\|start\|false\|/],
+        'agy-main': ['Wk100% 5h100%', /^Lasts until next \w{3}$/, '', 'fill tick', /^Start\|start\|false\|/],
       };
       assert.deepEqual(Object.keys(d), Object.keys(want), 'one row per account, in the accounts\' order');
       for (const [name, [limits, verdict, tone, lane, act]] of Object.entries(want)) {
@@ -813,6 +842,8 @@ try {
     await nav('#account?name=claude-main');
     await click('[data-act=start-in-folder]');
     await hasText('[data-testid=sd-dir]', repo);
+    // a long recent folder does not push Choose folder… out of the dialog
+    assert.deepEqual(await exec("const c = document.querySelector('.modal-card'), r = c.getBoundingClientRect().right; return [c.scrollWidth <= c.clientWidth, document.getElementById('sd-choose').getBoundingClientRect().right <= r]"), [true, true], 'the folder row fits the dialog');
     await click('[data-testid=sd-skip]');
     await type('[data-testid=sd-args]', '--model opus --append-system-prompt "Be brief"');
     await shot('05b-start-in-folder');
@@ -1196,8 +1227,8 @@ try {
       assert.deepEqual(live.primary, ['follow-end'], 'Follow live is the one primary');
       await hasText('#sheet .a-pill.live', 'LIVE');
       await click('[data-testid=session-menu]');
-      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …'))"),
-        ['Resume in …', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the terminal and the log folder behind ⋯');
+      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …')).filter((x) => !x.startsWith('Resume as '))"),
+        ['Resume in …', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the terminal and the log folder behind ⋯ (with Resume as …, checked where a session is read)');
       await page.keyboard.press('Escape');
     } finally { await exec('window.__TAURI__.core = window.__core'); await nav('#sessions'); }
   });
@@ -1325,6 +1356,14 @@ try {
     hrm('settings', 'router_port', String(port));
     await nav('#routing');
     await click('[data-testid=provider-add]');
+    for (const [preset, name, format, url] of [
+      ['anthropic', 'Anthropic API', 'anthropic', 'https://api.anthropic.com'],
+      ['openai', 'OpenAI API', 'openai', 'https://api.openai.com/v1'],
+    ]) {
+      await select('#pv-preset', preset);
+      assert.deepEqual(await exec("return ['pv-name','pv-format','pv-url'].map((id) => document.getElementById(id).value)"), [name, format, url]);
+    }
+    await select('#pv-preset', 'custom');
     await type('[data-testid=pv-id]', 'openrouter');
     await select('[data-testid=pv-format]', 'openai');
     await type('[data-testid=pv-url]', 'https://openrouter.ai/api/v1');
@@ -1396,9 +1435,9 @@ try {
         return { labels: lims.map((l) => l.querySelector('.t span').textContent), cut: lims.map((l) => cut(l.querySelector('.t span'))), titles: lims.map((l) => l.title.split(',')[0]),
           more: row.querySelector('.lim-more').textContent, moreTitle: row.querySelector('.lim-more').title, plan: [cut(plan), plan.title],
           fits: row.querySelector('.lims').getBoundingClientRect().right <= row.querySelector('.wk-reset').getBoundingClientRect().left };`, [row]);
-      assert.deepEqual(w.labels, ['5h', 'Wk', 'Claude and GPT models'], 'three limits, by their short names');
-      assert.deepEqual(w.cut, [false, false, true], 'the long name is cut with an ellipsis');
-      assert.deepEqual(w.titles, ['5-hour session: 64% left (36% used)', 'Week: 41% left (59% used)', 'Week · Claude and GPT models: 35% left (65% used)'], 'each bar says the whole of it in its title');
+      assert.deepEqual(w.labels, ['Wk', 'Claude and GPT models', '5h'], 'three limits, by their short names: week, model, 5-hour');
+      assert.deepEqual(w.cut, [false, true, false], 'the long name is cut with an ellipsis');
+      assert.deepEqual(w.titles, ['Week: 41% left (59% used)', 'Week · Claude and GPT models: 35% left (65% used)', '5-hour session: 64% left (36% used)'], 'each bar says the whole of it in its title');
       assert.equal(w.more, '+2', 'the other two go behind +2');
       assert.ok(w.moreTitle.includes('Week · Sonnet: 0% left (100% used)') && w.moreTitle.includes('Week · Opus: 88% left'), 'and are named in its title: ' + w.moreTitle);
       assert.deepEqual(w.plan, [true, 'Enterprise premium seat with a very long plan name'], 'a long plan name is cut too, whole in its title');
@@ -1718,7 +1757,7 @@ try {
     assert.deepEqual(await paneRules(), { small: [], low: [], wide: false, above: [] }, 'nothing under 12 px, no control under 28 px, nothing wider than the pane');
     // ⋯ holds what the session page's ⋯ holds, and Esc closes the menu, not the pane
     await click('[data-testid=pane-menu]');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim())"), ['Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'the terminal and the log folder behind ⋯');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim()).filter((x) => !x.startsWith('Resume as '))"), ['Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'the terminal and the log folder behind ⋯');
     await page.keyboard.press('Escape');
     await waitFor(async () => !(await exec("return !!document.querySelector('.menu')")), 'the menu closed');
     assert.ok((await paneFacts()).pane, 'and the pane stayed');
@@ -1811,7 +1850,7 @@ try {
       assert.deepEqual((await paneFacts()).primaries, ['pane:Follow live'], 'one primary');
       assert.equal(await exec("return document.querySelector('[data-testid=pane-primary]').getAttribute('href')"), '#session?profile=claude-main&id=s-main-1', 'which opens its page, following');
       await click('[data-testid=pane-menu]');
-      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …'))"),
+      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …')).filter((x) => !x.startsWith('Resume as '))"),
         ['Resume in …', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the terminal and the log folder behind ⋯, as on its page');
       await page.keyboard.press('Escape');
       // from another computer, resumable here: Resume here; what the index knows is shown, the rest is said to be there, and nothing is fetched
@@ -1971,8 +2010,8 @@ try {
       assert.equal((await text('[data-testid=state-codex-main]')).replace(/\s+/g, ' ').split(' back ')[0], 'Used up', 'and the row\'s state does');
       // three limit windows beside the pane: each on the row with its short name whole, each on its own line in the pane
       const lims = await exec("return [...document.querySelectorAll('[data-testid=row-codex-main] .lim .t')].map((t) => [t.textContent, t.firstElementChild.scrollWidth > t.firstElementChild.clientWidth])");
-      assert.deepEqual(lims, [['5h100%', false], ['Wk0%', false], ['Fable88%', false]], 'the row\'s three limits, no name cut');
-      assert.ok(/5-hour 100% .* Week 0% .* Week · Fable 88% /.test((await text('[data-testid=pane-limits]')).replace(/\s+/g, ' ')), 'the pane\'s three windows: ' + (await text('[data-testid=pane-limits]')).replace(/\s+/g, ' '));
+      assert.deepEqual(lims, [['Wk0%', false], ['Fable88%', false], ['5h100%', false]], 'the row\'s three limits, no name cut');
+      assert.ok(/Week 0% .* Week · Fable 88% .* 5-hour 100% /.test((await text('[data-testid=pane-limits]')).replace(/\s+/g, ' ')), 'the pane\'s three windows: ' + (await text('[data-testid=pane-limits]')).replace(/\s+/g, ' '));
       const facts = await rowFacts();
       assert.deepEqual([[...new Set(facts.heights)], facts.wrapped, facts.overlap], [[44], [], []], 'and the rows still hold: 44 px, nothing wrapped, no column into the next');
     }, `if (op === 'state') { const soon = Date.now() + 3600e3, q = r.profiles.find((x) => x.name === 'codex-main').quota, t = q.tiers.find((x) => x.id === 'week'); t.used = 100; t.resets_at = soon;
@@ -2692,7 +2731,7 @@ description: Bulk skill ${i}
     assert.deepEqual(d.cards, [d.name], 'only this computer');
     assert.deepEqual(d.facts, ['System', 'App version', 'Last seen', 'Connection'], 'the four facts of a card');
     assert.match(d.count, /^\d+ sessions? running$/, 'and its one key number');
-    assert.deepEqual(d.switches, ['Carry transcripts', 'Share what runs here', 'Connect directly'], 'three rows of switches');
+    assert.deepEqual(d.switches, ['Carry transcripts', 'Share what runs here', 'Connect directly', 'Sync API keys'], 'four rows of switches');
     assert.equal(d.syncNow, false, 'no Sync now and no last round while sync is off');
     assert.equal(d.chip, true, 'no computers chip while sync is off');
     assert.equal(d.status, 'Sync is off: only this computer.', 'the status says the plain fact');
@@ -2717,6 +2756,38 @@ description: Bulk skill ${i}
     await nav('#projects');
     await $('[data-testid=project-cards] .a-pcard');
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=pcard-pcs]')")), 'Projects as before');
+  });
+
+  await test('computers: key sync turns on with a new vault key, shown once, and its menu lists the vault', async () => {
+    await nav('#computers');
+    assert.equal(await exec("return document.querySelector('[data-testid=st-keys]').checked"), false, 'off by default');
+    await click('[data-testid=st-keys]');
+    await $('[data-testid=keys-in]');
+    // closed without turning it on, the switch goes back
+    await page.keyboard.press('Escape');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === false, 'back to off');
+    await click('[data-testid=st-keys]');
+    await $('[data-testid=keys-in]');
+    await shot('70-keys-on');
+    await click('[data-testid=keys-ok]');
+    await hasText('[data-testid=vault-body]', 'This computer made the vault key');
+    assert.match(await exec("return document.querySelector('[data-testid=vault-key]').textContent"), /^([A-Z2-7]{4} ){7}[A-Z2-7]{4}$/, 'the key in 8 groups of 4');
+    await shot('71-vault-key');
+    await click('[data-testid=vault-saved]');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === true, 'the switch is on');
+    await hasText('[data-testid=keys-line]', 'in the vault');
+    await shot('72-keys-on-row');
+    await click('[data-testid=keys-menu]');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent)"), ['Keys in the vault…', 'Show the vault key…', 'Enter another vault key…', 'Make a new vault key…']);
+    await click('.menu [data-testid=keys-list]');
+    await $('[data-testid=vault-list]');
+    await shot('73-vault-list');
+    await page.keyboard.press('Escape');
+    // off again behind a confirm; the setting is the backend's
+    await click('[data-testid=st-keys]');
+    await click('#confirm-ok');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === false, 'the switch is off');
+    assert.equal(JSON.parse(hrm('computers', 'keys', 'status', '--json')).on, false);
   });
 
   await test("computers: a card says when part of another computer's history is missing here", async () => {
@@ -3003,7 +3074,7 @@ description: Bulk skill ${i}
     write(path.join(devDir, 'journal', file), chunk);
     write(path.join(devDir, 'device.json'), JSON.stringify({ id: dev, name: 'LAPTOP', os: 'windows', app_version: '1.3.2', incarnation: inc, roots: { [key]: cwd }, updated_at: Date.now() }));
     write(path.join(devDir, 'manifest.json'), JSON.stringify({ incarnation: inc, last_seq: 3, chunks: [{ file, from: 1, to: 3, sha256: createHash('sha256').update(chunk).digest('hex'), bytes: Buffer.byteLength(chunk) }] }));
-    write(path.join(devDir, 'presence.json'), JSON.stringify({ at: Date.now(), app_version: '1.3.2', running: [{ profile: 'claude-main', harness: 'claude', project: key, project_name: 'platform-gitops', session_id: 'laptop-s2', cwd, started_at: Date.now() - 600000 }], accounts: { 'claude-main': { tokens_5m: 5000, requests_5m: 4 } }, tps_5m: 16 }));
+    write(path.join(devDir, 'presence.json'), JSON.stringify({ at: Date.now(), app_version: '1.3.2', running: [{ profile: 'claude-main', harness: 'claude', project: key, project_name: 'platform-gitops', session_id: 'laptop-s1', cwd, started_at: Date.now() - 600000 }], accounts: { 'claude-main': { tokens_5m: 5000, requests_5m: 4 } }, tps_5m: 16 }));
     // the folder is chosen (what the Change… button does after the picker), then Sync now runs a round
     await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: { sync_mode: 'folder', sync_folder: arguments[0] } })", [sync]);
     assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).sync_mode, 'folder', 'saved in settings');
@@ -3051,7 +3122,7 @@ description: Bulk skill ${i}
     assert.ok((await exec("return document.querySelector('[data-testid=lane-claude-main]').title")).includes('LAPTOP'), 'the account running there names that computer on hover');
     assert.ok((await text('[data-testid=route]')).length > 0, 'and the selected route names its computers');
     assert.ok((await exec("return [...document.querySelectorAll('[data-testid=activity-pc] button')].map((a) => a.title).join(' ')")).includes('LAPTOP'), 'the year clock has a switch per computer, with the name on hover');
-    await hasText('[data-testid=activity] .year-clock-pcs', 'LAPTOP');
+    await hasText('[data-testid=activity] .year-clock-pcs', 'LAPTOP: 3.4k');
     assert.ok((await exec("const s = document.getElementById('sheet'); return s.scrollWidth <= s.clientWidth")), 'nothing on the Overview is wider than the page');
     await shot('19c-overview-all-computers');
     // three computers with long names (the owner's case): the switch stays inside the year clock's card
@@ -3059,6 +3130,7 @@ description: Bulk skill ${i}
     try { const got = await exec("const q = (s) => document.querySelector(s), r = (e) => e.getBoundingClientRect(), seg = q('[data-testid=activity-pc] .seg'), b = seg.lastElementChild; const shown = getComputedStyle(b.querySelector('.pc-name')).display !== 'none'; b.querySelector('.pc-name').textContent = 'DEVELOPMENT-WORKSTATION'; seg.append(b.cloneNode(true), b.cloneNode(true)); const out = [shown, Math.round(r(seg).right) <= Math.round(r(q('[data-testid=activity]')).right), Math.round(r(seg.lastElementChild).right) <= Math.round(r(seg).right), r(q('[data-testid=activity] .panel-title')).height < 30]; seg.lastElementChild.remove(); seg.lastElementChild.remove(); return out"); assert.equal(got.join(), 'true,true,true,true', 'the switch of the year clock shows the names, stays inside its card with long ones, keeps its buttons inside itself, and the title stays on one line: ' + got); } finally { await page.setViewportSize({ width: 1280, height: 800 }); }
     await click('[data-testid=activity-pc-' + dev + ']');
     await hasText('[data-testid=activity] .year-clock-center', 'LAPTOP');
+    await hasText('[data-testid=activity] .year-clock-center', '3.4k');
     await click('[data-testid=scope]');
     await click('[data-testid=scope-here]');
     await waitFor(async () => (await text('[data-testid=scope]')).includes('This computer'), 'This computer picked');
@@ -3078,7 +3150,9 @@ description: Bulk skill ${i}
     await click('[data-testid=pc-here]');
     await waitFor(async () => (await exec("return !!document.querySelector('[data-testid=session-s-main-1]')")) && !(await exec("return !!document.querySelector('[data-testid=session-laptop-s1]')")), 'only this computer\'s sessions');
     await click('[data-testid=pc-all]');
-    await $('[data-testid=session-laptop-s1]');
+    await hasText('[data-testid=session-laptop-s1] [data-act=open-session]', 'Follow');
+    await click('[data-testid=read-laptop-s1]');
+    await hasText('[data-testid=pane-primary]', 'Follow live');
     // Projects: the repository both computers have carries two dots; the counts sum both
     await nav('#projects?days=all');
     const card = () => exec("return [...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops'))?.querySelector('[data-testid=pcard-pcs]')?.outerHTML || ''");
@@ -3741,8 +3815,8 @@ description: Bulk skill ${i}
     assert.ok(lay.n >= 2 && lay.row && lay.widths.length === 1 && lay.heads, 'a card per computer, three to a row and equally wide, each with its dot, its ⋯, four facts and a key number: ' + JSON.stringify(lay));
     assert.deepEqual(lay.ways, [true, true], 'the two ways side by side');
     assert.ok(lay.order, 'the cards, then how the computers sync: the ways over the switches');
-    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 3, 'three switches in one column: ' + lay.ctl);
-    assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Connect directly,switch,true'], 'each switch is named and says On or Off');
+    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 4, 'four switches in one column: ' + lay.ctl);
+    assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Connect directly,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
     assert.deepEqual(lay.primary, ['Pair a computer…'], 'one primary button');
     assert.deepEqual(lay.low, [], 'every control at least 28 px tall');
     assert.ok(lay.wide, 'nothing wider than the page');
@@ -4327,6 +4401,35 @@ description: Bulk skill ${i}
     } finally {
       for (const name of [cl, cx]) try { hrm('remove', name, '--delete-home'); } catch {}
     }
+  });
+
+  // last of the session tests: the copy it makes is a session of the other account, which the lists above do not expect
+  await test('resume as another account: ⋯ lists the other accounts of the tool, and a copy opens in the one chosen as a fork', async () => {
+    await nav('#session?profile=claude-main&id=s-main-1');
+    await hasText('[data-testid=session-title]', 'Longhorn backup target');
+    await click('[data-testid=session-menu]');
+    const items = await waitFor(() => exec("const b = [...document.querySelectorAll('.menu [data-testid^=resume-as-]')]; return b.length ? b.map((x) => [x.dataset.testid.slice(10), x.textContent.trim()]) : null"), 'Resume as items');
+    const names = items.map((x) => x[0]);
+    assert.ok(!names.includes('claude-main'), 'not the account it is in');
+    assert.ok(names.every((n) => !n.startsWith('codex') && !n.startsWith('agy')), 'only accounts of its tool: ' + names);
+    assert.ok(items.every((x) => x[1].startsWith('Resume as ')), 'each says so');
+    await shot('08b-session-resume-as');
+    const to = names[0];
+    await click(`[data-testid=resume-as-${to}]`);
+    const copy = path.join(home, '.claude-' + to, 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'), 's-main-1.jsonl');
+    await waitFor(() => readLines(termLog).some((t) => t.cwd === repo && t.args.join(' ') === `run ${to} -- --resume ${copy} --fork-session`), 'resumed as ' + to);
+    assert.equal(fs.readFileSync(copy, 'utf8'), fs.readFileSync(path.join(home, '.claude', 'projects', 'p', 's-main-1.jsonl'), 'utf8'), 'the copy is the transcript, the original kept');
+  });
+
+  await test('layout: no dialog, page or pane the run drew was wider than its frame', async () => {
+    // a long path with no spaces, as Apps' "Remove this copy?" shows one, which no other test draws
+    await exec("import('./core.js').then((c) => c.confirmDialog('Remove this copy?', 'The copy at <span class=\"mono\">' + 'C:\\\\Users\\\\someone\\\\AppData\\\\Roaming\\\\npm\\\\node_modules'.repeat(3) + '</span> is removed.', 'Remove'))");
+    await $('.modal-card[aria-label]');
+    await sleep(300);
+    await exec("document.querySelector('[data-act=dialog-close]').click()");
+    await sleep(500);
+    console.log('     dialogs checked: ' + [...dialogs].sort().join(' | '));
+    assert.deepEqual(wide, [], 'these scrolled sideways:\n' + wide.join('\n'));
   });
 
   exitCode =results.some((r) => r[1] !== 'ok') ? 1 : 0;

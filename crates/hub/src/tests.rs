@@ -314,12 +314,13 @@ async fn a_phone_token_reaches_only_its_own_mailbox() {
     let (p1, t1) = phone(&hub, &a).await;
     let (_p2, t2) = phone(&hub, &a).await;
     // nothing of the computers' routes
-    for path in ["/v1/devices", "/v1/presence", "/v1/rendezvous", "/v1/chunks/aaaa", "/v1/chunk/aaaa/x", "/v1/transcripts/aaaa/k"] {
+    for path in ["/v1/devices", "/v1/presence", "/v1/rendezvous", "/v1/chunks/aaaa", "/v1/chunk/aaaa/x", "/v1/transcripts/aaaa/k", "/v1/vault"] {
         assert_eq!(as_token(reqwest::Method::GET, &hub, &t1, path).send().await.unwrap().status(), StatusCode::UNAUTHORIZED, "{path}");
     }
     assert_eq!(as_token(reqwest::Method::POST, &hub, &t1, "/v1/invite").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(as_token(reqwest::Method::POST, &hub, &t1, "/v1/phones/invite").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(as_token(reqwest::Method::PUT, &hub, &t1, "/v1/presence").body("x").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(as_token(reqwest::Method::PUT, &hub, &t1, "/v1/vault").body("x").send().await.unwrap().status(), StatusCode::UNAUTHORIZED, "no key vault for a phone");
     let mut req = format!("{}/v1/events", hub.url.replace("http://", "ws://")).into_client_request().unwrap();
     req.headers_mut().insert("Authorization", format!("Bearer {t1}").parse().unwrap());
     assert!(tokio_tungstenite::connect_async(req).await.is_err(), "no events for a phone");
@@ -518,4 +519,19 @@ async fn a_hub_upgraded_from_the_first_mailbox_version_keeps_its_mail() {
     let list: Value = a.req(reqwest::Method::GET, &again, &format!("/v1/mail/{p}/up")).send().await.unwrap().json().await.unwrap();
     let total: i64 = list["mail"].as_array().unwrap().iter().map(|m| m["bytes"].as_i64().unwrap()).sum();
     assert!(total <= super::MAILBOX_MAX, "trimmed to the cap, old messages counted: {total}");
+}
+
+#[tokio::test]
+async fn each_computer_keeps_one_vault_slot_and_deleting_the_computer_takes_it() {
+    let hub = start(2048).await;
+    let (a, b) = joined(&hub).await;
+    assert_eq!(a.req(reqwest::Method::PUT, &hub, "/v1/vault").body(b"sealed-a1".to_vec()).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(a.req(reqwest::Method::PUT, &hub, "/v1/vault").body(b"sealed-a2".to_vec()).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(b.req(reqwest::Method::PUT, &hub, "/v1/vault").body(b"sealed-b".to_vec()).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let v: Value = b.req(reqwest::Method::GET, &hub, "/v1/vault").send().await.unwrap().json().await.unwrap();
+    assert_eq!((&v["aaaa"]["blob"], &v["bbbb"]["blob"]), (&json!(b64(b"sealed-a2")), &json!(b64(b"sealed-b"))), "the newer write replaces its own slot, never another's");
+    assert_eq!(reqwest::Client::new().get(format!("{}/v1/vault", hub.url)).send().await.unwrap().status(), StatusCode::UNAUTHORIZED, "{v}");
+    assert_eq!(a.req(reqwest::Method::DELETE, &hub, "/v1/devices/aaaa").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let v: Value = b.req(reqwest::Method::GET, &hub, "/v1/vault").send().await.unwrap().json().await.unwrap();
+    assert!(v.get("aaaa").is_none() && v.get("bbbb").is_some(), "{v}");
 }

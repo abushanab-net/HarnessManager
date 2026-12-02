@@ -102,7 +102,12 @@ jobs:
         run: |
           # a cross-compiled build (matrix.target) lands under target/<triple>/ and the sidecar is named by that triple
           triple="${{ matrix.target }}"
-          if [ -n "$triple" ]; then cargo build --release -p hrm --target "$triple"; out="target/$triple/release"
+          if [ "${{ matrix.os }}" = windows ]; then
+            if [ -z "$triple" ]; then triple=$(rustc -vV | sed -n 's/^host: //p'); fi
+            # The bundled CLI must start on Windows without an installed Visual C++ runtime.
+            RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static" cargo build --release -p hrm --target "$triple"
+            out="target/$triple/release"
+          elif [ -n "$triple" ]; then cargo build --release -p hrm --target "$triple"; out="target/$triple/release"
           else cargo build --release -p hrm; triple=$(rustc -vV | sed -n 's/^host: //p'); out="target/release"; fi
           mkdir -p app/src-tauri/binaries
           cp "$out/hrm${{ matrix.ext }}" "app/src-tauri/binaries/hrm-${triple}${{ matrix.ext }}"

@@ -284,6 +284,8 @@ pub fn add_profile(ctx: &Ctx, req: AddRequest) -> Result<ProfileView> {
     reg.add_profile(p.clone())?;
     if let Some(k) = req.api_key.filter(|k| !k.trim().is_empty()) {
         crate::secrets::set_key(&crate::secrets::key_target(&p.name), k.trim())?;
+        // as the list keeps it: `add_profile` stamps its creation time, which the vault item is named by
+        crate::sync::vault::note_account(ctx, reg.get(&p.name)?, Some(k.trim()));
     }
     h.prepare(ctx, &p)?;
     ctx.save_registry(&reg)?;
@@ -309,6 +311,7 @@ pub fn remove_profile(ctx: &Ctx, name: &str, delete_home: bool) -> Result<()> {
     }
     ctx.save_registry(&reg)?;
     if let Err(e) = crate::secrets::delete(&crate::secrets::key_target(name)) { crate::log::warn(&format!("removed {name}, but its API key stays in {}: {e:#}", crate::secrets::store().name)); }
+    else if p.kind == Kind::ApiKey { crate::sync::vault::note_account(ctx, &p, None); }
     // the main profile's saved login is the user's own Antigravity login: never deleted from here
     if p.harness == "agy" && !p.main {
         if let Err(e) = harness::agy::Agy.forget(ctx, name) { crate::log::warn(&format!("removed {name}, but its saved Antigravity login stays: {e:#}")); }
@@ -377,7 +380,16 @@ pub fn set_api_key(ctx: &Ctx, name: &str, key: &str) -> Result<()> {
     let reg = ctx.registry()?;
     let p = reg.get(name)?;
     if p.kind != Kind::ApiKey { bail!("'{name}' is not an API-key profile"); }
-    crate::secrets::set_key(&crate::secrets::key_target(name), key.trim())
+    crate::secrets::set_key(&crate::secrets::key_target(name), key.trim())?;
+    crate::sync::vault::note_account(ctx, p, Some(key.trim()));
+    Ok(())
+}
+
+/// Delete an account's saved key; with key sync on, the other computers delete their copy too.
+pub fn delete_api_key(ctx: &Ctx, name: &str) -> Result<()> {
+    crate::secrets::delete(&crate::secrets::key_target(name))?;
+    if let Some(p) = ctx.registry()?.profiles.iter().find(|p| p.name == name) { crate::sync::vault::note_account(ctx, p, None); }
+    Ok(())
 }
 
 /// Spec for running a profile, after making it the active login where the harness needs that.
@@ -662,7 +674,11 @@ fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>) -> Result<Vec<
         } else if m.device != *me {
             m.resumable = Some(crate::transcripts::resumable(&m, &roots, reg));
         } else {
-            m.continued_from = forks.get(&crate::db::session_key(&m)).and_then(|d| names.get(d).cloned());
+            // from another computer: its name; from another account here: that account's
+            m.continued_from = forks.get(&crate::db::session_key(&m)).and_then(|d| match d.strip_prefix("account:") {
+                Some(a) => Some(format!("account {}", reg.profiles.iter().find(|p| p.name == a).and_then(|p| p.label.clone()).unwrap_or_else(|| a.to_string()))),
+                None => names.get(d).cloned(),
+            });
         }
         out.push(m);
     }
@@ -900,6 +916,9 @@ pub fn import_powershell(ctx: &Ctx, path: Option<PathBuf>) -> Result<crate::impo
     let path = path.unwrap_or_else(|| crate::import::default_ps_registry(ctx));
     crate::import::import_powershell(&mut reg, &path, &mut rep)?;
     ctx.save_registry(&reg)?;
+    for p in reg.profiles.iter().filter(|p| rep.keys.contains(&p.name)) {
+        crate::sync::vault::note_account(ctx, p, crate::secrets::get_key(&crate::secrets::key_target(&p.name)).as_deref());
+    }
     for p in &reg.profiles { let _ = harness::of(p).prepare(ctx, p); }
     Ok(rep)
 }
@@ -1229,7 +1248,10 @@ pub fn provider_add(ctx: &Ctx, mut p: Provider, key: Option<&str>) -> Result<()>
     let _lock = ctx.lock_registry();
     let mut reg = ctx.registry()?;
     p.models = p.models.iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
-    if let Some(k) = key.filter(|k| !k.is_empty()) { crate::secrets::set_key(&crate::secrets::provider_target(&p.id), k.trim())?; }
+    if let Some(k) = key.filter(|k| !k.is_empty()) {
+        crate::secrets::set_key(&crate::secrets::provider_target(&p.id), k.trim())?;
+        crate::sync::vault::note_provider(ctx, &p.id, Some(k.trim()));
+    }
     else if crate::secrets::get_key(&crate::secrets::provider_target(&p.id)).is_none() { bail!("enter the provider's key"); }
     reg.providers.retain(|x| x.id != p.id);
     reg.providers.push(p);
@@ -1242,6 +1264,7 @@ pub fn provider_remove(ctx: &Ctx, id: &str) -> Result<()> {
     let mut reg = ctx.registry()?;
     reg.remove_provider(id)?;
     crate::secrets::delete(&crate::secrets::provider_target(id))?;
+    crate::sync::vault::note_provider(ctx, id, None);
     ctx.save_registry(&reg)
 }
 
@@ -1272,8 +1295,8 @@ pub fn route_remove(ctx: &Ctx, id: &str) -> Result<()> {
 /// the account list gets the list before the setting points at it.
 pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ctx> {
     // direct_connection too: like the mode it turns the journal on, which `computers set` follows with a fresh backfill
-    if matches!(key, "device_id" | "incarnation" | "sync_mode" | "sync_folder" | "hub_url" | "direct_connection") {
-        bail!("{key} is not changed here: the mode, the folder and the direct connection go through `hrm computers set`, a hub through `hrm hub join`, and this computer's ids are made once");
+    if matches!(key, "device_id" | "incarnation" | "sync_mode" | "sync_folder" | "hub_url" | "direct_connection" | "sync_keys") {
+        bail!("{key} is not changed here: the mode, the folder and the direct connection go through `hrm computers set`, a hub through `hrm hub join`, key sync through `hrm computers keys`, and this computer's ids are made once");
     }
     if key == "text_size" && !matches!(value.as_str(), Some("compact" | "comfortable" | "large")) { bail!("text_size is compact, comfortable or large"); }
     let mut fresh = Ctx::open_at(&ctx.data, &ctx.home)?;

@@ -124,6 +124,7 @@ impl Runtime {
             Ok(ctx) if ctx.settings.direct_connection => {
                 if let Err(e) = journal::publish(&ctx) { crate::log::warn(&format!("journal: {e:#}")); }
                 pull_all(&ctx);
+                crate::sync::vault::round(&ctx);
             }
             Ok(_) => {}
             Err(e) => crate::log::warn(&format!("computers: the direct connection could not start: {e:#}")),

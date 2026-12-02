@@ -33,6 +33,7 @@ mod fake {
         pub chunks: Mutex<HashMap<String, Vec<Value>>>,
         pub blobs: Mutex<HashMap<String, Vec<u8>>>,
         presence: Mutex<HashMap<String, (i64, String)>>,
+        pub vaults: Mutex<HashMap<String, (i64, String)>>,
         pub transcripts: Mutex<HashMap<String, Vec<u8>>>,
         rendezvous: Mutex<HashMap<String, Value>>,
         pub events: tokio::sync::broadcast::Sender<String>,
@@ -133,6 +134,19 @@ mod fake {
         StatusCode::OK.into_response()
     }
 
+    async fn put_vault(State(s): S, h: HeaderMap, body: axum::body::Bytes) -> Response {
+        let Ok(id) = who(&s, &h) else { return StatusCode::UNAUTHORIZED.into_response() };
+        s.vaults.lock().unwrap().insert(id.clone(), (crate::util::now_ms(), base64::engine::general_purpose::STANDARD.encode(&body)));
+        emit(&s, "vault", &id);
+        StatusCode::NO_CONTENT.into_response()
+    }
+
+    async fn vaults(State(s): S, h: HeaderMap) -> Response {
+        if who(&s, &h).is_err() { return StatusCode::UNAUTHORIZED.into_response(); }
+        let m: serde_json::Map<String, Value> = s.vaults.lock().unwrap().iter().map(|(id, (at, blob))| (id.clone(), json!({"at": at, "blob": blob}))).collect();
+        Json(Value::Object(m)).into_response()
+    }
+
     async fn presence(State(s): S, h: HeaderMap) -> Response {
         if who(&s, &h).is_err() { return StatusCode::UNAUTHORIZED.into_response(); }
         let m: serde_json::Map<String, Value> = s.presence.lock().unwrap().iter().map(|(id, (at, blob))| (id.clone(), json!({"at": at, "blob": blob}))).collect();
@@ -179,12 +193,13 @@ mod fake {
     pub fn start(rt: &tokio::runtime::Handle, admin: &str) -> (SocketAddr, Arc<Hub>) {
         let (tx, _) = tokio::sync::broadcast::channel(64);
         let hub = Arc::new(Hub { admin: admin.into(), tokens: Mutex::new(HashMap::new()), codes: Mutex::new(HashSet::new()), devices: Mutex::new(BTreeMap::new()), chunks: Mutex::new(HashMap::new()),
-            blobs: Mutex::new(HashMap::new()), presence: Mutex::new(HashMap::new()), transcripts: Mutex::new(HashMap::new()), rendezvous: Mutex::new(HashMap::new()), events: tx, next_code: AtomicU32::new(0), handle: axum_server::Handle::new() });
+            blobs: Mutex::new(HashMap::new()), presence: Mutex::new(HashMap::new()), vaults: Mutex::new(HashMap::new()), transcripts: Mutex::new(HashMap::new()), rendezvous: Mutex::new(HashMap::new()), events: tx, next_code: AtomicU32::new(0), handle: axum_server::Handle::new() });
         let app = Router::new()
             .route("/v1/join", post(join)).route("/v1/invite", post(invite))
             .route("/v1/devices", get(devices)).route("/v1/devices/{id}", axum::routing::put(put_device).delete(delete_device))
             .route("/v1/chunks/{origin}", get(chunks)).route("/v1/chunks/{origin}/{file}", axum::routing::put(put_chunk)).route("/v1/chunk/{origin}/{file}", get(chunk))
             .route("/v1/presence", get(presence).put(put_presence))
+            .route("/v1/vault", get(vaults).put(put_vault))
             .route("/v1/transcripts/{origin}/{*key}", get(get_transcript).put(put_transcript).delete(delete_transcript))
             .route("/v1/rendezvous", get(rendezvous).put(put_rendezvous))
             .route("/v1/events", get(events))
@@ -592,4 +607,48 @@ fn entries_the_hub_dropped_are_passed_at_once_and_stay_on_the_card() {
     assert_eq!((count(&b.ctx, "select count(*) from usage"), pa["applied_seq"].as_i64()), (1, Some(2)), "what the hub holds is taken in the same round: {st}");
     assert_eq!(pa["gap"], json!({"from": 1, "to": 1}), "{st}");
     assert_eq!(peer(&journal::round(&b.ctx).unwrap(), &id)["gap"], json!({"from": 1, "to": 1}), "and the card goes on saying so");
+}
+
+#[test]
+fn a_key_travels_through_the_hub_sealed_and_a_replaced_one_wins() {
+    use crate::sync::vault;
+    let rt = runtime();
+    let (url, hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (mut a, mut b) = joined(t.path(), &url);
+    let shown;
+    (a.ctx, shown) = vault::turn_on(&a.ctx, None).unwrap();
+    (b.ctx, _) = vault::turn_on(&b.ctx, shown.as_deref()).unwrap();
+    let id = format!("or-{}", crate::util::uuid4());
+    let p = crate::registry::Provider { id: id.clone(), name: id.clone(), base_url: "https://openrouter.ai/api/v1".into(), format: "openai".into(), models: vec![] };
+    crate::service::provider_add(&a.ctx, p.clone(), Some("pk-hub-one")).unwrap();
+    journal::round(&a.ctx).unwrap();
+    let (_, blob) = hub.vaults.lock().unwrap().get(&a.ctx.settings.device_id).cloned().expect("A's vault on the hub");
+    let raw = base64::engine::general_purpose::STANDARD.decode(blob).unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("pk-hub") && !String::from_utf8_lossy(&raw).contains(&id), "the hub sees ciphertext only");
+    journal::round(&b.ctx).unwrap();
+    let st = vault::status(&b.ctx);
+    assert_eq!(st["items"][0]["name"], json!(id), "{st}");
+    // a round with nothing new does not write A's vault again (each write is an event to every computer)
+    let at = hub.vaults.lock().unwrap()[&a.ctx.settings.device_id].0;
+    journal::round(&a.ctx).unwrap();
+    assert_eq!(hub.vaults.lock().unwrap()[&a.ctx.settings.device_id].0, at);
+    // a hub that lost A's slot gets it again at A's next round
+    hub.vaults.lock().unwrap().remove(&a.ctx.settings.device_id);
+    journal::round(&a.ctx).unwrap();
+    assert!(hub.vaults.lock().unwrap().contains_key(&a.ctx.settings.device_id));
+    // B replaces the key; A takes the newer one
+    let mut reg = b.ctx.registry().unwrap();
+    reg.providers.push(p.clone());
+    b.ctx.save_registry(&reg).unwrap();
+    crate::service::provider_add(&b.ctx, p, Some("pk-hub-two")).unwrap();
+    journal::round(&b.ctx).unwrap();
+    journal::round(&a.ctx).unwrap();
+    let st = vault::status(&a.ctx);
+    assert_eq!((st["items"][0]["by"].as_str(), st["items"][0]["applied"].as_bool()), (Some(b.ctx.settings.device_id.as_str()), Some(true)), "{st}");
+    // A's blob handed out under B's name does not open
+    let a_blob = hub.vaults.lock().unwrap()[&a.ctx.settings.device_id].1.clone();
+    assert!(vault::take(&b.ctx, "someone-else", &base64::engine::general_purpose::STANDARD.decode(a_blob).unwrap()).is_err());
+    let _ = crate::secrets::delete(&crate::secrets::provider_target(&id));
+    for x in [&a.ctx, &b.ctx] { let _ = crate::secrets::delete(&format!("{}:vault-key:{}", crate::secrets::prefix(), x.settings.device_id)); }
 }

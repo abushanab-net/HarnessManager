@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.svg" alt="Harness Manager logo" width="104">
+<img src="app/src-tauri/icons/128x128.png" alt="Harness Manager logo" width="104">
 
 # Harness Manager
 
@@ -16,8 +16,6 @@ prompts for all of them.
 
 [Install](#install) · [Quick start](#quick-start) · [Features](#features) · [Supported tools](#supported-tools) ·
 [Command line](#command-line) · [FAQ](#faq) · [Contributing](#contributing)
-
-<img src="docs/img/overview-1.10.png" alt="The Overview page with sample data: which account to use next, the accounts that need attention, the sessions running now, and every account's limits on one line from now to seven days ahead" width="900">
 
 </div>
 
@@ -111,7 +109,8 @@ you are on. The **?** button replays the page's tour.
 - **Sessions:** every tool's sessions in one place, with one filter line, the running ones on top, and groups by
   project, date, account, tool or tag. Tag sessions and projects with your own labels. A reading view shows the
   steps, failed commands, answers and changed files, and follows a running session live. Resume reopens a
-  session in its own account.
+  session in its own account; **⋯ → Resume as** continues it with another account of the same tool (when the
+  first is out of room, say): a copy goes into that account's folder, and the original stays as it is.
 - **Needs you:** a Claude Code session started from Harness Manager says whether it is working, waiting for you
   or done, through a hook it is started with (`hrm settings session_hooks false` turns it off). The hook comes
   from a file in Harness Manager's own folder: no account's files change, and sessions started elsewhere are not
@@ -192,6 +191,17 @@ you are on. The **?** button replays the page's tour.
   computers are, how much each sent and when. What it cannot: a single request, session, prompt or transcript.
   [deploy/hub/README.md](deploy/hub/README.md) sets one up.
 
+  **Sync API keys:** off by default. Turn it on (Computers › Sync API keys) and the API keys of your accounts
+  and your router providers reach your other computers that turn it on too, through the folder, the hub or the
+  direct connection. They travel sealed with a **vault key**: the first computer makes it and shows it once,
+  and you type it on each other one. Pairing does not carry it, so a computer you paired but did not give the
+  key to gets nothing it can read, and neither does the hub or the folder. Each computer saves the keys in its
+  own credential store. A key changed or deleted on one computer is changed or deleted on the others at their
+  next round. Logins stay on each computer: sign in there. If a computer with key sync is lost, make a new
+  vault key (⋯ › Make a new vault key…), type it on the computers you keep, forget the lost one, and replace
+  at each provider the keys listed under ⋯ › Keys in the vault…: Harness Manager cannot take back what that
+  computer already holds.
+
   **Resuming elsewhere.** With Carry transcripts on, each computer also shares its session transcripts
   (compressed; a transcript over 20 MB stays home, and up to 200 MB per computer is kept, the oldest going
   first). A session from another computer can then be read here, fetched the first time, and resumed here
@@ -262,6 +272,7 @@ Sessions and projects
   hrm sessions [--group project|date|account|tool] [--open] [--project <key>] [--tag <tag>] [--search <text>]
   hrm session <account> <id>                 one session as a transcript
   hrm resume <account> <id> [--cwd <folder>] reopen a session in a new terminal
+  hrm resume <account> <id> --as <other>     continue it with another account of the same tool
   hrm tag session|project <key> [<tags>…]    set the tags (none clears them)
   hrm tags                                   every tag and how often it is used
   hrm projects list|rename|merge|reset       the projects and their names
@@ -285,6 +296,7 @@ Computers
   hrm hub join <url> --code <c> | --admin    --admin asks for the token (in a script: --admin <token>)
   hrm hub invite|status|leave
   hrm ring show|enter [<key>]                the recovery key
+  hrm computers keys on|enter|off|status|show|rotate   key sync: API keys between your computers
 
 Upkeep
   hrm settings [<key> [<value>]]             read or change a setting
@@ -345,8 +357,8 @@ and deletes a probe credential and tells you which of the two a computer uses.
 `~/Library/Application Support/HarnessManager` on macOS and `~/.local/share/HarnessManager` on Linux. It holds
 `profiles.json` (the account list), `settings.json` (this computer's settings), `hm.db` (usage, sessions, the
 ledger, the journal), `backups/`, `logs/`, and with sync on `device.crt`, `journal-cache/` and `transcripts/`.
-In Settings you can point the account list at a OneDrive folder to share accounts between computers; keys and
-logins never leave the computer.
+In Settings you can point the account list at a OneDrive folder to share accounts between computers. Logins never
+leave the computer, and API keys only with Sync API keys on, sealed.
 
 **What goes over the network?** Update checks for Harness Manager (GitHub releases, every hour) and for the tools
 on the Apps page, the model price list (models.dev, once a day), and the skill repositories you browse in
@@ -362,12 +374,11 @@ your own MCP servers, skills or settings.
 
 The app and `hrm` are thin; the rules are in `hrm-core`, and `crates/core/src/service.rs` holds the
 operations both call, so the window and the command line behave the same.
-[docs/architecture.md](docs/architecture.md) walks through each part. These diagrams show three flows as they
-run on Windows:
-- [Starting an account](docs/diagrams/launch.png): each account gets its own folder through its environment.
-- [Shared MCP servers, skills and prompts](docs/diagrams/shared-items.png): kept once, written into each
+[The architecture guide](docs/architecture.md) walks through each part, including three common flows:
+- [Starting an account](docs/architecture.md#how-a-start-works): each account gets its own folder through its environment.
+- [Shared MCP servers, skills and prompts](docs/architecture.md#mcp-servers-skills-and-prompts): kept once, written into each
   tool in its own format, with a ledger of what was written.
-- [The local router](docs/diagrams/router.png): failover, the token, and the format conversion.
+- [The local router](docs/architecture.md#the-local-router): failover, the token, and the format conversion.
 
 The pages read an index, not the tools' folders. The `sessions` table in `hm.db` holds every session the
 tools' scans found (this computer's, the other computers' merged journals, and the archived ones) with the
