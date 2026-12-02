@@ -424,6 +424,16 @@ of WP-M5:
 - **Handset listing budget.** The phone's six-second listing share is checked only between calls, so one slow listing
   call can take the whole look and leave nothing for fetching; the look's ten seconds are not enforced around each
   awaited call either.
+- **Unread snapshots after a grant is withdrawn.** Withdrawing Transcripts restricts every snapshot published after
+  it, but one published earlier and not yet fetched stays on the hub (up to its week) and the phone can still read
+  it with the same key. Withdrawing a grant must also drop the phone's unread down slots on the hub, or rotate the
+  enrollment so earlier snapshots no longer open.
+- **Phone-visible counts.** The overview's `needs_you` and the events socket's `needs.count` count every request in
+  the phone's window, including ones this phone is told to open at the computer (no Transcripts). Count only what
+  the phone can open, or label them as the computer's counts.
+
+Leave warnings saved by earlier builds of this branch (a shared map under `hub:leave_owed`, then `{url, text}`) are
+not read by the per-hub keys; no released version ever wrote them, so nothing migrates them.
 
 **WP-M8 phone Reply and Stop** gets its own design before any code; wave 1's five reviews tried to bolt it onto the
 answer path and taught these inputs:
