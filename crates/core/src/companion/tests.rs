@@ -723,24 +723,27 @@ fn titles_and_labels_are_masked_and_a_masked_question_is_answered_at_the_compute
     let pid = std::process::id();
     let started = crate::procs::start_ms(pid).unwrap();
     let q = |label: &str| json!({"questions": [{"question": "Which one?", "options": [{"label": label}, {"label": "No"}]}]}).to_string();
+    let described = json!({"questions": [{"question": "Which one?", "options": [{"label": "Yes", "description": "sends GITHUB_TOKEN=ghx123 along"}, {"label": "No"}]}]}).to_string();
     d.ctx.db.with(|c| {
-        for r in ["r1", "r2", "r3"] {
+        for r in ["r1", "r2", "r3", "r4"] {
             c.execute("insert into run_state(run, pid, started, profile, harness, session_id, cwd, state) values(?1, ?2, ?3, 'claude-main', 'claude', 's-key', ?4, 'waiting')", params![r, pid, started, cwd.to_string_lossy()])?;
         }
         c.execute("insert into run_ask(id, run, kind, tool, what, input, created, expires, hook_pid, hook_started) values('k1', 'r1', 'permission', 'Bash', 'npm test', '{}', ?3, ?4, ?5, ?6),
             ('k2', 'r2', 'question', 'AskUserQuestion', 'Which one?', ?1, ?3, ?4, ?5, ?6), ('k3', 'r3', 'question', 'AskUserQuestion', 'Which one?', ?2, ?3, ?4, ?5, ?6)",
             params![q("Use TOKEN=abc123"), q("Yes"), now_ms(), now_ms() + 60_000, pid, started])?;
+        c.execute("insert into run_ask(id, run, kind, tool, what, input, created, expires, hook_pid, hook_started) values('k4', 'r4', 'question', 'AskUserQuestion', 'Which one?', ?1, ?2, ?3, ?4, ?5)",
+            params![described, now_ms(), now_ms() + 60_000, pid, started])?;
         Ok(())
     }).unwrap();
     let sessions = serde_json::to_string(&rt.block_on(p.c.sessions(None)).unwrap()).unwrap();
     assert!(!sessions.contains("abcdefghijklmnop") && sessions.contains("OPENAI_API_KEY=[hidden]"), "{sessions}");
     let r = rt.block_on(p.c.requests()).unwrap();
     let text = serde_json::to_string(&r).unwrap();
-    assert!(!text.contains("abcdefghijklmnop") && !text.contains("abc123"), "{text}");
+    assert!(!text.contains("abcdefghijklmnop") && !text.contains("abc123") && !text.contains("ghx123"), "{text}");
     let at = |id: &str| r.requests.iter().find(|x| x.ask_id == id).unwrap().at_computer.clone();
-    assert_eq!((at("k1"), at("k2").as_deref(), at("k3")), (None, Some(super::AT_COMPUTER_HIDDEN), None));
+    assert_eq!((at("k1"), at("k2").as_deref(), at("k3"), at("k4").as_deref()), (None, Some(super::AT_COMPUTER_HIDDEN), None, Some(super::AT_COMPUTER_HIDDEN)), "an option's hidden description too");
     let o = rt.block_on(p.c.overview()).unwrap();
-    assert_eq!((o.needs_you, o.at_computer), (2, 1));
+    assert_eq!((o.needs_you, o.at_computer), (2, 2));
     // an answer to it anyway, with the label as the phone was shown it: refused before it reaches the session
     let k2 = r.requests.iter().find(|x| x.ask_id == "k2").unwrap();
     let a = Action { action_id: "a-k2".into(), kind: ActionKind::Answer, target: Target { run: "r2".into(), ask_id: Some("k2".into()) }, state_version: k2.state_version,

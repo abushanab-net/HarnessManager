@@ -151,7 +151,8 @@ header's credential, and the word after `Bearer` or `Basic` when it is token-sha
 32 characters or more mixing upper case, lower case and digits (a plain git hash stays); and the arguments of
 `hrm ring enter`, `hrm computers keys enter` and `hrm key set <name>` up to the end of that command. It works on whole
 characters of any script, and redacting twice changes nothing more. The desktop's own view shows the text as stored.
-A question whose text or one of whose option labels lost something to the redaction is the computer's to answer: the
+A question whose text, or one of whose option labels or descriptions, lost something to the redaction is the
+computer's to answer: the
 phone is shown it with `at_computer` ("Answer it at the computer: this question holds text kept from phones"), it
 counts in the overview's `at_computer`, and an answer a phone sends for it is `unavailable` with that reason. A
 permission stays answerable (its answer is allow or deny). A snapshot that cannot be built is skipped, logged, and the

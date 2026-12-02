@@ -362,12 +362,13 @@ pub(crate) fn phone_expiry(created: i64, expires: i64) -> i64 { expires.min(crea
 pub(crate) const AT_COMPUTER: &str = "Answer it at the computer: a phone answers a request within 5 minutes of its opening";
 pub(crate) const AT_COMPUTER_HIDDEN: &str = "Answer it at the computer: this question holds text kept from phones";
 
-/// A question whose text or one of whose option labels had something masked (see `redact`): the phone cannot name
-/// the answer the desktop checks, so it is the computer's to answer. A permission's answer is allow or deny.
+/// A question whose text, or one of whose option labels or descriptions, had something masked (see `redact`): the
+/// phone cannot name the answer the desktop checks, or the person cannot read all they choose by, so it is the
+/// computer's to answer. A permission's answer is allow or deny.
 pub(crate) fn hides_text(kind: &str, input: &Value) -> bool {
     let changed = |v: &Value| v.as_str().is_some_and(|t| redact(t) != t);
     kind == "question" && input["questions"].as_array().into_iter().flatten()
-        .any(|q| changed(&q["question"]) || q["options"].as_array().into_iter().flatten().any(|o| changed(&o["label"])))
+        .any(|q| changed(&q["question"]) || q["options"].as_array().into_iter().flatten().any(|o| changed(&o["label"]) || changed(&o["description"])))
 }
 
 /// A request as every phone view shows it (list, `needs` event, overview): its phone expiry, and why it is the
