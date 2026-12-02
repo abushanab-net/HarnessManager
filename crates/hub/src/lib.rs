@@ -71,6 +71,21 @@ struct Hub {
 type St = State<Arc<Hub>>;
 type Reply = Result<Response, Response>;
 
+/// Test seam: a write that authenticated waits here, for the hub with this data folder, until the test lets it go.
+#[cfg(test)]
+type Pause = (PathBuf, tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+#[cfg(test)]
+static AFTER_AUTH: Mutex<Option<Pause>> = Mutex::new(None);
+
+#[cfg_attr(not(test), allow(clippy::unused_async))]
+async fn after_auth(_hub: &Hub) {
+    #[cfg(test)]
+    {
+        let mine = { let mut p = AFTER_AUTH.lock().unwrap_or_else(|e| e.into_inner()); if p.as_ref().is_some_and(|p| p.0 == _hub.cfg.data_dir) { p.take() } else { None } };
+        if let Some((_, told, go)) = mine { let _ = told.send(()); let _ = go.await; }
+    }
+}
+
 const SCHEMA: &str = "
 create table if not exists devices(id text primary key, record text not null, token_hash text not null, joined_at integer not null, last_seen integer not null default 0);
 create table if not exists invites(code text primary key, expires_at integer not null, used integer not null default 0);
@@ -459,7 +474,10 @@ async fn put_presence(State(hub): St, headers: HeaderMap, body: Bytes) -> Reply 
 /// A computer's key vault, sealed by it with the vault key: one slot each, so no computer overwrites another's.
 async fn put_vault(State(hub): St, headers: HeaderMap, body: Bytes) -> Reply {
     let Who::Device(id) = hub.who(&headers)? else { return Err(fail(StatusCode::FORBIDDEN, "a computer's token is needed")) };
-    hub.lock().execute("insert or replace into vaults(id, at, blob) values(?, ?, ?)", params![id, now_ms(), body.as_ref()]).map_err(internal)?;
+    after_auth(&hub).await;
+    // only while the computer is still on the hub: a write that authenticated before its deletion never brings it back
+    let n = hub.lock().execute("insert or replace into vaults(id, at, blob) select ?1, ?2, ?3 where exists (select 1 from devices where id = ?1)", params![id, now_ms(), body.as_ref()]).map_err(internal)?;
+    if n == 0 { return Err(fail(StatusCode::UNAUTHORIZED, "unknown token")); }
     hub.emit("vault", &id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -564,6 +582,7 @@ async fn pump(mut socket: WebSocket, mut rx: broadcast::Receiver<String>) {
 /// mailbox the code opens. The code alone grants nothing on the computer: the owner still approves the phone.
 async fn phone_invite(State(hub): St, headers: HeaderMap) -> Reply {
     let Who::Device(device) = hub.who(&headers)? else { return Err(fail(StatusCode::FORBIDDEN, "a computer's token is needed")) };
+    after_auth(&hub).await;
     let db = hub.lock();
     db.execute("delete from phones where token_hash is null and expires_at < ?", [now_ms()]).map_err(internal)?;
     db.execute("delete from mail where phone not in (select id from phones)", []).map_err(internal)?;
@@ -572,7 +591,9 @@ async fn phone_invite(State(hub): St, headers: HeaderMap) -> Reply {
     getrandom::fill(&mut raw).map_err(internal)?;
     let id = format!("ph-{}", hex::encode(raw));
     let expires_at = now_ms() + INVITE_MS;
-    db.execute("insert into phones(id, device, code, expires_at) values(?, ?, ?, ?)", params![id, device, code, expires_at]).map_err(internal)?;
+    // under the same lock as the check: a computer deleted since it authenticated invites nobody
+    let n = db.execute("insert into phones(id, device, code, expires_at) select ?1, ?2, ?3, ?4 where exists (select 1 from devices where id = ?2)", params![id, device, code, expires_at]).map_err(internal)?;
+    if n == 0 { return Err(fail(StatusCode::UNAUTHORIZED, "unknown token")); }
     Ok(Json(json!({"code": code, "phone_id": id, "expires_at": expires_at})).into_response())
 }
 
