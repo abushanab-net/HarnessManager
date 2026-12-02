@@ -141,7 +141,13 @@ refused on `/c1`, and phone certificates on `/v1`.
 | `PUT /c1/push` / `DELETE /c1/push` | any | registers or removes the phone's relay handle |
 
 Nothing of a request's tool input reaches a phone beyond its command or file (`what`), a permission's `description`,
-and a question's text and options.
+and a question's text and options. Each of these goes through one redaction (`core::companion::redact`) before it
+leaves the desktop for any phone, on `/c1` and in the hub mailbox's snapshot alike: a value that looks like a
+credential becomes `[hidden]`. Masked are the value after a known key prefix (`sk-`, `sk-ant-`, `ghp_`, `AIza`, ...),
+a token of 32 characters or more mixing upper case, lower case and digits, `NAME=value` and `--name value` where the
+name speaks of a key, token, secret, password or credential, what follows `Bearer`, `Basic` or an `Authorization:`
+header, and the arguments of `hrm ring enter`, `hrm computers keys enter` and `hrm key set <name>` up to the end of
+that command. The desktop's own view shows the request as stored.
 
 ### Game history under Summaries
 
