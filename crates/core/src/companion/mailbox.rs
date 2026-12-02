@@ -74,6 +74,8 @@ thread_local! {
     /// pass just after a message is claimed.
     pub(crate) static AFTER_READ: Seam = std::cell::RefCell::new(None);
     pub(crate) static BEFORE_PUBLISH: Seam = std::cell::RefCell::new(None);
+    /// Test seam: runs as a snapshot is built (a panic there stands for one that cannot be built).
+    pub(crate) static IN_SNAPSHOT: Seam = std::cell::RefCell::new(None);
     pub(crate) static STOP_AFTER_CLAIM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test seams: the next sends down that fail; the next enrollment read that fails; run just before a PUT down.
     pub(crate) static FAIL_SEND: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -146,10 +148,11 @@ pub fn watch(ctx_of: CtxOf) {
             }
             let ctx = ctx_of();
             if ctx.settings.sync_mode != "hub" || hub::token(&ctx).is_none() { continue; }
-            // a hub that is down says so once, not every two seconds
-            match pass(&ctx) {
-                Ok(()) => last_err.clear(),
-                Err(e) => { let m = format!("{e:#}"); if m != last_err { crate::log::warn(&format!("phones: the hub mailbox: {m}")); last_err = m; } }
+            // a hub that is down says so once, not every two seconds; a pass that panics ends, never the thread
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass(&ctx))) {
+                Ok(Ok(())) => last_err.clear(),
+                Ok(Err(e)) => { let m = format!("{e:#}"); if m != last_err { crate::log::warn(&format!("phones: the hub mailbox: {m}")); last_err = m; } }
+                Err(_) => crate::log::warn("phones: a hub mailbox pass stopped on an error; the next one goes on"),
             }
         }
     });
@@ -448,6 +451,8 @@ fn send(hub: &Hub, me: &Keys, p: &Paired, body: &Value, still: Option<&dyn Fn() 
 /// What `/c1` shows this phone now, as one message: hello always; the overview, accounts and requests with Summaries
 /// (Claude's last line before a request with Transcripts too), else why not.
 fn snapshot(ctx: &Ctx, p: &Phone) -> Result<Value> {
+    #[cfg(test)]
+    seam(&IN_SNAPSHOT);
     let mut v = json!({"kind": "snapshot", "hello": super::hello_of(ctx, p), "overview": null, "accounts": null, "requests": null});
     if p.grants.summaries {
         v["overview"] = serde_json::to_value(super::overview_of(ctx)?)?;
@@ -467,7 +472,11 @@ fn publish(ctx: &Ctx, hub: &Hub, me: &Keys, at_pass: &Paired) -> Result<()> {
     let stamp = format!("{:?}|{:?}|{}", super::events::look(ctx, &p.phone), p.phone.grants, p.phone.generation);
     let now = now_ms();
     if SENT.lock().unwrap_or_else(|e| e.into_inner()).get(&p.mailbox).is_some_and(|(s, at)| *s == stamp && now - at < REPUBLISH_MS) { return Ok(()); }
-    let snap = snapshot(ctx, &p.phone)?;
+    // a snapshot that cannot be built (a panic in what it shows) is skipped and said; the pass and the next ones go on
+    let snap = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| snapshot(ctx, &p.phone))) {
+        Ok(snap) => snap?,
+        Err(_) => { crate::log::warn(&format!("phones: the snapshot for {} could not be built; skipped", p.phone.name)); return Ok(()); }
+    };
     #[cfg(test)]
     seam(&BEFORE_PUBLISH);
     let still = || Ok(reload(ctx, &p)?.is_some_and(|again| again.phone.grants == p.phone.grants));
