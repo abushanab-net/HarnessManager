@@ -652,13 +652,13 @@ fn a_certificate_not_made_for_its_key_or_already_in_use_is_not_enrolled() {
     assert_eq!(count(&a.ctx, "select count(*) from phones"), 1);
 }
 
-/// #7: Summaries show a request's command or file and a question's text and options, never the tool's input.
+/// #7: a request shows its command or file and a question's text and options (with Transcripts), never the rest of the tool's input.
 #[test]
 fn summaries_show_a_requests_question_and_options_but_never_its_tool_input() {
     let t = tempfile::tempdir().unwrap();
     let d = desk(t.path(), "A");
     let rt = phone_rt();
-    let p = pair(&rt, &d, json!({"summaries": true, "transcripts": false, "control": false}));
+    let p = pair(&rt, &d, json!({"summaries": true, "transcripts": true, "control": false}));
     let pid = std::process::id();
     let started = crate::procs::start_ms(pid).unwrap();
     let questions = json!([{"question": "Which?", "header": "H", "multiSelect": false, "options": [{"label": "A", "description": "a", "secret": "S1"}]}]);
@@ -678,39 +678,13 @@ fn summaries_show_a_requests_question_and_options_but_never_its_tool_input() {
     assert_eq!(q.input, json!({"questions": [{"question": "Which?", "multiSelect": false, "options": [{"label": "A", "description": "a"}]}]}));
 }
 
-/// A permission's command may hold a credential: a phone with Summaries alone gets it masked, the desktop as typed.
+/// A request's command, description, question and options, and every session title, can hold what the person typed
+/// (a key included): a phone sees them only with Transcripts. Without it a request shows its kind, where it waits and
+/// for how long, and "Open it at the computer to see what it asks"; sessions show no title; and an answer from it is
+/// refused even with Control, since it cannot read what it would answer. The hub mailbox's snapshot is built by the
+/// same function.
 #[test]
-fn a_credential_in_a_requests_command_reaches_no_phone() {
-    let t = tempfile::tempdir().unwrap();
-    let d = desk(t.path(), "A");
-    let rt = phone_rt();
-    let p = pair(&rt, &d, json!({"summaries": true, "transcripts": false, "control": false}));
-    let pid = std::process::id();
-    let started = crate::procs::start_ms(pid).unwrap();
-    let cmd = "hrm ring enter ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567 && OPENAI_API_KEY=sk-proj-abcdefghijklmnop curl -H 'Authorization: Bearer tok-1234' https://x.io";
-    d.ctx.db.with(|c| {
-        c.execute("insert into run_state(run, pid, started, profile, harness, state) values('r1', ?1, ?2, 'w', 'claude', 'waiting')", params![pid, started])?;
-        c.execute("insert into run_ask(id, run, kind, tool, what, input, created, expires, hook_pid, hook_started) values('k1', 'r1', 'permission', 'Bash', ?1, ?2, ?3, ?4, ?5, ?6)",
-            params![cmd, json!({"command": cmd, "description": "Use the key sk-ant-api03-abcdefgh"}).to_string(), now_ms(), now_ms() + 60_000, pid, started])?;
-        Ok(())
-    }).unwrap();
-    let r = rt.block_on(p.c.requests()).unwrap();
-    let text = serde_json::to_string(&r).unwrap();
-    for secret in ["ABCD-EFGH", "abcdefghijklmnop", "tok-1234", "api03"] { assert!(!text.contains(secret), "{secret} in {text}"); }
-    let k1 = r.requests.iter().find(|x| x.ask_id == "k1").unwrap();
-    assert_eq!(k1.what, "hrm ring enter [hidden] && OPENAI_API_KEY=[hidden] curl -H 'Authorization: Bearer [hidden]' https://x.io");
-    // the mailbox's snapshot is built from the same list
-    let listed = serde_json::to_string(&super::requests_of(&d.ctx, true).unwrap()).unwrap();
-    assert!(!listed.contains("ABCD-EFGH") && !listed.contains("tok-1234"), "{listed}");
-    // the desktop's own view is the command as typed
-    assert_eq!(crate::hooks::runs(&d.ctx).unwrap().into_iter().find_map(|r| r.ask).unwrap().what, cmd);
-}
-
-/// A session's title (from its first prompt), a question's text and its option labels are masked like a command. A
-/// question whose text or labels lost something is the computer's to answer: the phone is told so, and an answer it
-/// sends anyway is refused, as for a request past its window. A permission stays answerable.
-#[test]
-fn titles_and_labels_are_masked_and_a_masked_question_is_answered_at_the_computer() {
+fn a_phone_without_transcripts_sees_that_a_request_waits_but_not_what_it_asks() {
     let t = tempfile::tempdir().unwrap();
     let d = desk(t.path(), "A");
     claude_account(&d.ctx);
@@ -719,37 +693,54 @@ fn titles_and_labels_are_masked_and_a_masked_question_is_answered_at_the_compute
     session_file(&d.ctx, &cwd, "s-key", "deploy with OPENAI_API_KEY=sk-proj-abcdefghijklmnop please");
     crate::index::refresh(&d.ctx, crate::index::Scope::All).unwrap();
     let rt = phone_rt();
-    let p = pair(&rt, &d, json!({"control": true}));
+    let brief = pair(&rt, &d, json!({"summaries": true, "transcripts": false, "control": true}));
+    let full = pair(&rt, &d, json!({"summaries": true, "transcripts": true, "control": true}));
     let pid = std::process::id();
     let started = crate::procs::start_ms(pid).unwrap();
-    let q = |label: &str| json!({"questions": [{"question": "Which one?", "options": [{"label": label}, {"label": "No"}]}]}).to_string();
-    let described = json!({"questions": [{"question": "Which one?", "options": [{"label": "Yes", "description": "sends GITHUB_TOKEN=ghx123 along"}, {"label": "No"}]}]}).to_string();
+    let cmd = "hrm ring enter ABCD-EFGH-IJKL-MNOP";
+    let questions = json!({"questions": [{"question": "Use TOKEN=abc123?", "options": [{"label": "Yes", "description": "sends GITHUB_TOKEN=ghx123"}, {"label": "No"}]}]}).to_string();
     d.ctx.db.with(|c| {
-        for r in ["r1", "r2", "r3", "r4"] {
+        for r in ["r1", "r2"] {
             c.execute("insert into run_state(run, pid, started, profile, harness, session_id, cwd, state) values(?1, ?2, ?3, 'claude-main', 'claude', 's-key', ?4, 'waiting')", params![r, pid, started, cwd.to_string_lossy()])?;
         }
-        c.execute("insert into run_ask(id, run, kind, tool, what, input, created, expires, hook_pid, hook_started) values('k1', 'r1', 'permission', 'Bash', 'npm test', '{}', ?3, ?4, ?5, ?6),
-            ('k2', 'r2', 'question', 'AskUserQuestion', 'Which one?', ?1, ?3, ?4, ?5, ?6), ('k3', 'r3', 'question', 'AskUserQuestion', 'Which one?', ?2, ?3, ?4, ?5, ?6)",
-            params![q("Use TOKEN=abc123"), q("Yes"), now_ms(), now_ms() + 60_000, pid, started])?;
-        c.execute("insert into run_ask(id, run, kind, tool, what, input, created, expires, hook_pid, hook_started) values('k4', 'r4', 'question', 'AskUserQuestion', 'Which one?', ?1, ?2, ?3, ?4, ?5)",
-            params![described, now_ms(), now_ms() + 60_000, pid, started])?;
+        c.execute("insert into run_ask(id, run, kind, tool, what, input, created, expires, hook_pid, hook_started) values('k1', 'r1', 'permission', 'Bash', ?1, ?2, ?4, ?5, ?6, ?7),
+            ('k2', 'r2', 'question', 'AskUserQuestion', 'Use TOKEN=abc123?', ?3, ?4, ?5, ?6, ?7)",
+            params![cmd, json!({"command": cmd, "description": "Enter the key sk-ant-api03-abcdefgh"}).to_string(), questions, now_ms(), now_ms() + 60_000, pid, started])?;
         Ok(())
     }).unwrap();
-    let sessions = serde_json::to_string(&rt.block_on(p.c.sessions(None)).unwrap()).unwrap();
-    assert!(!sessions.contains("abcdefghijklmnop") && sessions.contains("OPENAI_API_KEY=[hidden]"), "{sessions}");
-    let r = rt.block_on(p.c.requests()).unwrap();
+    let secrets = ["abcdefghijklmnop", "ABCD-EFGH", "abc123", "ghx123", "api03", "deploy with"];
+    // Summaries alone: that a request waits, of which kind, where, for how long; nothing it asks
+    let r = rt.block_on(brief.c.requests()).unwrap();
     let text = serde_json::to_string(&r).unwrap();
-    assert!(!text.contains("abcdefghijklmnop") && !text.contains("abc123") && !text.contains("ghx123"), "{text}");
-    let at = |id: &str| r.requests.iter().find(|x| x.ask_id == id).unwrap().at_computer.clone();
-    assert_eq!((at("k1"), at("k2").as_deref(), at("k3"), at("k4").as_deref()), (None, Some(super::AT_COMPUTER_HIDDEN), None, Some(super::AT_COMPUTER_HIDDEN)), "an option's hidden description too");
-    let o = rt.block_on(p.c.overview()).unwrap();
-    assert_eq!((o.needs_you, o.at_computer), (2, 2));
-    // an answer to it anyway, with the label as the phone was shown it: refused before it reaches the session
+    for s in secrets { assert!(!text.contains(s), "{s} in {text}"); }
+    for id in ["k1", "k2"] {
+        let q = r.requests.iter().find(|x| x.ask_id == id).unwrap();
+        assert_eq!((q.what.as_str(), q.tool.as_str(), &q.input, q.title.as_deref(), q.description.as_deref(), q.last_line.as_deref()), ("", "", &json!({}), None, None, None), "{id}");
+        assert_eq!((q.at_computer.as_deref(), q.profile.as_str(), q.cwd.as_str()), (Some(super::OPEN_AT_COMPUTER), "claude-main", cwd.to_string_lossy().as_ref()));
+    }
+    assert_eq!(r.requests.iter().map(|q| q.kind.as_str()).collect::<Vec<_>>().len(), 2);
+    assert!(!r.actions.answer.ok && r.actions.answer.reason.as_deref().is_some_and(|w| w.contains("Transcripts")), "{:?}", r.actions.answer);
+    let sessions = serde_json::to_string(&rt.block_on(brief.c.sessions(None)).unwrap()).unwrap();
+    assert!(!sessions.contains("deploy with") && !sessions.contains("abcdefghijklmnop"), "{sessions}");
+    // the hub mailbox's snapshot lists requests through the same function, with the phone's own grant
+    let snap = serde_json::to_string(&super::requests_of(&d.ctx, false).unwrap()).unwrap();
+    for s in secrets { assert!(!snap.contains(s), "{s} in the snapshot's {snap}"); }
+    // an answer from it is refused, Control or not: it cannot read what it would answer
+    let k1 = r.requests.iter().find(|x| x.ask_id == "k1").unwrap();
+    let act = |id: &str, version: i64| Action { action_id: format!("a-{id}-{version}"), kind: ActionKind::Answer, target: Target { run: "r1".into(), ask_id: Some("k1".into()) },
+        state_version: version, expires_at: now_ms() + 30_000, payload: json!({"behavior": "allow"}) };
+    let rec = rt.block_on(brief.c.act(&act("brief", k1.state_version))).unwrap();
+    assert_eq!((rec.status, rec.detail.as_str()), (Status::Unavailable, crate::companion::actions::NO_TRANSCRIPTS));
+    // with Transcripts: all of it, and the answer goes
+    let r = rt.block_on(full.c.requests()).unwrap();
+    let k1 = r.requests.iter().find(|x| x.ask_id == "k1").unwrap();
+    assert_eq!((k1.what.as_str(), k1.description.as_deref(), k1.at_computer.as_deref()), (cmd, Some("Enter the key sk-ant-api03-abcdefgh"), None));
     let k2 = r.requests.iter().find(|x| x.ask_id == "k2").unwrap();
-    let a = Action { action_id: "a-k2".into(), kind: ActionKind::Answer, target: Target { run: "r2".into(), ask_id: Some("k2".into()) }, state_version: k2.state_version,
-        expires_at: now_ms() + 30_000, payload: json!({"answers": {"Which one?": ["Use TOKEN=[hidden]"]}}) };
-    let rec = rt.block_on(p.c.act(&a)).unwrap();
-    assert_eq!((rec.status, rec.detail.as_str()), (Status::Unavailable, super::AT_COMPUTER_HIDDEN));
+    assert_eq!(k2.input["questions"][0]["options"][0]["description"], "sends GITHUB_TOKEN=ghx123");
+    assert!(k1.title.as_deref().is_some_and(|t| t.contains("deploy with")), "{:?}", k1.title);
+    assert!(serde_json::to_string(&rt.block_on(full.c.sessions(None)).unwrap()).unwrap().contains("deploy with"));
+    let rec = rt.block_on(full.c.act(&act("full", k1.state_version))).unwrap();
+    assert_eq!(rec.status, Status::Accepted, "{rec:?}");
 }
 
 /// #8: grant changes are read and written in one transaction: taking Control away is not undone by another change.
@@ -1365,7 +1356,7 @@ fn a_request_carries_its_session_and_an_ended_question_stays_a_while() {
     assert_eq!(rt.block_on(full.c.overview()).unwrap().needs_you, 2, "an ended question is not one to answer");
     let b = rt.block_on(brief.c.requests()).unwrap();
     let k1 = b.requests.iter().find(|x| x.ask_id == "k1").unwrap();
-    assert_eq!((k1.title.as_deref(), k1.last_line.as_deref()), (Some("fix the build"), None), "Claude's words need Transcripts");
+    assert_eq!((k1.title.as_deref(), k1.last_line.as_deref(), k1.what.as_str()), (None, None, ""), "what a session says, or was asked, needs Transcripts");
 }
 
 /// Gap 4 and 5: the overview counts a session waiting on a request as running, gives today's cost at list prices and

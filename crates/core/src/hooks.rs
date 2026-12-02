@@ -285,7 +285,7 @@ pub fn answer_guarded(ctx: &Ctx, id: &str, a: &Value, guard: Option<&Guard>) -> 
         let (phone, generation) = guard.and_then(|g| g.phone.clone()).map(|(p, g)| (Some(p), Some(g))).unwrap_or((None, None));
         let n = tx.execute("update run_ask set state = 'answered', answer = ?2 where id = ?1 and state = 'open' and expires > ?3 and ?3 < ?5
             and (?4 is null or ?4 = (select version from run_state where run_state.run = run_ask.run))
-            and (?6 is null or exists (select 1 from phones where phone_id = ?6 and generation = ?7 and revoked_at is null and json_extract(grants, '$.control') = 1))
+            and (?6 is null or exists (select 1 from phones where phone_id = ?6 and generation = ?7 and revoked_at is null and json_extract(grants, '$.control') = 1 and json_extract(grants, '$.transcripts') = 1))
             and (?6 is null or turn = (select turn from run_state where run_state.run = run_ask.run))
             and (?8 is null or ?3 < created + ?8)",
             params![id, answer, now, version, deadline, phone, generation, phone_window])?;

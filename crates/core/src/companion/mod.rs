@@ -11,7 +11,6 @@ pub mod mailbox;
 #[cfg(test)]
 mod mailbox_tests;
 pub mod push;
-mod redact;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +32,6 @@ use crate::util::now_ms;
 use crate::{hooks, recommend, Ctx};
 
 use conn::Caller;
-use redact::redact;
 
 /// Sessions a page of `/c1/sessions` holds.
 const SESSIONS_PER_PAGE: i64 = 50;
@@ -114,7 +112,11 @@ pub(crate) fn hello_of(ctx: &Ctx, p: &Phone) -> api::Hello {
 }
 
 /// What this phone may do with requests now, and why not.
-fn may_answer(p: &Phone) -> api::Allowed { api::Allowed { ok: p.grants.control, reason: (!p.grants.control).then(|| "Control is not granted to this phone; grant it on the computer".into()) } }
+/// Answering needs Control and Transcripts: a phone answers only what it can read.
+fn may_answer(p: &Phone) -> api::Allowed {
+    let reason = if !p.grants.control { Some(actions::NO_CONTROL) } else if !p.grants.transcripts { Some(actions::NO_TRANSCRIPTS) } else { None };
+    api::Allowed { ok: reason.is_none(), reason: reason.map(|r| format!("{r}; grant it on the computer")) }
+}
 
 /// The day's tokens and requests on this computer.
 fn today(ctx: &Ctx) -> anyhow::Result<Value> {
@@ -209,7 +211,7 @@ pub(crate) fn run_actions() -> Value {
     json!({"reply": n, "stop": n})
 }
 
-async fn sessions(State(ctx): State<Arc<Ctx>>, Extension(_p): Extension<Phone>, Query(q): Query<Cursor>) -> Response {
+async fn sessions(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>, Query(q): Query<Cursor>) -> Response {
     // the page times its size is the query's offset: a cursor past that is no page
     let page = q.cursor.unwrap_or(0);
     if !(0..i64::MAX / SESSIONS_PER_PAGE).contains(&page) { return (StatusCode::BAD_REQUEST, Json(json!({"error": "no such page"}))).into_response(); }
@@ -220,7 +222,7 @@ async fn sessions(State(ctx): State<Arc<Ctx>>, Extension(_p): Extension<Phone>, 
         let me = computer(&ctx);
         let items: Vec<Value> = list.iter().map(|s| {
             let run = runs.iter().find(|r| !s.id.is_empty() && r.session_id == s.id && r.profile == s.profile);
-            let mut v = json!(api::Session { harness: s.harness.clone(), profile: s.profile.clone(), id: s.id.clone(), title: redact(&s.title), project: s.project_name.clone(),
+            let mut v = json!(api::Session { harness: s.harness.clone(), profile: s.profile.clone(), id: s.id.clone(), title: if p.grants.transcripts { s.title.clone() } else { String::new() }, project: s.project_name.clone(),
                 project_key: (!s.project_key.is_empty()).then(|| history::project_key(&s.project_key)), computer: me.clone(),
                 state: run.map(|r| r.state.clone()).unwrap_or_default(), open: s.open, last_active_at: s.last_active_at });
             if let Some(r) = run { v["run"] = json!(r.run); v["state_version"] = json!(r.version); v["actions"] = run_actions(); }
@@ -349,8 +351,8 @@ async fn transcript(State(ctx): State<Arc<Ctx>>, Path((harness, profile, id)): P
 fn summary(kind: &str, input: &Value) -> Value {
     if kind != "question" { return json!({}); }
     let qs: Vec<Value> = input["questions"].as_array().into_iter().flatten().map(|q| json!({
-        "question": redact(q["question"].as_str().unwrap_or("")), "multiSelect": q["multiSelect"] == true,
-        "options": q["options"].as_array().into_iter().flatten().map(|o| json!({"label": redact(o["label"].as_str().unwrap_or("")), "description": redact(o["description"].as_str().unwrap_or(""))})).collect::<Vec<_>>(),
+        "question": q["question"].as_str().unwrap_or(""), "multiSelect": q["multiSelect"] == true,
+        "options": q["options"].as_array().into_iter().flatten().map(|o| json!({"label": o["label"].as_str().unwrap_or(""), "description": o["description"].as_str().unwrap_or("")})).collect::<Vec<_>>(),
     })).collect();
     json!({"questions": qs})
 }
@@ -360,23 +362,14 @@ fn summary(kind: &str, input: &Value) -> Value {
 pub(crate) fn phone_expiry(created: i64, expires: i64) -> i64 { expires.min(created + i64::from(hooks::MAX_REQUEST_SECONDS) * 1000) }
 
 pub(crate) const AT_COMPUTER: &str = "Answer it at the computer: a phone answers a request within 5 minutes of its opening";
-pub(crate) const AT_COMPUTER_HIDDEN: &str = "Answer it at the computer: this question holds text kept from phones";
-
-/// A question whose text, or one of whose option labels or descriptions, had something masked (see `redact`): the
-/// phone cannot name the answer the desktop checks, or the person cannot read all they choose by, so it is the
-/// computer's to answer. A permission's answer is allow or deny.
-pub(crate) fn hides_text(kind: &str, input: &Value) -> bool {
-    let changed = |v: &Value| v.as_str().is_some_and(|t| redact(t) != t);
-    kind == "question" && input["questions"].as_array().into_iter().flatten()
-        .any(|q| changed(&q["question"]) || q["options"].as_array().into_iter().flatten().any(|o| changed(&o["label"]) || changed(&o["description"])))
-}
+/// What a phone without Transcripts is told of a request, instead of what it asks.
+pub(crate) const OPEN_AT_COMPUTER: &str = "Open it at the computer to see what it asks";
 
 /// A request as every phone view shows it (list, `needs` event, overview): its phone expiry, and why it is the
-/// computer's to answer once that passed, or from the start when its question holds masked text.
+/// computer's to answer once that passed.
 pub(crate) fn phone_view(a: &hooks::Ask, now: i64) -> (i64, Option<String>) {
     let expires = phone_expiry(a.created, a.expires);
-    let why = if hides_text(&a.kind, &a.input) { Some(AT_COMPUTER_HIDDEN) } else { (expires <= now).then_some(AT_COMPUTER) };
-    (expires, why.map(str::to_string))
+    (expires, (expires <= now).then(|| AT_COMPUTER.to_string()))
 }
 
 /// How long a question whose window ended stays listed, as expired.
@@ -393,22 +386,30 @@ pub(crate) fn requests_of(ctx: &Ctx, transcripts: bool) -> anyhow::Result<Vec<ap
     Ok(open.chain(late).map(|(r, a, ended)| request(ctx, r, a, now, transcripts, ended)).collect())
 }
 
-/// One request as a phone is shown it: what it asks (a permission's command or file, and its description; a
-/// question's text and options; nothing else of the tool's input), when it opened, the session (its folder, its
-/// title and Claude's last line before it when its transcript is here; a session without one is still named).
+/// One request as a phone is shown it. With Transcripts: what it asks (a permission's command or file and its
+/// description; a question's text and options; nothing else of the tool's input), the session's title and Claude's
+/// last line before it. Without: only that a request of this kind waits, where (computer, project, account) and for
+/// how long, and that it is to be opened at the computer. A phone with Summaries alone sees no command, question or
+/// title: each can hold what the person typed, a key included.
 fn request(ctx: &Ctx, r: &hooks::Run, a: &hooks::Ask, now: i64, transcripts: bool, ended: bool) -> api::Request {
     let (expires, at_computer) = if ended { (a.expires, None) } else { phone_view(a, now) };
-    let t = (!r.session_id.is_empty()).then(|| transcript_of(ctx, &r.harness, &r.profile, &r.session_id).ok()).flatten();
-    let title = t.as_ref().map(|t| redact(&t.meta.title.chars().take(200).collect::<String>())).filter(|s| !s.is_empty());
-    let last_line = t.filter(|_| transcripts).and_then(|t| {
-        let text = t.turns.last()?.answer.iter().rev().find(|s| !s.trim().is_empty())?;
-        Some(text.lines().rev().map(str::trim).find(|l| !l.is_empty())?.chars().take(300).collect())
-    });
-    let description = (a.kind == "permission").then(|| a.input["description"].as_str()).flatten().map(|d| redact(&d.chars().take(500).collect::<String>()));
-    // the command or file as stored, with any credential in it masked: Summaries alone shows it (see `redact`)
-    api::Request { input: summary(&a.kind, &a.input), run: r.run.clone(), ask_id: a.id.clone(), kind: a.kind.clone(), tool: a.tool.clone(), what: redact(&a.what), profile: r.profile.clone(),
-        expires, state_version: r.version, at_computer, state: if ended { "expired" } else { "open" }.into(), ended_at: ended.then_some(a.expires), opened_at: a.created,
-        session_id: r.session_id.clone(), cwd: r.cwd.clone(), title, last_line, description }
+    let (title, last_line) = if transcripts {
+        let t = (!r.session_id.is_empty()).then(|| transcript_of(ctx, &r.harness, &r.profile, &r.session_id).ok()).flatten();
+        let title = t.as_ref().map(|t| t.meta.title.chars().take(200).collect::<String>()).filter(|s| !s.is_empty());
+        let last_line = t.and_then(|t| {
+            let text = t.turns.last()?.answer.iter().rev().find(|s| !s.trim().is_empty())?;
+            Some(text.lines().rev().map(str::trim).find(|l| !l.is_empty())?.chars().take(300).collect())
+        });
+        (title, last_line)
+    } else {
+        (None, None)
+    };
+    let description = (transcripts && a.kind == "permission").then(|| a.input["description"].as_str()).flatten().map(|d| d.chars().take(500).collect());
+    let at_computer = if transcripts || ended { at_computer } else { at_computer.or_else(|| Some(OPEN_AT_COMPUTER.into())) };
+    let shown = |v: &str| if transcripts { v.to_string() } else { String::new() };
+    api::Request { input: if transcripts { summary(&a.kind, &a.input) } else { json!({}) }, run: r.run.clone(), ask_id: a.id.clone(), kind: a.kind.clone(), tool: shown(&a.tool),
+        what: shown(&a.what), profile: r.profile.clone(), expires, state_version: r.version, at_computer, state: if ended { "expired" } else { "open" }.into(),
+        ended_at: ended.then_some(a.expires), opened_at: a.created, session_id: r.session_id.clone(), cwd: r.cwd.clone(), title, last_line, description }
 }
 
 async fn requests(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>) -> Response {

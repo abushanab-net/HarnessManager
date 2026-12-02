@@ -159,9 +159,9 @@ if (ev) ev.listen('computers-pairing', (e) => {
 // phones-pairing event) ----------
 /** What a phone may do, in the order the dialog and the Phones list show them; Control is off unless ticked. */
 export const GRANTS = [
-  ['summaries', 'Summaries', 'Limits, sessions and usage', true],
-  ['transcripts', 'Transcripts', 'What each session said and did', true],
-  ['control', 'Control', 'Answer requests, reply and Stop. Off unless you tick it.', false],
+  ['summaries', 'Summaries', 'Limits, usage, and that a request waits; not what it asks', true],
+  ['transcripts', 'Transcripts', 'What sessions said and did, and what a request asks', true],
+  ['control', 'Control', 'Answer requests (with Transcripts), reply and Stop. Off unless you tick it.', false],
 ];
 export const PLATFORM = { ios: 'iOS', android: 'Android' };
 let phone = null; // { r: the start's answer, st: the status now, timer } while the dialog is open

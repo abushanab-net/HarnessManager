@@ -322,15 +322,15 @@ pub(crate) fn migrate_push_keys(c: &mut rusqlite::Connection) -> Result<()> {
 
 pub(crate) fn valid_handle(handle: &str) -> bool { handle.len() == 48 && handle.bytes().all(|b| b.is_ascii_hexdigit()) }
 
-/// A phone that is not revoked may answer requests.
+/// A phone that is not revoked may answer requests: Control, and Transcripts to read what it answers.
 pub fn control_paired(ctx: &Ctx) -> bool {
     ctx.db.read(|c| {
         let gs: Vec<String> = c.prepare("select coalesce(grants, '') from phones where revoked_at is null")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        Ok(gs.iter().any(|g| grants_of(g).control))
+        Ok(gs.iter().map(|g| grants_of(g)).any(|g| g.control && g.transcripts))
     }).unwrap_or(false)
 }
 
-/// The question window a launch gives its hooks: 60 s while a phone with Control is paired, else 15 s.
+/// The question window a launch gives its hooks: 60 s while a phone that may answer is paired, else 15 s.
 pub fn question_seconds(ctx: &Ctx) -> u32 { if control_paired(ctx) { QUESTION_WITH_PHONE } else { QUESTION_WITHOUT } }
 
 #[cfg(test)]
@@ -352,6 +352,9 @@ mod tests {
         let r = set_grants(&ctx, "Pixel", &json!({"control": true})).unwrap();
         assert_eq!(r["grants"], json!({"summaries": true, "transcripts": true, "control": true}));
         assert_eq!(question_seconds(&ctx), QUESTION_WITH_PHONE);
+        set_grants(&ctx, "phone-1", &json!({"transcripts": false})).unwrap();
+        assert_eq!(question_seconds(&ctx), QUESTION_WITHOUT, "Control without Transcripts answers nothing");
+        set_grants(&ctx, "phone-1", &json!({"transcripts": true})).unwrap();
         assert!(set_grants(&ctx, "phone-1", &json!({"control": "yes"})).is_err());
         let der = crate::sync::peer::identity::pem_to_der(&payload("phone-1").cert_pem).unwrap();
         assert_eq!(by_cert(&ctx, &der).map(|(id, _)| id).as_deref(), Some("phone-1"));
