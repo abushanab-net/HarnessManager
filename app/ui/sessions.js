@@ -8,7 +8,7 @@
 import { S, call, view, go, toast, attempt, mutate, changed, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, ic, md } from './lib.js';
 import { computersStatus, syncOn, nameOf, cdot } from './computers.js';
-import { resumeData, reasonShort, canResume } from './resume.js';
+import { resumeData, reasonShort, canResume, resumeAsItems } from './resume.js';
 import { nameEl, pinBtn, area, refreshProjects, tellApart } from './projects.js';
 import './restore.js';
 import { pageHead, detailHead, seg, plural } from './parts.js';
@@ -74,6 +74,7 @@ const sseg = (k, opts, cur, label, tid) => seg(label, opts, cur, (v) => `data-ac
 const isRemote = (s, pcs) => !!(pcs && pcs.this && s.device && s.device !== pcs.this.id);
 /** The address of a session's full page. */
 const sessionHash = (s, pcs) => href('session', { profile: s.profile, id: s.id, device: isRemote(s, pcs) && !s.archived ? s.device : '' });
+const sessionDetailKey = ({ profile, id, device }) => device ? `${device}|${profile}/${id}` : `${profile}/${id}`;
 /** One row, 44 px: status dot, title (a failed one says so in words) with its tags, account (its tool's icon first),
  * computer (sync on), tokens, when, one action. `running`: a row of Running now, which says when it started.
  * A click selects the row (pane.js); `sel` is the selected session's key. `paned`: the pane is open beside the list,
@@ -86,7 +87,7 @@ function sessionRow(s, pcs, running, sel = '', paned = false) {
   const path = s.cwd ? s.cwd.split(/[\\/]/).slice(-2).join('\\') : '';
   // where it ran (its messages and the last two folders): shown when the title leaves it room, whole on hover
   // archived: read only; open: follow; from another computer: resume here when its repository and account are here, else why not
-  const act = s.archived ? '' : s.open ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" ${remote ? `data-device="${esc(s.device)}"` : ''}>Follow</button>`
+  const act = s.archived ? '' : s.open || (remote && s.open_elsewhere) ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" ${remote ? `data-device="${esc(s.device)}"` : ''}>Follow</button>`
     : remote ? (canResume(s.resumable) ? `<button class="btn sm" data-act="resume-here" data-s="${resumeData(s)}" data-testid="resume-here-${esc(s.id)}">Resume here</button>` : `<span class="a-reason" title="${esc(s.resumable || '')}" data-testid="reason-${esc(s.id)}">${esc(reasonShort(s.resumable) || 'on ' + device)}</span>`)
     : `<button class="btn sm" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}">Resume</button>`;
   const at = running ? when(s.started_at) : far ? 'running on ' + far : s.open ? 'live' : when(s.last_active_at);
@@ -268,6 +269,7 @@ const stepMark = (k) => `<svg class="pn-mark ${k}" width="14" height="14" viewBo
 function paneParts(s, pcs) {
   const key = s.profile + '/' + s.id, mine = pn.key === key, t = mine ? pn.t : null, ss = mine ? pn.ss : null;
   const remote = isRemote(s, pcs), device = s.device_name || nameOf(pcs, s.device) || (S.state && S.state.computer) || 'this computer';
+  const live = s.open || (remote && s.open_elsewhere);
   const tool = TOOL[s.harness] || s.harness, title = s.title || 'Untitled session', hash = sessionHash(s, pcs);
   const project = s.project_name || (s.cwd || '').split(/[\\/]/).filter(Boolean).pop() || 'no folder';
   const steps = t ? t.turns.flatMap((x) => x.steps).filter((st) => st.kind !== 'thinking') : null;
@@ -284,7 +286,7 @@ function paneParts(s, pcs) {
   // ONE primary for the state, as on the row and on the session's page: archived, read only; running here, follow;
   // from another computer, resume here or why not; else resume
   const primary = s.archived ? '<span class="reason" data-testid="pane-reason">archived: it can be read, not resumed</span>'
-    : s.open ? `<a class="btn primary grow" href="${hash}" data-testid="pane-primary">${ic.play}Follow live</a>`
+    : live ? `<a class="btn primary grow" href="${hash}" data-testid="pane-primary">${ic.play}Follow live</a>`
     : remote ? (canResume(s.resumable) ? `<button class="btn primary grow" data-act="resume-here" data-s="${resumeData(s)}" data-testid="pane-primary">Resume here</button>` : `<span class="reason" title="${esc(s.resumable || '')}" data-testid="pane-reason">${esc(reasonShort(s.resumable) || 'on ' + device)}</span>`)
     : `<button class="btn primary grow" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" title="Resume in ${esc(termName())}" data-testid="pane-primary">Resume</button>`;
   const model = s.model || (t && (t.turns.findLast((x) => x.model) || {}).model) || '';
@@ -300,8 +302,8 @@ function paneParts(s, pcs) {
       <div class="pane-sec"><div class="pane-sub"><span>Last reply</span><span>${esc(tool)}${reply && reply.answer_at ? ' · ' + esc(hm(reply.answer_at)) : ''}</span></div>${reply ? `<div class="a-tx pn-bubble" data-testid="pane-reply">${md(reply.answer.at(-1))}</div>` : '<p class="pane-note" data-testid="pane-reply">No reply yet.</p>'}</div>`;
   return [title, head, `<div class="pane-sec">
       <div class="pane-why ${tone}" data-testid="pane-state">${dot}<b>${state}</b><span class="grow"></span><span class="small muted">${note}</span></div>
-      <div class="pane-acts">${primary}<a class="btn grow" href="${hash}" ${s.open ? `data-act="pane-transcript" data-key="${esc(key)}"` : ''} data-testid="pane-open">Open transcript</a></div>
-      ${remote ? '' : `<div class="pane-acts"><button class="btn grow" data-act="export-md" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-title="${esc(title)}" data-testid="pane-export">Export as Markdown</button><button class="btn icon" data-act="session-menu" data-path="${esc(s.source_path)}" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" data-resume="${!s.archived && s.open ? 1 : ''}" data-terms="${s.archived ? '' : 1}" aria-label="More" aria-haspopup="menu" data-testid="pane-menu">⋯</button></div>`}</div>
+      <div class="pane-acts">${primary}<a class="btn grow" href="${hash}" ${!s.archived && live ? `data-act="pane-transcript" data-key="${esc(sessionDetailKey({ ...s, device: remote ? s.device : '' }))}"` : ''} data-testid="pane-open">Open transcript</a></div>
+      ${remote ? '' : `<div class="pane-acts"><button class="btn grow" data-act="export-md" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-title="${esc(title)}" data-testid="pane-export">Export as Markdown</button><button class="btn icon" data-act="session-menu" data-path="${esc(s.source_path)}" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" data-resume="${!s.archived && s.open ? 1 : ''}" data-terms="${s.archived ? '' : 1}" data-harness="${esc(s.harness)}" data-as="${s.archived ? '' : 1}" aria-label="More" aria-haspopup="menu" data-testid="pane-menu">⋯</button></div>`}</div>
     <div class="pane-sec"><dl class="pane-kv short"><dt>Account</dt><dd class="row" data-testid="pane-account">${toolIcon(s.harness, 14)}<span class="trunc">${esc(acctName(s.profile))}</span></dd><dt>Tool</dt><dd>${esc(tool)}</dd>
       <dt>Model</dt><dd class="mono trunc">${model ? esc(model) : '<span class="dim" title="Its log names no model">—</span>'}</dd><dt>Started</dt><dd>${esc(when(s.started_at))} <span class="muted">· ${esc(span)}</span></dd></dl></div>
     <div class="pane-sec"><div class="pane-tiles">${tile('Tokens', fmt(tokens))}${tile('Read from cache', ss && ss.requests ? Math.round(ss.hit * 100) + '%' : '—', '', ss && ss.requests ? '' : remote || !mine || (!t && !pn.gone) ? unread : 'None of its requests is in the usage records')}${tile('Failed commands', String(failed), failed ? 'negT' : '')}${tile('Files changed', files == null ? '—' : String(files), '', files == null ? unread : '')}</div></div>
@@ -349,21 +351,20 @@ const termName = () => { const win = !S.state || !S.state.os || S.state.os === '
 
 view('session', async (sheet, params) => {
   sheet.className = 'sheet';
-  const key = params.profile + '/' + params.id;
+  const key = sessionDetailKey(params);
   // a redraw of the shown session (live update, unfolding a step) keeps it on screen until the new one is ready
   if (rv.sessionKey !== key || !sheet.querySelector('#chat')) sheet.innerHTML = `<div class="page-body">${pageHead('sessions', 'Opening the session…')}</div>`;
-  // a session from another computer: its transcript is fetched from the sync folder the first time
-  if (params.device && rv.sessionKey !== key) toast('Fetching from the folder…');
+  if (params.device && rv.sessionKey !== key) toast('Fetching the transcript…');
   const [t, ss, tl] = await Promise.all([call('transcript', { profile: params.profile, id: params.id, device: params.device }), call('session_stats', { profile: params.profile, id: params.id }).catch(() => null), S.cache.tags ? null : call('tag_list').catch(() => [])]);
   if (tl) S.cache.tags = tl;
   if (!S.state) await loadState();
   const run = !params.device && runOf(params.profile, params.id);
-  if (rv.sessionKey !== key) { rv.sessionKey = key; rv.open = new Set(); rv.more = new Set(); rv.follow = !!t.meta.open || !!run; rv.mode = 'all'; }
+  if (rv.sessionKey !== key) { rv.sessionKey = key; rv.open = new Set(); rv.more = new Set(); rv.follow = t.meta.open || !!run || !!(params.device && t.meta.open_elsewhere); rv.mode = 'all'; }
   read = { t, ss, params };
   S.cache.transcript = t;
   drawSession(sheet);
   // a session hrm run started is running, whatever the consoles say
-  watchLive({ ...t.meta, open: t.meta.open || !!run });
+  watchLive({ ...t.meta, open: t.meta.open || !!run }, !!params.device);
 });
 
 // what the session page last read: unfolding a step, showing a long run in full or choosing All, Changes or Failed
@@ -371,13 +372,14 @@ view('session', async (sheet, params) => {
 let read = null;
 function showSession() {
   const p = S.route.params;
-  if (read && S.route.view === 'session' && S.drawn === location.hash && read.params.profile === p.profile && read.params.id === p.id) drawSession(document.getElementById('sheet')); else render();
+  if (read && S.route.view === 'session' && S.drawn === location.hash && sessionDetailKey(read.params) === sessionDetailKey(p)) drawSession(document.getElementById('sheet')); else render();
 }
 function drawSession(sheet) {
   const { t, ss, params } = read;
   const m = t.meta, pcs = S.cache.computers;
   // the run hrm run started for it (hooks.rs): its request at the end of the conversation, and the reply box under it
-  const r = params.device ? null : runOf(m.profile, m.id), live = m.open || !!r;
+  const r = params.device ? null : runOf(m.profile, m.id);
+  const far = !!(params.device && m.open_elsewhere), live = m.open || !!r || far;
   // a reply sent is pending until its prompt shows in the transcript
   rv.pending = rv.pending.filter((p) => p.key !== rv.sessionKey || said(t, p.text) <= p.n);
   const pending = rv.pending.filter((p) => p.key === rv.sessionKey).map((p, i) => `<div class="a-msg you pending" data-key="pend:${i}" data-testid="reply-pending"><span class="a-who">YOU · sending…</span><div class="a-tx">${esc(p.text)}</div></div>`).join('');
@@ -419,15 +421,15 @@ function drawSession(sheet) {
   // (Resume moves into ⋯). Else: Resume in the terminal of the setting, with its ▾ to change the terminal.
   const local = !m.archived && !params.device;
   const primary = m.archived ? '<span class="muted" data-testid="resume-reason">archived: it can be read, not resumed</span>'
-    : params.device ? (canResume(m.resumable) ? `<button class="btn primary" data-act="resume-here" data-s="${resumeData(m)}" data-testid="resume-here">Resume here</button>` : `<span class="muted" title="${esc(m.resumable || '')}" data-testid="resume-reason">${esc(reasonShort(m.resumable))}</span>`)
     : live ? '<button class="btn primary" data-act="follow-end" data-testid="follow-live">Follow live</button>'
+    : params.device ? (canResume(m.resumable) ? `<button class="btn primary" data-act="resume-here" data-s="${resumeData(m)}" data-testid="resume-here">Resume here</button>` : `<span class="muted" title="${esc(m.resumable || '')}" data-testid="resume-reason">${esc(reasonShort(m.resumable))}</span>`)
     : `<span class="a-split"><button class="btn primary" data-act="resume" data-profile="${esc(m.profile)}" data-id="${esc(m.id)}" data-cwd="${esc(m.cwd)}" data-testid="resume">Resume in ${termName()}</button>${win ? `<button class="btn primary" data-act="terminal-menu" aria-label="Choose terminal" aria-haspopup="menu">▾</button>` : ''}</span>`;
   const stat = (title, value, cls = '') => `<div class="account-stat"><span>${title}</span><b class="${cls}">${value}</b><span></span></div>`;
   patch(sheet, `<div class="page-body a-sbody" data-tour="session">${detailHead({ back: ['#sessions', 'Sessions · ' + project], title: esc(m.title || 'Untitled session'), titleAttrs: 'data-testid="session-title"',
       status: `<div class="a-meta">${live ? `<span class="a-pill live"><i class="live-pulse-dot"></i>LIVE${rv.follow ? ' · following' : ''}</span>` : ''}${m.archived ? '<span class="a-pill arch" data-testid="session-archived">archived</span>' : ''}<span data-testid="session-account">${toolIcon(m.harness, 14)} ${esc(acctName(m.profile))}${!params.device && acctEmail(m.profile) ? ' · ' + esc(acctEmail(m.profile)) : ''} · ${esc(tool)}</span>${tagsHtml(m.tags, 'session', m.profile + '/' + m.id, m.title || 'this session')}${m.model ? `<span>${esc(m.model)}</span>` : ''}
-        ${params.device ? `<span data-testid="session-from">${cdot(pcs, params.device, m.device_name, 'on')} ran on ${esc(m.device_name || 'another computer')}</span>` : m.continued_from ? `<span data-testid="session-from">continued from ${esc(m.continued_from)}</span>` : ''}
+        ${params.device ? `<span data-testid="session-from">${cdot(pcs, params.device, m.device_name, 'on')} ${far ? 'running' : 'ran'} on ${esc(m.device_name || 'another computer')}</span>` : m.continued_from ? `<span data-testid="session-from">continued from ${esc(m.continued_from)}</span>` : ''}
         <span>started ${esc(when(m.started_at))} · ${plural(t.turns.length, 'turn')}</span><span>${fmt(m.tokens)} tokens${ss && ss.cost != null ? ' · ' + money(ss.cost) + ' ≈' : ''}</span></div>`,
-      actions: `${params.device ? '' : `<button class="btn" data-testid="export-md" data-act="export-md" data-profile="${esc(m.profile)}" data-id="${esc(m.id)}">Export as Markdown</button>`}${primary}<button class="btn icon" data-act="session-menu" data-path="${esc(m.source_path)}" data-profile="${esc(m.profile)}" data-id="${esc(m.id)}" data-cwd="${esc(m.cwd)}" data-resume="${local && live ? 1 : ''}" aria-label="More" aria-haspopup="menu" data-testid="session-menu">⋯</button>` })}
+      actions: `${params.device ? '' : `<button class="btn" data-testid="export-md" data-act="export-md" data-profile="${esc(m.profile)}" data-id="${esc(m.id)}">Export as Markdown</button>`}${primary}<button class="btn icon" data-act="session-menu" data-path="${esc(m.source_path)}" data-profile="${esc(m.profile)}" data-id="${esc(m.id)}" data-cwd="${esc(m.cwd)}" data-resume="${local && live ? 1 : ''}" data-harness="${esc(m.harness)}" data-as="${local ? 1 : ''}" aria-label="More" aria-haspopup="menu" data-testid="session-menu">⋯</button>` })}
     <section class="account-stats" aria-label="Session readouts">${stat('Tokens', fmt(m.tokens))}${stat('Read from cache', ss && ss.requests ? Math.round(ss.hit * 100) + '%' : '—')}${stat('First reply p50', ss && ss.p50 != null ? (ss.p50 / 1000).toFixed(1) + ' s' : '—')}${stat('Failed commands', String(failed.length), failed.length ? 'a-neg' : '')}${stat('Files changed', String(files))}</section>
     <section class="panel-card a-conv" data-testid="conv-panel" data-tour="conversation"><div class="panel-head"><h2 class="panel-title">Conversation<span class="muted">${plural(t.turns.length, 'turn')} · ${steps.length.toLocaleString()} steps · ${files} changed ${files === 1 ? 'file' : 'files'} · ${failed.length} failed</span></h2>
         <span data-tour="modes">${seg('Show', [['all', 'All'], ['changes', 'Changes'], ['failed', 'Failed']], rv.mode, (v) => `data-act="rv-mode" data-v="${v}" data-testid="mode-${v}"`)}</span></div>
@@ -540,10 +542,21 @@ function watchFile(m, alive, changed) {
     changed();
   }, 2000);
 }
-export function watchLive(m) {
-  const key = rv.sessionKey;
+export function watchLive(m, remote = false) {
+  const hash = location.hash;
+  const alive = () => S.route.view === 'session' && location.hash === hash;
   paneWatch = '';
-  watchFile(m, () => S.route.view === 'session' && rv.sessionKey === key, () => render(true));
+  if (!remote) return watchFile(m, alive, () => render(true));
+  clearInterval(liveTimer);
+  if (!m.open_elsewhere) return;
+  let reading = false;
+  const timer = setInterval(async () => {
+    if (!alive()) return clearInterval(timer);
+    if (reading || document.visibilityState !== 'visible' || document.getElementById('dialog-root').innerHTML) return;
+    reading = true;
+    try { if (await shown() && alive()) await render(true); } finally { reading = false; }
+  }, 5000);
+  liveTimer = timer;
 }
 action('follow-end', () => {
   rv.follow = true;
@@ -560,9 +573,11 @@ const terminals = () => [
 action('terminal-menu', (el) => openMenu(el, terminals()));
 const setTerminal = (v) => mutate(() => call('settings_set', { key: 'terminal', value: v }), 'Saved');
 // ⋯: the log file's folder; for a session running here also Resume (the head's primary is Follow live) and the terminal.
-// In the Sessions pane, whose Resume has no ▾ beside it, the terminal is chosen here for every session (`terms`)
+// In the Sessions pane, whose Resume has no ▾ beside it, the terminal is chosen here for every session (`terms`).
+// A session of this computer can also be resumed as another account of its tool (`as`)
 action('session-menu', (el) => { const d = el.dataset, win = !S.state || !S.state.os || S.state.os === 'windows'; openMenu(el, [
   ...(d.resume ? [{ label: 'Resume in ' + termName(), run: () => attempt(() => call('resume', { profile: d.profile, id: d.id, cwd: d.cwd }), 'Resumed in a new terminal') }] : []), ...((d.resume || d.terms) && win ? terminals() : []),
+  ...(d.as ? resumeAsItems(d) : []),
   { label: 'Open the log file folder', run: () => call('open_folder', { path: d.path.replace(/[\\/][^\\/]*$/, '') }) },
 ]); });
 action('export-md', async (el) => {

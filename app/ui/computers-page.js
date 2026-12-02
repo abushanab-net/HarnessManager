@@ -6,7 +6,7 @@
 
 import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, loadState, patch, dialogOpen, keyStore, openMenu } from './core.js';
 import { esc, dur } from './lib.js';
-import { computersStatus, syncOn, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, hubLeave } from './computers.js';
+import { computersStatus, syncOn, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, hubLeave, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
 import { info, row, toggle } from './settings.js';
 import { pageHead, plural, pill } from './parts.js';
 
@@ -157,7 +157,7 @@ function syncCard(c, s, ts) {
   const way = (testid, on, name, tip, state, line, acts) => `<div class="way ${on ? 'on' : ''}" data-testid="${testid}"><span class="radio"></span><div class="two"><div class="row"><b>${name}</b>${state}${tip}</div>${line}</div>${acts}</div>`;
   const inUse = pill('In use', 'ok');
   return `<section class="card panel-card set-pane" data-testid="computers">
-    <div class="pane-head"><h2 class="section">How your computers sync</h2>${info('syncmode', 'Pick one per computer. Each computer writes its own journal there and reads the others\'; keys and logins never go in it. Switching later keeps everything, because the journal is the same either way.<br><b>Default: off.</b>')}
+    <div class="pane-head"><h2 class="section">How your computers sync</h2>${info('syncmode', 'Pick one per computer. Each computer writes its own journal there and reads the others\'. Logins never go in it, and API keys only with Sync API keys on, sealed. Switching later keeps everything, because the journal is the same either way.<br><b>Default: off.</b>')}
       ${syncOn(c) ? `<span class="small muted" data-testid="last-round">${c.last_run ? 'Last round ' + esc(ago(c.last_run)) : 'No round yet'}</span>` : ''}<button class="btn sm quiet" data-act="firstrun-open" data-testid="firstrun-open">First-run choices…</button></div>
     <div class="ways">
       ${way('sync-folder', folderOn, 'A shared folder', info('way-folder', WAYS.folder), folderOn ? inUse : '',
@@ -172,8 +172,30 @@ function syncCard(c, s, ts) {
     ${row('presence', 'Share what runs here', info('presence', 'Writes what is running here every minute while the app is open, so the other computers show it in Running now.<br><b>Default: on.</b>'), "Your other computers see this one's sessions, every minute.", toggle('sync_presence', s.sync_presence !== false, 'Share what runs here', 'st-presence', 'computers-set'))}
     ${row('direct', 'Connect directly', info('direct', 'Finds your other computers on this network (mDNS) or at an address you give (a VPN name), after pairing once with a six-digit code, and talks to them over TLS: what runs there every ten seconds, their history the moment it is written. The folder keeps working underneath; a computer reached neither way is still merged through it.<br><b>Default: off.</b>'), 'Paired computers talk over TLS; the folder keeps working.',
       `${toggle('direct_connection', s.direct_connection, 'Connect directly', 'st-direct', 'computers-set')}<button class="btn sm" data-act="listen-port" title="The port the direct connection listens on" data-testid="listen-port-change">Listen port <span data-testid="listen-port">${c.port || 'chosen at first use'}</span></button>`)}
+    ${keysRow(c)}
   </section>`;
 }
+// key sync: its switch, what the vault holds, and the vault key behind the ⋯
+function keysRow(c) {
+  const k = c.keys || {}, held = (k.items || []).filter((i) => !i.deleted).length, other = (k.other_keys || []).map((id) => nameOf(c, id));
+  const text = !k.on ? 'Off: each computer keeps its own keys.'
+    : other.length ? `<span class="b-danger" data-testid="keys-other">${esc(other.join(', '))} ${other.length === 1 ? 'has' : 'have'} another vault key. Enter the same key on both.</span>`
+    : `<span data-testid="keys-line">${plural(held, 'key')} in the vault${k.waiting ? ` · ${k.waiting} waiting` : ''}</span>`;
+  return row('keys', 'Sync API keys', info('keys', `Account API keys and router provider keys go to your other computers that turn this on, through the folder, the hub or the direct connection, sealed with a vault key they cannot read. Each computer saves them in ${esc(keyStore())}. The vault key is made on the first computer and typed on each other one; pairing does not carry it. Logins stay on each computer.<br><b>Default: off.</b>`), text,
+    `${toggle('sync_keys', !!k.on, 'Sync API keys', 'st-keys', 'keys-toggle')}${k.key ? dots('More actions: the vault key, the keys in the vault', 'keys-menu', '', 'keys-menu') : ''}`);
+}
+// the switch shows what was asked while its dialog is open, and goes back if that does not happen
+action('keys-toggle', async (el) => {
+  if (el.checked) return keysOnDialog(!!((S.cache.computers || {}).keys || {}).key, el);
+  if (!(await confirmDialog('Stop syncing keys', 'Turn key sync off on this computer? The keys already here stay, and new ones from your other computers stop arriving.', 'Turn off'))) { el.checked = true; return; }
+  if (await mutate(() => call('keys_off'), 'Key sync is off') === undefined) el.checked = true;
+});
+action('keys-menu', (el) => openMenu(el, [
+  { label: 'Keys in the vault…', testid: 'keys-list', run: () => vaultListDialog((S.cache.computers || {}).keys) },
+  { label: 'Show the vault key…', testid: 'keys-show', run: vaultShowAgain },
+  { label: 'Enter another vault key…', testid: 'keys-enter', run: () => keysOnDialog(true) },
+  { label: 'Make a new vault key…', testid: 'keys-rotate', danger: true, run: vaultRotate },
+]));
 // the ⋯ of a way: Stop syncing… for the folder; the recovery key, Invite and Leave… for the hub
 action('way-menu', (el) => {
   const { way, on, ring } = el.dataset;

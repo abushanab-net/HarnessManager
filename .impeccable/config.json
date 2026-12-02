@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "app/ui/pages-sessions.css"
+        ],
+        "createdAt": "2026-12-01T09:42:33.747Z",
+        "reason": "Agent: upstream commit af14c0a deliberately marked the session action-required state amber. This border belongs to the labeled permission and question card."
+      }
+    ]
+  }
+}

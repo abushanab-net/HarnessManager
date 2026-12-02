@@ -239,7 +239,7 @@ fn every_route_answers_a_phone_with_its_grants_and_nothing_outside_them() {
     assert_eq!(rt.block_on(c.receipt("never-sent")).unwrap(), None);
     // a phone is refused on every computer route
     let me = d.ctx.settings.device_id.clone();
-    for path in ["/v1/hello".to_string(), format!("/v1/chunks/{me}"), format!("/v1/chunk/{me}/x.jsonl"), "/v1/presence".into(), format!("/v1/transcript/{me}/claude/claude-main/s1")] {
+    for path in ["/v1/hello".to_string(), format!("/v1/chunks/{me}"), format!("/v1/chunk/{me}/x.jsonl"), "/v1/presence".into(), format!("/v1/transcript/{me}/claude/claude-main/s1"), "/v1/vault".into()] {
         assert_eq!(full.status_of(&path), 403, "{path}");
     }
 
@@ -260,7 +260,7 @@ fn every_route_answers_a_phone_with_its_grants_and_nothing_outside_them() {
     let act = Action { action_id: "x".into(), kind: ActionKind::Stop, target: Target { run: "1:2".into(), ask_id: None }, state_version: 0, expires_at: now_ms() + 30_000, payload: json!({}) };
     assert_eq!(refused(rt.block_on(small.c.act(&act))), 403);
     assert_eq!(refused(rt.block_on(small.c.receipt("x"))), 403);
-    for path in ["/v1/hello".to_string(), format!("/v1/chunks/{me}"), "/v1/presence".into()] { assert_eq!(small.status_of(&path), 403, "{path}"); }
+    for path in ["/v1/hello".to_string(), format!("/v1/chunks/{me}"), "/v1/presence".into(), "/v1/vault".into()] { assert_eq!(small.status_of(&path), 403, "{path}"); }
     // nothing granted: hello and the push handle only
     let none = pair(&rt, &d, json!({"summaries": false, "transcripts": false, "control": false}));
     assert!(rt.block_on(none.c.hello()).is_ok());

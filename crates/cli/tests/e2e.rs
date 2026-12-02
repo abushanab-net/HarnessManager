@@ -402,6 +402,16 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     assert_eq!(e.terminals().len(), 1);
     e.ok(&["resume", "codex-main", "c1", "--cwd", &repo.display().to_string()]);
     assert_eq!(e.terminals().pop().unwrap()["cwd"], json!(repo.display().to_string()));
+    // or with another Codex account, in the session's own folder: the rollout is copied into its folder under the same name, the original kept
+    e.ok(&["add", "codex-work", "--harness", "codex", "--no-login"]);
+    let apps = repo.join("apps");
+    e.ok(&["resume", "codex-main", "c1", "--as", "codex-work"]);
+    assert_eq!(e.terminals().pop().unwrap()["args"], json!(["run", "codex-work", "--", "-C", apps.display().to_string(), "resume", "c1"]));
+    let copy = e.home.join(".codex-codex-work").join("sessions").join("2026").join("11").join("01").join("rollout-2026-11-01T10-00-00-c1.jsonl");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), rollout);
+    assert!(dir.join("rollout-2026-11-01T10-00-00-c1.jsonl.zst").exists());
+    let err = e.fail(&["resume", "codex-main", "c1", "--as", "a1"]);
+    assert!(err.contains("a1 is a Claude Code account: a Codex session resumes only with another Codex account"), "{err}");
 
     // projects can be renamed
     e.ok(&["projects", "rename", "github.com/example/platform-gitops", "Platform"]);
@@ -1381,4 +1391,65 @@ fn owned_terminal_replies_and_interrupts_from_another_process() {
         assert!(launch["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
         assert_eq!(launch["env"]["CLAUDE_CONFIG_DIR"], json!(e.home.join(".claude-work")));
     }
+}
+
+/// Every file under `dir`, read as text.
+fn all_text(dir: &Path) -> String {
+    let mut out = String::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        if e.path().is_dir() { out += &all_text(&e.path()); } else { out += &String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()); }
+    }
+    out
+}
+
+#[test]
+fn with_key_sync_an_api_key_saved_on_one_computer_starts_the_tool_on_another() {
+    // two computers, each with its own credential store, sharing an account list and a sync folder as a cloud drive would
+    let (mut a, b, c) = (Env::new(), Env::new(), Env::new());
+    let cloud = a.home.join("cloud");
+    let (list, folder) = (cloud.join("profiles.json"), cloud.join("sync"));
+    std::fs::create_dir_all(&folder).unwrap();
+    for e in [&a, &b, &c] {
+        e.ok(&["settings", "registry_path", list.to_str().unwrap()]);
+        e.ok(&["computers", "set", "--mode", "folder", "--folder", folder.to_str().unwrap()]);
+    }
+    let out = a.ok(&["computers", "keys", "on"]);
+    let key = out.lines().map(str::trim).find(|l| l.len() == 39 && l.split(' ').count() == 8).unwrap_or_else(|| panic!("no vault key in {out}")).to_string();
+    b.ok(&["computers", "keys", "enter", &key]);
+    assert!(b.ok(&["computers", "keys", "on"]).contains("key sync is on"), "on again keeps the key it has");
+    a.extra.push(("HRM_API_KEY".into(), "sk-ant-synced-1".into()));
+    a.ok(&["add", "team", "--api-key"]);
+    // B has the account through the shared list, and no key until a round brings it
+    assert!(b.fail(&["run", "team"]).contains("no API key saved for 'team'"));
+    a.ok(&["computers", "now"]);
+    b.ok(&["computers", "now"]);
+    b.ok(&["run", "team"]);
+    assert_eq!(b.runs().pop().unwrap()["env"]["ANTHROPIC_API_KEY"], "sk-ant-synced-1");
+    // C shares the list and the folder, and never turned key sync on: it gets nothing
+    c.ok(&["computers", "now"]);
+    assert!(c.fail(&["run", "team"]).contains("no API key saved"));
+    assert!(!all_text(&cloud).contains("sk-ant-synced"), "the folder holds the vault sealed, the list no key");
+    // replaced on A, replaced on B
+    a.extra.retain(|(k, _)| k != "HRM_API_KEY");
+    a.extra.push(("HRM_API_KEY".into(), "sk-ant-synced-2".into()));
+    a.ok(&["key", "set", "team"]);
+    a.ok(&["computers", "now"]);
+    b.ok(&["computers", "now"]);
+    b.ok(&["run", "team"]);
+    assert_eq!(b.runs().pop().unwrap()["env"]["ANTHROPIC_API_KEY"], "sk-ant-synced-2");
+    // deleted on A, deleted on B, and listed as a key that was in the vault
+    a.ok(&["key", "delete", "team"]);
+    a.ok(&["computers", "now"]);
+    b.ok(&["computers", "now"]);
+    assert!(b.fail(&["run", "team"]).contains("no API key saved"));
+    let st = b.json(&["computers", "keys", "status"]);
+    assert_eq!((&st["items"][0]["name"], &st["items"][0]["deleted"], &st["on"]), (&json!("team"), &json!(true), &json!(true)), "{st}");
+    // off on B: A's next key does not reach it
+    b.ok(&["computers", "keys", "off"]);
+    a.ok(&["key", "set", "team"]);
+    a.ok(&["computers", "now"]);
+    b.ok(&["computers", "now"]);
+    assert!(b.fail(&["run", "team"]).contains("no API key saved"));
+    // the setting is not changed through `settings`
+    assert!(b.fail(&["settings", "sync_keys", "true"]).contains("hrm computers keys"));
 }

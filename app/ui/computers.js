@@ -310,6 +310,50 @@ export function ringEnterDialog() {
     catch (e) { fail('ring-error', 'ring-ok', errText(e)); }
   };
 }
+// ---------- key sync: API keys and provider keys, sealed with the vault key ----------
+/** Turn key sync on: empty on the first computer (a vault key is made and shown once), the key from another one otherwise.
+ * `sw`: the switch that opened it, set back to off when the dialog closes without turning key sync on. */
+export function keysOnDialog(hasKey = false, sw = null) {
+  let done = false;
+  openDialog(`${dlgHead('Sync API keys')}<span>Account API keys and router provider keys go to your other computers that turn this on, sealed with a vault key that the hub and the folder cannot read. Logins stay on each computer.</span>
+    ${field('keys-in', 'Vault key from another computer', 'class="mono" autocomplete="off" placeholder="8 groups of 4" aria-label="The vault key" data-testid="keys-in"', hasKey ? 'Leave it empty to keep the vault key this computer has.' : 'Leave it empty on the first computer: a new vault key is made and shown once.')}
+    ${errLine('keys-error')}${foot(`${cancel}<button class="btn-primary" id="keys-ok" data-testid="keys-ok">Turn on</button>`)}`, { size: 'sm', label: 'Sync API keys', onClose: () => { if (!done && sw) sw.checked = false; } });
+  const inp = document.getElementById('keys-in');
+  inp.addEventListener('input', () => { inp.value = fmtRing(inp.value); });
+  onEnter(['keys-in'], 'keys-ok');
+  document.getElementById('keys-ok').onclick = async () => {
+    const key = inp.value.trim();
+    document.getElementById('keys-ok').disabled = true; document.getElementById('keys-error').hidden = true;
+    try {
+      const r = await call('keys_on', key ? { key } : {});
+      done = true;
+      closeDialog();
+      await changed();
+      if (r && r.shown_key) vaultKeyDialog(r.shown_key, true); else toast('Key sync is on');
+    } catch (e) { fail('keys-error', 'keys-ok', errText(e)); }
+  };
+}
+function vaultKeyDialog(key, first = false) {
+  openDialog(`${dlgHead('Your vault key')}<div class="b-dialog-content" data-testid="vault-body"><span>${first ? 'This computer made the vault key. ' : ''}Type it on each of your other computers that should get your API keys (Computers › Sync API keys). With it and a copy of your vault anyone can read your keys: keep it in your password manager.</span>
+    <strong class="b-ring-key mono" data-testid="vault-key">${esc(key)}</strong></div>${foot('<button class="btn-primary" data-act="dialog-close" data-testid="vault-saved">I saved it in my password manager</button>')}`, { size: 'sm', label: 'Your vault key' });
+}
+export async function vaultShowAgain() {
+  if (!(await confirmDialog('Show the vault key', 'With it and a copy of your vault anyone can read your API keys. Show it on screen?', 'Show', false))) return;
+  try { vaultKeyDialog((await call('keys_show')).key); } catch (e) { toast(errText(e), true); }
+}
+/** A new vault key, when a computer that had key sync is lost; then the keys it may hold. */
+export async function vaultRotate() {
+  if (!(await confirmDialog('Make a new vault key', 'Use this when a computer that had key sync is lost. Type the new key soon on each computer you keep: until then they keep sealing their vault with the old key, which the lost computer has. Then forget the lost computer, and replace at each provider the keys in the vault: it may hold them.', 'Make a new key'))) return;
+  try { const r = await call('keys_rotate'); await changed(); vaultKeyDialog(r.key); } catch (e) { toast(errText(e), true); }
+}
+/** Every key the vault holds or held, never a value: what a lost computer may have. */
+export function vaultListDialog(k) {
+  const items = (k && k.items) || [];
+  const rows = items.map((i) => `<tr><td>${i.kind === 'provider' ? 'Provider' : 'Account'}</td><td class="mono">${esc(i.name)}</td><td>${i.deleted ? 'Deleted' : i.applied ? 'Here' : 'Waiting'}${i.error ? ` <span class="b-danger">${esc(i.error)}</span>` : ''}</td></tr>`).join('');
+  openDialog(`${dlgHead('Keys in the vault')}<div class="b-dialog-content" data-testid="vault-list">${items.length ? `<span class="muted">A key waits while its account or provider is not on this computer.</span><div class="scroll"><table class="replies-table"><thead><tr><th>Kind</th><th>Name</th><th>Here</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<span class="muted">No keys yet.</span>'}</div>
+    ${foot('<button class="btn-secondary" data-act="dialog-close">Close</button>')}`, { size: 'sm', label: 'Keys in the vault' });
+}
+
 action('hub-join', hubJoinDialog);
 action('hub-invite', inviteDialog);
 action('ring-enter', ringEnterDialog);

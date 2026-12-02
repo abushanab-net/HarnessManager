@@ -3,7 +3,8 @@
 //! holds the signed device records, the chunk index, presence, transcripts and rendezvous addresses; the bytes
 //! live under `<data>/blobs/<origin>/`. Every request carries `Authorization: Bearer <token>`: the admin token
 //! from the environment, or a per-computer token minted at join and stored hashed. Chunks, presence and
-//! transcripts arrive encrypted by the ring key; the hub never sees a key.
+//! transcripts arrive encrypted by the ring key, and each computer's key vault by the vault key; the hub never sees
+//! a key.
 //!
 //! Phones reach the hub too, but only their own mailbox (`docs/plans/mobile/PLAN.md`, "the hub, for phones"): a
 //! joined computer invites one (`/v1/phones/invite`), the phone redeems the code for a phone token
@@ -82,6 +83,7 @@ create table if not exists phones(id text primary key, device text not null, cod
   joined_at integer, last_seen integer not null default 0, up_max integer not null default 0, down_max integer not null default 0);
 create table if not exists mail(phone text not null, dir text not null, seq integer not null, at integer not null, bytes integer not null, body blob not null, primary key(phone, dir, seq));
 create index if not exists mail_at on mail(at);
+create table if not exists vaults(id text primary key, at integer not null, blob blob not null);
 ";
 
 /// Bind `cfg.bind` (port 0: any free one; the one taken is in the result) and serve from the current tokio
@@ -127,6 +129,7 @@ pub async fn serve(cfg: Config) -> Result<(SocketAddr, axum_server::Handle<Socke
         .route("/v1/presence", get(presence).put(put_presence))
         .route("/v1/transcripts/{origin}/{*key}", put(put_transcript).get(transcript).delete(delete_transcript))
         .route("/v1/rendezvous", get(rendezvous).put(put_rendezvous))
+        .route("/v1/vault", get(vaults).put(put_vault))
         .route("/v1/events", get(events))
         .route("/v1/phones/invite", post(phone_invite))
         .route("/v1/phones/join", post(phone_join))
@@ -373,7 +376,7 @@ async fn delete_device(State(hub): St, headers: HeaderMap, Path(id): Path<String
     let mut db = hub.lock();
     // one transaction: a hub stopping half way never leaves its phones' tokens behind it
     let tx = db.transaction().map_err(internal)?;
-    for t in ["devices", "presence", "rendezvous"] { tx.execute(&format!("delete from {t} where id = ?"), [&id]).map_err(internal)?; }
+    for t in ["devices", "presence", "rendezvous", "vaults"] { tx.execute(&format!("delete from {t} where id = ?"), [&id]).map_err(internal)?; }
     for t in ["chunks", "transcripts"] { tx.execute(&format!("delete from {t} where origin = ?"), [&id]).map_err(internal)?; }
     // the phones it invited go with it: no other computer may read their mailboxes
     tx.execute("delete from mail where phone in (select id from phones where device = ?)", [&id]).map_err(internal)?;
@@ -453,6 +456,24 @@ async fn put_presence(State(hub): St, headers: HeaderMap, body: Bytes) -> Reply 
 }
 
 /// `{<id>: {at, blob}}`, the blob as base64 of the encrypted bytes put.
+/// A computer's key vault, sealed by it with the vault key: one slot each, so no computer overwrites another's.
+async fn put_vault(State(hub): St, headers: HeaderMap, body: Bytes) -> Reply {
+    let Who::Device(id) = hub.who(&headers)? else { return Err(fail(StatusCode::FORBIDDEN, "a computer's token is needed")) };
+    hub.lock().execute("insert or replace into vaults(id, at, blob) values(?, ?, ?)", params![id, now_ms(), body.as_ref()]).map_err(internal)?;
+    hub.emit("vault", &id);
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+async fn vaults(State(hub): St, headers: HeaderMap) -> Reply {
+    hub.who(&headers)?;
+    let db = hub.lock();
+    let mut st = db.prepare("select id, at, blob from vaults").map_err(internal)?;
+    let mut out = serde_json::Map::new();
+    for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?))).map_err(internal)? {
+        let (id, at, blob) = r.map_err(internal)?;
+        out.insert(id, json!({"at": at, "blob": b64(&blob)}));
+    }
+    Ok(Json(Value::Object(out)).into_response())
+}
 async fn presence(State(hub): St, headers: HeaderMap) -> Reply {
     hub.who(&headers)?;
     let db = hub.lock();

@@ -1,5 +1,5 @@
-//! Across computers: the shared folder, the direct connection and its pairing, the hub and the ring key; and the
-//! phones: their pairing (a QR code, the three words, the grants), the phones paired, their grants and revoking one.
+//! Across computers: the shared folder, the direct connection and its pairing, the hub and the ring key, and key sync;
+//! and the phones: their pairing (a QR code, the three words, the grants), the phones paired, their grants and revoking one.
 
 use std::sync::Arc;
 
@@ -51,6 +51,28 @@ pub fn hub_leave(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_
 pub fn hub_invite(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_core::sync::hub::invite(ctx) }
 
 pub fn ring_key_show(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { Ok(json!({"key": hrm_core::sync::hub::ring_show(ctx)?})) }
+
+// key sync: API keys and provider keys between the computers that turn it on, sealed with the vault key
+fn settings_changed(state: &AppState, fresh: hrm_core::Ctx) -> Arc<hrm_core::Ctx> {
+    let fresh = Arc::new(fresh);
+    *state.ctx.lock().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
+    *state.settings_mtime.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    fresh
+}
+
+/// On, with `{key?}` from another computer; answers the status, and `shown_key` once when this computer made the key.
+pub fn keys_on(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    let (fresh, shown) = hrm_core::sync::vault::turn_on(ctx, opt(a, "key").as_deref())?;
+    let mut st = hrm_core::service::computers_round(&settings_changed(state, fresh))?;
+    st["shown_key"] = json!(shown);
+    Ok(st)
+}
+
+pub fn keys_off(state: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_core::journal::status(&settings_changed(state, hrm_core::sync::vault::turn_off(ctx)?)) }
+
+pub fn keys_show(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { Ok(json!({"key": hrm_core::sync::vault::show(ctx)?})) }
+
+pub fn keys_rotate(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { Ok(json!({"key": hrm_core::sync::vault::rotate(ctx)?})) }
 
 pub fn ring_key_enter(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     hrm_core::sync::hub::ring_enter(ctx, &s(a, "key")?)?;

@@ -49,10 +49,16 @@ action('router-stop', () => mutate(() => call('router_stop'), 'Router stopped'))
 const field = (id, label, extra = '', hint = '') => `<div class="form-field"><label for="${id}">${label}</label><input id="${id}" ${extra}>${hint ? `<span class="muted">${hint}</span>` : ''}</div>`;
 const foot = (okId, okLabel) => `<div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="${okId}" data-testid="${okId}">${okLabel}</button></span></div>`;
 // known providers fill the endpoint and format; Custom leaves them to type
-const PRESETS = { openrouter: ['OpenRouter', 'openai', 'https://openrouter.ai/api/v1'], deepseek: ['DeepSeek', 'openai', 'https://api.deepseek.com/v1'], custom: ['', 'anthropic', ''] };
+const PRESETS = {
+  custom: ['', 'anthropic', ''],
+  anthropic: ['Anthropic API', 'anthropic', 'https://api.anthropic.com'],
+  openai: ['OpenAI API', 'openai', 'https://api.openai.com/v1'],
+  openrouter: ['OpenRouter', 'openai', 'https://openrouter.ai/api/v1'],
+  deepseek: ['DeepSeek', 'openai', 'https://api.deepseek.com/v1'],
+};
 action('provider-add', () => {
   openDialog(`${dlgHead('Add provider')}
-    <div class="form-field"><label for="pv-preset">Provider</label><select id="pv-preset" data-act="pv-preset"><option value="custom">Custom endpoint</option><option value="openrouter">OpenRouter</option><option value="deepseek">DeepSeek</option></select></div>
+    <div class="form-field"><label for="pv-preset">Provider</label><select id="pv-preset" data-act="pv-preset">${Object.entries(PRESETS).map(([id, [name]]) => `<option value="${id}">${name || 'Custom endpoint'}</option>`).join('')}</select></div>
     ${field('pv-id', 'Id', 'placeholder="openrouter" data-testid="pv-id"')}
     ${field('pv-name', 'Name', 'placeholder="OpenRouter"')}
     <div class="form-field"><label for="pv-format">Format</label><select id="pv-format" data-testid="pv-format"><option value="anthropic">Anthropic Messages</option><option value="openai">OpenAI Chat Completions</option></select></div>
