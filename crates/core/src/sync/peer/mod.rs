@@ -140,11 +140,17 @@ impl Runtime {
 
     /// The direct connection on (saved) and the listener up, for the pairing ops. When another process already
     /// holds this computer's listener (the app, or `hrm computers serve`, beside `hrm phones pair`), pairing goes on
-    /// beside it: the phone is given that listener's port, which it saved.
+    /// beside it: the phone is given that listener's port, which it saved. Only a listener that proves it is this
+    /// computer's (its certificate and key) counts; anything else on the port is the bind error it is.
     fn ready(&self, ctx: &Arc<Ctx>) -> Result<Arc<Ctx>> {
         let ctx = if ctx.settings.direct_connection { ctx.clone() } else { Arc::new(journal::configure(&ctx.data, &ctx.home, &json!({"direct_connection": true}))?) };
+        let held_here = |port: u16| {
+            let ip: std::net::IpAddr = match self.bind { b if !b.is_unspecified() => b, std::net::IpAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(), std::net::IpAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into() };
+            identity::load(&ctx).is_ok_and(|id| client::is_own_listener(&id, (ip, port).into()))
+        };
         match self.ensure(&ctx) {
-            Err(e) if ctx.settings.listen_port != 0 && e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse)) => {
+            Err(e) if ctx.settings.listen_port != 0 && e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse))
+                && held_here(ctx.settings.listen_port) => {
                 crate::log::info(&format!("computers: port {} is held by this computer's running listener; pairing beside it", ctx.settings.listen_port));
                 Ok(ctx)
             }
