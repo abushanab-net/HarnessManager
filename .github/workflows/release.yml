@@ -3,9 +3,16 @@ name: release
 # Linux one after the other, signed for the updater and published as release X.Y.Z with latest.json (what installed
 # copies check). Only the newest 2 releases are kept. Every job runs on the self-hosted runners named by the
 # RUNNER_* variables: a missing variable fails the job, it never falls back to a GitHub-hosted runner.
+# The phone app's signed APKs and android.json ride on the same release (the android job), built from the app
+# repository at the same tag: tag the app repository first, then this one.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  # a backfill: rebuild the Android APKs of a release that is already published and replace its android assets.
+  # Only the android job runs
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'The published release (vX.Y.Z) whose Android assets are rebuilt', required: true }
 permissions: { contents: write }
 concurrency: { group: release, cancel-in-progress: false }
 env:
@@ -14,6 +21,7 @@ env:
   GH_REPO: ${{ github.repository }}
 jobs:
   test:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
 
   draft:
@@ -222,8 +230,115 @@ jobs:
           docker push "$image:$v"
           docker push "$image:latest"
 
+  android:
+    # the phone app, built from the private app repository at the same tag (read through a read-only deploy key)
+    # and signed with its release key: harness-manager-android-<version>-<abi>.apk and android.json, which the
+    # app's updater reads from the latest release. On a dispatch it replaces the android assets of a published release
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    # the home office scale set with Flutter, the Android SDK and NDK and Rust's Android targets
+    runs-on: homek8-mobile
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }   # with pipefail: a failed curl in a pipe fails the step
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      RELEASE_ID: ${{ needs.draft.outputs.id }}
+      APP_REPO: abushanab-net/HarnessManager-mobile
+      # the app's release certificate: Android installs an update only when it is signed with the same key
+      CERT_SHA256: CD:63:D6:A8:B0:70:6A:89:63:D6:5A:2B:99:92:AD:4C:5E:74:7D:0F:03:05:FA:73:C0:8B:3A:78:5A:EB:31:86
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - name: The release and the app repository at its tag
+        env: { DEPLOY_KEY: '${{ secrets.MOBILE_REPO_DEPLOY_KEY }}' }
+        run: |
+          [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "::error::$TAG is not vX.Y.Z"; exit 1; }
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          (( minor < 100 && patch < 100 )) || { echo "::error::minor and patch must be below 100 for the version code"; exit 1; }
+          version="$major.$minor.$patch" code=$(( major * 10000 + minor * 100 + patch ))
+          if [ -z "$RELEASE_ID" ]; then
+            RELEASE_ID=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GH_REPO/releases/tags/$TAG" | jq -r .id) ||
+              { echo "::error::no published release $TAG to backfill"; exit 1; }
+          fi
+          mkdir -p ~/.ssh
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >> ~/.ssh/known_hosts
+          eval "$(ssh-agent -s)" > /dev/null
+          trap 'ssh-agent -k > /dev/null' EXIT
+          ssh-add -q - <<< "$DEPLOY_KEY"
+          git ls-remote --exit-code "git@github.com:$APP_REPO.git" "refs/tags/$TAG" > /dev/null ||
+            { echo "::error::$APP_REPO has no tag $TAG. Tag the app repository first (its pubspec at $version+$code), then re-run this release"; exit 1; }
+          git -c advice.detachedHead=false clone -q --depth 1 --branch "$TAG" "git@github.com:$APP_REPO.git" "$RUNNER_TEMP/app"
+          pubspec=$(sed -n 's/^version: *//p' "$RUNNER_TEMP/app/pubspec.yaml" | tr -d '\r')
+          [ "$pubspec" = "$version+$code" ] || { echo "::error::$APP_REPO $TAG has version $pubspec in pubspec.yaml; it must be $version+$code"; exit 1; }
+          { echo "VERSION=$version"; echo "BUILD_NUMBER=$code"; echo "RELEASE_ID=$RELEASE_ID"; } >> "$GITHUB_ENV"
+      - name: Keystore
+        env: { KEYSTORE_BASE64: '${{ secrets.ANDROID_KEYSTORE_BASE64 }}' }
+        run: |
+          base64 -d <<< "$KEYSTORE_BASE64" > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      # the app's own build command (its release.yml), for all three ABIs
+      - name: Signed APKs
+        working-directory: ${{ runner.temp }}/app
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          flutter --version
+          flutter pub get
+          flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm,android-x64 \
+            --build-name "$VERSION" --build-number "$BUILD_NUMBER"
+      - name: Each APK carries the release certificate and the tag's version
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          want=$(tr -d ':' <<< "$CERT_SHA256" | tr 'A-F' 'a-f')
+          mkdir -p "$RUNNER_TEMP/dist"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            "$tools/apksigner" verify "$apk"
+            certs=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')
+            [ "$certs" = "$want" ] || { echo "::error::$abi is signed with $certs, not the release certificate"; exit 1; }
+            badging=$("$tools/aapt2" dump badging "$apk")
+            name=$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<< "$badging")
+            code=$(sed -n "s/^package: .* versionCode='\([^']*\)'.*/\1/p" <<< "$badging")
+            [ "$name" = "$VERSION" ] && [ "$code" = "$BUILD_NUMBER" ] ||
+              { echo "::error::$abi has version $name ($code), not $VERSION ($BUILD_NUMBER)"; exit 1; }
+            sed -n "s/^minSdkVersion:'\([0-9]*\)'.*/\1/p" <<< "$badging" > "$RUNNER_TEMP/min_sdk"
+            cp "$apk" "$RUNNER_TEMP/dist/harness-manager-android-$VERSION-$abi.apk"
+          done
+      # versionCode is the tag's major*10000 + minor*100 + patch, the same in every split APK
+      - name: android.json, then the assets on the release (a previous upload of the same names is replaced)
+        working-directory: ${{ runner.temp }}/dist
+        run: |
+          api="https://api.github.com/repos/$GH_REPO/releases/$RELEASE_ID" auth="Authorization: Bearer $GH_TOKEN"
+          published=$(curl -sSf -H "$auth" "$api" | jq -r '.published_at // empty')
+          apks='{}'
+          for f in harness-manager-android-*.apk; do
+            abi=${f#"harness-manager-android-$VERSION-"}; abi=${abi%.apk}
+            apks=$(jq --arg abi "$abi" --arg url "https://github.com/$GH_REPO/releases/download/$TAG/$f" \
+              --arg sha "$(sha256sum "$f" | cut -d' ' -f1)" --argjson size "$(stat -c %s "$f")" \
+              '.[$abi] = {url: $url, sha256: $sha, size: $size}' <<< "$apks")
+          done
+          jq -n --arg v "$VERSION" --argjson code "$BUILD_NUMBER" --arg at "${published:-$(date -u +%FT%TZ)}" \
+            --arg notes "https://github.com/$GH_REPO/releases/tag/$TAG" --argjson apks "$apks" --argjson min "$(cat "$RUNNER_TEMP/min_sdk")" \
+            '{version: $v, versionCode: $code, published_at: $at, notes_url: $notes, apks: $apks, min_sdk: $min}' > android.json
+          cat android.json
+          curl -sSf -H "$auth" "$api/assets?per_page=100" |
+            jq -r '.[] | select(.name == "android.json" or (.name | startswith("harness-manager-android-"))) | .id' |
+            while read -r id; do curl -sSf -X DELETE -H "$auth" "https://api.github.com/repos/$GH_REPO/releases/assets/$id"; done
+          for f in harness-manager-android-*.apk android.json; do
+            type=application/vnd.android.package-archive; [ "$f" = android.json ] && type=application/json
+            curl -sSf -X POST -H "$auth" -H "Content-Type: $type" --data-binary @"$f" \
+              "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=$f" > /dev/null
+            echo "uploaded $f"
+          done
+      - name: Clean up
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
   publish:
-    needs: [draft, build]
+    needs: [draft, build, android]
     runs-on: ${{ vars.RUNNER_LINUX }}
     env: { GH_TOKEN: '${{ github.token }}' }
     steps:
@@ -236,8 +351,8 @@ jobs:
 
   # a build that failed or was cancelled leaves no draft behind: a re-run of the tag starts from a clean slate
   discard:
-    needs: [draft, build]
-    if: ${{ always() && needs.draft.result == 'success' && needs.build.result != 'success' }}
+    needs: [draft, build, android]
+    if: ${{ always() && needs.draft.result == 'success' && (needs.build.result != 'success' || needs.android.result != 'success') }}
     runs-on: ${{ vars.RUNNER_LINUX }}
     env: { GH_TOKEN: '${{ github.token }}' }
     steps:
