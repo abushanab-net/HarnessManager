@@ -573,3 +573,40 @@ fn pairing_on_a_port_another_program_holds_fails_with_the_bind_error() {
         let _ = crate::secrets::delete(&identity::target(&ctx.settings.device_id));
     }
 }
+
+/// The addresses a phone is offered, from a computer like the owner's: the LAN first, the VPN's CGNAT address after it,
+/// then `<name>.local` and the bare name; the Hyper-V and WSL switches, Docker, loopback, link-local and IPv6 left out.
+#[test]
+fn a_phone_is_offered_the_lan_addresses_then_the_local_name_then_the_bare_one() {
+    use super::pairing::{lan_addresses, phone_hosts};
+    let i = |n: &str, a: &str| (n.to_string(), a.parse::<std::net::IpAddr>().unwrap());
+    let ifaces = [
+        i("vEthernet (WSL (Hyper-V firewall))", "172.23.112.1"), i("vEthernet (Default Switch)", "172.31.176.1"), i("Bluetooth Network Connection", "169.254.83.36"),
+        i("Pangolin", "100.90.128.3"), i("Ethernet 2", "192.168.3.189"), i("Ethernet 2", "fe80::1"), i("docker0", "172.17.0.1"), i("Loopback Pseudo-Interface 1", "127.0.0.1"),
+        i("Wi-Fi", "10.0.0.7"), i("Wi-Fi", "10.0.0.7"), i("tailscale0", "100.127.0.9"), i("Public", "8.8.8.8"), i("Not CGNAT", "100.128.0.1"),
+    ];
+    let lan = lan_addresses(&ifaces);
+    assert_eq!(lan.iter().map(|(n, ip)| format!("{n}={ip}")).collect::<Vec<_>>(), ["Ethernet 2=192.168.3.189", "Wi-Fi=10.0.0.7", "Pangolin=100.90.128.3", "tailscale0=100.127.0.9"]);
+    assert_eq!(phone_hosts(&lan, "DevelopmentPC"), ["192.168.3.189", "10.0.0.7", "100.90.128.3", "100.127.0.9", "DevelopmentPC.local", "DevelopmentPC"]);
+    // no LAN: the names alone; a name mDNS cannot carry is cleaned for .local and left out bare
+    assert_eq!(phone_hosts(&[], "my pc"), ["mypc.local"]);
+    assert_eq!(phone_hosts(&[], ""), ["localhost"]);
+}
+
+/// The status and the QR code carry the same addresses in the same order, `h` first; the owner's own host wins alone.
+#[test]
+fn the_phone_qr_code_carries_every_address_and_the_owners_host_alone_when_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = computer(dir.path(), "A");
+    let v = a.rt.phone_pair_start(&a.ctx, None).unwrap();
+    let port = v["port"].as_u64().unwrap();
+    let hosts: Vec<String> = v["hosts"].as_array().unwrap().iter().map(|h| h.as_str().unwrap().to_string()).collect();
+    assert!(hosts.len() >= 2 && hosts.iter().all(|h| h.ends_with(&format!(":{port}"))), "{hosts:?}");
+    assert_eq!(v["host_hint"], json!(hosts[0]));
+    assert_eq!(hosts.last().unwrap(), &format!("{}:{port}", crate::util::hostname()), "the bare name comes last");
+    let (read, code, _) = companion_proto::pairing::parse_qr(v["qr"].as_str().unwrap()).unwrap();
+    assert_eq!((read, code.as_str()), (hosts, v["code"].as_str().unwrap()));
+    let v = a.rt.phone_pair_start(&a.ctx, Some("pc.tailnet.example")).unwrap();
+    assert_eq!(v["hosts"], json!([format!("pc.tailnet.example:{}", v["port"])]));
+    assert!(!v["qr"].as_str().unwrap().contains("&a="), "{}", v["qr"]);
+}

@@ -69,12 +69,21 @@ phone gets neither.
   `{"summaries": bool, "transcripts": bool, "control": bool}`.
 - The desktop shows **Pair a phone**: a QR code holding `hm-phone:1?h=<host:port>&c=<code>&f=<desktop fingerprint>`
   and the same six digits in plain text. The pairing port lives two minutes and allows three failures, as for computers.
+- Since 1.16.1 the QR code may add `&a=<host:port>,<host:port>…`: the computer's other addresses, after `h`, in the
+  order to try them. The desktop offers its LAN IPv4 addresses on up interfaces (10/8, 172.16/12, 192.168/16, then
+  CGNAT 100.64/10 for VPNs), leaving out loopback, link-local and virtual adapters (Hyper-V vEthernet, WSL, Docker),
+  then `<name>.local` (mDNS), then the bare computer name, which Android cannot resolve. A host given by the owner
+  (`hrm phones pair --host`, or the `host` argument of `phones_pair_start`) is the only address. An app that reads
+  only `h` still pairs at the first address; companion-proto's `join_qr` tries each in order, `/pair/hello` with a
+  3 s limit for all but the last, and pairs with the first that answers (asking hello costs no try of the code). The
+  dialog shows the first address beside the six digits for typing, and the others smaller.
 - Routes on the pairing port: `GET /pair/hello`, `POST /pair/phone/start` (SPAKE2, phone is A),
   `POST /pair/phone/finish` (the phone's sealed payload: id, name, platform, cert_pem, pubkey, x25519).
 - After `finish` the desktop shows the phone's name, the **three verification words** (derived from the SPAKE2 key on
   both sides) and the grant switches. Nothing is sealed back until the owner approves.
 - `GET /pair/phone/result?id=` returns `pending`, or the sealed desktop payload (id, name, cert_pem, pubkey,
-  address hints, the granted scopes, and `x25519`, the key the phone seals mailbox messages to), or `refused`. The
+  address hints (each address the QR code offered, with the listener's port, then the bare name; the phone moves the
+  one that answered the pairing to the front), the granted scopes, and `x25519`, the key the phone seals mailbox messages to), or `refused`. The
   direct payload carries no hub token: a phone gets one by pairing through the hub (below). The phone polls
   it; the S4 "Waiting for approval" screen shows the time left.
 - Revoking a phone sets `revoked_at`, cuts its open connections, deletes its hub token and mailbox, and deregisters
@@ -95,7 +104,8 @@ pub fn revoke(ctx: &Ctx, phone_id: &str) -> Result<Value>;
 
 // crates/core/src/sync/peer/mod.rs, on Runtime
 pub fn phone_pair_start(&self, ctx: &Arc<Ctx>, host_name: Option<&str>) -> Result<Value>;
-//   {attempt, code, expires_at, host_hint, port, qr, state}   qr = "hm-phone:1?h=<host:port>&c=<code>&f=<fingerprint>"
+//   {attempt, code, expires_at, host_hint, hosts, port, qr, state}   hosts: every host:port in order, host_hint the first;
+//   qr = "hm-phone:1?h=<host:port>&c=<code>&f=<fingerprint>[&a=<host:port>,…]"
 pub fn phone_pair_status(&self) -> Option<Value>;
 //   {attempt, state: "waiting"|"confirm"|"paired"|"refused"|"expired"|"failed", phone?: {name, platform}, words?: [3],
 //    error?, code, expires_at, host_hint, port, qr}
