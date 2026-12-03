@@ -355,8 +355,8 @@ impl PhoneHost {
             }
             let (Some(phone), Some(key)) = (st.phone.clone(), st.key.as_ref()) else { bail!("no phone waits for approval") };
             let id = identity::load(ctx)?;
-            let shown = s.shown["host_hint"].as_str().and_then(|h| h.rsplit_once(':')).map(|(h, _)| h.to_string()).unwrap_or_default();
-            let mut hints = vec![format!("{shown}:{port}")];
+            // the companion API answers on the listener's port at every address the QR code offered, in its order
+            let mut hints: Vec<String> = s.shown["hosts"].as_array().into_iter().flatten().filter_map(|h| h.as_str()?.rsplit_once(':')).map(|(h, _)| format!("{h}:{port}")).collect();
             let me = format!("{}:{port}", crate::util::hostname());
             if !hints.contains(&me) { hints.push(me); }
             let p = DesktopPayload { id: ctx.settings.device_id.clone(), name: ctx.settings.device_name.clone(), cert_pem: id.cert_pem.clone(), pubkey: id.pubkey(),
@@ -386,6 +386,43 @@ impl PhoneHost {
     pub(crate) async fn expire_now(&self) { self.run_out(); self.shared.expire().await; }
 }
 
+/// This computer's up interfaces and their addresses: `(name, address)`, as the system lists them.
+pub fn interfaces() -> Vec<(String, IpAddr)> {
+    if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|i| i.is_oper_up()).map(|i| (i.name.clone(), i.ip())).collect()
+}
+
+/// Adapters a phone cannot reach: virtual switches and bridges of Hyper-V, WSL, Docker and the like (names lowercased).
+const VIRTUAL: &[&str] = &["vethernet", "wsl", "docker", "hyper-v", "virtualbox", "vmware", "vmnet", "virbr", "veth", "br-"];
+
+/// The IPv4 addresses a phone on a home network or a VPN can reach, best first, with their interface: the private
+/// ranges (10/8, 172.16/12, 192.168/16), then CGNAT (100.64/10, which Tailscale and other VPNs use). Loopback,
+/// link-local and the virtual adapters are left out.
+pub fn lan_addresses(ifaces: &[(String, IpAddr)]) -> Vec<(String, std::net::Ipv4Addr)> {
+    let v4 = |a: &IpAddr| match a { IpAddr::V4(ip) => Some(*ip), _ => None };
+    let cgnat = |ip: &std::net::Ipv4Addr| ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64;
+    let usable = |(name, a): &&(String, IpAddr)| { let n = name.to_lowercase(); !VIRTUAL.iter().any(|v| n.contains(v)) && v4(a).is_some() };
+    let mut out: Vec<(String, std::net::Ipv4Addr)> = vec![];
+    for pass in [false, true] {
+        for (name, a) in ifaces.iter().filter(usable) {
+            let ip = v4(a).expect("an IPv4 address");
+            if (if pass { cgnat(&ip) } else { ip.is_private() }) && !out.iter().any(|(_, o)| *o == ip) { out.push((name.clone(), ip)); }
+        }
+    }
+    out
+}
+
+/// Where a phone may reach this computer, in the order to try: the LAN addresses, `<name>.local` (mDNS, which Android
+/// resolves), then the bare name last (Windows resolves it, Android does not). Never empty.
+pub fn phone_hosts(lan: &[(String, std::net::Ipv4Addr)], hostname: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = lan.iter().map(|(_, ip)| ip.to_string()).collect();
+    // the name mDNS announces (`mdns::register`)
+    let local: String = hostname.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    if !local.is_empty() { hosts.push(format!("{local}.local")); }
+    if !hostname.trim().is_empty() && !hostname.contains(char::is_whitespace) { hosts.push(hostname.trim().to_string()); }
+    if hosts.is_empty() { hosts.push("localhost".into()); }
+    hosts
+}
+
 /// Show a code for a phone: the pairing routes on a free port for two minutes.
 pub fn start_phone(ctx: Arc<Ctx>, rt: &tokio::runtime::Handle, bind: IpAddr, host_name: Option<&str>, on_event: OnEvent) -> Result<PhoneHost> {
     let id = identity::load(&ctx)?;
@@ -394,10 +431,12 @@ pub fn start_phone(ctx: Arc<Ctx>, rt: &tokio::runtime::Handle, bind: IpAddr, hos
     l.set_nonblocking(true)?;
     let port = l.local_addr()?.port();
     let expires_at = now_ms() + LIVES_MS;
-    let host_hint = format!("{}:{port}", host_name.map(String::from).unwrap_or_else(crate::util::hostname));
-    let qr = companion_proto::pairing::qr(&host_hint, &code, &companion_proto::pairing::fingerprint(&id.cert_der));
+    let hosts: Vec<String> = match host_name { Some(h) => vec![h.to_string()], None => phone_hosts(&lan_addresses(&interfaces()), &crate::util::hostname()) }
+        .into_iter().map(|h| format!("{h}:{port}")).collect();
+    let host_hint = hosts[0].clone();
+    let qr = companion_proto::pairing::qr(&hosts, &code, &companion_proto::pairing::fingerprint(&id.cert_der));
     let handle = axum_server::Handle::new();
-    let shown = json!({"attempt": crate::util::uuid4(), "code": code, "expires_at": expires_at, "host_hint": host_hint, "port": port, "qr": qr});
+    let shown = json!({"attempt": crate::util::uuid4(), "code": code, "expires_at": expires_at, "host_hint": host_hint, "hosts": hosts, "port": port, "qr": qr});
     let shared = Arc::new(PhoneShared { ctx: ctx.clone(), code, keys: Mutex::new(vec![]), failures: AtomicU32::new(0), st: Mutex::new(PhoneSt { state: "waiting", ..Default::default() }),
         handle: handle.clone(), on_event, deadline: AtomicI64::new(expires_at), shown });
     let app = Router::new().route("/pair/hello", get(phone_hello)).route("/pair/phone/start", post(phone_start)).route("/pair/phone/finish", post(phone_finish))
