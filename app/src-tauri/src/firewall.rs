@@ -17,6 +17,7 @@ const KEPT: Duration = Duration::from_secs(300);
 #[cfg_attr(not(windows), allow(dead_code))]
 static LAST: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn each<'a>(q: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
     // PowerShell writes a list of one as the item itself
     let v = &q[k];
@@ -27,6 +28,7 @@ fn each<'a>(q: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
 /// 1 domain, 2 private, 4 public), the connected networks (`profiles`: `{alias, category}`), the firewall profiles
 /// that are on (`firewall`: `{name, enabled}`), and `iface`, the interface of the address offered first.
 /// `{blocked, profile?, reason?: "block_rule"|"no_rule", fixable?}`; fixable only on a Private network.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn verdict(q: &Value, iface: Option<&str>) -> Value {
     let Some(category) = iface.and_then(|i| each(q, "profiles").find(|p| p["alias"] == i)).and_then(|p| p["category"].as_str()) else { return json!({"blocked": false}) };
     let (profile, bit) = match category { "Private" => ("Private", 2), "Public" => ("Public", 4), _ => ("Domain", 1) };
