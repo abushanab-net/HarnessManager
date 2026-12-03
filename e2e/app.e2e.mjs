@@ -226,33 +226,45 @@ try {
   await waitFor(() => exec(`return !!document.querySelector('nav.nav a')`), 'the window drawn');
   await exec(`localStorage.setItem('hm.firstrun', '1'); document.querySelector('[data-testid=firstrun-later]')?.click();`);
 
-  await test('overview: the head with its readouts, the deck, the accounts runway, the year clock, reply timing and the request log', async () => {
+  await test('today: the greeting with one status sentence and the totals, the parts in their order, the roster, the year clock, reply timing and the request log', async () => {
     await $('[data-testid=heatmap]');
     assert.equal(await exec("return document.querySelectorAll('[data-testid=heatmap] .yc-cell').length"), 371, '53 weeks of days on the year clock');
-    // the head: beside the range, three readouts for it (tokens, cost at list prices, the share read from cache); no readouts panel
+    // the head: the greeting is the page's h1, one status sentence under it; at the right the totals: what waits, what
+    // runs, and the tokens of the range with their cost at list prices and the share read from cache, which lead to Usage
+    const head = await exec(`const q = (s) => document.querySelector(s); return { h1: q('[data-testid=page-title]').textContent, status: q('[data-testid=page-status]').textContent,
+      figs: ['fig-waiting', 'fig-running', 'kpi-tokens', 'kpi-cost', 'kpi-hit', 'range-pick'].every((t) => !!q('.page-head .actions [data-testid=' + t + ']')), usage: [q('[data-testid=usage-link]').getAttribute('href'), q('[data-testid=spark]').getAttribute('href'), q('[data-testid=spark]').querySelectorAll('rect').length],
+      waiting: q('[data-testid=fig-waiting] b').textContent };`);
+    assert.ok(/^Good (morning|afternoon|evening)$/.test(head.h1), 'the greeting: ' + head.h1);
+    assert.ok(/^Nothing is waiting for you\. .*\.$/.test(head.status) || /(used up|run out)/.test(head.status), 'one status sentence: ' + head.status);
+    assert.ok(head.figs, 'the totals and the range sit in the head');
+    assert.deepEqual(head.usage, ['#usage', '#usage', 7], 'the tokens lead to Usage, and so do the bars of the last seven days');
+    assert.equal(head.waiting, '0', 'nothing waits');
     await hasText('[data-testid=kpi-cost]', '$0.01');
     await hasText('[data-testid=kpi-tokens]', 'tokens');
     await hasText('[data-testid=kpi-hit]', 'cached');
-    assert.ok(await exec("return !!document.querySelector('.page-head .actions [data-testid=kpi-tokens]') && !!document.querySelector('.page-head .actions [data-testid=range-today]') && !document.querySelector('[aria-label=\"Period readouts\"]')"), 'the range and its readouts sit in the head');
-    // the deck, in the drawing's order: the account to use next with Start and Start in folder…, what needs attention, what runs now
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.ov-deck > section h2')].map((h) => h.textContent)"), ['Use next', 'Needs attention', 'Running now'], 'three cards, in this order');
+    // one screen, session-first: what waits for you, the shelf, the sessions; the New session panel at the right
+    assert.deepEqual(await exec("return [...document.querySelector('.td-left').children].map((e) => e.dataset.testid)"), ['waiting', 'shelf', 'today-sessions'], 'the left column, in this order');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.td-grid h2')].map((h) => h.textContent)"), ['Needs attention', 'Running now', 'Pick up where you left off', 'New session'], 'the sections, in this order');
+    await hasText('[data-testid=waiting]', 'Nothing is waiting for you');
+    await $('[data-testid=running-now]');
+    await $('[data-testid=attention]');
+    // the New session panel: the roster with every account, Start as the page's one primary, Start in folder… beside it
     await hasText('[data-testid=use-next]', 'codex-main');
     await $('[data-testid=use-next] [data-testid=start-best]');
+    assert.equal(await exec("return document.querySelectorAll('#sheet .btn.primary').length"), 1, 'one primary on the page');
     await click('[data-testid=start-folder]');
     await $('[data-testid=sd-dir]');
     await click('.dlg .dh [data-act=dialog-close]');
-    await $('[data-testid=running-now]');
-    await $('[data-testid=attention]');
-    // the runway: one row per account; its limits as bars of what is left, one lane on a linear seven days, one verdict
+    // a row of the roster: the account, its state in words, and its limits as block meters of what is left
     await $('[data-testid=lane-codex-main]');
-    assert.equal(await exec("return document.querySelector('[data-testid=lane-codex-main] .ov-lim b').textContent"), '79%', 'the bar says what is left');
-    await hasText('[data-testid=lane-codex-main] .ov-lim', 'Wk');
-    await hasText('[data-testid=verdict-codex-main]', 'Lasts until');
-    assert.ok(await exec("const l = document.querySelector('[data-testid=lane-codex-main] .ov-lane'); return !!l.querySelector('.fill') && !!l.querySelector('.tick') && !l.querySelector('.starve')"), 'its lane is filled up to the reset\'s tick');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.ov-axis span')].map((t) => t.textContent)"), ['Now', '+7 d'], 'a linear 7-day lane');
+    assert.equal(await exec("return document.querySelector('[data-testid=lane-codex-main] .meter .m-v').textContent"), '79% left', 'the meter says what is left');
+    await hasText('[data-testid=lane-codex-main] .meter .m-l', 'Week');
+    assert.equal(await exec("return document.querySelector('[data-testid=lane-codex-main] .meter').getAttribute('aria-label')"), 'Week, 79% left', 'and says it to a screen reader');
+    await hasText('[data-testid=verdict-codex-main]', 'Has room');
+    assert.ok((await exec("return document.querySelector('[data-testid=lane-codex-main]').title")).includes('Lasts until'), 'how long it lasts is on hover');
     // the latest replies carry no tokens-per-second; Request log opens the whole log in a dialog, every number column right-aligned
     await hasText('[data-testid=latest-replies]', 'claude-opus-5-5');
-    assert.ok(!(await exec("return document.querySelector('[data-testid=latest-replies] thead').textContent.includes('Speed')")), 'no speed column on the Overview');
+    assert.ok(!(await exec("return document.querySelector('[data-testid=latest-replies] thead').textContent.includes('Speed')")), 'no speed column on Today');
     await click('[data-testid=request-log-open]');
     await $('[data-testid=request-log] tbody tr');
     const off = await exec(`const t = document.querySelector('[data-testid=request-log]'); const r = t.querySelector('tbody tr');
@@ -266,51 +278,62 @@ try {
     // the year clock shades today
     await waitFor(async () => (await exec("return document.querySelectorAll('[data-testid=heatmap] .yc-cell:not(.lv-0)').length")) > 0, 'today shaded');
     await shot('00-home');
-    // a tool in the table's head shows that tool's rows and replies; Antigravity too (it keeps no usage logs, so its numbers are zero)
+    // a tool in the replies' head shows that tool's replies; Antigravity too (it keeps no usage logs, so it has none)
     await click('[data-testid=tool-codex]');
-    await waitFor(async () => (await exec("const l = [...document.querySelectorAll('.ov-table tbody tr')]; return l.length > 0 && l.every((x) => (x.dataset.name || '').startsWith('codex'))")), 'only codex rows');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=tool-codex]').getAttribute('aria-pressed')")) === 'true', 'Codex picked');
     await click('[data-testid=tool-agy]');
     await hasText('[data-testid=latest-replies]', 'No replies in this range.');
     await click('[data-testid=tool-all]');
+    await hasText('[data-testid=latest-replies]', 'claude-opus-5-5');
     await $('[data-testid=lane-claude-main]');
     // no Limits panel and no rings in the rail: the rings are the tray popup's
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=limits], aside.rail [data-testid=nav-limits]')")), 'no Limits panel, no rings in the rail');
     await hasText('[data-testid=activity]', 'Activity, 53 weeks');
-    // a range picks the period; the readouts follow
+    // the range is one small choice beside the totals; they follow it
+    await click('[data-testid=range-pick]');
     await click('[data-testid=range-7d]');
-    await waitFor(async () => (await exec("return document.querySelector('[data-testid=range-7d]').getAttribute('aria-pressed')")) === 'true', '7 days picked');
+    await waitFor(async () => (await text('[data-testid=range-pick]')).startsWith('7 d'), '7 days picked');
+    await hasText('.td-tok .l', 'in 7 days');
     await hasText('[data-testid=kpi-tokens]', 'tokens');
     await exec("document.querySelector('[data-testid=activity]').scrollIntoView()");
     await shot('00c-overview-panels');
+    await click('[data-testid=range-pick]');
     await click('[data-testid=range-today]');
-    // the legend sits behind one small "i", drawn with the marks it explains
-    await click('[data-testid=legend]');
-    await waitFor(async () => (await exec("return document.querySelectorAll('.menu .ov-legend').length")) === 4, 'the legend');
-    await page.keyboard.press('Escape');
-    // limits as what is left or what is used: one compact choice in the table's head, saved as the setting
+    await waitFor(async () => (await text('[data-testid=range-pick]')).startsWith('Today'), 'today again');
+    // limits as what is left or what is used: one compact choice at the foot of the panel, saved as the setting
     await click('[data-testid=used-pick]');
     await click('[data-testid=used-used]');
-    await waitFor(async () => (await exec("return document.querySelector('[data-testid=lane-codex-main] .ov-lim b').textContent")) === '21%', 'the bars say what is used');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=lane-codex-main] .meter .m-v').textContent")) === '21% used', 'the meters say what is used');
     await click('[data-testid=used-pick]');
     await click('[data-testid=used-left]');
-    await waitFor(async () => (await exec("return document.querySelector('[data-testid=lane-codex-main] .ov-lim b').textContent")) === '79%', 'and what is left again');
-    // a selected row is marked and names its route under the table; Escape lets it go
-    await click('[data-testid=lane-codex-main] .ov-name');
-    await hasText('.route-inspector-bar', 'codex-main');
-    await waitFor(() => exec("return document.querySelector('[data-testid=lane-codex-main]').classList.contains('sel')"), 'the row marked');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=lane-codex-main] .meter .m-v').textContent")) === '79% left', 'and what is left again');
+    // a row picked in the roster is the account Start is for, and the panel says about it; Escape lets it go
+    const rec = await text('[data-testid=use-name]');
+    const other = await exec("const rec = arguments[0]; return [...document.querySelectorAll('[data-testid=roster] .td-unit')].find((u) => u.dataset.name !== rec).dataset.name", [rec]);
+    assert.equal(await exec("return document.querySelector('[data-testid=roster] [aria-pressed=true]').dataset.name"), rec, 'the recommended account is the one picked at first');
+    assert.equal(await exec("return document.querySelectorAll('[data-testid=roster] [data-testid=use-rec]').length"), 1, 'and one row is marked Recommended');
+    const picked = await exec(`document.querySelector('[data-testid="lane-${other}"]').click(); ` + "const q = (s) => document.querySelector(s); return [q('[data-testid=roster] [aria-pressed=true]').dataset.name, q('.td-gorow').firstElementChild.dataset.name, q('[data-testid=why]').textContent, q('[data-testid=use-back]').textContent]");
+    assert.deepEqual(picked.slice(0, 2), [other, other], 'the row is pressed and the panel\'s button (Start, or Log in) is for it');
+    assert.ok(picked[2].includes(`About ${other}.`) && picked[3] === `Recommended: ${rec}`, 'the panel says about it, and names the recommended one: ' + picked[2]);
     // a double-click on an account renames nothing: the rename box is for a project's name only
-    await page.dblclick('[data-testid=lane-codex-main] .ov-name');
+    await page.dblclick(`[data-testid="lane-${other}"] .u-name`);
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=rename-input]')")), 'no rename box on an account row');
     await page.keyboard.press('Escape');
-    await waitFor(async () => !(await exec("return !!document.querySelector('.ov-table tr.sel')")), 'no row marked any more');
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=roster] [aria-pressed=true]').dataset.name")) === rec, 'the recommended account again');
+    // the folder: none until one is chosen; the menu offers the pinned projects, any folder, and none
+    assert.equal(await text('[data-testid=new-dir]'), 'No folder chosen');
+    await click('[data-testid=new-dir-change]');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].slice(-2).map((b) => [b.dataset.testid, b.classList.contains('on')].join())"), ['dir-choose,false', 'dir-none,true']);
+    await page.keyboard.press('Escape');
   });
 
-  // The drawing's sample data (docs/project-review-2026-11/mockups/BRIEF.md), answered in place of the backend's, so
-  // the Overview is measured, and photographed, in the state the drawing shows: eight accounts on four tools, four
-  // sessions on two computers, one tool with an update. `long` adds an account whose name, plan and limits are long.
+  // The drawing's sample data (design/variations/daybook), answered in place of the backend's, so Today is measured,
+  // and photographed, in the state the drawing shows: eight accounts on four tools, four sessions on two computers, three
+  // that ended, two pinned projects, one tool with an update. `long` adds an account whose name, plan and limits are long.
+  // A start and an answer are recorded (window.__ovCalls), not made: the sample's accounts are not the backend's.
   const sampleOn = (opts = {}) => exec(`
     const t = window.__TAURI__, real = window.__ovReal || t.core, opts = arguments[0], H = 3600e3, now = Date.now();
-    window.__ovReal = real;
+    window.__ovReal = real; window.__ovCalls = [];
     const tier = (id, label, left, hours) => ({ id, label, used: 100 - left, resets_at: hours ? now + hours * H : null });
     const acct = (p, name, harness, o = {}) => ({ ...p, name, label: name, harness, kind: 'subscription', main: false, home: 'C:/Users/alex/.' + name, expected_email: null, email_mismatch: false, route: null, running: [],
       ...o, identity: { ...p.identity, logged_in: true, needs_login: false, plan: null, email: 'alex@example.com', ...(o.identity || {}) }, quota: o.tiers ? { tiers: o.tiers, fetched_at: now - 60000 } : null });
@@ -328,42 +351,108 @@ try {
         tier('g1', 'Week · Gemini 3 Pro High and Low thinking', 55, 100), tier('g2', 'Week · Gemini 3 Flash and Flash Lite', 90, 100), tier('g3', 'Week · Claude models through Antigravity', 20, 100)] })] : []),
     ];
     const titles = { s1: ['work-max', 'Longhorn backup target for staging', 'platform-gitops'], s2: ['work-max', 'Bump ArgoCD and fix the sync waves', 'platform-gitops'], s3: ['claude-main', 'Invoice export: totals off by one cent', 'billing-api'], s4: ['codex-personal', 'Fix the flaky build', 'web-console'] };
+    const D = 24 * H, ended = [
+      { id: 'e1', harness: 'claude', profile: 'claude-main', title: 'Add retry to the webhook sender', cwd: 'C:/Projects/billing-api', project_key: 'k-billing-api', project_name: 'billing-api', messages: 14, last_active_at: now - D, device: 'pc-here' },
+      { id: 'e2', harness: 'agy', profile: 'agy-main', title: 'Explain the release script', cwd: '', project_key: '', project_name: '', messages: 2, last_active_at: now - 2 * D, device: 'pc-here' },
+      { id: 'e3', harness: 'codex', profile: 'codex-main', title: 'Migrate the settings page to tabs', cwd: 'C:/Projects/web-console', project_key: 'k-web-console', project_name: 'web-console', messages: 31, last_active_at: now - 3 * D, device: 'pc-laptop', device_name: 'LAPTOP', resumable: true }];
     const fake = {
       state: (r) => ({ ...r, computer: 'WORKSTATION', app_updates: 1, settings: { ...r.settings, hidden_tools: ['pi', 'omp'], quota_display: 'left', theme: opts.theme || r.settings.theme, brand: opts.brand || r.settings.brand, text_size: opts.size || r.settings.text_size }, profiles: profiles(r.profiles[0]) }),
       home: (r) => ({ ...r, dash: { ...r.dash, cur: { ...r.dash.cur, tokens: 48200000, requests: 10472, cost: 61.4, hit: 0.94 },
         forecast: { 'work-max|week': { runs_out: r.dash.now + 45.25 * H, at_reset: 130 }, 'work-max|week_fable': { runs_out: r.dash.now + 50 * H, at_reset: 120 } } } }),
       usage: (r) => ({ ...r, accounts: [{ key: 'team-ci', cost: 4.2, tokens: 1 }] }),
-      sessions: () => ({ total: 4, groups: [{ key: 'g', sessions: Object.entries(titles).map(([id, [profile, title, project_name]]) => ({ id, profile, title, project_name, open: true })) }] }),
+      // the sessions open now (their titles and projects), or the latest ones: three that ended
+      sessions: (r, a) => (a && a.filter && a.filter.open ? { total: 4, groups: [{ key: 'g', sessions: Object.entries(titles).map(([id, [profile, title, project_name]]) => ({ id, profile, title, project_name, project_key: 'k-' + project_name, open: true })) }] } : { total: 3, groups: [{ key: 'g', sessions: ended }] }),
+      projects: () => ['platform-gitops', 'billing-api', 'web-console'].map((name, i) => ({ key: 'k-' + name, name, root: 'C:/Projects/' + name, pinned: i < 2, live: i === 0 ? 2 : 0 })),
       computers_status: (r) => ({ ...r, mode: 'folder', this: { id: 'pc-here', name: 'WORKSTATION' }, peers: [{ id: 'pc-laptop', name: 'LAPTOP', last_seen: now - 60000, running: [{ session_id: 's3', cwd: 'C:/Projects/billing-api', profile: 'claude-main', started_at: now - 41 * 60000 }] }] }),
       apps: (r) => ({ ...r, apps: r.apps.map((a) => (a.id === 'codex' ? { ...a, path: a.path || 'codex.exe', version: '0.169.0' } : a)), latest: { at: now, versions: { codex: '0.170.0' }, errors: {} } }),
     };
-    t.core = { ...real, invoke: (cmd, a, o) => real.invoke(cmd, a, o).then((r) => (a && fake[a.op] ? fake[a.op](r) : r)) };`, [opts]);
-  const sampleOff = () => exec("if (window.__ovReal) { window.__TAURI__.core = window.__ovReal; window.__ovReal = null; } localStorage.removeItem('hm.usenext');");
-  /** The Overview drawn from the answers in force now: the sample's, or the backend's again. (Without a visit to
+    const held = ['start', 'answer'];
+    t.core = { ...real, invoke: (cmd, a, o) => (a && held.includes(a.op) ? (window.__ovCalls.push([a.op, a.args]), Promise.resolve(true)) : real.invoke(cmd, a, o).then((r) => (a && fake[a.op] ? fake[a.op](r, a.args) : r))) };`, [opts]);
+  const sampleOff = () => exec("if (window.__ovReal) { window.__TAURI__.core = window.__ovReal; window.__ovReal = null; } localStorage.removeItem('hm.usenext'); return import('./core.js').then((c) => { if ((c.S.needs || []).some((r) => r.run === 'sample-run')) c.drawNeeds([]); return c.call('projects', { days: 30 }).then(c.drawPins); });");
+  /** Today drawn from the answers in force now: the sample's, or the backend's again. (Without a visit to
    * another page: the first-run report is said on the first visit to Accounts, which a later test makes.) */
-  const overview = async () => { await exec("if (location.hash !== '#home') location.hash = '#home'; return import('./core.js').then((c) => c.render())"); await drawn('the Overview'); };
+  const overview = async () => { await exec("if (location.hash !== '#home') location.hash = '#home'; return import('./core.js').then((c) => c.render())"); await drawn('Today'); };
   /** A click and what the page shows right after it, in one turn of the page: a choice that only changes what is
    * shown is drawn at once from what was last read, where one that reads the backend again would not be drawn yet. */
   const clickNow = (css, read) => exec(`document.querySelector(arguments[0]).click(); ${read}`, [css]);
+  /** The tool the recommendation is for, chosen in its menu. */
+  const useTool = async (tool, read = '') => { await click('[data-testid=use-pick]'); return clickNow(`.menu [data-testid=use-${tool}]`, read); };
+  /** A value inside a quoted attribute selector. */
+  const cssq = (s) => String(s).replace(/["\\]/g, '\\$&');
+  // how many of the sample's eight accounts stand whole in the roster at 1280 × 800 without scrolling it
+  const ROSTER_WHOLE = 8;
 
-  await test('overview: the tool switch of Use next changes the recommendation, and the choice is remembered', async () => {
+  await test('today: a session that ended is picked up again; Pin project on its row puts the project on the shelf, whose chip opens its sessions, starts a new one there and unpins', async () => {
+    await overview();
+    await $('[data-testid=pick-up] [data-testid=end-row]');
+    // the sessions that ended, newest first: the title opens the session, Resume continues it in a terminal
+    const rows = await exec(`return [...document.querySelectorAll('[data-testid=pick-up] [data-testid=end-row]')].map((r) => ({ title: r.querySelector('.td-t').textContent, href: r.querySelector('.td-t').getAttribute('href'), sub: r.querySelector('.s').textContent,
+      state: r.querySelector('.td-st').textContent, acts: [...r.querySelectorAll('button')].map((b) => [b.textContent, b.dataset.act].join('|')), key: (r.querySelector('[data-act=project-pin]') || { dataset: {} }).dataset.key || '' }));`);
+    assert.ok(rows.length >= 1 && rows.length <= 5, 'five at most: ' + rows.length);
+    assert.ok(rows.every((r) => r.href.startsWith('#session?profile=') && /^Ended /.test(r.state)), 'each opens its session and says when it ended: ' + JSON.stringify(rows[0]));
+    assert.ok(rows.every((r) => r.acts.some((a) => a === 'Resume|resume' || a === 'Resume here|resume-here')), 'each resumes: ' + JSON.stringify(rows.map((r) => r.acts)));
+    assert.ok(rows.every((r) => !!r.key === !r.sub.startsWith('No folder')), 'Pin project on every row but a session without a folder: ' + JSON.stringify(rows.map((r) => [r.sub, r.key])));
+    const row = rows.find((r) => r.key && r.acts.includes('Pin project|project-pin'));
+    assert.ok(row, 'a session with a folder offers Pin project: ' + JSON.stringify(rows));
+    await hasText('[data-testid=shelf]', 'Nothing pinned yet');
+    // Pin project: the chip appears on the shelf, and the row says Unpin
+    const pin = `[data-testid=pick-up] [data-act=project-pin][data-key="${cssq(row.key)}"]`, chip = `[data-testid="shelf-${cssq(row.key)}"]`;
+    const pinState = () => exec("const b = document.querySelector(arguments[0]); return b.getAttribute('aria-pressed') + '|' + b.textContent", [pin]);
+    await click(pin);
+    await $(chip);
+    await waitFor(async () => (await pinState()) === 'true|Unpin', 'the row says Unpin');
+    assert.ok(await exec("return import('./core.js').then((c) => c.call('projects', { days: 30 })).then((l) => l.some((p) => p.key === arguments[0] && p.pinned))", [row.key]), 'pinned in the core');
+    const c = await exec(`const c = document.querySelector(arguments[0]); return { href: c.querySelector('.pin-main').getAttribute('href'), parts: [...c.children].map((e) => e.tagName + ':' + (e.getAttribute('aria-label') || e.textContent.trim())), dir: c.querySelector('.pin-new').dataset.dir };`, [chip]);
+    assert.equal(c.href, '#sessions?project=' + encodeURIComponent(row.key), 'the chip leads to the project\'s sessions');
+    assert.ok(c.parts.length === 3 && c.parts[1].startsWith('BUTTON:New session in ') && c.parts[2].startsWith('BUTTON:Unpin '), 'its sessions, New, Unpin: ' + c.parts);
+    await page.mouse.move(700, 22);
+    await shot('00g-today-shelf');
+    // the folder menu of the New session panel offers the pinned project; chosen, Start says where
+    await click('[data-testid=new-dir-change]');
+    await click(`.menu [data-testid="dir-pin-${cssq(row.key)}"]`);
+    await waitFor(async () => (await text('[data-testid=new-dir]')) === c.dir, 'the folder is the project\'s');
+    assert.ok(/^Start .+ in .+$/.test((await text('[data-testid=start-best]')).trim()), 'Start says the folder: ' + (await text('[data-testid=start-best]')));
+    await click('[data-testid=new-dir-change]');
+    await click('.menu [data-testid=dir-none]');
+    await waitFor(async () => (await text('[data-testid=new-dir]')) === 'No folder chosen', 'no folder again');
+    // New: the New session dialog, in the project's folder
+    await click(`${chip} .pin-new`);
+    await waitFor(async () => (await text('[data-testid=np-dir]')) === c.dir, 'the dialog names the project\'s folder');
+    await click('.dlg .dh [data-act=dialog-close]');
+    // Unpin on the chip: it leaves the shelf, and the row offers Pin project again
+    await click(`${chip} .pin-x`);
+    await waitFor(async () => !(await exec('return !!document.querySelector(arguments[0])', [chip])), 'the chip gone');
+    await waitFor(async () => (await pinState()) === 'false|Pin project', 'the row says Pin project again');
+    // and Unpin on a row does the same
+    await click(pin);
+    await $(chip);
+    await waitFor(async () => (await pinState()) === 'true|Unpin', 'pinned from the row again');
+    await click(pin);
+    await waitFor(async () => !(await exec('return !!document.querySelector(arguments[0])', [chip])), 'unpinned from the row');
+    await hasText('[data-testid=shelf]', 'Nothing pinned yet');
+  });
+
+  await test('today: the tool the recommendation is for changes it, and the choice is remembered', async () => {
     await sampleOn();
     try {
       await overview();
-      // across every tool: the account with the most room; the switch offers Any and each tool that has an account, by its icon
+      // across every tool: the account with the most room; the menu offers Any and each tool that has an account, by its icon
       await hasText('[data-testid=use-name]', 'agy-main');
-      assert.deepEqual(await exec("return [...document.querySelectorAll('[data-act=home-use-tool]')].map((b) => b.dataset.v + ':' + (b.querySelector('img.ticon')?.getAttribute('src') || b.textContent))"),
-        [':Any', 'claude:icons/claude.svg', 'codex:icons/codex.svg', 'opencode:icons/opencode.svg', 'agy:icons/agy.svg'], 'Any, then each tool that has an account, with its official icon');
-      // one tool: its own best account, with its plan, one reason, Start and one runner-up, drawn without a new read
-      const c = await clickNow('[data-testid=use-claude]', `const q = (s) => document.querySelector('[data-testid=use-next] ' + s);
-        return { name: q('[data-testid=use-name]').textContent, why: q('[data-testid=use-why]').textContent, runner: q('[data-testid=use-runner]').textContent, pills: [...q('.ov-who').querySelectorAll('.pill')].map((p) => p.textContent),
-          start: q('[data-testid=start-best]').dataset.name, folder: q('[data-testid=start-folder]').textContent, pressed: q('[data-testid=use-claude]').getAttribute('aria-pressed'), icon: q('.ov-who img').getAttribute('src'), primary: document.querySelectorAll('#sheet .btn.primary').length };`);
+      await click('[data-testid=use-pick]');
+      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.dataset.testid + ':' + (b.querySelector('img.ticon')?.getAttribute('src') || b.textContent))"),
+        ['use-any:Any tool', 'use-claude:icons/claude.svg', 'use-codex:icons/codex.svg', 'use-opencode:icons/opencode.svg', 'use-agy:icons/agy.svg'], 'Any, then each tool that has an account, with its official icon');
+      // one tool: its own best account, marked in the roster and picked, with why in words, Start and one runner-up, drawn without a new read
+      const c = await clickNow('.menu [data-testid=use-claude]', `const q = (s) => document.querySelector('[data-testid=use-next] ' + s), row = q('[data-testid=lane-claude-main]');
+        return { name: q('[data-testid=use-name]').textContent, why: q('[data-testid=use-why]').textContent, runner: q('[data-testid=use-runner]').textContent.replace(/\\s+/g, ' ').trim(), tags: [...row.querySelectorAll('.tag-rec, .tag-main')].map((p) => p.textContent), pressed: row.getAttribute('aria-pressed'),
+          start: q('[data-testid=start-best]').dataset.name, go: q('[data-testid=start-best]').textContent.trim(), folder: q('[data-testid=start-folder]').getAttribute('aria-label'), pick: q('[data-testid=use-pick]').textContent, icon: row.querySelector('img').getAttribute('src'), primary: document.querySelectorAll('#sheet .btn.primary').length,
+          recs: document.querySelectorAll('[data-testid=use-rec]').length, title: row.title };`);
       assert.equal(c.name, 'claude-main', 'the Claude Code account with the most room');
-      assert.equal(c.why, '78% of the week left · lasts until its reset', 'one reason line');
-      assert.ok(/^Runner-up\s*work-max\s*41% left · ≈ out \w+$/.test(c.runner), 'one runner-up line: ' + c.runner);
-      assert.deepEqual(c.pills, ['Max 5x', 'main'], 'its plan, and that it is the main profile');
-      assert.deepEqual([c.start, c.folder, c.pressed, c.icon, c.primary], ['claude-main', 'Start in folder…', 'true', 'icons/claude.svg', 1], 'Start is the one primary button, Start in folder… beside it');
-      // the page in the drawing's state, for review beside docs/project-review-2026-11/mockups/a-overview-{light,dark}.png
+      assert.equal(c.why, 'It has the most room of your Claude Code accounts: 78% of the week left, and it lasts until its reset.', 'why, in words');
+      assert.ok(/^Runner-up work-max 41% left · ≈ out \w+$/.test(c.runner), 'one runner-up line: ' + c.runner);
+      assert.deepEqual(c.tags, ['Recommended', 'main'], 'marked Recommended, and that it is the main profile');
+      assert.ok(c.title.startsWith('claude-main: Claude Code, Max 5x, the main profile. Lasts until'), 'its tool, its plan and how long it lasts on hover: ' + c.title);
+      assert.deepEqual([c.start, c.go, c.pressed, c.folder, c.pick, c.icon, c.primary, c.recs], ['claude-main', 'Start Claude Code', 'true', 'Start in folder…', 'Claude Code▾', 'icons/claude.svg', 1, 1], 'Start is the one primary button, for the account picked; Start in folder… beside it');
+      // the page in the drawing's state, for review beside design/variations/daybook/shots/home.png
       await page.mouse.move(700, 22);
       await sleep(300);
       await shot('00a-overview-sample-light');
@@ -382,16 +471,16 @@ try {
       await sampleOn();
       await overview();
       // another tool, and the choice is kept for the next visit
-      assert.equal(await clickNow('[data-testid=use-codex]', "return document.querySelector('[data-testid=use-name]').textContent"), 'codex-personal', 'the Codex account with the most room');
+      assert.equal(await useTool('codex', "return document.querySelector('[data-testid=use-name]').textContent"), 'codex-personal', 'the Codex account with the most room');
       assert.equal(await exec("return localStorage.getItem('hm.usenext')"), 'codex', 'remembered');
       await overview();
       await hasText('[data-testid=use-name]', 'codex-personal');
       // a tool whose plans have no limits to read: its account, with that reason
-      assert.deepEqual(await clickNow('[data-testid=use-opencode]', "return [document.querySelector('[data-testid=use-name]').textContent, document.querySelector('[data-testid=use-why]').textContent]"), ['opencode-main', 'No plan limits to run out']);
+      assert.deepEqual(await useTool('opencode', "return [document.querySelector('[data-testid=use-name]').textContent, document.querySelector('[data-testid=use-why]').textContent]"), ['opencode-main', 'It has no plan limits to run out.']);
       // "5h first" is the rule it always was (the 5-hour window that resets soonest with half its room left), among the chosen tool's accounts
-      await click('[data-testid=use-claude]');
+      await useTool('claude');
       assert.deepEqual(await clickNow('[data-testid=use-prefer]', "return [document.querySelector('[data-testid=use-name]').textContent, document.querySelector('[data-testid=use-prefer]').getAttribute('aria-pressed')]"), ['work-max', 'true']);
-      await hasText('[data-testid=use-why]', '64% of the 5-hour window left · resets in 2 h');
+      await hasText('[data-testid=use-why]', '64% of the 5-hour window left, and it resets in 2 h');
       // the choice is kept in core, where the phone's Use next reads it too, and the page reads it back from there
       const kept = () => exec("return window.__TAURI__.core.invoke('call', { op: 'home', args: { days: 1, hours: 24 } }).then((r) => r.five_hour_first)");
       await waitFor(async () => (await kept()) === true, '5h first kept in core');
@@ -399,11 +488,11 @@ try {
       assert.equal(await exec("return document.querySelector('[data-testid=use-prefer]').getAttribute('aria-pressed')"), 'true', 'and drawn from there');
       assert.equal(await clickNow('[data-testid=use-prefer]', "return document.querySelector('[data-testid=use-name]').textContent"), 'claude-main', 'and off again');
       await waitFor(async () => (await kept()) === false, '5h first off in core');
-      await click('[data-testid=use-any]');
+      await useTool('any');
     } finally { await sampleOff(); await overview(); }
   });
 
-  await test('overview: Needs attention has one entry per account, the most severe first, each with its one action', async () => {
+  await test('today: Needs attention has one entry per account, the most severe first, each with its one action', async () => {
     await sampleOn();
     try {
       await overview();
@@ -411,7 +500,8 @@ try {
       const d = await exec(`const q = (s) => document.querySelector(s);
         return { n: q('[data-testid=attention-count]').textContent, status: q('[data-testid=page-status]').textContent, title: q('[data-testid=att-work-max]').title, href: q('[data-testid=att-codex-main] a').getAttribute('href'),
           cleanup: [...document.querySelectorAll('[data-testid^=att-cleanup-]')].map((i) => [i.querySelector('.two span').textContent, i.querySelector('a').getAttribute('href'), i.title]),
-          items: [...document.querySelectorAll('[data-testid=attention] .ov-item:not([data-testid^=att-cleanup-])')].map((i) => [i.querySelector('.two b').textContent, i.querySelector('.two span').textContent, [...i.querySelectorAll('button, a')].map((b) => b.textContent).join('|'), !!i.querySelector('img.ticon')]) };`);
+          items: [...document.querySelectorAll('[data-testid=attention] .ov-item:not([data-testid^=att-cleanup-])')].map((i) => [i.querySelector('.two b').textContent, i.querySelector('.two span').textContent, [...i.querySelectorAll('button, a')].map((b) => b.textContent).join('|'), !!i.querySelector('img.ticon')]),
+          flagged: ['codex-main', 'work-max', 'client-acme'].map((n) => q('[data-testid=verdict-' + n + ']').textContent) };`);
       assert.equal(d.n, String(4 + d.cleanup.length), 'the header counts the entries');
       // the sample's Claude account keeps 30 days and nothing saves its history: one entry, opening Settings
       assert.ok(d.cleanup.length >= 1, 'a Claude account whose history its own cleanup can delete');
@@ -426,89 +516,138 @@ try {
       assert.ok(d.items.every((i) => i[3]), 'each with its tool\'s icon');
       assert.equal(d.href, '#account?name=codex-main', 'Open goes to the account');
       assert.ok(/^codex-main is used up until \d\d:\d\d; work-max will run out \w+ \d\d:\d\d, before its reset\.$/.test(d.status), 'the status names the most urgent first: ' + d.status);
+      // and the roster says the same of each of them, in words
+      assert.deepEqual(d.flagged, ['Used up', 'Running out', 'Login expired'], 'flagged in the roster too');
     } finally { await sampleOff(); await overview(); }
   });
 
-  await test('overview: every account row is 48 px with nothing wrapped; a long name is cut, and limits past the third sit behind +N', async () => {
+  await test('today: every row of the roster is one height with nothing wrapped; a long name is cut, and limits past the week and the 5-hour window are said once the account is picked', async () => {
     await sampleOn({ long: true });
     try {
       await overview();
       const long = '[data-testid="lane-agy-with-a-very-long-account-name"]';
       await $(long);
-      const d = await exec(`const rows = [...document.querySelectorAll('.ov-table tbody tr')], long = document.querySelector(arguments[0]), h = (e) => e.getBoundingClientRect().height, sheet = document.getElementById('sheet');
+      const d = await exec(`const rows = [...document.querySelectorAll('[data-testid=roster] .td-unit')], long = document.querySelector(arguments[0]), h = (e) => e.getBoundingClientRect().height, sheet = document.getElementById('sheet'), panel = document.querySelector('[data-testid=use-next]').getBoundingClientRect();
         return { rows: rows.map((r) => Math.round(h(r) * 2) / 2), names: rows.map((r) => r.dataset.name),
-          // every word of a row sits on one line: a name, a pill, a limit's label and number, a verdict
-          tall: [...document.querySelectorAll('.ov-table tbody :is(.ov-name, .pill, .ov-lim .t span, .ov-lim .t b, .ov-verdict, .ov-unread, .ov-more)')].filter((e) => h(e) > 24).map((e) => e.className + ' ' + e.textContent),
-          // and nothing reaches into the next column
-          over: rows.flatMap((r) => [...r.cells].filter((td) => [...td.querySelectorAll('*')].some((e) => e.getBoundingClientRect().right > td.getBoundingClientRect().right + 0.5)).map((td) => r.dataset.name + ' col ' + td.cellIndex)),
-          lims: [...long.querySelectorAll('.ov-lim')].map((l) => l.querySelector('.t span').textContent), cut: (() => { const s = long.querySelectorAll('.ov-lim .t span')[1]; return [s.scrollWidth > s.clientWidth, s.closest('.ov-lim').title]; })(),
-          more: [long.querySelector('.ov-more').textContent, long.querySelector('.ov-more').title], name: (() => { const n = long.querySelector('.ov-name'); return n.scrollWidth > n.clientWidth; })(),
-          plan: (() => { const p = long.querySelector('.ov-plan'); return [p.getBoundingClientRect().width <= 104, p.title]; })(), wide: sheet.scrollWidth > sheet.clientWidth };`, [long]);
+          // every word of a row sits on one line: a name, a tag, a state, a meter's label and number
+          tall: [...document.querySelectorAll('[data-testid=roster] :is(.nm, .tag-rec, .tag-main, .u-state, .m-l, .m-v, .u-wide b)')].filter((e) => h(e) > 20).map((e) => e.className + ' ' + e.textContent),
+          // and nothing reaches out of its row, nor the panel's parts out of the panel
+          over: rows.filter((r) => [...r.querySelectorAll('*')].some((e) => e.getBoundingClientRect().right > r.getBoundingClientRect().right + 0.5)).map((r) => r.dataset.name),
+          out: [...document.querySelectorAll('[data-testid=use-next] > *')].filter((e) => e.getBoundingClientRect().right > panel.right + 0.5 || e.getBoundingClientRect().bottom > panel.bottom + 0.5).map((e) => e.className),
+          meters: [...long.querySelectorAll('.meter')].map((m) => m.getAttribute('aria-label')), name: (() => { const n = long.querySelector('.nm'); return n.scrollWidth > n.clientWidth; })(), title: long.title, wide: sheet.scrollWidth > sheet.clientWidth };`, [long]);
       assert.equal(d.names.length, 9, 'one row per account');
       assert.equal(new Set(d.names).size, 9, 'no account twice');
-      assert.deepEqual([...new Set(d.rows)], [48], 'every row is 48 px: ' + d.rows);
+      assert.equal(new Set(d.rows).size, 1, 'every row is one height: ' + d.rows);
+      assert.ok(d.rows[0] >= 40 && d.rows[0] <= 46, 'a compact row: ' + d.rows[0]);
       assert.deepEqual(d.tall, [], 'nothing wraps to a second line');
-      assert.deepEqual(d.over, [], 'nothing reaches into the next column');
-      assert.deepEqual(d.lims, ['Wk', 'Gemini 3 Pro High and Low thinking', '5h'], 'three limits in the line: week, model, 5-hour');
-      assert.ok(d.cut[0] && d.cut[1].startsWith('Week · Gemini 3 Pro High and Low thinking: 55% left'), 'a long label is cut with an ellipsis, whole on hover: ' + d.cut);
-      assert.equal(d.more[0], '+2', 'the fourth and fifth behind +N');
-      assert.ok(d.more[1].includes('Gemini 3 Flash and Flash Lite: 90% left') && d.more[1].includes('Claude models through Antigravity: 20% left'), 'listed on hover: ' + d.more[1]);
+      assert.deepEqual(d.over, [], 'nothing reaches out of its row');
+      assert.deepEqual(d.out, [], 'the panel holds its parts: the roster scrolls inside it, Start stays in view');
+      assert.deepEqual(d.meters, ['Week, 60% left', '5 h, 70% left'], 'two meters a row: the week and the 5-hour window');
       assert.ok(d.name, 'a long account name is cut');
-      assert.ok(d.plan[0] && d.plan[1] === 'Google AI Ultra for Business, annual', 'a long plan name is cut, whole on hover: ' + d.plan);
-      assert.ok(!d.wide, 'nothing is wider than the page');
+      assert.ok(d.title.startsWith('agy-with-a-very-long-account-name: Antigravity, Google AI Ultra for Business, annual.') && d.title.includes('Week · Gemini 3 Pro High and Low thinking 55% left'), 'its whole name, its plan and every limit on hover: ' + d.title);
+      // picked: the limits of its models are said in the panel
+      const more = await clickNow(long, "return document.querySelector('[data-testid=\"more-agy-with-a-very-long-account-name\"]').textContent");
+      assert.equal(more, 'Also: Gemini 3 Pro High and Low thinking 55% left, Gemini 3 Flash and Flash Lite 90% left, Claude models through Antigravity 20% left.', 'the limits past the two meters');
+      assert.ok(!d.wide && !(await exec("const s = document.getElementById('sheet'); return s.scrollWidth > s.clientWidth")), 'nothing is wider than the page');
+      await page.keyboard.press('Escape');
     } finally { await sampleOff(); await overview(); }
   });
 
-  await test('overview: each account row says its state once and has the one action that works in it', async () => {
+  await test('today: each row of the roster says its state in words with its meters, and Start is the action that works for the account picked; the sessions running and ended, the shelf, a start in a pinned project\'s folder, and a question answered in place', async () => {
     await sampleOn();
     try {
       await overview();
       await $('[data-testid=lane-agy-main]');
-      const read = `const row = (r) => ({ limits: [...r.querySelectorAll('.ov-lim:not(.gap)')].map((l) => l.textContent.trim()).join(' ') || r.cells[1].textContent.trim(), verdict: r.querySelector('.ov-verdict').textContent, tone: r.querySelector('.ov-verdict').className.replace(/ov-verdict|trunc/g, '').trim(),
-          lane: ['fill', 'warn', 'starve', 'tick'].filter((c) => r.querySelector('.ov-lane .' + c)).join(' ') || r.querySelector('.ov-lane').getAttribute('class'),
-          acts: [...r.querySelectorAll('button, a')].map((b) => [b.textContent, b.dataset.act, b.disabled, b.title].join('|')) });
-        return Object.fromEntries([...document.querySelectorAll('.ov-table tbody tr')].map((r) => [r.dataset.name, row(r)]));`;
+      const read = `const row = (r) => ({ limits: [...r.querySelectorAll('.meter')].map((l) => l.getAttribute('aria-label')).join(' | ') || r.querySelector('.u-wide b').textContent, state: r.querySelector('.u-state').textContent, tone: r.querySelector('.u-state').className.replace('u-state', '').trim(), off: r.classList.contains('is-off') });
+        return Object.fromEntries([...document.querySelectorAll('[data-testid=roster] .td-unit')].map((r) => [r.dataset.name, row(r)]));`;
       const d = await exec(read);
+      const go = "const g = document.querySelector('.td-gorow').firstElementChild, w = document.querySelector('[data-testid=why]'); return [[g.textContent.trim(), g.dataset.act || '', g.disabled, g.classList.contains('primary')].join('|'), w.textContent.replace(/\\s+/g, ' ').trim()]";
       const want = {
-        'work-max': ['Wk41% Fable35% 5h64%', /^≈ Out \w{3} \d\d:\d\d$/, 'warnT', 'fill warn starve tick', /^Start\|start\|false\|/],
-        'claude-main': ['Wk78% Fable80% 5h100%', /^Lasts until \w{3} \d\d:\d\d$/, '', 'fill tick', /^Start\|start\|false\|/],
-        'client-acme': ['—', /^Login expired$/, 'negT', 'ov-lane none', /^Log in\|login\|false\|/],
-        'team-ci': ['—', /^Pay per use · ≈ \$4\.20 today$/, 'plain', 'ov-lane none', /^Start\|start\|false\|/],
-        'codex-main': ['Wk0% 5h90%', /^Used up · back \d\d:\d\d$/, 'negT', 'fill warn starve tick', /^Start\|start\|true\|Used up · back \d\d:\d\d$/],
-        'codex-personal': ['Wk88% 5h100%', /^Lasts until \w{3} \d\d:\d\d$/, '', 'fill tick', /^Start\|start\|false\|/],
-        'opencode-main': ['—', /^No plan limits$/, 'plain', 'ov-lane none', /^Start\|start\|false\|/],
-        'agy-main': ['Wk100% 5h100%', /^Lasts until next \w{3}$/, '', 'fill tick', /^Start\|start\|false\|/],
+        'work-max': ['Week, 41% left, running low | 5 h, 64% left', 'Running out', 'warn', false, /^Start Claude Code\|home-start\|false\|true$/, /^About work-max\. ≈ Out \w{3} \d\d:\d\d\. Week: at this pace it runs out .* \(an estimate\)\. Also: Fable 35% left\. Recommended: agy-main/],
+        'claude-main': ['Week, 78% left | 5 h, 100% left', 'Has room', 'ok', false, /^Start Claude Code\|home-start\|false\|true$/, /^About claude-main\. Lasts until \w{3} \d\d:\d\d\./],
+        'client-acme': ['Not read', 'Login expired', 'bad', true, /^Log in to client-acme\|login\|false\|false$/, /^About client-acme\. Login expired\. Its limits cannot be read until it is logged in\./],
+        'team-ci': ['≈ $4.20 today', 'Pay per use', 'acc', false, /^Start Claude Code\|home-start\|false\|true$/, /^About team-ci\. Pay per use · ≈ \$4\.20 today\. An API key: billed per token, no plan limits\./],
+        'codex-main': ['Week, 0% left, used up | 5 h, 90% left', 'Used up', 'bad', true, /^Used up, back \d\d:\d\d\|\|true\|false$/, /^About codex-main\. Used up · back \d\d:\d\d\./],
+        'codex-personal': ['Week, 88% left | 5 h, 100% left', 'Has room', 'ok', false, /^Start Codex\|home-start\|false\|true$/, /^About codex-personal\. Lasts until \w{3} \d\d:\d\d\./],
+        'opencode-main': ['No plan limit', 'No plan limits', '', false, /^Start OpenCode\|home-start\|false\|true$/, /^About opencode-main\. No plan limits\. OpenCode has no plan limits to read\./],
+        'agy-main': ['Week, 100% left | 5 h, 100% left', 'Has room', 'ok', false, /^Start Antigravity\|home-start\|false\|true$/, /^Recommended: agy-main\. It has the most room of your accounts: 100% of the week left, and it lasts until its reset\./],
       };
       assert.deepEqual(Object.keys(d), Object.keys(want), 'one row per account, in the accounts\' order');
-      for (const [name, [limits, verdict, tone, lane, act]] of Object.entries(want)) {
+      for (const [name, [limits, state, tone, off, act, about]] of Object.entries(want)) {
         const r = d[name];
-        assert.equal(r.limits.replace(/\s+/g, ' '), limits, `${name}: its limits in one line`);
-        assert.ok(verdict.test(r.verdict), `${name}: its verdict, one phrase: ${r.verdict}`);
-        assert.equal(r.tone, tone, `${name}: the verdict's tone`);
-        assert.equal(r.lane, lane, `${name}: its lane`);
-        assert.equal(r.acts.length, 1, `${name}: one action: ${r.acts}`);
-        assert.ok(act.test(r.acts[0]), `${name}: the action that works: ${r.acts[0]}`);
+        assert.equal(r.limits, limits, `${name}: its limits as meters, or the one line that stands for them`);
+        assert.deepEqual([r.state, r.tone, r.off], [state, tone, off], `${name}: its state in a word or two, with its tone`);
+        const [g, why] = await clickNow(`[data-testid="lane-${name}"]`, go);
+        assert.ok(act.test(g), `${name}: the action that works: ${g}`);
+        assert.ok(about.test(why), `${name}: the panel says about it: ${why}`);
       }
-      // above the fold at 1280 × 800: seven accounts whole and the eighth begun (the Daybook top bar and page name are 22 px
-      // taller than the 1.10 ones this table was drawn under; the Today phase redraws the page and sets its own number)
-      { const b = await exec("const r = [...document.querySelectorAll('.ov-table tbody tr')].map((x) => x.getBoundingClientRect()); return [r.length, r[6].bottom, r[7].top + 24]"); assert.ok(b[0] >= 8 && b[1] <= 800 && b[2] <= 800, 'seven rows whole and half of the eighth on screen without scrolling: ' + b); }
-      // the head line: the tools by icon, name and count; the running sessions counted per computer
-      assert.deepEqual(await exec("return [...document.querySelectorAll('[data-act=home-tool]')].map((b) => b.textContent.replace(/\\s+/g, ' ').trim())"), ['All 8', 'Claude Code 4', 'Codex 2', 'OpenCode 1', 'Antigravity 1']);
+      await page.keyboard.press('Escape');
+      await waitFor(async () => (await exec("return document.querySelector('[data-testid=roster] [aria-pressed=true]').dataset.name")) === 'agy-main', 'the recommended account again');
+      // the panel on screen without scrolling at 1280 × 800: the accounts whole in the roster, why, and Start
+      { const b = await exec("const u = document.querySelector('[data-testid=roster]'), r = [...u.querySelectorAll('.td-unit')].map((x) => x.getBoundingClientRect()), box = u.getBoundingClientRect(); return [r.length, r.filter((x) => x.top >= box.top - 1 && x.bottom <= box.bottom + 1).length, Math.round(document.querySelector('[data-testid=start-best]').getBoundingClientRect().bottom), Math.round(document.querySelector('.td-foot').getBoundingClientRect().bottom)]");
+        assert.deepEqual(b.slice(0, 2), [8, ROSTER_WHOLE], 'the accounts that stand whole in the roster without scrolling it: ' + b); assert.ok(b[2] <= 800 && b[3] <= 800, 'Start and the panel\'s foot are above the fold: ' + b); }
+      // the totals of the head
+      assert.deepEqual(await exec("return ['fig-waiting', 'fig-running'].map((t) => document.querySelector('[data-testid=' + t + '] b').textContent).concat(document.querySelector('[data-testid=kpi-tokens]').textContent, document.querySelector('.td-tok .l').textContent.replace(/\\s+/g, ' ').trim())"), ['0', '4', '48.20M tokens', 'today, ≈ $61.40 at list prices, 94% cached. Usage']);
+      // Running now: the sessions counted per computer; a row per session: its title, project, account and computer, how long, Pin or Unpin for its project, Follow
       assert.equal((await text('[data-testid=running-count]')).trim(), '3 here · 1 on LAPTOP');
-      const rows = await exec("return [...document.querySelectorAll('[data-testid=running-now] .ov-item')].map((i) => i.textContent.replace(/\\s+/g, ' ').trim())");
+      const rows = await exec("return [...document.querySelectorAll('[data-testid=running-now] .td-row')].map((i) => i.textContent.replace(/\\s+/g, ' ').trim())");
       assert.equal(rows.length, 4, 'a row per running session');
-      assert.ok(rows.some((r) => /^Longhorn backup target for staging ?1 h 1[23] m ?platform-gitops ?work-max ?WORKSTATION ?Follow$/.test(r)), 'title, elapsed, project, account, computer, Follow: ' + rows.join(' / '));
+      assert.ok(rows.some((r) => /^Longhorn backup target for staging ?Pinned project platform-gitops, work-max, on WORKSTATION ?Running 1 h 1[23] m ?Unpin ?Follow$/.test(r)), 'title, project, account, computer, elapsed, Unpin, Follow: ' + rows.join(' / '));
+      assert.ok(rows.some((r) => /^Fix the flaky build ?web-console, codex-personal, on WORKSTATION ?Running 6 m ?Pin project ?Follow$/.test(r)), 'a project that is not pinned offers Pin project: ' + rows.join(' / '));
       // a count shows that computer's sessions alone, and all of them again
-      assert.equal(await clickNow('[data-testid=running-count] [data-v=pc-laptop]', "return [...document.querySelectorAll('[data-testid=running-now] .ov-item b')].map((b) => b.textContent).join()"), 'Invoice export: totals off by one cent');
-      assert.equal(await clickNow('[data-testid=running-count] [data-v=pc-laptop]', "return document.querySelectorAll('[data-testid=running-now] .ov-item').length"), 4);
-      // the window the lanes draw: the 5-hour window alone goes on a five-hour lane, with its own verdict; drawn at once
-      await click('[data-testid=window-pick]');
-      const five = await clickNow('[data-testid=window-5h]', "return [[...document.querySelectorAll('.ov-axis span')].map((t) => t.textContent).join(), document.querySelector('[data-testid=verdict-work-max]').textContent, document.querySelector('[data-testid=window-pick]').textContent]");
-      assert.deepEqual(five.slice(0, 1), ['Now,+5 h']);
-      assert.ok(/^Lasts until \d\d:\d\d$/.test(five[1]) && five[2].startsWith('5-hour only'), 'the 5-hour window\'s own verdict: ' + five);
-      await click('[data-testid=window-pick]');
-      await click('[data-testid=window-both]');
-      await hasText('[data-testid=verdict-work-max]', '≈ Out');
+      assert.equal(await clickNow('[data-testid=running-count] [data-v=pc-laptop]', "return [...document.querySelectorAll('[data-testid=running-now] .td-row .td-t')].map((b) => b.textContent).join()"), 'Invoice export: totals off by one cent');
+      assert.equal(await clickNow('[data-testid=running-count] [data-v=pc-laptop]', "return document.querySelectorAll('[data-testid=running-now] .td-row').length"), 4);
+      // Pick up where you left off: when it ended, its project (or that it has no folder), Resume; one from another computer says which and resumes here
+      const ended = await exec("return [...document.querySelectorAll('[data-testid=pick-up] .td-row')].map((i) => [i.textContent.replace(/\\s+/g, ' ').trim(), [...i.querySelectorAll('button')].map((b) => b.dataset.act).join()])");
+      assert.deepEqual(ended.map((e) => e[1]), ['project-pin,resume', 'resume', 'project-pin,resume-here'], 'Unpin and Resume; Resume alone for a session without a folder; Pin project and Resume here');
+      assert.ok(/^Add retry to the webhook sender ?Pinned project billing-api, claude-main, 14 messages ?Ended yesterday \d\d:\d\d ?Unpin ?Resume$/.test(ended[0][0]), ended[0][0]);
+      assert.ok(/^Explain the release script ?No folder, agy-main, 2 messages ?Ended .+ ?Resume$/.test(ended[1][0]), ended[1][0]);
+      assert.ok(/^Migrate the settings page to tabs ?web-console, codex-main, on LAPTOP, 31 messages ?Ended .+ ?Pin project ?Resume here$/.test(ended[2][0]), ended[2][0]);
+      // the shelf: a chip per pinned project, in three parts
+      assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=shelf] .td-pinned')].map((c) => [c.querySelector('.pin-main').textContent.trim(), c.querySelector('.pin-main').getAttribute('href'), c.querySelectorAll('button').length].join('|'))"), ['platform-gitops2 live|#sessions?project=k-platform-gitops|2', 'billing-api|#sessions?project=k-billing-api|2']);
+      // a pinned project as the folder: Start says where, and starts the account picked there
+      await click('[data-testid=new-dir-change]');
+      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.dataset.testid)"), ['dir-pin-k-platform-gitops', 'dir-pin-k-billing-api', 'dir-choose', 'dir-none']);
+      await click('.menu [data-testid=dir-pin-k-platform-gitops]');
+      await waitFor(async () => (await text('[data-testid=new-dir]')) === 'C:/Projects/platform-gitops', 'the folder chosen');
+      await clickNow('[data-testid=lane-claude-main]', '');
+      assert.equal((await text('[data-testid=start-best]')).trim(), 'Start Claude Code in platform-gitops');
+      await click('[data-testid=start-best]');
+      await hasText('#toast', 'Opened claude-main in C:/Projects/platform-gitops');
+      assert.deepEqual(await exec("return window.__ovCalls.filter((c) => c[0] === 'start').pop()[1]"), { name: 'claude-main', cwd: 'C:/Projects/platform-gitops' }, 'the start the backend was asked for');
+      await click('[data-testid=new-dir-change]');
+      await click('.menu [data-testid=dir-none]');
+      await page.keyboard.press('Escape');
+      await page.mouse.move(700, 22);
+      // a session that waits with a question: first on the page, its options as buttons; one press answers it
+      await exec(`return import('./core.js').then((c) => c.drawNeeds([{ run: 'sample-run', pid: 1, profile: 'claude-main', harness: 'claude', session_id: 's3', cwd: 'C:/Projects/billing-api', state: 'waiting', reason: 'Question', ts: Date.now() - 4 * 60000, terminal: false,
+        ask: { id: 'ask-1', kind: 'question', tool: 'AskUserQuestion', what: 'Round the tax line half-even or half-up?', input: { questions: [{ question: 'Round the tax line half-even or half-up?', multiSelect: false, options: [{ label: 'Half-even (banker’s)' }, { label: 'Half-up' }, { label: 'Show me both results', description: 'Run both and compare' }] }] } } }], () => c.render(true)))`);
+      await hasText('[data-testid=waiting] [data-testid=ask-question]', 'Round the tax line half-even or half-up?');
+      const ask = await exec(`const w = document.querySelector('[data-testid=waiting]'), q = (s) => document.querySelector(s); return { first: document.querySelector('.td-left').firstElementChild === w, top: w.querySelector('.td-ask-top').textContent.replace(/\\s+/g, ' ').trim(), opts: [...w.querySelectorAll('.td-opts button')].map((b) => b.textContent),
+        status: q('[data-testid=page-status]').textContent, n: q('[data-testid=fig-waiting] b').textContent, tint: getComputedStyle(w).backgroundColor };`);
+      assert.ok(ask.first, 'what waits for you comes first');
+      assert.ok(/^Waiting for you, 4 m ?Invoice export: totals off by one cent ?in billing-api, claude-main ?Unpin$/.test(ask.top), 'how long, which session, where, and its project\'s pin: ' + ask.top);
+      assert.deepEqual(ask.opts, ['Half-even (banker’s)', 'Half-up', 'Show me both results', 'Read the session first'], 'its options as buttons, then Read the session first');
+      assert.deepEqual([ask.status, ask.n, ask.tint], ['One session is waiting for your answer, in billing-api.', '1', 'rgb(238, 235, 251)'], 'the status and the count say it; the panel is tinted');
+      await page.mouse.move(700, 22);
+      await sleep(2800); // the toast that said it has gone
+      await shot('00h-today-waiting-light');
+      await exec("document.documentElement.dataset.theme = 'dark'");
+      await sleep(300);
+      await shot('00i-today-waiting-dark');
+      await exec("document.documentElement.dataset.theme = 'light'");
+      await page.setViewportSize({ width: 1100, height: 720 });
+      try {
+        await sleep(300);
+        assert.ok(await exec("const s = document.getElementById('sheet'), right = s.getBoundingClientRect().right; return s.scrollWidth <= s.clientWidth && document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.td-grid > *, .td-left > *, .td-figs > *')].every((e) => e.getBoundingClientRect().right <= right)"), 'at 1100 × 720 nothing is wider than the page');
+        await shot('00j-today-1100');
+        await exec("document.documentElement.dataset.theme = 'dark'");
+        await sleep(300);
+        await shot('00k-today-1100-dark');
+      } finally { await exec("document.documentElement.dataset.theme = 'light'"); await page.setViewportSize({ width: 1280, height: 800 }); }
+      await click('[data-testid=waiting] [data-testid=ask-opt]:nth-of-type(2)');
+      await hasText('#toast', 'Answer sent.');
+      assert.deepEqual(await exec("return window.__ovCalls.filter((c) => c[0] === 'answer').pop()[1]"), { id: 'ask-1', answers: { 'Round the tax line half-even or half-up?': ['Half-up'] } }, 'the answer the backend was given');
     } finally { await sampleOff(); await overview(); }
   });
 
@@ -624,13 +763,13 @@ try {
     await waitFor(() => readLines(termLog).some((t) => JSON.stringify(t.args) === JSON.stringify(['run', 'work-max'])), 'terminal launch');
   });
 
-  await test('needs you: a session hrm run started that reaches a permission prompt shows as waiting within two seconds, as one line on the Overview and an amber row; its page shows the request in full and approves once or denies; the tool receives the decision, and answering in the terminal first closes the card', async () => {
+  await test('needs you: a session hrm run started that reaches a permission prompt shows as waiting within two seconds, first on Today with its request and its choices, and as an amber row; Today and its page approve once or deny, and a question is answered by one press on Today; the tool receives the decision, and answering in the terminal first closes the card', async () => {
     // the session's own transcript, so its page opens; gone again at the end
     const tfile = path.join(home, '.claude', 'projects', 'p', 'needs-1.jsonl');
     write(tfile, jl([{ type: 'user', sessionId: 'needs-1', cwd: repo, timestamp: now, message: { role: 'user', content: 'Run the test suite' } },
       { type: 'assistant', sessionId: 'needs-1', cwd: repo, timestamp: now, message: { id: 'n1', model: 'claude-opus-5-5', usage: { input_tokens: 5, output_tokens: 5 }, content: [{ type: 'text', text: 'I will run npm test.' }] } }]));
     await nav('#home');
-    await drawn('the Overview');
+    await drawn('Today');
     // the fake Claude Code sends the event through the hook entries hrm run passed it, and records what the hook printed
     const bash = { hook_event_name: 'PermissionRequest', session_id: 'needs-1', cwd: repo, tool_name: 'Bash', tool_input: { command: 'npm test', description: 'Run the tests' } };
     const needs = () => exec("return import('./core.js').then((c) => (c.S.needs || []).find((r) => r.session_id === 'needs-1') || null)");
@@ -653,12 +792,15 @@ try {
           assert.equal(await text('[data-testid=notice-act]'), 'Show');
           // on Today's item in the rail: the number, and its unit for a screen reader
           await waitFor(async () => (await exec("const b = document.querySelector('[data-testid=nav-waiting]'); return !b.hidden && b.textContent")) === '1 waiting', '"1 waiting" on Today in the rail');
-          // the Overview: one line, and Open; the request itself is answered on the session's page
-          await hasText('[data-testid=attention]', 'needs you: Bash · npm test');
-          assert.deepEqual(await exec(`return [...document.querySelector('[data-testid="att-run-${r.run}"]').querySelectorAll('button')].map((b) => b.textContent)`), ['Open']);
-          assert.ok(!(await page.$('[data-testid=attention] [data-testid=ask-allow]')), 'no card on the Overview');
-          await shot('needs-overview-line');
-          await click('[data-testid=attention] [data-testid=att-open]');
+          // Today: the request first on the page, in full, with its choices; Read the session first opens the session's page
+          await hasText('[data-testid=waiting] [data-testid=ask-question]', 'Wants to use Bash');
+          assert.equal(await text('[data-testid=waiting] [data-testid=ask-what]'), 'npm test');
+          await hasText('[data-testid=waiting] [data-testid=ask-desc]', 'Run the tests');
+          assert.deepEqual(await exec(`return [...document.querySelector('[data-testid="att-run-${r.run}"] .td-opts').querySelectorAll('button')].map((b) => b.textContent)`), ['Approve once', 'Deny', 'Read the session first']);
+          assert.ok(await exec("return document.querySelector('.td-left').firstElementChild.dataset.testid === 'waiting' && document.querySelector('[data-testid=fig-waiting] b').textContent === '1'"), 'first on the page, and counted in the head');
+          await hasText('[data-testid=page-status]', 'One session is waiting for your answer');
+          await shot('needs-today-request');
+          await click('[data-testid=waiting] [data-testid=att-open]');
         } else {
           // the list: the row's amber mark opens the session at its request
           await nav('#sessions');
@@ -692,6 +834,22 @@ try {
         await waitFor(async () => !(await page.$('[data-testid=reply-bar]')), 'the reply box gone with it');
       } finally { run.kill(); }
     }
+    // answered on Today itself: Approve once there reaches the tool, and the request leaves the page
+    {
+      await nav('#home');
+      await drawn('Today');
+      const before = received().length;
+      const run = start(bash);
+      try {
+        await click('[data-testid=waiting] [data-testid=ask-allow]');
+        await hasText('#toast', 'Sent. If the terminal already answered, its answer stands.');
+        const got = await waitFor(() => received().length > before && received().pop(), 'the decision at the tool');
+        assert.deepEqual(JSON.parse(got.stdout).hookSpecificOutput.decision.behavior, 'allow');
+        await waitFor(async () => !(await page.$('[data-testid=waiting] [data-testid=ask-allow]')), 'the request gone from Today', 20000);
+        await waitFor(async () => (await needs()) === null, 'the row gone with the session', 20000);
+        await hasText('[data-testid=waiting]', 'Nothing is waiting for you');
+      } finally { run.kill(); }
+    }
     // a question: its own options, and the answer comes back to the tool in updatedInput
     {
       await nav('#home');
@@ -699,8 +857,10 @@ try {
       const asked = () => readLines(runLog).filter((l) => l.hook === 'PreToolUse');
       const run = start({ hook_event_name: 'PreToolUse', session_id: 'needs-1', cwd: repo, tool_name: 'AskUserQuestion', tool_input: { questions } });
       try {
-        await hasText('[data-testid=attention]', 'needs you: Question · Which colour?');
-        await click('[data-testid=attention] [data-testid=att-open]');
+        // on Today its options are buttons, each with its description on hover; Read the session first opens its page
+        await hasText('[data-testid=waiting] [data-testid=ask-question]', 'Which colour?');
+        assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=waiting] .td-opts button')].map((b) => b.textContent + (b.title && b.dataset.testid === 'ask-opt' ? ' (' + b.title + ')' : ''))"), ['Blue (calm)', 'Red (loud)', 'Read the session first']);
+        await click('[data-testid=waiting] [data-testid=att-open]');
         await onPage();
         await hasText('[data-testid=ask-card]', 'Asks you');
         await hasText('[data-testid=ask-card] .ask-q legend', 'Which colour?');
@@ -715,6 +875,24 @@ try {
         assert.deepEqual(JSON.parse(got.stdout).hookSpecificOutput, { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { questions, answers: { 'Which colour?': 'Red' } } });
         await waitFor(async () => (await needs()) === null, 'the row gone with the session', 20000);
       } finally { run.kill(); }
+    }
+    // the same question answered on Today: one press on an option, and the tool has the answer
+    {
+      await nav('#home');
+      await drawn('Today');
+      const questions = [{ question: 'Which colour?', header: 'Colour', multiSelect: false, options: [{ label: 'Blue', description: 'calm' }, { label: 'Red', description: 'loud' }] }];
+      const asked = () => readLines(runLog).filter((l) => l.hook === 'PreToolUse');
+      const before = asked().length;
+      const run = start({ hook_event_name: 'PreToolUse', session_id: 'needs-1', cwd: repo, tool_name: 'AskUserQuestion', tool_input: { questions } });
+      try {
+        await click('[data-testid=waiting] [data-testid=ask-opt]:nth-of-type(1)');
+        await hasText('#toast', 'Answer sent.');
+        const got = await waitFor(() => asked().length > before && asked().pop(), 'the answer at the tool');
+        assert.deepEqual(JSON.parse(got.stdout).hookSpecificOutput, { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { questions, answers: { 'Which colour?': 'Blue' } } });
+        await waitFor(async () => (await needs()) === null, 'the row gone with the session', 20000);
+      } finally { run.kill(); }
+      await nav('#session?profile=claude-main&id=needs-1');
+      await onPage();
     }
     // the terminal answers first: the tool runs, its PostToolUse closes the request, the card goes and the hook prints nothing
     {
@@ -1286,7 +1464,7 @@ try {
   // must appear among the page's headings in that order; headings named by data (accounts, routes) may sit between.
   await test('every page has the sections of its design page, in order', async () => {
     const want = {
-      '#home': ['Today', 'Use next', 'Needs attention', 'Running now', 'Accounts runway', 'Activity, 53 weeks', 'Latest replies'],
+      '#home': ['Needs attention', 'Running now', 'Pick up where you left off', 'New session', 'Activity, 53 weeks', 'Latest replies'],
       '#accounts': ['Accounts', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Tokens per day, by account'],
       '#account?name=claude-main': ['claude-main', 'Limits', 'Login and folder', 'Tokens per day · 30 days', 'By model · 30 days', 'Recent sessions'],
       '#projects': ['Projects', 'Where the tokens and the cost went'],
@@ -2508,8 +2686,9 @@ description: Bulk skill ${i}
     await $('[data-testid=activity]');
     await sleep(600);
     await shot('17c-dark-overview');
-    await exec("document.querySelector('[data-testid=horizon]').scrollIntoView()");
-    await shot('17d-dark-overview-horizon');
+    await exec("document.querySelector('[data-testid=pick-up]').scrollIntoView()");
+    await shot('17d-dark-today-pick-up');
+    await exec("document.querySelector('[data-testid=activity]').closest('#sheet').scrollTop = 0");
     await exec("document.querySelector('[data-testid=activity]').scrollIntoView()");
     await shot('17e-dark-overview-panels');
     // every other page in dark, to compare with the dark design pages
@@ -3214,10 +3393,9 @@ description: Bulk skill ${i}
     await $('[data-testid=scope]');
     await hasText('[data-testid=running-count]', '0 here · 1 on ');
     await hasText('[data-testid=running-count]', 'LAPTOP');
-    await hasText('[data-testid=running-now] .ov-list', 'LAPTOP');
+    await hasText('[data-testid=running-now] [data-testid=run-row]', 'LAPTOP');
     assert.equal(await exec("return document.querySelectorAll('[data-testid=running-now] [data-act=home-live-pc]').length"), 1, 'the count of a computer with sessions shows that computer\'s alone');
     assert.ok((await exec("return document.querySelector('[data-testid=lane-claude-main]').title")).includes('LAPTOP'), 'the account running there names that computer on hover');
-    assert.ok((await text('[data-testid=route]')).length > 0, 'and the selected route names its computers');
     assert.ok((await exec("return [...document.querySelectorAll('[data-testid=activity-pc] button')].map((a) => a.title).join(' ')")).includes('LAPTOP'), 'the year clock has a switch per computer, with the name on hover');
     await hasText('[data-testid=activity] .year-clock-pcs', 'LAPTOP: 3.4k');
     assert.ok((await exec("const s = document.getElementById('sheet'); return s.scrollWidth <= s.clientWidth")), 'nothing on the Overview is wider than the page');
@@ -4016,7 +4194,7 @@ description: Bulk skill ${i}
     const pressed = (css) => exec('return [...document.querySelectorAll(arguments[0])].map((b) => b.getAttribute("aria-pressed"))', [css]);
     await nav('#home');
     await $('[data-testid=tool-all]');
-    assert.deepEqual([...new Set(await pressed('[data-act=home-tool]'))], ['true', 'false'], 'the Overview\'s tool chips: All pressed, the others not');
+    assert.deepEqual([...new Set(await pressed('[data-act=home-tool]'))], ['true', 'false'], 'the tool chips of Today\'s replies: All pressed, the others not');
     await nav('#accounts');
     await $('[data-testid=chip-all]');
     assert.deepEqual([...new Set(await pressed('[data-act=acct-tool]'))], ['true', 'false'], 'the Accounts tool chips: All pressed, the others not');
@@ -4305,7 +4483,7 @@ description: Bulk skill ${i}
     try {
       hrm('index', 'refresh');
       await nav('#home');
-      await drawn('the Overview');
+      await drawn('Today');
       // every operation asked of the backend from here on; "zebra" is answered here with seven sessions, one of them running
       await exec(`const t = window.__TAURI__, now = Date.now(); window.__core = t.core; window.__ops = [];
         const zebra = { total: 7, groups: [{ key: 'd', name: 'd', sessions: Array.from({ length: 7 }, (_, i) => ({ profile: 'claude-main', id: 'z' + i, harness: 'claude', title: 'Zebra run ' + i, project_name: 'zoo', last_active_at: now - (6 - i) * 60000, open: i === 6 })) }] };
@@ -4360,7 +4538,7 @@ description: Bulk skill ${i}
 
   await test('command palette: it measures as its drawing (640 px near the top, 40 px rows, nothing under 12 px), in every theme', async () => {
     await nav('#home');
-    await drawn('the Overview');
+    await drawn('Today');
     const was = await exec("return import('./core.js').then((c) => [c.S.state.settings.brand || 'hm', c.S.state.settings.theme])");
     const look = (brand, theme) => exec("return import('./core.js').then(async (c) => { await c.call('settings_set', { key: 'brand', value: arguments[0] }); await c.call('settings_set', { key: 'theme', value: arguments[1] }); await c.loadState(); })", [brand, theme]);
     try {
@@ -4400,6 +4578,7 @@ description: Bulk skill ${i}
     const card = '[data-testid=limits-card]', waiting = '[data-testid=quota-handoff-status]';
     const cxLane = `[data-testid=lane-${cx}]`, clLane = `[data-testid=lane-${cl}]`;
     const redraw = () => exec("return import('./core.js').then((c) => c.render(true))");
+    const why = '[data-testid=use-next] [data-testid=why]';
     const openUsage = async (action, name, url) => {
       const before = readLines(urlLog).length;
       await click(`[data-testid=quota-${action}]`);
@@ -4433,9 +4612,10 @@ description: Bulk skill ${i}
       hrm('quota', cx);
       await nav('#home');
       await redraw();
-      await click('[data-testid=tool-all]');
       await hasText(clLane, 'Used up');
-      assert.equal(await page.locator(`${clLane} [data-testid=quota-chip], ${clLane} [data-testid=reset-hint]`).count(), 0);
+      await click(clLane);
+      await hasText(why, `About ${cl}.`);
+      assert.equal(await page.locator(`${why} [data-testid=quota-chip], ${why} [data-testid=reset-hint]`).count(), 0);
 
       await nav(`#account?name=${cl}`);
       await hasText(card, 'Stale');
@@ -4447,13 +4627,18 @@ description: Bulk skill ${i}
       write(clFile, clDoc(observed, observed + 3600e3, true));
       await nav('#home');
       await click('[data-act=refresh-now]');
-      await click('[data-testid=use-codex]');
-      await hasText(`${cxLane} [data-testid=quota-chip]`, 'Credits 13,954');
-      await hasText(clLane, 'Usage credits on');
-      await hasText(clLane, 'Unused reset');
-      assert.equal(await page.locator(clLane).evaluate((row) => row.getBoundingClientRect().height), 48);
+      await click('[data-testid=use-pick]');
+      await click('.menu [data-testid=use-codex]');
+      // the panel says an account's credits and saved resets once it is picked; a roster row stays one height
+      await click(clLane);
+      await hasText(why, 'Usage credits on');
+      await hasText(why, 'Unused reset');
+      assert.equal(await page.locator(`${why} [data-testid=reset-hint]`).count(), 0);
+      await click(cxLane);
+      await hasText(`${why} [data-testid=quota-chip]`, 'Credits 13,954');
       await hasText('[data-testid=use-next] [data-testid=quota-chip]', 'Credits 13,954');
-      assert.equal(await page.locator(`${cxLane} [data-testid=reset-hint], ${clLane} [data-testid=reset-hint]`).count(), 0);
+      assert.equal(await page.locator(`${why} [data-testid=reset-hint]`).count(), 0);
+      assert.equal(await page.locator(clLane).evaluate((row) => row.getBoundingClientRect().height), await page.locator('[data-testid=roster] .td-unit').first().evaluate((row) => row.getBoundingClientRect().height), 'the row of an account with credits is as high as any');
       await shot('resets-overview-chip');
 
       await nav(`#account?name=${cx}`);
@@ -4508,9 +4693,12 @@ description: Bulk skill ${i}
 
       await nav('#home');
       await redraw();
-      await hasText(`${cxLane} [data-testid=reset-hint]`, 'Check reset options in Codex');
-      await hasText(`${clLane} [data-testid=reset-hint]`, 'Check reset coverage in Claude');
-      for (const name of [cl, cx]) assert.ok(await page.getByTestId(`lane-start-${name}`).isDisabled(), 'credits and saved resets do not extend included runway');
+      for (const [lane, hint] of [[cxLane, 'Check reset options in Codex'], [clLane, 'Check reset coverage in Claude']]) {
+        await click(lane);
+        await hasText(`${why} [data-testid=reset-hint]`, hint);
+        assert.ok(await page.getByTestId('start-best').isDisabled(), 'credits and saved resets do not extend included runway');
+      }
+      await page.keyboard.press('Escape');
     } finally {
       for (const name of [cl, cx]) try { hrm('remove', name, '--delete-home'); } catch {}
     }
