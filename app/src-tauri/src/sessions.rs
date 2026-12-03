@@ -38,6 +38,13 @@ pub fn resume(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     Ok(json!(true))
 }
 
+/// An archived session back in its tool, in the folder chosen (`cwd`, else its own), resumed when `resume`.
+pub fn archive_restore(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    let (profile, id) = (s(a, "profile")?, s(a, "id")?);
+    let cwd = opt(a, "cwd").map(PathBuf::from);
+    hrm_core::archive::restore(ctx, &profile, &id, cwd.as_deref(), a["resume"] == true)
+}
+
 pub fn export_markdown(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let t = service::transcript(ctx, &s(a, "profile")?, &s(a, "id")?)?;
     let mut out = format!("# {}\n\n{} · {} · {}\n\n", t.meta.title, t.meta.harness, t.meta.profile, t.meta.cwd);
