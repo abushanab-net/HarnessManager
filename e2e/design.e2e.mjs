@@ -14,16 +14,16 @@
 
 /** Every main page: its address, its stable name, and (for a detail page) the name its own h1 carries. */
 export const PAGES = [
-  ['#home', 'Today'], ['#sessions', 'Sessions'], ['#projects', 'Projects'], ['#accounts', 'Accounts'], ['#usage', 'Usage'], ['#computers', 'Computers'],
+  ['#home', 'Today'], ['#sessions', 'Sessions'], ['#sessions?list=projects', 'Projects', 'Projects'], ['#accounts', 'Accounts'], ['#usage', 'Usage'], ['#computers', 'Computers'],
   ['#library?tab=mcp', 'MCP servers'], ['#library?tab=skills', 'Skills'], ['#library?tab=prompts', 'System prompts'], ['#library?tab=routes', 'API keys & routing'], ['#library?tab=apps', 'Apps'],
   ['#cli', 'CLI reference'], ['#settings', 'Settings'],
   ['#account?name=claude-main', 'Accounts', 'claude-main'], ['#session?profile=claude-main&id=s-main-1', 'Sessions', 'Longhorn backup target for staging'],
 ];
 /** What the top bar's search says it does on each page. */
-const FIND = { '#accounts': 'Filter accounts', '#projects': 'Filter projects', '#library?tab=mcp': 'Filter MCP servers', '#library?tab=skills': 'Filter skills' };
+const FIND = { '#accounts': 'Filter accounts', '#sessions?list=projects': 'Filter projects', '#library?tab=mcp': 'Filter MCP servers', '#library?tab=skills': 'Filter skills' };
 /** The rail item lit on a page that is not a destination itself (every other page lights its own name). Computers lights
  *  none: it is reached from the computer switcher, which is marked as the current page instead. */
-const LIT = { '#projects': 'Sessions', '#computers': null, '#cli': 'Settings', '#library?tab=mcp': 'Library', '#library?tab=skills': 'Library', '#library?tab=prompts': 'Library', '#library?tab=routes': 'Library', '#library?tab=apps': 'Library' };
+const LIT = { '#sessions?list=projects': 'Sessions', '#computers': null, '#cli': 'Settings', '#library?tab=mcp': 'Library', '#library?tab=skills': 'Library', '#library?tab=prompts': 'Library', '#library?tab=routes': 'Library', '#library?tab=apps': 'Library' };
 /** Library's tab on each of its pages. */
 const TAB = { '#library?tab=mcp': 'mcp', '#library?tab=skills': 'skills', '#library?tab=prompts': 'prompts', '#library?tab=routes': 'routes', '#library?tab=apps': 'apps' };
 /** Text that may stay under 12 px, each with its reason (the list the 1.10 brief asks for). */
@@ -38,11 +38,14 @@ const PARTS = {
   '#accounts': [['.a-filters .seg > *', 'height', '30px'], ['.tool-group-header', 'height', '36px'], ['.acct-row', 'height', '56px'], ['.acct-row', 'columnGap', '14px'], ['.a-ring', 'width', '44px'], ['.a-ring b', 'fontSize', '12.5px'],
     ['.acct-row .lim', 'width', '72px'], ['.acct-row .acts .btn', 'height', '32px'], ['.acct-row .acts .btn.icon', 'width', '32px']],
   '#account?name=claude-main': [['.account-columns', 'display', 'grid'], ['.page-head .btn.primary', 'height', '36px']],
-  // Sessions: one filter line; the groups in one card, a 36 px band a group, rows 44 px (b-sessions.html's middle zone)
-  '#sessions': [['.a-fbar', 'display', 'flex'], ['.a-fbar .seg', 'height', '36px'], ['.a-lh', 'minHeight', '36px'], ['.a-gh', 'height', '36px'], ['.a-srow', 'minHeight', '44px'], ['.a-srow', 'padding', '0px 12px'], ['.a-gname', 'fontSize', '14px'], ['.a-title b', 'fontWeight', '600']],
-  // Projects: one list in one card, a project a 52 px row
-  '#projects': [['.a-plist', 'padding', '0px'], ['.a-prow.head', 'minHeight', '34px'], ['.a-pcard', 'minHeight', '52px'], ['.a-pcard', 'display', 'grid'], ['.a-pname', 'fontWeight', '650']],
-  '#session?profile=claude-main&id=s-main-1': [['.a-conv', 'padding', '0px'], ['.a-chat', 'padding', '12px 14px'], ['.page-head .actions', 'flexWrap', 'nowrap'], ['.a-split .btn', 'height', '36px']],
+  // Sessions as the Daybook draws it: the list and its inspector side by side, 16 apart, the inspector 332 wide; one filter line;
+  // a 44 px band a group with its name at 15 px, rows 46 px; the inspector's title 17 px
+  '#sessions': [['.a-work', 'display', 'grid'], ['.a-work', 'columnGap', '16px'], ['.a-insp', 'width', '332px'], ['.a-insp', 'borderTopLeftRadius', '22px'], ['.a-fbar', 'display', 'flex'], ['.a-fbar .seg > *', 'height', '28px'], ['.a-lh', 'minHeight', '32px'], ['.a-gh', 'minHeight', '44px'],
+    ['.a-srow', 'minHeight', '46px'], ['.a-srow', 'padding', '0px 6px 0px 10px'], ['.a-gname', 'fontSize', '15px'], ['.a-srow:not([aria-current]) .a-title b', 'fontWeight', '600'], ['.a-srow[aria-current] .a-title b', 'fontWeight', '700'], ['.a-iname', 'fontSize', '17px'], ['.td-shelf', 'display', 'flex']],
+  // Projects (the list of all of them, a view of Sessions): one list in one card, a project a 52 px row
+  '#sessions?list=projects': [['.a-plist', 'padding', '8px'], ['.a-prow.head', 'minHeight', '32px'], ['.a-pcard', 'minHeight', '52px'], ['.a-pcard', 'display', 'grid'], ['.a-pname', 'fontWeight', '700']],
+  // The session: the conversation with the request under it, and the rail 316 wide at its right, 16 apart
+  '#session?profile=claude-main&id=s-main-1': [['.a-sess', 'display', 'grid'], ['.a-sess', 'columnGap', '16px'], ['.a-srail', 'width', '316px'], ['.a-srail', 'borderTopLeftRadius', '22px'], ['.a-conv', 'padding', '0px'], ['.a-chat', 'padding', '16px 22px'], ['.page-head .actions', 'flexWrap', 'nowrap'], ['.a-racts .btn.tonal', 'height', '36px']],
   '#library?tab=routes': [['.b-router-stats b', 'fontSize', '20px'], ['.b-router-stats', 'display', 'grid']],
   // Usage: the two charts of Accounts, open, in one panel; the range in the head
   '#usage': [['.a-usage', 'display', 'flex'], ['.a-charts', 'display', 'grid'], ['.page-head .seg', 'height', '36px']],

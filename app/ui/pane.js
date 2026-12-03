@@ -38,7 +38,8 @@ export function patchPane(name, head, body) {
 }
 
 // the list scrolls in the sheet without the pane, and in its own column beside it: its place is carried across
-const listOf = (sheet) => (sheet.querySelector(':scope > .pane') && sheet.querySelector(':scope > .page-body')) || sheet;
+// (Sessions keeps its inspector inside the page, beside a list that scrolls on its own: that list says so with data-pane-list)
+const listOf = (sheet) => sheet.querySelector('[data-pane-list]') || (sheet.querySelector(':scope > .pane') && sheet.querySelector(':scope > .page-body')) || sheet;
 let keepTop = null, drawnKey = '', focusRow = false;
 /** Draw a page that may carry the pane (`html` ends with paneHtml() when it does). `key` names the list drawn: the
  * same list keeps its scroll, whether the pane opens, closes or stays; another list starts at its top. */

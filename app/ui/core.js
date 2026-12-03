@@ -141,7 +141,8 @@ function parseHash() {
   const params = Object.fromEntries(new URLSearchParams(q || ''));
   // `page` is the page module on screen: the view itself, or the one that draws the chosen tab of Library. What is
   // said or kept per page (its name, its search, its tour) goes by it.
-  return { view: v, params, page: v === 'library' ? libTab(params)[1] : v };
+  // (the list of all projects is drawn by Sessions' view at #sessions?list=projects, and is the page Projects)
+  return { view: v, params, page: v === 'library' ? libTab(params)[1] : v === 'sessions' && params.list === 'projects' ? 'projects' : v };
 }
 
 /** What the top bar's search does on a page that filters its own list; everywhere else it searches the sessions. */
@@ -156,6 +157,9 @@ const OLD = Object.fromEntries(LIBRARY.map(([tab, v]) => [v, tab]));
 function redirectOld() {
   const [v, q] = location.hash.slice(1).split('?');
   if (OLD[v]) history.replaceState(null, '', `#library?tab=${OLD[v]}${q ? '&' + q : ''}`);
+  // Projects is a view of Sessions now: #projects is Sessions grouped by project (with its range), and an address
+  // that chose the old list's sort, metric or page is that list, which lives at #sessions?list=projects
+  else if (v === 'projects') { const p = new URLSearchParams(q || ''), list = ['sort', 'metric', 'per', 'page'].some((k) => p.has(k)); if (list) p.set('list', 'projects'); const s = p.toString(); history.replaceState(null, '', '#sessions' + (s ? '?' + s : '')); }
 }
 /** A destination's own tabs, in the strip between the top bar and the page: Library's while one of its pages shows. */
 function drawSubnav(page) {

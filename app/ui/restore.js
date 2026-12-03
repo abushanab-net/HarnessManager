@@ -30,9 +30,9 @@ async function restoreDialog(src, { welcome = false, preview = null } = {}) {
       ${comps.length ? `<span class="a-hint" data-testid="restore-computers">${comps.map((c) => `${esc(c.name || c.id)} · ${c.requests.toLocaleString()} requests · ${c.sessions} sessions`).join('<br>')}</span>` : ''}
       <span class="a-hint mono a-path">${esc(p.path)}</span>
     </div>
-    <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close" data-testid="welcome-fresh">${welcome ? 'Start fresh' : 'Cancel'}</button>
-      <button class="${name && p.this.can_adopt ? 'btn-secondary' : 'btn-primary'}" id="rs-new" data-testid="welcome-new">${mine ? 'Restore' : 'Restore as a new computer'}</button>
-      ${name && p.this.can_adopt ? `<button class="btn-primary" id="rs-adopt" data-testid="welcome-adopt">Restore and continue as ${esc(name)}</button>` : ''}</span></div>`, { onClose: done, label: welcome ? 'Welcome back' : 'Restore' });
+    <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close" data-testid="welcome-fresh">${welcome ? 'Start fresh' : 'Cancel'}</button>
+      <button class="${name && p.this.can_adopt ? 'btn' : 'btn primary'}" id="rs-new" data-testid="welcome-new">${mine ? 'Restore' : 'Restore as a new computer'}</button>
+      ${name && p.this.can_adopt ? `<button class="btn primary" id="rs-adopt" data-testid="welcome-adopt">Restore and continue as ${esc(name)}</button>` : ''}</span></div>`, { onClose: done, label: welcome ? 'Welcome back' : 'Restore' });
   const run = async (adopt) => {
     const btns = [...document.querySelectorAll('#rs-new, #rs-adopt')];
     btns.forEach((b) => { b.disabled = true; });

@@ -36,19 +36,23 @@ const TOURS = {
   ],
   projects: [
     ['[data-testid=project-tiles]', 'Every project at a glance', 'Tokens, cost at API list prices, how many run now, and the busiest one. A project is a folder your tools ran in.'],
-    ['[data-testid=project-cards]', 'One row per project', 'Its share of the tokens, the cost or the sessions, then its numbers. Click a row for its sessions; start a new one, pin it to the sidebar, rename or merge it from the row\'s buttons.'],
+    ['[data-testid=project-cards]', 'One row per project', 'Its share of the tokens, the cost or the sessions, then its numbers. Click a row for its sessions; start a new one, pin it to your shelf, rename or merge it from the row\'s buttons. Sessions, in the line above, goes back to the list of sessions.'],
   ],
   sessions: [
+    ['[data-testid=tool-seg]', 'Every tool, or one', 'The list for all your tools, or for one of them.'],
+    ['[data-testid=shelf]', 'Pinned projects', 'All sessions, then the projects you pinned, each with what waits or runs in it: a name narrows the list to that project, New starts a session in its folder, and the cross unpins it. All projects is the list of every project with its tokens and cost.'],
     ['[data-testid=filters]', 'One line of filters', 'Group the list, choose the range, and narrow it with the Project and Tag pickers: what runs now, every project, the ones you pinned, and your tags. A filter in force shows as a chip; its ✕ takes it off.'],
     ['[data-act=tag-edit]', 'Tags', 'Your own labels on a session or a project, shared across tools and accounts. Group by Tag, or click a tag to see what carries it.'],
     ['[data-testid=find]', 'Find a session', 'The search above narrows this list by title, folder, account and tool as you type.'],
-    ['[data-testid=group]', 'Grouped by project', 'Sessions of the same repository sit together, whichever account or tool ran them. Open one to read it.'],
+    ['[data-testid=group]', 'Grouped by project', 'Sessions of the same repository sit together, whichever account or tool ran them. Pin project keeps a project on the shelf, New session here starts one in its folder, and ⋯ opens, renames, merges or tags it.'],
+    ['[data-testid=pane]', 'The session you chose', 'Click a row, or move with the arrow keys, and its state, its one action, its project, account and computer, its last reply and any failed step show here. Enter or a double click opens the whole session; Esc closes this panel.'],
   ],
   session: [
     ['[data-tour=modes]', 'Changes and Failed', 'List only the steps that edited files, or only the failed commands.'],
     ['[data-testid=chat]', 'Conversation', 'Your prompts on the right, the answers on the left, and every tool call (folded) where it happened: click one for its output or diff. An open session follows as its tool writes.'],
-    ['[data-testid=resume]', 'Resume', 'Continues this session in a terminal, with the same account.'],
-    ['[data-testid=export-md]', 'Export', 'Save the session as a Markdown file.'],
+    ['[data-testid=session-ask]', 'What it waits for', 'A request for a permission or a question stays here, under the conversation, with its answers as buttons; the box under it sends a line to a session that runs in Harness Manager\'s own terminal.'],
+    ['[data-testid=session-actions]', 'What you can do with it', 'Follow a running session, or resume one that ended: in a terminal with the same account, here from another computer, or as another account of the same tool. Export saves it as a Markdown file, and ⋯ has the rest.'],
+    ['[data-testid=session-pin]', 'Its project', 'Pin project keeps the project on your shelf, on Today and on Sessions.'],
   ],
   routing: [
     ['[data-testid=provider-add]', 'Providers', 'Add OpenRouter, Ollama or another provider with its key. Keys stay in {store}, never in the account list.'],

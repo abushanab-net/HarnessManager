@@ -5,13 +5,16 @@
 // through replaceState; every choice redraws through patch(), so the tiles stay the same nodes.
 
 import { S, call, view, go, attempt, mutate, changed, openDialog, closeDialog, dlgHead, openMenu, action, drawPins, patch, render, editing } from './core.js';
-import { esc, fmt, when, ic } from './lib.js';
+import { esc, fmt, when, ic, icon } from './lib.js';
+import { pinBtn as pinOf } from './shelf.js';
 import { computersStatus, syncOn, computers, nameOf, cdot } from './computers.js';
 import { tagsHtml, href, money } from './sessions.js';
-import { pageHead, seg, plural } from './parts.js';
+import { pageHead, detailHead, seg, plural } from './parts.js';
 
 const pj = { list: null, fetched: '', days: '7', sort: 'active', metric: 'tokens', per: 10, page: 0, tiles: {}, q: '' };
-const pjHash = () => history.replaceState(null, '', href('projects', { days: pj.days === '7' ? '' : pj.days, sort: pj.sort === 'active' ? '' : pj.sort, metric: pj.metric === 'tokens' ? '' : pj.metric, per: pj.per === 10 ? '' : String(pj.per), page: pj.page ? String(pj.page) : '' }));
+/** The list is a view of Sessions (#sessions?list=projects): whether it is the page shown. */
+const onList = () => S.route.view === 'sessions' && S.route.params.list === 'projects';
+const pjHash = () => history.replaceState(null, '', href('sessions', { list: 'projects', days: pj.days === '7' ? '' : pj.days, sort: pj.sort === 'active' ? '' : pj.sort, metric: pj.metric === 'tokens' ? '' : pj.metric, per: pj.per === 10 ? '' : String(pj.per), page: pj.page ? String(pj.page) : '' }));
 async function fetchProjects() {
   const [list, tl] = await Promise.all([call('projects', { days: pj.days === 'all' ? null : +pj.days }), call('tag_list').catch(() => []), computersStatus().catch(() => null)]);
   pj.list = list; pj.fetched = pj.days; S.cache.tags = tl;
@@ -37,7 +40,8 @@ export const area = (s, max) => {
   const d = pts.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join(' ');
   return `<svg class="a-area" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path class="a-area-fill" d="${d} L${pts[pts.length - 1][0].toFixed(1)} ${h} L0 ${h}Z"/><path class="a-area-line" d="${d}"/><circle class="a-area-dot" cx="${pts[pts.length - 1][0].toFixed(1)}" cy="${pts[pts.length - 1][1].toFixed(1)}" r="2.5"/></svg>`;
 };
-export const pinBtn = (p) => `<button class="a-ib ${p.pinned ? 'on' : ''}" data-act="project-pin" data-key="${esc(p.key)}" data-on="${p.pinned ? '' : '1'}" title="${p.pinned ? 'Pinned to the sidebar: click to unpin' : 'Pin to the sidebar'}" aria-label="${p.pinned ? 'Unpin' : 'Pin'} ${esc(p.name)}" data-testid="pin-${esc(p.key)}">${ic.pin}</button>`;
+/** A project's pin on its row of the list: the shelf's own button (shelf.js), as the icon alone. */
+export const pinBtn = (p) => pinOf(p.key, p.name, !!p.pinned, true, 'pin-' + p.key);
 const editBtn = (p) => `<button class="a-ib" data-act="project-rename" data-key="${esc(p.key)}" title="Rename (or double-click the name)" aria-label="Rename ${esc(p.name)}" data-testid="rename-${esc(p.key)}">${ic.edit}</button>`;
 /** With sync on: a dot per computer that has the repository (the counts above sum them all), and whether this one has it. */
 const pcDots = (p) => {
@@ -48,17 +52,22 @@ const pcDots = (p) => {
 /** The name of a project, renamed in place by the pencil or a double-click. */
 export const nameEl = (p) => `<span class="a-pname" data-name="${esc(p.key)}" title="Double-click to rename">${esc(p.name)}</span>`;
 
-view('projects', async (sheet, params) => {
+/** The list of every project with its numbers: a view of Sessions, at #sessions?list=projects (sessions.js calls it). */
+export async function projectsPage(sheet, params) {
   pj.days = params.days || '7'; pj.sort = params.sort || 'active'; pj.metric = params.metric || 'tokens'; pj.per = +params.per || 10; pj.page = +params.page || 0;
   sheet.className = 'sheet';
   if (!pj.list || pj.fetched !== pj.days) {
-    if (!sheet.querySelector('#pj-tiles')) sheet.innerHTML = `<div class="page-body">${pageHead('projects', 'Reading projects…')}</div>`;
+    if (!sheet.querySelector('#pj-tiles')) sheet.innerHTML = `<div class="page-body">${detailHead({ back: ['#sessions', 'Sessions'], title: 'Projects', titleAttrs: 'data-testid="page-title"', status: 'Reading projects…' })}</div>`;
     await fetchProjects();
   }
   // the top bar's search (/) on this page narrows the rows to a name (the lazy user's fix)
   S.pageFind = (v) => { pj.q = (v || '').trim().toLowerCase(); draw(); };
+  const find = document.getElementById('find');
+  if (find) { find.placeholder = 'Filter projects'; find.setAttribute('aria-label', find.placeholder); }
   draw();
-});
+}
+// (#projects is redirected to Sessions before any page is read, core.js redirectOld: nothing reaches this registration now)
+view('projects', projectsPage);
 
 /** A segmented choice of the page's state: the range, the sort, the metric, the rows a page. */
 const pseg = (k, opts, cur, label, tid) => seg(label, opts, cur, (v) => `data-act="p-set" data-k="${k}" data-v="${v}" data-testid="${tid}-${v}"`);
@@ -66,11 +75,11 @@ const pseg = (k, opts, cur, label, tid) => seg(label, opts, cur, (v) => `data-ac
 /** The whole page from pj; patch() keeps the tiles' nodes and flashes a number that changed since the last draw. */
 function draw() {
   const sheet = document.getElementById('sheet');
-  if (S.route.view !== 'projects' || !sheet) return;
+  if (!onList() || !sheet) return;
   const list = pj.list, pcs = S.cache.computers, rangeTxt = pj.days === 'all' ? 'all time' : 'the last ' + esc(pj.days) + ' days';
   const liveN = list.filter((p) => p.live).length;
-  const head = pageHead('projects', list.length ? `${plural(list.length, 'project')} ran in ${rangeTxt}${syncOn(pcs) ? ' on ' + plural(computers(pcs).length, 'computer') : ''}${liveN ? `; ${liveN} ${liveN === 1 ? 'has' : 'have'} a session open now` : ''}.` : `No project ran in ${rangeTxt}.`,
-    `${pseg('days', [['7', '7 d'], ['30', '30 d'], ['all', 'All']], pj.days, 'Range', 'pdays')}<span class="label">Sort</span>${pseg('sort', [['active', 'Active'], ['cost', 'Cost'], ['tokens', 'Tokens'], ['name', 'Name']], pj.sort, 'Sort', 'psort')}`);
+  const head = detailHead({ back: ['#sessions', 'Sessions'], title: 'Projects', titleAttrs: 'data-testid="page-title"', status: list.length ? `${plural(list.length, 'project')} ran in ${rangeTxt}${syncOn(pcs) ? ' on ' + plural(computers(pcs).length, 'computer') : ''}${liveN ? `; ${liveN} ${liveN === 1 ? 'has' : 'have'} a session open now` : ''}.` : `No project ran in ${rangeTxt}.`,
+    actions: `${pseg('days', [['7', '7 d'], ['30', '30 d'], ['all', 'All']], pj.days, 'Range', 'pdays')}<span class="label">Sort</span>${pseg('sort', [['active', 'Active'], ['cost', 'Cost'], ['tokens', 'Tokens'], ['name', 'Name']], pj.sort, 'Sort', 'psort')}` });
   if (!list.length) { patch(sheet, `<div class="page-body" data-tour="projects">${head}<section class="panel-card empty-state"><span class="muted">A project is a folder your tools ran in.</span><div>${pj.days !== 'all' ? '<button class="btn" data-act="p-set" data-k="days" data-v="all">Show all time</button>' : '<button class="btn primary" data-act="session-new">New session</button>'}</div></section></div>`); return; }
   // the five tiles; a number that changed since the last draw flashes once
   const tokens = list.reduce((a, p) => a + p.tokens, 0), sessions = list.reduce((a, p) => a + p.sessions, 0), live = list.reduce((a, p) => a + p.live, 0);
@@ -111,16 +120,16 @@ function draw() {
 
 /** Called by the background refresh: new numbers in place, nothing else moves. */
 export async function refreshProjects() {
-  if (S.route.view !== 'projects' || !pj.list) return;
+  if (!onList() || !pj.list) return;
   await fetchProjects().catch(() => {});
   if (editing()) { S.dirty = true; return; } // a name being typed (or a dialog) stays as it is; the page catches up when it closes
   draw();
 }
-// an unpin from the sidebar: the Projects page fetches again; a project's header icon flips
+// an unpin from a shelf: it is off the shelf at once, and the list of projects fetches again (Sessions and Today
+// draw again from their own listeners)
 document.addEventListener('hm:unpinned', (e) => {
-  if (S.route.view === 'projects') { refreshProjects(); return; }
-  const b = document.querySelector(`[data-act=project-pin][data-key="${CSS.escape(e.detail)}"]`);
-  if (b) { b.classList.remove('on'); b.dataset.on = '1'; b.title = 'Pin to the sidebar'; }
+  S.pins = (S.pins || []).filter((p) => p.key !== e.detail);
+  if (onList()) refreshProjects();
 });
 
 action('p-set', async (el) => {
@@ -137,15 +146,17 @@ action('project-open', (el, e) => {
   if (e.target.closest('.a-pname[data-name]')) openTimer = setTimeout(() => go('sessions', { project: el.dataset.key }), 280);
   else go('sessions', { project: el.dataset.key });
 });
-// the pin: the icon, the row's menu and the sidebar change; the page does not redraw
+// the pin: the button, the row's menu and every shelf follow
 action('project-pin', async (el) => {
   const on = el.dataset.on === '1';
-  if (!(await attempt(() => call('project_pin', { key: el.dataset.key, on }), on ? 'Pinned to the sidebar' : 'Unpinned'))) return;
+  if (!(await attempt(() => call('project_pin', { key: el.dataset.key, on }), on ? 'Pinned. It is on your shelf.' : 'Unpinned'))) return;
   const p = (pj.list || []).find((x) => x.key === el.dataset.key);
   if (p) p.pinned = on;
-  if (S.route.view === 'projects') { draw(); drawPins(pj.list); return; }
-  // elsewhere (a project's Sessions header): the icon flips and the sidebar follows, nothing else moves
-  el.classList.toggle('on', on); el.dataset.on = on ? '' : '1'; el.title = on ? 'Pinned to the sidebar: click to unpin' : 'Pin to the sidebar';
+  if (!on) S.pins = (S.pins || []).filter((x) => x.key !== el.dataset.key);
+  if (onList()) { draw(); drawPins(pj.list); return; }
+  // Sessions reads its list again (its rows, groups and shelf all say it); elsewhere (Today, a session's page) the
+  // pins are read and the page draws from the hm:pins event
+  if (S.route.view === 'sessions') return changed();
   call('projects', { days: 30 }).then(drawPins).catch(() => {});
 });
 /** Rename a project where its name is: the pencil, a double-click, or the menu. Enter saves, Esc cancels. */
@@ -166,7 +177,7 @@ function renameProject(key) {
       else el.textContent = old;
     }
     // a background refresh that arrived while the name was being typed catches up now
-    if (S.dirty && !editing()) { S.dirty = false; if (S.route.view === 'projects') refreshProjects(); else render(true); }
+    if (S.dirty && !editing()) { S.dirty = false; if (onList()) refreshProjects(); else render(true); }
   };
   inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); finish(true); } if (e.key === 'Escape') { e.preventDefault(); finish(false); } });
   inp.addEventListener('blur', () => finish(true));
@@ -176,16 +187,18 @@ action('project-rename', (el) => renameProject(el.dataset.key));
 document.addEventListener('dblclick', (e) => { const n = e.target.closest('.a-pname[data-name]'); if (n && !n.querySelector('input')) { clearTimeout(openTimer); e.preventDefault(); renameProject(n.dataset.name); } });
 action('project-menu', (el) => openMenu(el, [
   ...(S.route.view !== 'sessions' || S.route.params.project !== el.dataset.key ? [{ label: 'Open its sessions', run: () => go('sessions', { project: el.dataset.key }) }] : []),
-  { label: el.dataset.pinned ? 'Unpin from the sidebar' : 'Pin to the sidebar', run: async () => { if (await attempt(() => call('project_pin', { key: el.dataset.key, on: !el.dataset.pinned }), el.dataset.pinned ? 'Unpinned' : 'Pinned to the sidebar')) { if (S.route.view === 'projects') refreshProjects(); else changed(); } } },
+  { label: el.dataset.pinned ? 'Unpin project' : 'Pin project', run: async () => { if (await attempt(() => call('project_pin', { key: el.dataset.key, on: !el.dataset.pinned }), el.dataset.pinned ? 'Unpinned' : 'Pinned. It is on your shelf.')) { if (el.dataset.pinned) S.pins = (S.pins || []).filter((x) => x.key !== el.dataset.key); if (onList()) refreshProjects(); else changed(); } } },
   { label: 'Rename project', run: () => (document.querySelector(`.a-pname[data-name="${CSS.escape(el.dataset.key)}"]`) ? renameProject(el.dataset.key) : projectDialog(el.dataset.key, el.dataset.name, 'rename')) },
   { label: 'Merge into another project', run: () => projectDialog(el.dataset.key, el.dataset.name, 'merge') },
+  // (the Tags dialog is Sessions' own; the event keeps this module from calling into it while both are loading)
+  ...(el.dataset.tags ? [{ label: 'Tags…', testid: 'project-tags', run: () => document.dispatchEvent(new CustomEvent('hm:edit-tags', { detail: { kind: 'project', key: el.dataset.key, name: el.dataset.name, tags: el.dataset.tags } })) }] : []),
   { label: 'Reset name', danger: true, run: () => mutate(() => call('project_alias', { key: el.dataset.key }), 'Reset') },
 ]));
 function projectDialog(key, name, mode) {
   openDialog(`${dlgHead(mode === 'rename' ? 'Rename project' : 'Merge project')}
     <dl class="facts-grid"><dt>Project</dt><dd>${esc(name)} <span class="mono muted">${esc(key)}</span></dd></dl>
     <div class="form-field"><label for="pj-v">${mode === 'rename' ? 'New name' : 'Merge into key'}</label><input id="pj-v" value="${mode === 'rename' ? esc(name) : ''}">${mode === 'merge' ? '<span class="a-hint">The key of the project to merge into, as shown under its name.</span>' : ''}</div>
-    <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="pj-ok">Save</button></span></div>`, { size: 'sm', label: mode === 'rename' ? 'Rename project' : 'Merge project' });
+    <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="pj-ok">Save</button></span></div>`, { size: 'sm', label: mode === 'rename' ? 'Rename project' : 'Merge project' });
   document.getElementById('pj-ok').onclick = async () => {
     const v = document.getElementById('pj-v').value.trim();
     if (await attempt(() => call('project_alias', mode === 'rename' ? { key, name: v } : { key, merge_into: v }), 'Saved')) { closeDialog(); changed(); }
