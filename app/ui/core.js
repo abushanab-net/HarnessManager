@@ -1,8 +1,8 @@
 // Shared runtime: backend calls, app state, navigation, the keyed reconciler that redraws a page in place, the one
 // dialog controller, the popover menu, the one notice channel, theme, the sidebar's folds and pins.
 
-import { esc, dur } from './lib.js';
-import { PAGE, alertIcon, needsAttention } from './parts.js';
+import { esc, dur, icon } from './lib.js';
+import { PAGE, RAIL, LIBRARY, alertIcon, needsAttention } from './parts.js';
 
 export const S = { state: null, route: { view: 'accounts', params: {} }, cache: {} };
 
@@ -25,24 +25,29 @@ export function onShown(fn) {
   win().listen('tauri://focus', fn).catch(() => {});
 }
 
-/** A badge in the sidebar: there only for something to act on or watch, with its unit; nothing when there is nothing.
- * `html` is our own markup ("4 live", "▲ 2", "1 update"), `title` says it in full. */
+/** A badge in the rail: a small count at an item's corner, there only for something to act on or watch; nothing when
+ * there is nothing. `html` is our own markup; its unit is in it for a screen reader (unit()), and `title` says it in full. */
+const unit = (n, one, many = one + 's') => `${n}<span class="b-sr"> ${n === 1 ? one : many}</span>`;
 function badge(id, html, title = '') {
   const el = document.getElementById(id);
   if (!el) return;
   el.innerHTML = html || ''; el.hidden = !html; el.title = title;
 }
 
-/** The number of tools with a newer version, beside Setup in the sidebar. */
+/** The number of tools with a newer version, on Library in the rail (Library › Apps installs them). */
 export function setAppUpdates(n) {
-  badge('apps-count', n ? `${n} ${n === 1 ? 'update' : 'updates'}` : '', n ? `${n} ${n === 1 ? 'tool has' : 'tools have'} a newer version: Apps installs them` : '');
+  badge('apps-count', n ? unit(n, 'update') : '', n ? `${n} ${n === 1 ? 'tool has' : 'tools have'} a newer version: Apps installs them` : '');
 }
 
-/** The pinned projects under Projects in the sidebar (at most five); one with a session running says "N live". */
+/** The pinned projects (at most five); one with a session running says "N live". They hung under Projects in the old
+ * sidebar; the Daybook rail has no room for them, so until the Today and Sessions pages draw their shelf they are kept
+ * in S.pins (the projects themselves, as the backend lists them) and drawn into #nav-pins, which is not shown. */
 export function drawPins(list) {
   const el = document.getElementById('nav-pins'), chip = document.querySelector('[data-fold=nav-pins]');
+  const pins = S.pins = list.filter((p) => p.pinned).slice(0, 5);
+  document.dispatchEvent(new CustomEvent('hm:pins', { detail: pins }));
   if (!el) return;
-  const cur = S.route.view === 'sessions' ? S.route.params.project : '', pins = list.filter((p) => p.pinned).slice(0, 5);
+  const cur = S.route.view === 'sessions' ? S.route.params.project : '';
   el.innerHTML = pins.map((p) => `<a class="nav-subitem ${p.key === cur ? 'active' : ''}" href="#sessions?project=${encodeURIComponent(p.key)}" data-nav-project="${esc(p.key)}" title="${esc(p.remote || p.root || p.name)}" data-testid="pin-${esc(p.key)}"><span class="nav-label">${esc(p.name)}</span>${p.live ? `<span class="pill ok badge">${p.live} live</span>` : ''}<span class="unpin" data-act="pin-off" data-key="${esc(p.key)}" role="button" tabindex="0" title="Unpin ${esc(p.name)}" aria-label="Unpin ${esc(p.name)}" data-testid="unpin-${esc(p.key)}">✕</span></a>`).join('');
   if (chip) chip.hidden = !pins.length; // nothing pinned, nothing to fold
 }
@@ -133,11 +138,36 @@ export function go(view, params = {}) {
 function parseHash() {
   const h = location.hash.slice(1) || 'home';
   const [v, q] = h.split('?');
-  return { view: v, params: Object.fromEntries(new URLSearchParams(q || '')) };
+  const params = Object.fromEntries(new URLSearchParams(q || ''));
+  // `page` is the page module on screen: the view itself, or the one that draws the chosen tab of Library. What is
+  // said or kept per page (its name, its search, its tour) goes by it.
+  return { view: v, params, page: v === 'library' ? libTab(params)[1] : v };
 }
 
 /** What the top bar's search does on a page that filters its own list; everywhere else it searches the sessions. */
-const FIND = { accounts: 'Filter accounts', projects: 'Filter projects', mcp: 'Filter MCP servers', skills: 'Filter skills' };
+const FIND = { accounts: 'Filter accounts', projects: 'Filter projects', mcp: 'Filter MCP servers', 'mcp-edit': 'Filter MCP servers', skills: 'Filter skills' };
+
+// ---------- Library: one destination with five tabs; each tab is drawn by the page module it had as a page of its own ----------
+const libTab = (params) => LIBRARY.find(([t]) => t === params.tab) || LIBRARY[0];
+view('library', (sheet, { tab, ...rest }) => routes[libTab({ tab })[1]](sheet, rest));
+/** The addresses those pages had (#mcp, #skills, #prompts, #routing, #apps): the tray popup, notifications, toasts, the
+ * CLI and old links still open them, so each becomes its tab's address, with its query, before the page is read. */
+const OLD = Object.fromEntries(LIBRARY.map(([tab, v]) => [v, tab]));
+function redirectOld() {
+  const [v, q] = location.hash.slice(1).split('?');
+  if (OLD[v]) history.replaceState(null, '', `#library?tab=${OLD[v]}${q ? '&' + q : ''}`);
+}
+/** A destination's own tabs, in the strip between the top bar and the page: Library's while one of its pages shows. */
+function drawSubnav(page) {
+  const el = document.getElementById('subnav');
+  if (!el) return;
+  const on = RAIL[page] === 'library' ? (LIBRARY.find(([, v]) => v === page) || LIBRARY[0])[0] : '';
+  el.hidden = !on;
+  if (el.dataset.on === on) return; // the same tabs: left as they are, with the focus one of them may hold
+  el.dataset.on = on;
+  el.setAttribute('aria-label', 'Library');
+  el.innerHTML = on ? `<div class="seg lib-tabs" data-testid="lib-tabs">${LIBRARY.map(([t, v, ic]) => `<a href="#library?tab=${t}" class="${t === on ? 'on' : ''}" ${t === on ? 'aria-current="page"' : ''} data-testid="lib-tab-${t}">${icon(ic, true)}${esc(PAGE[v])}</a>`).join('')}</div>` : '';
+}
 
 // renders run one after another, so a slow earlier page never paints over the one you moved to
 let chain = Promise.resolve(), queued = null, quiet = true, keepEdits = false;
@@ -156,27 +186,33 @@ async function renderNow(background) {
   // a redraw of the same page (a refresh, a filter) keeps its scroll position; moving to another page starts at the top.
   // The position is the one the sheet had when its content was replaced, not when the redraw began: a page's data takes
   // seconds to load, and restoring the older position pulled the reader back up while they scrolled
+  redirectOld();
   const sheet0 = document.getElementById('sheet'), sameHash = S.lastHash === location.hash;
   if (sheet0 && !S.sheetWatched) { S.sheetWatched = true; S.sheetTop = sheet0.scrollTop; sheet0.addEventListener('scroll', () => { S.sheetTop = sheet0.scrollTop; }, { passive: true }); }
   S.lastHash = location.hash;
   const from = S.drawnView;
   S.route = parseHash();
   S.pageFind = null; // a page that lists things sets its own filter for the top bar's search
-  const page = routes[S.route.view] ? S.route.view : 'home';
+  const page = routes[S.route.view] ? S.route.page : 'home';
   // the window's title is the page's name; the search box says what it does on this page
-  document.title = `${PAGE[page] || 'Overview'} · Harness Manager`;
+  document.title = `${PAGE[page] || PAGE.home} · Harness Manager`;
   const find = document.getElementById('find');
   if (find) { find.placeholder = FIND[page] || 'Search sessions'; find.setAttribute('aria-label', find.placeholder); }
   // moving to another page moves the keyboard focus to it (not while the reader types in the search box, which stays theirs)
   if (page !== from && !dialogOpen() && document.activeElement !== find) document.getElementById('sheet').focus({ preventScroll: true });
   S.drawnView = page;
+  // the rail lights the destination the page belongs to (parts.js RAIL): a detail page its list's, a Library tab Library's
   document.querySelectorAll('.nav a[data-nav]').forEach((a) => {
-    const on = a.dataset.nav === S.route.view || (a.dataset.nav === 'accounts' && S.route.view === 'account') || (a.dataset.nav === 'sessions' && S.route.view === 'session') || (a.dataset.nav === 'mcp' && S.route.view === 'mcp-edit');
+    const on = a.dataset.nav === RAIL[page];
     a.classList.toggle('active', on);
     a.classList.toggle('on', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
-  document.querySelectorAll('.nav a[data-nav-project]').forEach((a) => a.classList.toggle('active', S.route.view === 'sessions' && a.dataset.navProject === S.route.params.project));
+  // Computers has no item in the rail: the computer switcher that leads to it is marked instead
+  const pc = document.getElementById('computer');
+  if (pc) { if (page === 'computers') pc.setAttribute('aria-current', 'page'); else pc.removeAttribute('aria-current'); }
+  drawSubnav(page);
+  document.querySelectorAll('#nav-pins a[data-nav-project]').forEach((a) => a.classList.toggle('active', S.route.view === 'sessions' && a.dataset.navProject === S.route.params.project));
   // a page inside a shut fold of the rail opens the fold
   const fold = document.querySelector('.nav a[data-nav].active')?.closest('.nav-sublist');
   if (fold && fold.hidden) setFold(fold.id, false);
@@ -192,7 +228,7 @@ async function renderNow(background) {
     const top = S.sheetTop; // what the reader had before fn replaced the content; the replacement's own scroll event has not fired yet
     if (sameHash && top) { sheet.scrollTop = top; requestAnimationFrame(() => { if (S.lastHash === location.hash) sheet.scrollTop = top; }); }
     // pages can add to a freshly drawn sheet (the tour in guide.js)
-    document.dispatchEvent(new CustomEvent('rendered', { detail: { sheet, view: routes[S.route.view] ? S.route.view : 'home' } }));
+    document.dispatchEvent(new CustomEvent('rendered', { detail: { sheet, view: page } }));
   } catch (e) {
     // a read that fails while its page is on screen leaves the page as it was, and says so
     if (sameHash && S.drawn === location.hash) return notice(S.readFailed = String(e).replace(/^Error: /, ''));
@@ -288,15 +324,16 @@ export function applyTheme(st) {
   setTheme();
 }
 
-/** The live count in the rail and the chip in the top bar: this computer's running sessions plus every other computer's, from their presence. */
+/** The live count on Sessions in the rail and the chip in the top bar: this computer's running sessions plus every other
+ * computer's, from their presence. The sessions waiting for an answer are counted on Today, where they are answered. */
 export function redrawLive() {
   if (!S.state) return;
   const running = S.state.profiles.flatMap((p) => p.running.map((r) => ({ ...r, profile: p.name })));
   const elsewhere = ((S.cache.computers || {}).peers || []).reduce((a, p) => a + (p.running || []).length, 0);
   const live = running.length + elsewhere, where = `${running.length} on this computer · ${elsewhere} elsewhere`;
-  // the sidebar has room for one short count: waiting sessions win, the full line is in the tooltip
   const waiting = (S.needs || []).filter((r) => r.state === 'waiting').length;
-  badge('n-live', waiting ? `<i class="live-dot"></i>${waiting} waiting` : live ? `<i class="live-dot"></i>${live} live` : '', live || waiting ? `The sessions running now: ${where}${waiting ? `; ${waiting} waiting for you` : ''}` : '');
+  badge('n-live', live ? unit(live, 'live', 'live') : '', live ? `The sessions running now: ${where}${waiting ? `; ${waiting} waiting for you` : ''}` : '');
+  badge('n-waiting', waiting ? unit(waiting, 'waiting', 'waiting') : '', waiting ? `${waiting} ${waiting === 1 ? 'session is' : 'sessions are'} waiting for your answer` : '');
   const strip = document.getElementById('live-strip');
   if (strip) {
     strip.hidden = !live;
@@ -338,7 +375,7 @@ export function drawNeeds(list, redraw) {
   if (changed && redraw) redraw();
 }
 
-/** Beside Accounts in the sidebar: how many accounts of the tools shown need attention (a login to renew, a limit used up). */
+/** On Accounts in the rail: how many accounts of the tools shown need attention (a login to renew, a limit used up). */
 export function redrawAttention() {
   if (!S.state) return;
   const tools = listedTools(S.state).map((h) => h.id), now = Date.now(), n = S.state.profiles.filter((p) => tools.includes(p.harness) && needsAttention(p, now)).length;
@@ -436,8 +473,10 @@ export function openMenu(anchor, items) {
   const m = document.createElement('div');
   m.className = 'menu';
   m.setAttribute('role', 'menu');
-  // an item may carry its own html (an icon or a dot before the label), a testid, and `on` for the current choice
-  m.innerHTML = items.map((it, i) => `<button type="button" role="menuitem" data-i="${i}" class="${it.danger ? 'danger' : ''} ${it.on ? 'on' : ''}" ${it.on ? 'aria-current="true"' : ''} ${it.testid ? `data-testid="${esc(it.testid)}"` : ''}>${it.html || esc(it.label)}</button>`).join('');
+  // an item may carry its own html (an icon or a dot before the label), a testid, `on` for the current choice and a
+  // `hint` at its right (a fact about it, in plain words); { head } is a line that names the items under it, { sep } a groove
+  m.innerHTML = items.map((it, i) => (it.head ? `<div class="mh">${esc(it.head)}</div>` : it.sep ? '<div class="groove" role="separator"></div>'
+    : `<button type="button" role="menuitem" data-i="${i}" class="${it.danger ? 'danger' : ''} ${it.on ? 'on' : ''}" ${it.on ? 'aria-current="true"' : ''} ${it.testid ? `data-testid="${esc(it.testid)}"` : ''}>${it.html || esc(it.label)}${it.hint ? `<span class="h">${esc(it.hint)}</span>` : ''}</button>`)).join('');
   document.body.appendChild(m);
   menuEl = m; menuAnchor = anchor;
   anchor.setAttribute('aria-expanded', 'true');
@@ -543,6 +582,8 @@ export async function pickFile(filter) {
 }
 
 // ---------- the rail's folds and pins ----------
+// (the Daybook rail has neither the Setup fold nor the pins: the folds below have no screen now and are listed in
+// design/variations/shared/DEAD.md; unpinning, pin-off, is still what a shelf's ✕ will call)
 // the pinned projects and the Setup pages fold; the shut ones are remembered on this computer (Setup starts shut)
 const FOLD_KEY = 'hm.nav.shut';
 const shutFolds = () => { try { const v = JSON.parse(localStorage.getItem(FOLD_KEY)); return Array.isArray(v) ? v : ['nav-setup']; } catch { return ['nav-setup']; } };

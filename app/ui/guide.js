@@ -8,8 +8,9 @@ import { esc } from './lib.js';
 const TOURS = {
   home: [
     [null, 'Welcome to Harness Manager', 'It keeps every account of Claude Code, Codex, OpenCode, Antigravity, Pi and Oh My Pi on this computer in one place. The ? at the top shows this tour of a page.'],
-    ['aside.rail nav', 'Every page', 'Accounts to add and start accounts (with their usage), Projects and Sessions to read past work, Computers to sync your other computers, and under Setup the MCP servers, skills and system prompts shared between accounts and the routing to other providers. A badge appears only for something to act on or watch.'],
-    ['[data-testid=palette-open]', 'Run a command', 'Ctrl K (⌘ K on a Mac) opens one list from any page: type a few letters to start an account, go to a page or a setting, or find a session, then press Enter. The search box beside it filters the page you are on; / moves to it.'],
+    ['aside.rail nav', 'Every page', 'Today for what waits for you and what runs, Sessions to read past work, Accounts to add and start accounts, Usage for the tokens they spent, and Library for the MCP servers, skills and system prompts shared between accounts, the tools themselves and the routing to other providers. A count at the corner of an item appears only for something to act on or watch.'],
+    ['[data-testid=computer-switch]', 'This computer', 'Its name opens your other computers, with which are online, Sync now, pairing, and the Computers page.'],
+    ['[data-testid=palette-open]', 'Run a command', 'Ctrl K (⌘ K on a Mac) opens one list from any page: type a few letters to start an account, go to a page or a setting, or find a session, then press Enter. The search box it sits in filters the page you are on; / moves to it.'],
     ['.page-head .actions', 'Key numbers', 'Tokens, cost and the share read from cache for the range beside them: today, 7 days, 30 days or all time; the change against the period before is on hover. Cost is what the tokens would cost at API list prices.'],
     ['[data-testid=use-next]', 'Use next', 'The account to start on now, of any tool or of the one you pick: the most room, or with "5h first" the 5-hour window that resets soonest. Start opens a terminal on it; Start in folder… picks where.'],
     ['[data-testid=attention]', 'Needs attention', 'One entry per account: a limit used up or on pace to run out before its reset, a login to renew; then a provider the router paused, a Claude account whose own cleanup would delete history nothing has saved, and a tool with an update. Each has the one button that deals with it.'],
@@ -144,7 +145,7 @@ document.addEventListener('rendered', (e) => {
 action('tour-next', () => { if (!tour) return; if (tour.i < tour.steps.length - 1) { tour.i++; show(); } else end(); });
 action('tour-back', () => { if (tour && tour.i > 0) { tour.i--; show(); } });
 action('tour-skip', () => end());
-action('tour-start', () => { end(); if (!startTour(S.route.view)) end(); });
+action('tour-start', () => { end(); if (!startTour(S.route.page)) end(); });
 
 document.addEventListener('keydown', (e) => {
   if (!tour) return;

@@ -134,8 +134,8 @@ svg.pn-run { display: block; width: 100%; height: 54px; overflow: visible; }
 .pane-tab .account-session:last-child { border-bottom: 0; }
 
 /* the ⋯ menu of an account (the shared .menu, as the drawing draws it): 30 px items, a line before Remove… */
-.menu.acct-menu { min-width: 196px; border-radius: var(--radius-card); }
-.menu.acct-menu button { height: 30px; padding: 0 10px; font-size: var(--fs-body); white-space: nowrap; }
+.menu.acct-menu { min-width: 196px; }
+.menu.acct-menu button { white-space: nowrap; } /* the size is every menu's (app.css .menu) */
 .menu.acct-menu button.danger { position: relative; margin-top: 8px; }
 .menu.acct-menu button.danger::before { content: ""; position: absolute; left: -4px; right: -4px; top: -5px; border-top: 1px solid var(--line-subtle); }
 

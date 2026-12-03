@@ -113,6 +113,8 @@ function columns() {
   return `<nav class="card set-nav" aria-label="Settings sections" data-testid="set-nav"><div>
       <label class="set-find"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/></svg><input id="set-find" type="search" aria-label="Search settings" placeholder="Search settings" autocomplete="off" value="${esc(query)}" data-testid="set-find"></label>
       ${drawn.map(([id, title]) => `<a href="#settings?tab=${id}" ${lit(id)} data-act="set-tab" data-v="${id}" data-testid="set-tab-${id}">${title}</a>`).join('')}
+      <div class="groove" role="separator"></div>
+      <a href="#computers" data-testid="set-go-computers">Computers and sync</a><a href="#cli" data-testid="set-go-cli">CLI reference</a>
     </div></nav>
     <div class="set-panes" id="set-panes" data-testid="set-panes">${panes()}</div>`;
 }

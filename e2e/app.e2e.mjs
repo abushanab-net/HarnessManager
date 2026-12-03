@@ -369,7 +369,7 @@ try {
       await shot('00a-overview-sample-light');
       await sampleOn({ theme: 'dark' });
       await overview();
-      await waitFor(async () => (await exec('return getComputedStyle(document.body).backgroundColor')) === 'rgb(9, 17, 21)', 'the dark theme');
+      await waitFor(async () => (await exec('return getComputedStyle(document.body).backgroundColor')) === 'rgb(22, 22, 29)', 'the dark theme');
       await sleep(300);
       await shot('00b-overview-sample-dark');
       // and in VektraGrid, light and dark, and at the Large text size
@@ -438,7 +438,7 @@ try {
       const d = await exec(`const rows = [...document.querySelectorAll('.ov-table tbody tr')], long = document.querySelector(arguments[0]), h = (e) => e.getBoundingClientRect().height, sheet = document.getElementById('sheet');
         return { rows: rows.map((r) => Math.round(h(r) * 2) / 2), names: rows.map((r) => r.dataset.name),
           // every word of a row sits on one line: a name, a pill, a limit's label and number, a verdict
-          tall: [...document.querySelectorAll('.ov-table tbody :is(.ov-name, .pill, .ov-lim .t span, .ov-lim .t b, .ov-verdict, .ov-unread, .ov-more)')].filter((e) => h(e) > 22).map((e) => e.className + ' ' + e.textContent),
+          tall: [...document.querySelectorAll('.ov-table tbody :is(.ov-name, .pill, .ov-lim .t span, .ov-lim .t b, .ov-verdict, .ov-unread, .ov-more)')].filter((e) => h(e) > 24).map((e) => e.className + ' ' + e.textContent),
           // and nothing reaches into the next column
           over: rows.flatMap((r) => [...r.cells].filter((td) => [...td.querySelectorAll('*')].some((e) => e.getBoundingClientRect().right > td.getBoundingClientRect().right + 0.5)).map((td) => r.dataset.name + ' col ' + td.cellIndex)),
           lims: [...long.querySelectorAll('.ov-lim')].map((l) => l.querySelector('.t span').textContent), cut: (() => { const s = long.querySelectorAll('.ov-lim .t span')[1]; return [s.scrollWidth > s.clientWidth, s.closest('.ov-lim').title]; })(),
@@ -489,8 +489,9 @@ try {
         assert.equal(r.acts.length, 1, `${name}: one action: ${r.acts}`);
         assert.ok(act.test(r.acts[0]), `${name}: the action that works: ${r.acts[0]}`);
       }
-      // eight accounts fit above the fold at 1280 × 800
-      assert.ok(await exec("return document.querySelector('[data-testid=lane-agy-main]').getBoundingClientRect().bottom <= window.innerHeight"), 'the eighth row is on screen without scrolling');
+      // above the fold at 1280 × 800: seven accounts whole and the eighth begun (the Daybook top bar and page name are 22 px
+      // taller than the 1.10 ones this table was drawn under; the Today phase redraws the page and sets its own number)
+      { const b = await exec("const r = [...document.querySelectorAll('.ov-table tbody tr')].map((x) => x.getBoundingClientRect()); return [r.length, r[6].bottom, r[7].top + 24]"); assert.ok(b[0] >= 8 && b[1] <= 800 && b[2] <= 800, 'seven rows whole and half of the eighth on screen without scrolling: ' + b); }
       // the head line: the tools by icon, name and count; the running sessions counted per computer
       assert.deepEqual(await exec("return [...document.querySelectorAll('[data-act=home-tool]')].map((b) => b.textContent.replace(/\\s+/g, ' ').trim())"), ['All 8', 'Claude Code 4', 'Codex 2', 'OpenCode 1', 'Antigravity 1']);
       assert.equal((await text('[data-testid=running-count]')).trim(), '3 here · 1 on LAPTOP');
@@ -511,23 +512,33 @@ try {
     } finally { await sampleOff(); await overview(); }
   });
 
-  await test('sidebar: Setup folds and stays as left, a page inside opens it, the pinned projects fold, the tray popup', async () => {
+  await test('rail: Library holds the old Setup pages as tabs, an old address lands on its tab, the pinned projects are kept unseen, the tray popup', async () => {
     await nav('#home');
-    const shut = () => exec("return document.getElementById('nav-setup').hidden");
-    const was = await shut();
-    await click('[data-testid=nav-setup]');
-    await waitFor(async () => (await shut()) === !was, 'Setup toggled');
-    await click('[data-testid=nav-setup]');
-    await waitFor(async () => (await shut()) === was, 'and back');
-    if (!(await shut())) { await click('[data-testid=nav-setup]'); await waitFor(async () => shut(), 'shut'); }
+    const tabs = () => exec("const s = document.getElementById('subnav'); return s.hidden ? null : [...s.querySelectorAll('a')].map((a) => a.textContent.trim() + (a.getAttribute('aria-current') === 'page' ? '*' : '')).join('|')");
+    assert.equal(await tabs(), null, 'no tabs on Today');
+    // Library from the rail: its first tab, the tabs between the top bar and the page
+    await click('[data-testid=nav-library]');
+    await waitFor(async () => (await tabs()) === 'MCP servers*|Skills|System prompts|Apps|API keys & routing', 'Library opened on MCP servers, with its five tabs');
+    await hasText('[data-testid=page-title]', 'MCP servers');
+    assert.equal(await exec("return document.querySelector('aside.rail a.active').dataset.testid"), 'nav-library', 'Library is lit');
+    // an old address (a saved link, a notice's button) lands on its tab, and the address says so
     await nav('#skills');
-    await waitFor(async () => !(await shut()), 'open for the page shown');
+    await waitFor(async () => (await exec('return location.hash')) === '#library?tab=skills', 'the old address became the tab\'s');
+    await waitFor(async () => (await tabs()).includes('Skills*'), 'the Skills tab is the chosen one');
+    await hasText('[data-testid=page-title]', 'Skills');
+    await nav('#routing?x=1');
+    await waitFor(async () => (await exec('return location.hash')) === '#library?tab=routes&x=1', 'and it keeps what followed the address');
     // the rail carries no rings, readouts or limits popup: the limits live in the tray icon's own window
     assert.ok(!(await exec("return !!document.querySelector('#tray-root')")), 'no limits popup in the window');
-    await click('[data-testid=nav-mcp]');
-    await waitFor(async () => (await exec('return location.hash')) === '#mcp', 'MCP servers opened from the fold');
-    // nothing is pinned yet, so there is no Pinned fold under Projects (the projects test folds it, with a pin)
-    assert.ok(await exec("return document.querySelector('[data-testid=fold-pins]').hidden"), 'no fold without a pin');
+    await click('[data-testid=lib-tab-mcp]');
+    await waitFor(async () => (await exec('return location.hash')) === '#library?tab=mcp', 'MCP servers opened from its tab');
+    // a tab is reached by the keyboard too
+    await exec("document.querySelector('[data-testid=lib-tab-apps]').focus()");
+    await page.keyboard.press('Enter');
+    await waitFor(async () => (await exec('return location.hash')) === '#library?tab=apps', 'Enter on a tab opens it');
+    await waitFor(async () => (await tabs()).includes('Apps*'), 'Apps chosen');
+    // the pinned projects left the rail: their list is still kept (the projects test pins one), in a holder nobody sees
+    assert.ok(await exec("const p = document.querySelector('[data-testid=nav-pins]'); return p.hidden && !p.closest('aside.rail') && !p.textContent.trim()"), 'no pins in the rail, and none yet in the holder');
   });
 
   // (here, before any other test opens Accounts: the report is made once, at the first launch)
@@ -640,7 +651,8 @@ try {
           assert.equal(r.terminal, false, 'started without its own terminal');
           await hasText('#toast', 'needs you: Bash: npm test');
           assert.equal(await text('[data-testid=notice-act]'), 'Show');
-          await hasText('[data-testid=nav-live]', '1 waiting');
+          // on Today's item in the rail: the number, and its unit for a screen reader
+          await waitFor(async () => (await exec("const b = document.querySelector('[data-testid=nav-waiting]'); return !b.hidden && b.textContent")) === '1 waiting', '"1 waiting" on Today in the rail');
           // the Overview: one line, and Open; the request itself is answered on the session's page
           await hasText('[data-testid=attention]', 'needs you: Bash · npm test');
           assert.deepEqual(await exec(`return [...document.querySelector('[data-testid="att-run-${r.run}"]').querySelectorAll('button')].map((b) => b.textContent)`), ['Open']);
@@ -944,13 +956,11 @@ try {
     assert.ok((await exec('return location.hash')).includes('metric=cost'), 'the choice is in the hash: ' + (await exec('return location.hash')));
     // pin from the row's icon: the sidebar shows it, settings keep it, the page stays
     await exec("[...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops')).querySelector('[data-act=project-pin]').click()");
-    await waitFor(async () => (await exec("return document.querySelector('[data-testid=nav-pins]').innerText")).includes('platform-gitops'), 'pinned in the sidebar');
+    // (the pins left the rail in the Daybook shell: the list is kept in S.pins and drawn into a holder nobody sees, until a later phase gives it a place)
+    await waitFor(async () => (await exec("return document.querySelector('[data-testid=nav-pins]').innerText")).includes('platform-gitops'), 'pinned: in the kept list');
     assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).pinned_projects.length === 1, 'saved in settings');
-    // with a pin, Projects has its Pinned fold in the sidebar; the pin carries no bare count
-    await click('[data-testid=fold-pins]');
-    await waitFor(async () => exec("return document.getElementById('nav-pins').hidden"), 'pins folded');
-    await click('[data-testid=fold-pins]');
-    await waitFor(async () => !(await exec("return document.getElementById('nav-pins').hidden")), 'and shown');
+    assert.deepEqual(await exec("return import('./core.js').then((c) => c.S.pins.map((p) => p.name || p.label || p.key).length)"), 1, 'and in S.pins, for the page that will show them');
+    assert.ok(await exec("return document.getElementById('nav-pins').hidden && !document.querySelector('aside.rail [data-nav-project]')"), 'the rail does not show it');
     assert.equal((await exec("return document.querySelector('[data-testid=nav-pins] .nav-subitem .nav-label').parentElement.innerText")).replace(/[✕\s]+$/, ''), 'platform-gitops', 'a pinned project: its name, and a badge only when a session runs');
     assert.ok(await exec("return document.getElementById('pj-tiles') === window.__tiles"), 'pinning did not redraw the page');
     // the ✕ beside the pin in the sidebar takes it off; the card pins it again
@@ -1201,7 +1211,7 @@ try {
     const d = await head();
     assert.equal(d.w, 1280);
     assert.ok(d.tops.length === 1 && d.inside, 'the actions on one row, inside the page: ' + JSON.stringify(d));
-    assert.deepEqual(d.heights, [30], 'each 30 px tall');
+    assert.deepEqual(d.heights, [36], 'each 36 px tall');
     assert.ok(d.labels.length === 4 && d.labels[0] === 'Export as Markdown' && d.labels[1].startsWith('Resume in') && d.labels[2] === '▾' && d.labels[3] === '⋯', 'Export, Resume with its ▾, ⋯: ' + d.labels);
     assert.deepEqual(d.primary, ['resume', 'terminal-menu'], 'one primary on the page: Resume, with the ▾ that is part of it');
     // a title of three lines moves nothing: the name wraps, the actions stay one row
@@ -1276,16 +1286,17 @@ try {
   // must appear among the page's headings in that order; headings named by data (accounts, routes) may sit between.
   await test('every page has the sections of its design page, in order', async () => {
     const want = {
-      '#home': ['Overview', 'Use next', 'Needs attention', 'Running now', 'Accounts runway', 'Activity, 53 weeks', 'Latest replies'],
+      '#home': ['Today', 'Use next', 'Needs attention', 'Running now', 'Accounts runway', 'Activity, 53 weeks', 'Latest replies'],
       '#accounts': ['Accounts', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Tokens per day, by account'],
       '#account?name=claude-main': ['claude-main', 'Limits', 'Login and folder', 'Tokens per day · 30 days', 'By model · 30 days', 'Recent sessions'],
       '#projects': ['Projects', 'Where the tokens and the cost went'],
       '#sessions': ['Sessions', 'platform-gitops'],
       '#session?profile=claude-main&id=s-main-1': ['Longhorn backup target for staging', 'Conversation'],
       '#computers': ['Computers', 'How your computers sync'],
-      '#routing': ['API keys & routing', 'Local router', 'Routes', 'Providers', 'Recent requests through the router'],
-      '#mcp': ['MCP servers', 'Write to each tool'], '#skills': ['Skills', 'Installed'], '#prompts': ['System prompts', 'The file now'],
-      '#apps': ['Apps', 'Installed', 'Harness Manager'],
+      '#usage': ['Usage', 'Tokens per day, by account'],
+      '#library?tab=routes': ['API keys & routing', 'Local router', 'Routes', 'Providers', 'Recent requests through the router'],
+      '#library?tab=mcp': ['MCP servers', 'Write to each tool'], '#library?tab=skills': ['Skills', 'Installed'], '#library?tab=prompts': ['System prompts', 'The file now'],
+      '#library?tab=apps': ['Apps', 'Installed', 'Harness Manager'],
       '#settings':['Settings', 'Appearance'], '#settings?tab=limits': ['Settings', 'Limits'], '#settings?tab=backups': ['Settings', 'Backups'],
       '#cli': ['CLI reference', 'Accounts', 'Run', 'Usage and limits', 'Sessions and projects', 'Shared setup', 'Routing and setup'],
     };
@@ -1306,7 +1317,7 @@ try {
     // Settings: the sections in the drawing's order, and as many rows in each as its head counts
     await nav('#settings');
     await $('[data-testid=sec-appearance]');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=set-nav] a')].map((a) => a.textContent.trim())"), ['Appearance', 'Window and terminal', 'Updates', 'Limits', 'Connections', 'Log', 'Maintenance', 'Backups']);
+    assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=set-nav] a')].map((a) => a.textContent.trim())"), ['Appearance', 'Window and terminal', 'Updates', 'Limits', 'Connections', 'Log', 'Maintenance', 'Backups', 'Computers and sync', 'CLI reference'], 'the sections, then the two pages reached from here');
     const counts = [];
     for (const id of ['appearance', 'window', 'updates', 'limits', 'connections', 'log', 'maintenance', 'backups']) {
       await nav('#settings?tab=' + id);
@@ -1318,7 +1329,7 @@ try {
     assert.deepEqual(counts, [5, 7, 2, 2, 3, 3, 3, 10], 'settings per section: Appearance has Text size too, Window and terminal has Session states, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups has Leave out accounts, big sessions, keep and encrypt');
   });
 
-  await test('usage lives on Accounts: the chart, each row\'s tokens and cost, the range, and the old address', async () => {
+  await test('usage lives on Accounts and on its own page: the chart, each row\'s tokens and cost, the range; Usage in the rail shows the same charts, open', async () => {
     await nav('#accounts');
     // the two charts are one panel under the groups, folded until asked for
     const fold = '[data-testid=usage-panel] [data-act=acct-fold]';
@@ -1351,9 +1362,23 @@ try {
     await nav('#accounts');
     await $(fold);
     assert.ok(!(await open()), 'the fold is remembered');
-    // the old page's address opens Accounts
-    await nav('#usage');
-    await waitFor(() => exec("return location.hash === '#accounts'"), 'redirected to Accounts');
+    // Usage, from the rail: a page of its own with the same two charts, open (no fold), the range and the export in its head
+    await click('[data-testid=nav-usage]');
+    await waitFor(() => exec("return location.hash === '#usage'"), 'Usage has its own address');
+    await drawn('usage');
+    await hasText('[data-testid=page-title]', 'Usage');
+    assert.equal(await exec("return document.querySelector('aside.rail a.active').dataset.testid"), 'nav-usage', 'its item is lit');
+    await $('[data-testid=usage-panel] [data-testid=usage-ledger]');
+    await hasText('[data-testid=usage-panel] [data-testid=models-panel]', 'claude-opus-5-5');
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=usage-panel] [data-act=acct-fold]')")), 'the charts are the page: nothing to fold');
+    assert.ok(/tokens in 7 days/.test(await text('[data-testid=page-status]')), 'the status counts the range: ' + (await text('[data-testid=page-status]')));
+    await click('[data-testid=u-days-30]');
+    await hasText('[data-testid=usage-panel] .panel-title', '30 days');
+    await hasText('[data-testid=page-status]', 'in 30 days');
+    assert.ok(await exec("return !!document.querySelector('.page-head [data-testid=u-csv]')"), 'Export CSV in the head');
+    await click('[data-testid=u-days-7]');
+    await hasText('[data-testid=usage-panel] .panel-title', '7 days');
+    await shot('09b-usage-page');
   });
 
   await test('routing: add a provider and a route, start and stop the router', async () => {
@@ -1456,10 +1481,13 @@ try {
           spark: shown(c.closest('.acct-row').querySelector('.spark')), axis: shown(document.querySelector('.wk-axis')), days: document.querySelectorAll('.wk-axis text').length,
           none: [...document.querySelectorAll('.wk-reset.none')].map((n) => n.textContent + '|' + n.title) };`);
       const at = new Date(soon), date = `${at.toLocaleDateString('en-US', { weekday: 'short' })} ${at.getDate()} ${at.toLocaleDateString('en-US', { month: 'short' })}`;
-      const narrow = await resetOf();
+      // (the Daybook rail is narrow, so the page is the wide one from 1244 px up: the narrow page is measured at 1200)
+      await page.setViewportSize({ width: 1200, height: 800 });
+      const narrow = await resetOf(), nf = await rowFacts();
       assert.ok(/^(3 h|2 h 59 m)$/.test(narrow.left) && narrow.date === date && narrow.soon, 'the time left and the date, in the accent under a day: ' + JSON.stringify(narrow));
       assert.ok(narrow.title.startsWith(`Week resets ${date} at `), 'the clock time is in its title: ' + narrow.title);
-      assert.deepEqual([narrow.track, narrow.axis, narrow.spark], [false, false, false], 'at 1280: no track, no day names, no sparkline');
+      assert.deepEqual([narrow.track, narrow.axis, narrow.spark], [false, false, false], 'at 1200: no track, no day names, no sparkline');
+      assert.deepEqual([[...new Set(nf.heights)], nf.wrapped, nf.overlap], [[56], [], []], 'at 1200: the rows keep their height, and nothing wraps or overlaps');
       assert.ok(narrow.none.length && narrow.none.every((n) => n.split('|')[1]), 'an account with no open week says why on hover: ' + narrow.none);
       await page.setViewportSize({ width: 1700, height: 800 });
       try {
@@ -1497,9 +1525,9 @@ try {
     await page.mouse.move(640, 5); // no hover colour on what is measured
     const look = await exec(`const cs = (s) => getComputedStyle(document.querySelector(s)), l = cs('[data-testid=login-claude-main]'), s = cs('[data-testid=start-work-max]');
       return { login: [l.borderTopColor, l.color], start: [s.borderTopColor, s.color], size: [l.height, l.width, s.height, s.width], title: document.querySelector('[data-testid=login-claude-main]').title };`);
-    assert.deepEqual(look.login, ['rgba(138, 79, 0, 0.35)', 'rgb(138, 79, 0)'], 'Log in wears the warning outline');
+    assert.deepEqual(look.login, ['rgba(185, 109, 0, 0.42)', 'rgb(122, 71, 0)'], 'Log in wears the warning outline: ' + look.login);
     assert.notDeepEqual(look.login, look.start, 'so it does not read as Start');
-    assert.deepEqual(look.size, ['28px', '64px', '28px', '64px'], 'both 28 px tall and 64 wide');
+    assert.deepEqual(look.size, ['32px', '64px', '32px', '64px'], 'both 32 px tall and 64 wide');
     assert.ok(look.title.startsWith('Not logged in yet'), 'and its title says why: ' + look.title);
     // an account whose login has expired gets Log in too
     await withState("st.profiles.find((x) => x.name === 'codex-personal').identity.needs_login = true;", async () => {
@@ -1522,8 +1550,8 @@ try {
     const m = await exec(`const m = document.querySelector('.menu'), b = document.querySelector('[data-testid=menu-work-max]'), mr = m.getBoundingClientRect(), br = b.getBoundingClientRect(), last = m.querySelector('button:last-child');
       return { right: Math.round(mr.right - br.right), below: Math.round(mr.top - br.bottom), items: [...new Set([...m.querySelectorAll('button')].map((x) => Math.round(x.getBoundingClientRect().height)))], font: getComputedStyle(last).fontSize,
         danger: [last.classList.contains('danger'), getComputedStyle(last).color], line: getComputedStyle(last, '::before').borderTopWidth, open: b.getAttribute('aria-expanded') };`);
-    assert.deepEqual([m.right, m.below, m.items, m.font], [0, 4, [30], '13px'], 'under its button, right edges together; 30 px items in 13 px');
-    assert.deepEqual([m.danger, m.line, m.open], [[true, 'rgb(180, 40, 24)'], '1px', 'true'], 'Remove… in the danger colour after a line; the button says the menu is open');
+    assert.deepEqual([m.right, m.below, m.items, m.font], [0, 4, [36], '13.5px'], 'under its button, right edges together; 36 px items in 13.5 px: ' + JSON.stringify(m));
+    assert.deepEqual([m.danger, m.line, m.open], [[true, 'rgb(161, 39, 31)'], '1px', 'true'], 'Remove… in the danger colour after a line; the button says the menu is open');
     await page.keyboard.press('Escape');
     assert.deepEqual(await menu('codex-main'), ['Start in a folder…', 'Refresh limits', 'Rename', 'Edit', 'Open folder', 'Log in again', 'Hide main profile…'], 'a main profile is hidden, not removed');
     await shot('04c-accounts-menu');
@@ -1596,12 +1624,12 @@ try {
     assert.deepEqual(h.primary, ['Log in'], 'the one primary is the action that works: Log in');
     assert.deepEqual(h.buttons, ['Start in a folder…', 'Start', 'Log in', '⋯'], 'Start stays, as a secondary');
     assert.deepEqual(h.start, [true, 'Not logged in: log in first'], 'disabled, with the reason in its title');
-    assert.deepEqual([h.tops, h.inside, h.name], [1, true, 24], 'the actions on one line, inside the page; the name on one line');
+    assert.deepEqual([h.tops, h.inside, h.name], [1, true, 30], 'the actions on one line, inside the page; the name on one line');
     let l = await limits();
     assert.ok(l.text.startsWith('Limits — Not read: this account is not logged in.'), 'the Limits card says why nothing is read: ' + l.text);
     assert.equal(l.fix, 'Log in', 'and holds the action that fixes it');
     assert.deepEqual([l.solo, l.widths, l.bars], [true, [100, 100], 0], 'one line across the page, the login card under it: no half of the row is empty');
-    assert.ok(l.height <= 60, 'the card is as tall as its one line: ' + l.height);
+    assert.ok(l.height <= 76, 'the card is as tall as its one line (a 36 px line in a panel padded 18): ' + l.height);
     await shot('05c-account-logged-out');
     try {
       await exec("document.documentElement.dataset.brand = 'vg'; document.documentElement.dataset.theme = 'dark'");
@@ -1659,7 +1687,7 @@ try {
       await drawn('the account');
       await hasText('[data-testid=detail-name]', 'An account with a very long name');
       h = await head();
-      assert.deepEqual([h.tops, h.inside, h.name], [1, true, 24], 'a long name is cut, the actions stay on one line');
+      assert.deepEqual([h.tops, h.inside, h.name], [1, true, 30], 'a long name is cut, the actions stay on one line');
       assert.ok(await exec("const b = document.querySelector('[data-testid=detail-start]').getBoundingClientRect(); return b.width <= 260"), 'and so is the name on Start');
     } finally { await exec('window.__TAURI__.core = window.__core'); }
   });
@@ -1681,7 +1709,7 @@ try {
       assert.ok(d.read > 20, kind + ': the dialog was measured');
       assert.deepEqual(d.small, [], kind + ': text under 12 px');
       assert.deepEqual(d.low, [], kind + ': controls under 28 px');
-      assert.deepEqual([d.title, d.field], ['15px', '13px'], kind + ': on the type scale (its title 15, what is typed 13)');
+      assert.deepEqual([d.title, d.field], ['16px', '14px'], kind + ': on the type scale (its title the section size, 16; what is typed the body size, 14): ' + [d.title, d.field]);
     }
     await click('.dlg .dh [data-act=dialog-close]');
   });
@@ -1975,7 +2003,7 @@ try {
     assert.ok(/ tokens$/.test(p.tiles[0]) && /^(≈ \$[\d.,]+|—) at API list prices$/.test(p.tiles[1]), 'the range\'s tokens and ≈ cost: ' + p.tiles);
     assert.deepEqual([p.cli, p.acts], ['hrm run codex-main', ['Start', 'Start in folder…', '⋯']], 'the command line, and Start, Start in folder… and ⋯');
     assert.ok(p.folder.endsWith('.codex'), 'its folder: ' + p.folder);
-    assert.deepEqual(p.remove, ['Hide main profile…', 'rgb(180, 40, 24)'], 'at the foot, in the danger colour (a main profile is hidden, not removed)');
+    assert.deepEqual(p.remove, ['Hide main profile…', 'rgb(161, 39, 31)'], 'at the foot, in the danger colour (a main profile is hidden, not removed)');
     assert.ok(p.pills.includes('main') && p.next === p.pills.includes('Use next') && (!p.next || p.why.startsWith('Why this one:')), 'main, and Use next with its reason when it is the recommendation: ' + p.pills + ' / ' + p.why);
     assert.deepEqual(await paneRules(), { small: [], low: [], wide: false, above: [] }, 'nothing under 12 px, no control under 28 px, nothing wider than the pane');
     // the pane's ⋯ is the row's whole menu
@@ -2053,6 +2081,8 @@ try {
       assert.deepEqual([usual.position, usual.list], ['static', usual.sheet - 380], 'at the usual size: beside the list');
       await size('large');
       await waitFor(async () => (await exec("return +getComputedStyle(document.documentElement).zoom")) === 1.12, 'Large');
+      // (with the narrow Daybook rail both still fit at 1280; the window is too narrow for both at 1100, the smallest the design is checked at)
+      await page.setViewportSize({ width: 1100, height: 800 });
       for (const [hash, name] of [[SES_HASH, 'sessions'], ['#accounts?sel=codex-main', 'accounts']]) {
         await nav(hash);
         await drawn(name);
@@ -2066,7 +2096,7 @@ try {
         await gone(name + ': Esc closes it');
         await exec('localStorage.removeItem(arguments[0])', ['hm.pane.' + name]);
       }
-    } finally { await size('comfortable'); await nav('#home'); }
+    } finally { await page.setViewportSize({ width: 1280, height: 800 }); await size('comfortable'); await nav('#home'); }
   });
 
   await test('the tray popup loads the limits alone: none of the Sessions, Projects, Computers, resume or restore modules; Accounts still exports the shared names', async () => {
@@ -2469,7 +2499,7 @@ description: Bulk skill ${i}
   await test('appearance: dark theme, limits as used, and a hidden tool left out of the pages', async () => {
     await nav('#settings');
     await click('[data-testid=st-theme] button[data-v=dark]');
-    await waitFor(async () => (await exec(`return getComputedStyle(document.body).backgroundColor`)) === 'rgb(9, 17, 21)', 'the page turns to night');
+    await waitFor(async () => (await exec(`return getComputedStyle(document.body).backgroundColor`)) === 'rgb(22, 22, 29)', 'the page turns to night');
     await shot('17-dark-settings');
     await nav('#accounts');
     await $('[data-testid=accounts-table]');
@@ -2493,14 +2523,14 @@ description: Bulk skill ${i}
     await nav('#settings');
     await $('[data-testid=sec-appearance]');
     await click('[data-testid=st-theme] button[data-v=light]');
-    await waitFor(async () => (await exec(`return getComputedStyle(document.body).backgroundColor`)) === 'rgb(242, 246, 248)', 'light again');
+    await waitFor(async () => (await exec(`return getComputedStyle(document.body).backgroundColor`)) === 'rgb(229, 230, 238)', 'light again');
     // the VektraGrid theme: ivory ground, EB Garamond headings from the app's own font file; Harness again after
     await click('[data-testid=st-brand] button[data-v=vg]');
     await waitFor(async () => (await exec(`return getComputedStyle(document.body).backgroundColor`)) === 'rgb(239, 233, 222)', 'the ivory ground');
     await waitFor(async () => exec(`return document.fonts.check('20px "EB Garamond"') && getComputedStyle(document.querySelector('#sheet h1')).fontFamily.includes('EB Garamond')`), 'EB Garamond loaded for the headings');
     await shot('17f-vektragrid-settings');
     await click('[data-testid=st-brand] button[data-v=hm]');
-    await waitFor(async () => (await exec(`return getComputedStyle(document.body).backgroundColor`)) === 'rgb(242, 246, 248)', 'Harness again');
+    await waitFor(async () => (await exec(`return getComputedStyle(document.body).backgroundColor`)) === 'rgb(229, 230, 238)', 'Harness again');
     await click('[data-testid=st-quota] button[data-v=used]');
     await waitFor(() => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).quota_display === 'used', 'saved');
     await nav('#accounts');
@@ -2824,15 +2854,39 @@ description: Bulk skill ${i}
     }
   });
 
-  await test('computers: a page of its own in the sidebar, which the chip opens; its name, a switch, Pair and the first-run choice work from it; Settings has no Computers section', async () => {
+  await test('computers: a page of its own, which the computer switcher\'s menu opens (and Settings, and the keyboard); its name, a switch, Pair and the first-run choice work from it; Settings has no Computers section', async () => {
     const saved = () => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8'));
     await nav('#home');
-    await click('[data-testid=nav-computers]');
-    await waitFor(async () => (await exec('return location.hash')) === '#computers', 'opened from the sidebar');
+    // the switcher in the top bar says this computer's name and opens the menu of your computers
+    const me = await exec("return import('./core.js').then((c) => c.S.state.computer)");
+    assert.equal((await text('[data-testid=computer-switch] [data-testid=brand-sub]')).trim(), me, 'the switcher says this computer\'s name');
+    await click('[data-testid=computer-switch]');
+    await $('.menu [data-testid=pcm-page]');
+    await shot('19a-computer-switcher');
+    const menu = await exec("const m = document.querySelector('.menu'); return { head: m.querySelector('.mh').textContent, rows: [...m.querySelectorAll('button')].map((b) => b.dataset.testid), here: m.querySelector('[data-testid=pcm-this]').textContent.replace(/\\s+/g, ' ').trim(), expanded: document.querySelector('[data-testid=computer-switch]').getAttribute('aria-expanded'), sep: !!m.querySelector('.groove'), focus: m.contains(document.activeElement) }");
+    assert.equal(menu.head, 'Your computers');
+    assert.ok(menu.here.startsWith(me) && menu.here.includes('this computer'), 'this computer first, said in words: ' + menu.here);
+    assert.deepEqual([menu.rows[0], menu.rows.slice(-2), menu.sep], ['pcm-this', ['pcm-pair', 'pcm-page'], true], 'then Pair a computer… and Computers and sync…, under a line: ' + menu.rows);
+    assert.ok(menu.focus, 'the menu takes the keyboard');
+    await page.keyboard.press('Escape');
+    await waitFor(async () => !(await exec("return !!document.querySelector('.menu')")), 'Esc closes the menu');
+    assert.equal(await exec("return document.activeElement && document.activeElement.dataset.testid"), 'computer-switch', 'and the focus returns to the switcher');
+    await click('[data-testid=computer-switch]');
+    await click('.menu [data-testid=pcm-page]');
+    await waitFor(async () => (await exec('return location.hash')) === '#computers', 'opened from the switcher\'s menu');
     await hasText('[data-testid=page-title]', 'Computers');
     await $('[data-testid=computers] [data-testid=sync-folder]');
-    assert.equal(await exec("return document.querySelector('[data-testid=nav-computers]').getAttribute('aria-current')"), 'page', 'its item is lit');
-    assert.equal(await exec("return document.getElementById('pcs').getAttribute('href')"), '#computers', 'the computers chip in the top bar leads here');
+    assert.deepEqual(await exec("return [document.querySelector('[data-testid=computer-switch]').getAttribute('aria-current'), document.querySelectorAll('aside.rail a.active').length]"), ['page', 0], 'the switcher is marked as the current page; no destination of the rail is lit');
+    // Settings leads here too (and to the CLI reference), under its sections
+    await nav('#settings');
+    await click('[data-testid=set-go-computers]');
+    await waitFor(async () => (await exec('return location.hash')) === '#computers', 'opened from Settings');
+    await nav('#settings');
+    await click('[data-testid=set-go-cli]');
+    await waitFor(async () => (await exec('return location.hash')) === '#cli', 'the CLI reference opened from Settings');
+    assert.equal(await exec("return document.querySelector('aside.rail a.active').dataset.testid"), 'nav-settings', 'the CLI reference lights Settings');
+    await nav('#computers');
+    await $('[data-testid=computers] [data-testid=sync-folder]');
     // this computer's name: Rename… in its ⋯ opens a dialog; saved, shown on its card, and put back
     const name = (await text('[data-testid=computer-cards] .pc h2')).trim();
     for (const n of ['E2E-BOX', name]) {
@@ -3956,7 +4010,8 @@ description: Bulk skill ${i}
       await $(item);
       await page.focus(item);
       await page.keyboard.press('Enter');
-      await waitFor(async () => (await exec('return location.hash')) === '#apps', 'the Apps page opened');
+      await waitFor(async () => (await exec('return location.hash')) === '#library?tab=apps', 'the Apps page opened (Library\'s tab)');
+      await hasText('[data-testid=page-title]', 'Apps');
     } finally { await exec('window.__TAURI__.core = window.__core'); }
     const pressed = (css) => exec('return [...document.querySelectorAll(arguments[0])].map((b) => b.getAttribute("aria-pressed"))', [css]);
     await nav('#home');
@@ -4119,14 +4174,14 @@ description: Bulk skill ${i}
     await nav('#accounts');
     await clearFind();
     await $('[data-testid=accounts-table]');
-    // the top bar: the search keeps its job and its words, its hint is "/", and "Run a command" with Ctrl K stands beside it
+    // the top bar: the search keeps its job and its words, its hint is "/", and the Ctrl K key inside it opens the palette (named "Run a command")
     assert.deepEqual(await exec("return [document.querySelector('.search-box .kbd').textContent, document.getElementById('find').placeholder, document.querySelector('[data-testid=palette-open]').textContent]"), ['/', 'Filter accounts', 'Run a commandCtrl K']);
     await shot('70-palette-topbar');
-    // a narrow window keeps the button's key and drops its words, and the top bar holds everything
-    const bar = () => exec("const t = document.querySelector('.topbar'), b = document.querySelector('[data-testid=palette-open]'); return [innerWidth, getComputedStyle(b.querySelector('.cmd-label')).display !== 'none', b.querySelector('kbd').getBoundingClientRect().width > 0, b.getBoundingClientRect().height, t.scrollWidth <= t.clientWidth, b.getAttribute('aria-label')]");
-    assert.deepEqual(await bar(), [1280, true, true, 28, true, 'Run a command'], 'at 1280: the words and the key, 28 px tall');
+    // the button is its key: the words are for a screen reader; a narrow window drops New session's words too, and the top bar holds everything
+    const bar = () => exec("const t = document.querySelector('.topbar'), b = document.querySelector('[data-testid=palette-open]'), n = document.querySelector('[data-testid=new-session]'); return [innerWidth, b.querySelector('.cmd-label').getBoundingClientRect().width <= 1, b.querySelector('kbd').getBoundingClientRect().width > 0, b.getBoundingClientRect().height, t.scrollWidth <= t.clientWidth && n.getBoundingClientRect().right <= t.getBoundingClientRect().right, b.getAttribute('aria-label'), getComputedStyle(n.querySelector('.new-label')).display !== 'none', n.getAttribute('aria-label') || n.title || n.textContent.trim()]");
+    assert.deepEqual(await bar(), [1280, true, true, 28, true, 'Run a command', true, 'New session'], 'at 1280: the key, 28 px tall and named; New session in words');
     await page.setViewportSize({ width: 1000, height: 800 });
-    try { assert.deepEqual(await bar(), [1000, false, true, 28, true, 'Run a command'], 'at 1000: the key alone, still named'); } finally { await page.setViewportSize({ width: 1280, height: 800 }); }
+    try { const b = await bar(); assert.deepEqual(b.slice(0, 7), [1000, true, true, 28, true, 'Run a command', false], 'at 1000: the key, still named; New session keeps its plus, and nothing leaves the bar'); assert.ok(b[7], 'New session is still named'); } finally { await page.setViewportSize({ width: 1280, height: 800 }); }
     await page.focus('#find');
     await palOpen();
     const d = await exec(`const p = document.querySelector('[data-testid=palette]'), q = document.getElementById('pal-q'), on = p.querySelector('.pal-r.on');
@@ -4194,14 +4249,14 @@ description: Bulk skill ${i}
     const e = await exec(`const g = [...document.querySelectorAll('#pal-list [role=group]')].map((x) => [x.querySelector('.pal-g').textContent, [...x.querySelectorAll('.pal-r')].map((r) => r.querySelector('.trunc').textContent)]);
       return { g, icon: !!document.querySelector('#pal-r0 .pal-ic img.ticon'), page: !!document.querySelector('#pal-list [role=group]:last-child .pal-ic svg') };`);
     assert.deepEqual(e.g.map(([n]) => n), ['Actions', 'Go to'], 'two groups: ' + JSON.stringify(e.g));
-    assert.ok(/^Start \S+ · recommended for /.test(e.g[0][1][0]) && e.icon, 'first, the recommended account of a tool, with the tool\'s own icon: ' + e.g[0][1][0]);
+    assert.ok(/^Start \S+ recommended for /.test(e.g[0][1][0]) && e.icon, 'first, the recommended account of a tool, with the tool\'s own icon: ' + e.g[0][1][0]);
     assert.ok(e.g[0][1].includes('Start in a folder…') && e.g[0][1].some((r) => r.startsWith('New session in ')), 'then Start in a folder… and a new session in the latest project: ' + e.g[0][1]);
-    assert.ok(e.g[1][1][0].startsWith('Overview') && e.g[1][1].length >= 3 && e.page, 'then the pages, with the sidebar\'s icons: ' + e.g[1][1]);
+    assert.ok(e.g[1][1][0].startsWith('Today') && e.g[1][1].length >= 3 && e.page, 'then the destinations, with the rail\'s icons: ' + e.g[1][1]);
     assert.ok(e.g[0][1].length + e.g[1][1].length <= 9, 'nine rows at most');
     await palType('LAUNCH at');
     await waitFor(async () => (await palRows())[0] === 'Settings › Launch at sign-in', 'the row of Window and terminal, found from Backups');
     assert.deepEqual(await exec("const r = document.querySelector('.pal-r.on'); return [r.closest('[role=group]').querySelector('.pal-g').textContent, [...r.querySelectorAll('b mark')].map((m) => m.textContent).join('|'), getComputedStyle(r.querySelector('mark')).textDecorationLine, r.querySelector('.sub').textContent]"),
-      ['Go to', 'Launch|at', 'underline', ' · Starts hidden in the tray.'], 'under Go to, each typed word underlined whatever its case, the row\'s help line beside it');
+      ['Go to', 'Launch|at', 'underline', 'Starts hidden in the tray.'], 'under Go to, each typed word underlined whatever its case, the row\'s help line beside it');
     await page.keyboard.press('Enter');
     await addressIs('#settings?tab=window');
     await $('[data-testid=sec-window] [data-testid=st-autostart]');
@@ -4281,8 +4336,8 @@ description: Bulk skill ${i}
       await palOpen();
       await palType('zebra');
       await waitFor(async () => (await palRows()).includes('Zebra run 6'), 'the sessions found');
-      assert.deepEqual(await exec("return [...document.querySelectorAll('#pal-list [role=group]:last-child .pal-r .trunc')].map((r) => r.textContent.split(' · ').slice(0, 2).join(' · '))"),
-        ['Zebra run 6 · running now', 'Zebra run 5 · zoo', 'Zebra run 4 · zoo', 'Zebra run 3 · zoo', 'Zebra run 2 · zoo']);
+      assert.deepEqual(await exec("return [...document.querySelectorAll('#pal-list [role=group]:last-child .pal-r .trunc')].map((r) => r.querySelector('b').textContent + ' | ' + r.querySelector('.sub').textContent.split(', ')[0])"),
+        ['Zebra run 6 | running now', 'Zebra run 5 | zoo', 'Zebra run 4 | zoo', 'Zebra run 3 | zoo', 'Zebra run 2 | zoo']);
       assert.equal(await text('[data-testid=pal-count]'), '5 of 7 results');
       // nine rows at most, whatever is typed
       for (const q of ['', 's', 'a', 'se', 'start', 'settings']) {
@@ -4323,8 +4378,8 @@ description: Bulk skill ${i}
           return { card: [box('[data-testid=palette]').left, box('[data-testid=palette]').top, box('[data-testid=palette]').width], input: [box('.pal-in').height, cs(q('#pal-q')).fontSize], row: [box('.pal-r').height, cs(q('.pal-r')).fontSize, cs(q('.pal-r b')).fontWeight],
             group: cs(q('.pal-g')).fontSize, foot: [box('.pal-f').height, cs(q('.pal-f')).fontSize], kbd: cs(q('.pal-r kbd')).fontSize, small, fits: box('[data-testid=palette]').bottom <= innerHeight,
             cut: [...document.querySelectorAll('.pal-r')].filter((r) => r.scrollWidth > r.clientWidth + 1).length, bg: cs(q('[data-testid=palette]')).backgroundColor, canvas: cs(document.body).backgroundColor };`);
-        assert.deepEqual(d.card, [320, 8, 640], `${brand} ${theme}: 640 px wide, centred, 8 px from the top`);
-        assert.deepEqual([d.input, d.row, d.group, d.foot, d.kbd], [[52, '15px'], [40, '13px', '700'], '12px', [38, '12px'], '12px'], `${brand} ${theme}: the box 52 px at 15, rows 40 px at 13 with a bold title, the foot 38 px`);
+        assert.deepEqual(d.card, [320, 56, 640], `${brand} ${theme}: 640 px wide, centred, 7% of the window from the top`);
+        assert.deepEqual([d.input, d.row, d.group, d.foot, d.kbd], [[46, '15px'], [38, '13.5px', '700'], '12.5px', [36, '12.5px'], '12px'], `${brand} ${theme}: the box 46 px at 15, rows 38 px at 13.5 with the chosen title bold, the foot 36 px`);
         assert.deepEqual([d.small, d.fits, d.cut], [[], true, 0], `${brand} ${theme}: nothing under 12 px, inside the window, no row wider than the card`);
         assert.notEqual(d.bg, d.canvas, `${brand} ${theme}: the card stands off the page`);
         await page.keyboard.press('Escape');

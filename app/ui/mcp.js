@@ -103,7 +103,7 @@ async function mcpView(sheet) {
 }
 view('mcp', mcpView);
 // the old add / edit route: the list, with the dialog open
-view('mcp-edit', async (sheet, params) => { history.replaceState(null, '', '#mcp'); await mcpView(sheet); editMcp(params.name || ''); });
+view('mcp-edit', async (sheet, params) => { history.replaceState(null, '', '#library?tab=mcp'); await mcpView(sheet); editMcp(params.name || ''); });
 action('mcp-page', (el) => { mp.page = +el.dataset.v; draw(); toMatrixTop(); });
 action('mcp-per', (el) => { mp.per = +el.value; mp.page = 0; draw(); });
 

@@ -12,14 +12,16 @@
 .set { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 12px; }
 .set-nav { padding: 8px; min-width: 0; }
 .set-nav > div { position: sticky; top: 8px; } /* the list stays in view beside a long section */
-.set-find { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; margin-bottom: 8px; border: 1px solid var(--line-default); border-radius: 7px; background: var(--bg-input); color: var(--ink-muted); }
-.set-find:focus-within { border-color: var(--ac); }
+.set-find { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; margin-bottom: 8px; border: 1px solid transparent; border-radius: var(--radS); background: var(--bg-well); box-shadow: var(--inset-sm); color: var(--ink-muted); }
+.set-find:focus-within { border-color: var(--line-focus); }
 .set-find svg { flex: none; }
 .set-find input { flex: 1; min-width: 0; height: 28px; background: transparent; border: 0; outline: 0; color: var(--ink-primary); }
 .set-find input::placeholder { color: var(--ink-muted); }
-.set-nav a { height: 32px; display: flex; align-items: center; padding: 0 10px; border-radius: 6px; color: var(--ink-secondary); font-weight: 500; text-decoration: none; }
-.set-nav a:hover { background: var(--bg-card-hover); }
-.set-nav a.on { background: var(--ac-soft); color: var(--ac); font-weight: 600; box-shadow: inset 2px 0 0 var(--ac); }
+.set-nav a { height: 32px; display: flex; align-items: center; padding: 0 10px; border-radius: var(--radS); color: var(--ink-secondary); font-weight: 600; text-decoration: none; }
+.set-nav a:hover { background: var(--bg-panel-hi); color: var(--ink-primary); }
+.set-nav a:active { background: var(--bg-well); }
+.set-nav a.on { background: var(--bg-well); color: var(--ac-ink); font-weight: 700; box-shadow: var(--inset-sm); }
+.set-nav .groove { margin: 8px 6px; }
 .set-panes { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .pane-head { height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 16px; border-bottom: 1px solid var(--line-subtle); }
 .pane-head > :last-child { margin-left: auto; }
@@ -42,10 +44,11 @@
 /* a switch: the box itself is invisible over the track, so a click and the keyboard reach it; the word follows its state */
 .sw { position: relative; }
 .b-page .sw input[type=checkbox] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
-.sw > i { width: 36px; height: 20px; border-radius: 10px; background: var(--line-strong); position: relative; flex: none; transition: background .12s; }
-.sw > i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg-panel); transition: transform .12s; }
-.sw input:checked + i { background: var(--ac); }
-.sw input:checked + i::after { transform: translateX(16px); background: var(--on-ac); }
+.sw > i { width: 44px; height: 24px; border-radius: 12px; background: var(--bg-well); box-shadow: var(--inset-sm); position: relative; flex: none; transition: background-color .15s; }
+.sw > i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--bg-panel-hi); box-shadow: var(--raise-sm); transition: transform .15s var(--ease); }
+.sw input:checked + i { background: var(--ac); box-shadow: var(--primary-shadow-press); }
+.sw input:checked + i::after { transform: translateX(20px); background: var(--on-ac); box-shadow: none; }
+.sw input:disabled + i { opacity: .55; }
 .sw input:focus-visible + i { outline: 2px solid var(--line-focus); outline-offset: 2px; }
 .sw > b { width: 22px; font-weight: 600; }
 .sw > b::after { content: "Off"; }

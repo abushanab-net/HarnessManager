@@ -164,13 +164,8 @@ function stackedChart(days, series, short) {
   }).join('')}</div>`;
 }
 
-// what the list last read: a choice that only changes what is shown (a group folded, the charts opened, a tool chosen)
-// draws from it again, without asking the backend
-let last = null;
-view('accounts', async (sheet, params) => {
-  sheet.className = 'sheet';
-  // the list on screen, and only the selection moved: it is drawn from what was last read
-  if (last && last.sel !== (params.sel || '') && sheet.querySelector('[data-testid=accounts-table]')) { last.sel = params.sel || ''; return draw(sheet); }
+/** Read the state, the range's usage (into `au`: Accounts' rows and the Usage page draw from it) and the limits' extras. */
+async function readUsage() {
   const [st, u, x] = await Promise.all([loadState(), call('usage', { days: au.days }).catch(() => null), call('limits_extra').catch(() => ({}))]); S.cache.extra = x;
   if (u) {
     au.by = Object.fromEntries(u.accounts.map((b) => [b.key, b]));
@@ -179,6 +174,39 @@ view('accounts', async (sheet, params) => {
     au.color = Object.fromEntries(u.accounts.map((b, i) => [b.key, i % SERIES]));
     au.days_list = u.summary.days;
   }
+  return [st, x];
+}
+/** The range's choice, 7, 14 or 30 days: the one control of both pages (acct-days reads again). */
+const rangeSeg = () => seg('Range', [[7, '7 d'], [14, '14 d'], [30, '30 d']], au.days, (d) => `data-act="acct-days" data-v="${d}" data-testid="u-days-${d}"`);
+/** Tokens per day by account, and the range by model: the panel folded under the Accounts list, and the body of the
+ * Usage page, where it is always open (`fold` false). */
+function usagePanel(accts, fold = true) {
+  const series = accts.filter((a) => au.series[a.id] && au.series[a.id].some((v) => v)).map((a) => ({ name: a.name, ci: au.color[a.id] || 0, vals: au.series[a.id] }));
+  const topModel = au.models[0] ? au.models[0].tokens : 1, title = `Tokens per day, by account, and by model · ${au.days} days`;
+  return `<section class="panel-card a-usage" data-testid="usage-panel"><div class="panel-head">${fold ? `<button class="panel-title fold" data-act="acct-fold" data-h="charts" aria-expanded="${chartsOpen}">${title}</button>` : `<h2 class="panel-title">${title}</h2>`}<span class="panel-note">Cost at API list prices ≈</span></div>
+      ${chartsOpen || !fold ? `<div class="a-charts"><div>${series.length && au.days_list ? `<div class="chart-legend">${series.map((s) => `<span><i class="pc-dot c${s.ci}"></i>${esc(s.name)}</span>`).join('')}</div><div data-testid="usage-ledger">${stackedChart(au.days_list, series, true)}</div>` : '<span class="muted" data-testid="usage-ledger">No usage in this range.</span>'}</div>
+        <div data-testid="models-panel"><h3 class="label">By model</h3><div class="model-rows">${au.models.map((m) => `<div class="win-bar-line"><span class="mono trunc" title="${esc(m.key)}">${esc(m.key)}</span>${winTrack(Math.max(4, Math.round((m.tokens / topModel) * 100)))}<span>${fmt(m.tokens)}</span><span class="r">${m.cost == null ? '—' : '≈ ' + money(m.cost)}</span></div>`).join('') || '<span class="muted">No usage yet.</span>'}</div></div></div>` : ''}</section>`;
+}
+
+// ---------- Usage (Daybook): the usage that lived only under the Accounts list, as a page of its own. For now it is
+// that same panel, open, with the range and the export; the Usage phase redraws its body. ----------
+view('usage', async (sheet) => {
+  sheet.className = 'sheet';
+  const [st, x] = await readUsage();
+  const accts = accountViews(st, x, st.now, S.cache.computers), rows = accts.map((a) => au.by[a.id]).filter(Boolean);
+  const tok = rows.reduce((s, b) => s + b.tokens, 0), cst = rows.some((b) => b.cost != null) ? rows.reduce((s, b) => s + (b.cost || 0), 0) : null;
+  const status = tok ? `${fmtTrim(tok)} tokens in ${au.days} days${cst == null ? '' : `, ≈ ${usd(cst)} at API list prices`}.` : `No usage in the last ${au.days} days.`;
+  patch(sheet, `<div class="page-body">${pageHead('usage', status, `${rangeSeg()}<button class="btn" data-act="acct-csv" data-testid="u-csv">Export CSV</button>`)}${usagePanel(accts, false)}</div>`);
+});
+
+// what the list last read: a choice that only changes what is shown (a group folded, the charts opened, a tool chosen)
+// draws from it again, without asking the backend
+let last = null;
+view('accounts', async (sheet, params) => {
+  sheet.className = 'sheet';
+  // the list on screen, and only the selection moved: it is drawn from what was last read
+  if (last && last.sel !== (params.sel || '') && sheet.querySelector('[data-testid=accounts-table]')) { last.sel = params.sel || ''; return draw(sheet); }
+  const [st, x] = await readUsage();
   last = { st, x, sel: params.sel || '' };
   pa.stale = true; // the pane's own read follows the list's
   draw(sheet);
@@ -200,8 +228,6 @@ function draw(sheet) {
   const q = (document.getElementById('find').value || '').toLowerCase();
   const shown = accts.filter((a) => !q || a.id.toLowerCase().includes(q) || a.name.toLowerCase().includes(q) || a.email.toLowerCase().includes(q));
   const tools = listedTools(st), groups = tools.filter((h) => !acctTool || h.id === acctTool);
-  const series = accts.filter((a) => au.series[a.id] && au.series[a.id].some((v) => v)).map((a) => ({ name: a.name, ci: au.color[a.id] || 0, vals: au.series[a.id] }));
-  const topModel = au.models[0] ? au.models[0].tokens : 1;
   const nTools = new Set(accts.map((a) => a.tool)).size, nAtt = accts.filter((a) => needsAttention(a.p, now)).length;
   const status = accts.length ? `${plural(accts.length, 'account')} on ${plural(nTools, 'tool')}; ${nAtt ? `${nAtt} ${nAtt === 1 ? 'needs' : 'need'} attention` : 'none needs attention'}.` : 'No account yet.';
   const chip = (v, label, n, testid, name = '') => `<button type="button" class="${acctTool === v ? 'on' : ''}" aria-pressed="${acctTool === v}" data-act="acct-tool" data-v="${v}" ${name ? `title="${esc(name)}" aria-label="${esc(name)}: ${n}"` : ''} data-testid="${testid}">${label} <span class="${v ? 'dim' : 'muted'}">${n}</span></button>`;
@@ -210,7 +236,7 @@ function draw(sheet) {
   drawWithPane(sheet, `<div class="page-body">
     ${pageHead('accounts', status, `<button class="btn" data-act="acct-csv" data-testid="u-csv">Export CSV</button>${first && !paned ? `<button class="btn" data-act="start-in-folder" data-name="${esc(first.id)}" data-testid="start-best">Start in a folder…</button>` : ''}<button class="btn ${paned ? '' : 'primary'}" data-act="add-account" data-testid="add-account">Add account</button>`)}
     <div class="a-filters"><div class="seg" role="group" aria-label="Tool">${chip('', 'All', accts.length, 'chip-all')}${tools.map((h) => chip(h.id, toolIcon(h.id, 14) + (brief ? '' : esc(h.label)), accts.filter((a) => a.tool === h.id).length, 'chip-' + h.id, brief ? h.label : '')).join('')}</div>
-      ${used ? '<span class="small muted" data-testid="used-note">Rings and bars show % used</span>' : ''}${seg('Range', [[7, '7 d'], [14, '14 d'], [30, '30 d']], au.days, (d) => `data-act="acct-days" data-v="${d}" data-testid="u-days-${d}"`)}</div>
+      ${used ? '<span class="small muted" data-testid="used-note">Rings and bars show % used</span>' : ''}${rangeSeg()}</div>
     <div class="a-groups" data-testid="accounts-table">${paned ? `<div class="acct-cols"><span></span><span class="label">Account</span><span class="label">Limits ${used ? 'used' : 'left'}</span><span class="label num">${au.days} days</span><span class="label">State</span></div>` : accts.some((a) => !a.needsLogin && a.windows.some((w) => w.kind === 'week' && w.open)) ? weekAxis(now) : ''}${groups.map((h) => {
       const list = shown.filter((a) => a.tool === h.id).sort((a, b) => (eligible(b) - eligible(a)) || (b.measured - a.measured) || ((b.measured && a.measured) ? (wkof(b).left - wkof(a).left) : 0));
       const open = !folded.has(h.id), on = list.filter((a) => a.p.identity.logged_in).length, consoles = list.reduce((s, a) => s + a.openSessions, 0);
@@ -221,9 +247,7 @@ function draw(sheet) {
         ${list.length ? `<span class="sum"><span ${isFinite(next) ? '' : 'title="No limit window is open"'}>${isFinite(next) ? 'Next reset in ' + fmtDuration(next) : list.some((a) => !a.noPlan) ? 'Next reset —' : 'No plan limits'}</span><span><b>${fmtTrim(tok)}</b> tokens · ${cst == null ? '—' : '≈ ' + usd(cst)} in ${au.days} days</span></span>` : ''}</button>
         ${!open ? '' : list.length ? list.map((a) => accountRow(a, best, now, used, pcs, sel, paned)).join('') : `<div class="group-empty">${q ? 'No account matches the search.' : `No ${esc(h.label)} account yet.`}</div>`}</section>`;
     }).join('')}</div>
-    <section class="panel-card a-usage" data-testid="usage-panel"><div class="panel-head"><button class="panel-title fold" data-act="acct-fold" data-h="charts" aria-expanded="${chartsOpen}">Tokens per day, by account, and by model · ${au.days} days</button><span class="panel-note">Cost at API list prices ≈</span></div>
-      ${chartsOpen ? `<div class="a-charts"><div>${series.length && au.days_list ? `<div class="chart-legend">${series.map((s) => `<span><i class="pc-dot c${s.ci}"></i>${esc(s.name)}</span>`).join('')}</div><div data-testid="usage-ledger">${stackedChart(au.days_list, series, true)}</div>` : '<span class="muted" data-testid="usage-ledger">No usage in this range.</span>'}</div>
-        <div data-testid="models-panel"><h3 class="label">By model</h3><div class="model-rows">${au.models.map((m) => `<div class="win-bar-line"><span class="mono trunc" title="${esc(m.key)}">${esc(m.key)}</span>${winTrack(Math.max(4, Math.round((m.tokens / topModel) * 100)))}<span>${fmt(m.tokens)}</span><span class="r">${m.cost == null ? '—' : '≈ ' + money(m.cost)}</span></div>`).join('') || '<span class="muted">No usage yet.</span>'}</div></div></div>` : ''}</section></div>${
+    ${usagePanel(accts)}</div>${
     paned ? paneHtml(...(last.pane = () => acctPane(picked, { st, now, used, pcs, accts }))()) : (last.pane = null, '')}`, 'accounts');
   if (paned) { readDetail(sel, pa.stale); pa.stale = false; }
 }
