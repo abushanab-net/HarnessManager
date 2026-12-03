@@ -32,7 +32,9 @@ const SMALL_TEXT_ALLOWED = [
 ];
 /** Each page's own parts, as its page worker drew them: [selector, computed property, value]. */
 const PARTS = {
-  '#home': [['.ov-deck', 'columnGap', '10px'], ['.ov-deck .card-head', 'height', '40px'], ['.ov-readouts b', 'fontSize', '16px'], ['.ov-table', 'tableLayout', 'fixed'], ['.ov-table td', 'height', '48px'], ['.ov-table th', 'fontSize', '12.5px']],
+  // Today as the Daybook draws it: the greeting 29 px, the totals 22 px, two columns 16 apart with the panel 388 wide, the roster's rows radius 12
+  '#home': [['.td-hello h1.title', 'fontSize', '29px'], ['.td-hello .status', 'fontSize', '15px'], ['.td-fig b', 'fontSize', '22px'], ['.td-grid', 'display', 'grid'], ['.td-grid', 'columnGap', '16px'], ['.td-launch', 'width', '388px'],
+    ['.td-launch h2', 'fontSize', '18px'], ['.td-unit', 'borderTopLeftRadius', '12px'], ['.td-unit .u-name', 'fontSize', '13.5px'], ['.td-sec h2', 'fontSize', '16px'], ['.td-ask', 'borderTopLeftRadius', '22px']],
   '#accounts': [['.a-filters .seg > *', 'height', '30px'], ['.tool-group-header', 'height', '36px'], ['.acct-row', 'height', '56px'], ['.acct-row', 'columnGap', '14px'], ['.a-ring', 'width', '44px'], ['.a-ring b', 'fontSize', '12.5px'],
     ['.acct-row .lim', 'width', '72px'], ['.acct-row .acts .btn', 'height', '32px'], ['.acct-row .acts .btn.icon', 'width', '32px']],
   '#account?name=claude-main': [['.account-columns', 'display', 'grid'], ['.page-head .btn.primary', 'height', '36px']],
@@ -213,7 +215,9 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
         // a detail page: the back line, then the item's own name
         assert.ok(d.back && d.title.includes(own), `${hash}: its own name after a back line: ${d.title}`);
       } else {
-        assert.equal(d.title, name, `${hash}: its stable name`);
+        // Today greets instead: its name is in the rail and the window's title
+        if (hash === '#home') assert.ok(/^Good (morning|afternoon|evening)$/.test(d.title), `${hash}: the greeting: ${d.title}`);
+        else assert.equal(d.title, name, `${hash}: its stable name`);
         assert.ok(d.first.includes('page-head'), `${hash}: the head comes first`);
         assert.ok(/[.…]$/.test(d.status), `${hash}: the status is a sentence: ${d.status}`);
         assert.equal(d.lines, 1, `${hash}: one line of status`);

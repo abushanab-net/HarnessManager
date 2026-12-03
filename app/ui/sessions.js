@@ -464,7 +464,8 @@ function askCard(r) {
   return `<section class="a-ask ask" data-key="ask:${esc(a.id)}" data-testid="ask-card" aria-label="A permission request">${head(`Wants to use ${esc(a.tool)}`)}<pre class="ask-what mono" tabindex="0" data-testid="ask-what">${esc(a.what || a.tool)}</pre>${a.input.description ? `<p class="small muted" data-testid="ask-desc">${esc(a.input.description)}</p>` : ''}${/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(a.tool) ? '<p class="small muted" data-testid="ask-change">Only the file is named here; the change itself is shown in the terminal.</p>' : ''}
     <div class="row-actions"><button class="btn" data-act="ask-answer" data-id="${esc(a.id)}" data-behavior="allow" data-testid="ask-allow">Approve once</button><button class="btn" data-act="ask-answer" data-id="${esc(a.id)}" data-behavior="deny" data-testid="ask-deny">Deny</button></div></section>`;
 }
-async function sendAnswer(id, a, done) {
+/** Send the answer to a request a run's hook holds; Today's "Waiting for you" answers with it too (home.js). */
+export async function sendAnswer(id, a, done) {
   const ok = await attempt(() => call('answer', { id, ...a }));
   if (ok === true) toast(done);
   else if (ok === false) toast('That request was answered in the terminal or has expired.');
