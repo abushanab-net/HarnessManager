@@ -1102,7 +1102,11 @@ fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
             // light modules as blocks: on a dark console the code then prints dark on light, as a camera wants it
             println!("{}", qrcode::QrCode::new(v["qr"].as_str().unwrap_or(""))?.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build());
             println!("code     {}", fmt_code(v["code"].as_str().unwrap_or("")));
-            println!("On the phone: Harness Manager > Pair with a computer, then scan the code or type the six digits.");
+            // to type on the phone with the code: the first address, then the others the QR code also carries
+            let hosts: Vec<&str> = v["hosts"].as_array().into_iter().flatten().filter_map(|h| h.as_str()).collect();
+            println!("address  {}", hosts.first().copied().unwrap_or(""));
+            if hosts.len() > 1 { println!("or       {}", hosts[1..].join("   ")); }
+            println!("On the phone: Harness Manager > Pair with a computer, then scan the code, or type the six digits and the address.");
             println!("waiting two minutes for the phone");
             let _ = std::io::stdout().flush();
             let mut n = 0;

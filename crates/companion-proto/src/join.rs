@@ -15,6 +15,8 @@ use crate::{net, Keyed, Pairing, PhoneIdentity};
 
 /// The phone's payload is in; the owner sees the three words and decides on the computer.
 pub struct Joining {
+    /// The address that answered, as given (`host:port`): of a QR code's several, the first that did.
+    pub address: String,
     host: String,
     port: u16,
     phone_id: String,
@@ -49,18 +51,42 @@ struct Hello {
     name: String,
 }
 
-/// Pair with the computer whose QR code says `qr` (`hm-phone:1?h=…&c=…&f=…`): this phone's payload is sent and
-/// the owner is asked. `name` and `platform` ("ios" or "android") are what the owner sees.
+/// Pair with the computer whose QR code says `qr` (`hm-phone:1?h=…&c=…&f=…[&a=…]`): its addresses are tried in order
+/// (`join_any`), this phone's payload is sent and the owner is asked. `name` and `platform` ("ios" or "android") are
+/// what the owner sees.
 pub async fn join_qr(qr: &str, me: &PhoneIdentity, name: &str, platform: &str) -> Result<Joining> {
-    let (h, code, f) = pairing::parse_qr(qr)?;
-    join(&h, &code, Some(&f), me, name, platform).await
+    let (hosts, code, f) = pairing::parse_qr(qr)?;
+    join_any(&hosts, &code, Some(&f), me, name, platform).await
 }
 
 /// The same with the code typed and `host:port` given; without a fingerprint the computer's certificate is the one
 /// the sealed answer names, which only the holder of the code could seal.
 pub async fn join(address: &str, code: &str, fingerprint: Option<&str>, me: &PhoneIdentity, name: &str, platform: &str) -> Result<Joining> {
-    let (host, port) = net::split(address)?;
-    let hello: Hello = serde_json::from_value(exchange(&host, port, "GET", "/pair/hello", None).await.with_context(|| format!("no computer shows a code at {address}"))?)?;
+    join_any(&[address.to_string()], code, fingerprint, me, name, platform).await
+}
+
+/// How long one of several addresses has to answer `/pair/hello` before the next is tried.
+const HELLO: Duration = Duration::from_secs(3);
+
+/// The first of `addresses` (`host:port`, in order) that answers `/pair/hello`, with its answer. Each but the last is
+/// given `HELLO`; the last, or the only one, the connection's own limits. Asking hello costs no try of the code.
+async fn first_answering(addresses: &[String]) -> Result<(String, String, u16, Hello)> {
+    let mut why = vec![];
+    for (i, a) in addresses.iter().enumerate() {
+        let (host, port) = match net::split(a) { Ok(hp) => hp, Err(e) => { why.push(format!("{a}: {e:#}")); continue } };
+        let hello = async { serde_json::from_value::<Hello>(exchange(&host, port, "GET", "/pair/hello", None).await?).context("the answer to hello") };
+        let answered = if i + 1 < addresses.len() { tokio::time::timeout(HELLO, hello).await.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in {}s", HELLO.as_secs()))) } else { hello.await };
+        match answered {
+            Ok(h) => return Ok((a.clone(), host, port, h)),
+            Err(e) => why.push(format!("{a}: {e:#}")),
+        }
+    }
+    bail!("no computer shows a code at {} ({})", addresses.join(" or "), why.join("; "))
+}
+
+/// Pair over the first of `addresses` that answers; the rest as `join`.
+pub async fn join_any(addresses: &[String], code: &str, fingerprint: Option<&str>, me: &PhoneIdentity, name: &str, platform: &str) -> Result<Joining> {
+    let (address, host, port, hello) = first_answering(addresses).await?;
     let (p, msg) = Pairing::start(code, &me.id, &hello.id)?;
     let r = exchange(&host, port, "POST", "/pair/phone/start", Some(json!({"id": me.id, "msg": msg}))).await.context("the computer refused the pairing")?;
     let key = p.finish(r["msg"].as_str().unwrap_or(""))?;
@@ -70,7 +96,7 @@ pub async fn join(address: &str, code: &str, fingerprint: Option<&str>, me: &Pho
         Err(e) if e.downcast_ref::<Refused>().is_some_and(|r| r.status == 403) => bail!("the code did not match; check it and try again"),
         Err(e) => return Err(e.context("the computer did not take this phone")),
     }
-    Ok(Joining { host, port, phone_id: me.id.clone(), fingerprint: fingerprint.map(String::from), key, desktop_id: hello.id, desktop_name: hello.name })
+    Ok(Joining { address, host, port, phone_id: me.id.clone(), fingerprint: fingerprint.map(String::from), key, desktop_id: hello.id, desktop_name: hello.name })
 }
 
 impl Joining {
@@ -87,6 +113,9 @@ impl Joining {
                 let der = crate::identity::pem_to_der(&p.cert_pem)?;
                 if self.fingerprint.as_deref().is_some_and(|f| f != pairing::fingerprint(&der)) { bail!("that is not the computer the QR code named"); }
                 if p.id != self.desktop_id { bail!("the computer changed during the pairing"); }
+                // the computer's address that answered the pairing is the one to try first for the companion API too
+                let mut p = p;
+                if let Some(i) = p.address_hints.iter().position(|h| net::split(h).is_ok_and(|(h, _)| h == self.host)) { let h = p.address_hints.remove(i); p.address_hints.insert(0, h); }
                 Outcome::Approved(p)
             }
             "refused" => Outcome::Refused,
@@ -158,7 +187,7 @@ mod tests {
         });
         let (p, msg) = Pairing::start("123456", "phone-1", "desk-1").unwrap();
         let (_, back) = pairing::answer("123456", "phone-1", "desk-1", &msg).unwrap();
-        Joining { host: "127.0.0.1".into(), port, phone_id: "phone-1".into(), fingerprint: None, key: p.finish(&back).unwrap(), desktop_id: "desk-1".into(), desktop_name: "D".into() }
+        Joining { address: format!("127.0.0.1:{port}"), host: "127.0.0.1".into(), port, phone_id: "phone-1".into(), fingerprint: None, key: p.finish(&back).unwrap(), desktop_id: "desk-1".into(), desktop_name: "D".into() }
     }
 
     async fn waited(then: &'static str) -> (Result<Outcome>, Duration) {
@@ -190,5 +219,68 @@ mod tests {
         let (r, took) = waited("close").await;
         assert_eq!(r.unwrap(), Outcome::Expired);
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    /// A computer that answers the pairing routes as the desktop does, with code `code`, and approves at once.
+    async fn pairing_computer(code: &'static str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let key = std::sync::Arc::new(std::sync::Mutex::new(None::<Keyed>));
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = l.accept().await else { return };
+                let key = key.clone();
+                tokio::spawn(async move {
+                    let mut req = vec![];
+                    let mut buf = [0u8; 8192];
+                    // the head, then as much body as it announces
+                    let body = loop {
+                        let Ok(n) = s.read(&mut buf).await else { return };
+                        if n == 0 { return; }
+                        req.extend_from_slice(&buf[..n]);
+                        let t = String::from_utf8_lossy(&req).to_string();
+                        if let Some((head, body)) = t.split_once("\r\n\r\n") {
+                            let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                            if body.len() >= len { break (head.lines().next().unwrap_or("").to_string(), body.to_string()); }
+                        }
+                    };
+                    let (line, body) = body;
+                    let b: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let answer = if line.contains("/pair/hello") { json!({"id": "desk-1", "name": "Desk"}) }
+                        else if line.contains("/pair/phone/start") {
+                            let (k, msg) = pairing::answer(code, b["id"].as_str().unwrap(), "desk-1", b["msg"].as_str().unwrap()).unwrap();
+                            *key.lock().unwrap() = Some(k);
+                            json!({"id": "desk-1", "msg": msg})
+                        } else { json!({"ok": true, "name": "Desk"}) };
+                    let body = answer.to_string();
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    /// A QR code's addresses are tried in order: one refusing, one that never answers (given `HELLO`), then the computer.
+    #[tokio::test]
+    async fn joining_tries_each_address_in_order_until_one_answers() {
+        let closed = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move { let mut held = vec![]; while let Ok((s, _)) = silent.accept().await { let _ = seen_tx.send(()); held.push(s); } });
+        let good = pairing_computer("123456").await;
+        let me = PhoneIdentity::generate().unwrap();
+        let fp = "ab12";
+        let hosts: Vec<String> = vec![format!("127.0.0.1:{closed}"), format!("127.0.0.1:{silent_port}"), format!("127.0.0.1:{good}")];
+        let started = Instant::now();
+        let j = join_qr(&pairing::qr(&hosts, "123456", fp), &me, "Pixel 9", "android").await.unwrap();
+        assert_eq!(j.address, hosts[2], "the computer's address is the one that answered");
+        assert_eq!(j.desktop_name, "Desk");
+        assert!(seen.try_recv().is_ok(), "the silent address was tried before the computer's");
+        assert!(started.elapsed() >= HELLO && started.elapsed() < HELLO + Duration::from_secs(5), "{:?}", started.elapsed());
+        // none answering: the error names them all, as the app words it
+        let e = join_any(&hosts[..1], "123456", None, &me, "Pixel 9", "android").await.err().unwrap();
+        assert!(format!("{e:#}").starts_with(&format!("no computer shows a code at {}", hosts[0])), "{e:#}");
     }
 }
