@@ -815,7 +815,8 @@ try {
         assert.equal(await text('[data-testid=ask-card] [data-testid=ask-what]'), 'npm test');
         await hasText('[data-testid=ask-card]', 'Run the tests');
         assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=ask-card] button')].map((b) => b.textContent)"), ['Terminal', 'Approve once', 'Deny']);
-        assert.ok(await exec("const c = document.getElementById('chat'), a = document.querySelector('[data-testid=ask-card]'); return c.lastElementChild.previousElementSibling === a && a.getBoundingClientRect().width > c.clientWidth - 40"), 'the last thing in the conversation, its full width');
+        assert.ok(await exec("const c = document.querySelector('[data-testid=conv-panel]'), q = document.querySelector('[data-testid=session-ask]'), a = document.querySelector('[data-testid=ask-card]'), b = (e) => e.getBoundingClientRect(); return q.contains(a) && c.nextElementSibling === q && b(q).top >= b(c).bottom && Math.abs(b(q).width - b(c).width) <= 1 && b(a).width > b(q).width - 40 && b(q).bottom <= innerHeight"), 'pinned under the conversation, its full width, in sight');
+        await hasText('#chat [data-testid=stopped]', 'waiting for your answer');
         if (behavior === 'allow') {
           await shot('needs-permission-inline');
           // no terminal of its own: the reply box is there, off, and says why; Settings' switch is one click away
@@ -863,16 +864,38 @@ try {
         await click('[data-testid=waiting] [data-testid=att-open]');
         await onPage();
         await hasText('[data-testid=ask-card]', 'Asks you');
-        await hasText('[data-testid=ask-card] .ask-q legend', 'Which colour?');
-        await hasText('[data-testid=ask-card] .ask-q', 'loud');
+        // one question with one set of options: the question in large, each option a button (its description on hover), as on Today
+        await hasText('[data-testid=ask-card] [data-testid=ask-question]', 'Which colour?');
+        assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=ask-card] [data-testid=ask-opt]')].map((b) => b.textContent + ' (' + b.title + ')')"), ['Blue (calm)', 'Red (loud)']);
+        assert.ok(!(await page.$('[data-testid=ask-card] [data-testid=ask-send]')), 'one press answers: no Send answer');
         await shot('needs-question-inline');
-        await click('[data-testid=ask-card] [data-testid=ask-send]');
-        await hasText('#toast', 'Choose an answer for "Which colour?"');
-        await click('[data-testid=ask-card] .ask-q input[value=Red]');
-        await click('[data-testid=ask-card] [data-testid=ask-send]');
+        await click('[data-testid=ask-card] [data-testid=ask-opt][data-v=Red]');
         await hasText('#toast', 'Answer sent.');
         const got = await waitFor(() => asked().pop(), 'the answer at the tool');
         assert.deepEqual(JSON.parse(got.stdout).hookSpecificOutput, { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { questions, answers: { 'Which colour?': 'Red' } } });
+        await waitFor(async () => (await needs()) === null, 'the row gone with the session', 20000);
+      } finally { run.kill(); }
+    }
+    // two questions at once: each with only its own options, and Send answer, which asks for every one of them first
+    {
+      await nav('#session?profile=claude-main&id=needs-1');
+      await onPage();
+      const questions = [{ question: 'Which colour?', header: 'Colour', multiSelect: false, options: [{ label: 'Blue', description: 'calm' }, { label: 'Red', description: 'loud' }] },
+        { question: 'Which size?', header: 'Size', multiSelect: false, options: [{ label: 'Small', description: 'fits' }, { label: 'Large', description: 'roomy' }] }];
+      const asked = () => readLines(runLog).filter((l) => l.hook === 'PreToolUse');
+      const before = asked().length;
+      const run = start({ hook_event_name: 'PreToolUse', session_id: 'needs-1', cwd: repo, tool_name: 'AskUserQuestion', tool_input: { questions } });
+      try {
+        await hasText('[data-testid=ask-card] .ask-q legend', 'Which colour?');
+        assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=ask-card] .ask-q')].map((f) => f.innerText.replace(/\\s+/g, ' ').trim())"), ['Which colour? Blue calm Red loud', 'Which size? Small fits Large roomy'], 'each question with its own options');
+        await click('[data-testid=ask-card] .ask-q input[value=Red]');
+        await click('[data-testid=ask-card] [data-testid=ask-send]');
+        await hasText('#toast', 'Choose an answer for "Which size?"');
+        await click('[data-testid=ask-card] .ask-q input[value=Small]');
+        await click('[data-testid=ask-card] [data-testid=ask-send]');
+        await hasText('#toast', 'Answer sent.');
+        const got = await waitFor(() => asked().length > before && asked().pop(), 'the answers at the tool');
+        assert.deepEqual(JSON.parse(got.stdout).hookSpecificOutput.updatedInput.answers, { 'Which colour?': 'Red', 'Which size?': 'Small' });
         await waitFor(async () => (await needs()) === null, 'the row gone with the session', 20000);
       } finally { run.kill(); }
     }
@@ -1054,11 +1077,11 @@ try {
     const g = groups.find((x) => x.includes('platform-gitops'));
     assert.ok(g, 'a platform-gitops group');
     assert.ok(g.includes('Claude Code') && g.includes('Codex'), 'both tools in one project');
-    // as in the design: a red dot for a session where a command failed
-    assert.ok(await exec("return !!document.querySelector('[data-testid=session-s-main-1] .a-dot.bad')"), 'the session with a failed command is marked');
+    // as in the design: a session where a command failed says so in words, with its icon
+    assert.ok(await exec("const f = document.querySelector('[data-testid=session-s-main-1] .a-fail'); return !!f && /1 failed/.test(f.textContent) && !!f.querySelector('svg')"), 'the session with a failed command is marked');
     // the account of a session: its name and the login it holds (at 1280 the narrow column keeps the login in the title)
     assert.ok((await exec("return document.querySelector('[data-testid=acct-cx-1]').textContent")).includes('alex@example.org'), 'the Codex session names its login');
-    assert.ok(await exec("return !!document.querySelector('[data-testid=acct-cx-1] img[src*=codex]')"), 'with the icon of its tool before it');
+    assert.ok(await exec("return !!document.querySelector('[data-testid=session-cx-1] > .a-tool img[src*=codex]')"), 'with the mark of its tool first on the row');
     assert.ok((await exec("return document.querySelector('[data-testid=acct-cx-1]').title")).includes('alex@example.org'), 'and its title does');
     await shot('06-sessions');
     // a new session in the project's folder, as any account: the project's latest account comes first
@@ -1071,7 +1094,7 @@ try {
     await click('[data-testid=np-ok]');
     await waitFor(() => readLines(termLog).some((t) => t.cwd === repo && t.args.join(' ').startsWith('run codex-main')), 'codex-main started in the project folder');
     // a new session outside any project: the folder is picked in the dialog, and it cannot start before that
-    await click('[data-testid=session-new]');
+    await click('[data-testid=new-session]');
     await hasText('[data-testid=np-dir]', 'No folder chosen');
     await $('[data-testid=np-choose]');
     assert.ok(await exec(`return document.querySelector('[data-testid=np-ok]').disabled`), 'no start without a folder');
@@ -1088,7 +1111,7 @@ try {
   });
 
   await test('projects: one list, each project on one row with its share, its numbers and its actions', async () => {
-    await nav('#projects?days=all');
+    await nav('#sessions?list=projects&days=all');
     await $('[data-testid=project-cards] .a-pcard');
     const d = await exec(`const rows = [...document.querySelectorAll('.a-pcard')], head = document.querySelector('[data-testid=project-dist] .a-prow.head');
       // every place outside the tiles that names the project (the Busiest tile names it too)
@@ -1111,13 +1134,13 @@ try {
     assert.ok(Math.abs(sum - 100) <= 2, 'the shares add up: ' + sum);
     // the ⋯ of a row: open its sessions, pin, rename, merge, reset name
     await click('[data-testid^=pcard-] [data-act=project-menu]');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim())"), ['Open its sessions', 'Pin to the sidebar', 'Rename project', 'Merge into another project', 'Reset name']);
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim())"), ['Open its sessions', 'Pin project', 'Rename project', 'Merge into another project', 'Reset name']);
     await page.keyboard.press('Escape');
     await click('[data-testid=pmetric-tokens]');
   });
 
   await test('projects: cost per project, pin, rename and tabs in place, and a project opened in Sessions', async () => {
-    await nav('#projects');
+    await nav('#sessions?list=projects');
     await $('[data-testid=project-tiles]');
     const row = () => exec("return [...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops'))?.innerText || ''");
     // the Claude session priced from the catalogue: 1200 in at $4/M, 300 out at $20/M and the small follow-ups
@@ -1132,23 +1155,24 @@ try {
     await waitFor(() => exec("return document.querySelector('[data-testid=pmetric-cost]')?.classList.contains('on')"), 'distribution by cost');
     assert.ok(await exec("return document.getElementById('pj-tiles') === window.__tiles"), 'the tiles were not redrawn');
     assert.ok((await exec('return location.hash')).includes('metric=cost'), 'the choice is in the hash: ' + (await exec('return location.hash')));
-    // pin from the row's icon: the sidebar shows it, settings keep it, the page stays
-    await exec("[...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops')).querySelector('[data-act=project-pin]').click()");
-    // (the pins left the rail in the Daybook shell: the list is kept in S.pins and drawn into a holder nobody sees, until a later phase gives it a place)
-    await waitFor(async () => (await exec("return document.querySelector('[data-testid=nav-pins]').innerText")).includes('platform-gitops'), 'pinned: in the kept list');
+    // pin from the row's button: the shelf's list (S.pins) has it, settings keep it, the page stays
+    const pinsHave = async () => (await exec("return import('./core.js').then((c) => (c.S.pins || []).map((p) => p.name).join())")).includes('platform-gitops');
+    const cardPin = "[...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops')).querySelector('[data-act=project-pin]')";
+    await exec(cardPin + '.click()');
+    await waitFor(pinsHave, 'pinned: in the list the shelves draw');
     assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).pinned_projects.length === 1, 'saved in settings');
-    assert.deepEqual(await exec("return import('./core.js').then((c) => c.S.pins.map((p) => p.name || p.label || p.key).length)"), 1, 'and in S.pins, for the page that will show them');
+    assert.deepEqual(await exec("return import('./core.js').then((c) => c.S.pins.map((p) => p.name || p.label || p.key).length)"), 1, 'one pinned project');
     assert.ok(await exec("return document.getElementById('nav-pins').hidden && !document.querySelector('aside.rail [data-nav-project]')"), 'the rail does not show it');
-    assert.equal((await exec("return document.querySelector('[data-testid=nav-pins] .nav-subitem .nav-label').parentElement.innerText")).replace(/[✕\s]+$/, ''), 'platform-gitops', 'a pinned project: its name, and a badge only when a session runs');
+    assert.deepEqual(await exec(`const b = ${cardPin}; return [b.getAttribute('aria-pressed'), b.getAttribute('aria-label'), b.dataset.on]`), ['true', 'Unpin project platform-gitops', ''], 'the button says it is pinned, in words');
     assert.ok(await exec("return document.getElementById('pj-tiles') === window.__tiles"), 'pinning did not redraw the page');
-    // the ✕ beside the pin in the sidebar takes it off; the card pins it again
-    await exec("document.querySelector('[data-testid=nav-pins] .unpin').click()");
-    await waitFor(async () => !(await exec("return document.querySelector('[data-testid=nav-pins]').innerText")).includes('platform-gitops'), 'unpinned from the sidebar');
-    await waitFor(async () => exec("return [...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops'))?.querySelector('[data-act=project-pin]')?.dataset.on === '1'"), 'the card shows it unpinned');
-    await exec("[...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops')).querySelector('[data-act=project-pin]').click()");
-    await waitFor(async () => (await exec("return document.querySelector('[data-testid=nav-pins]').innerText")).includes('platform-gitops'), 'pinned again from the card');
-    await exec("[...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops')).querySelector('[data-act=project-pin]').click()");
-    await waitFor(async () => !(await exec("return document.querySelector('[data-testid=nav-pins]').innerText")).includes('platform-gitops'), 'unpinned');
+    // the same button unpins; the card pins it again, and off once more
+    await exec(cardPin + '.click()');
+    await waitFor(async () => !(await pinsHave()), 'unpinned');
+    await waitFor(async () => exec(`return ${cardPin}?.dataset.on === '1'`), 'the card shows it unpinned');
+    await exec(cardPin + '.click()');
+    await waitFor(pinsHave, 'pinned again from the card');
+    await exec(cardPin + '.click()');
+    await waitFor(async () => !(await pinsHave()), 'unpinned');
     // rename by double-clicking the name: Enter saves, the row and the CLI show the new name; the pencil renames back
     await page.dblclick('[data-testid^=pcard-] .a-pname');
     await type('[data-testid=rename-input]', 'Platform GitOps\n');
@@ -1162,13 +1186,16 @@ try {
     await exec("[...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops')).click()");
     await hasText('[data-testid=project-title]', 'platform-gitops');
     await hasText('[data-testid=project-stats]', 'list prices');
-    assert.ok(await exec("return [...document.querySelectorAll('.a-srow')].every((r) => r.innerText.includes('platform-gitops'))"), 'only the project\'s sessions');
+    assert.ok(await exec("const rows = [...document.querySelectorAll('.a-srow')]; return rows.length > 0 && rows.every((r) => r.querySelector('.a-title').title.includes('platform-gitops'))"), 'only the project\'s sessions');
     await shot('06e-project-sessions');
-    // the header's pin icon pins and unpins too
-    await click('.page-head [data-act=project-pin]');
-    await waitFor(async () => (await exec("return document.querySelector('[data-testid=nav-pins]').innerText")).includes('platform-gitops'), 'pinned from the header');
-    await click('.page-head [data-act=project-pin]');
-    await waitFor(async () => !(await exec("return document.querySelector('[data-testid=nav-pins]').innerText")).includes('platform-gitops'), 'unpinned from the header');
+    // the project's own Pin project pins and unpins too: the word Pinned beside its name, and its chip on the shelf
+    await click('[data-testid=project-head] [data-act=project-pin]');
+    await waitFor(pinsHave, 'pinned from the project\'s head');
+    await $('[data-testid=project-head] [data-testid=pinned-tag]');
+    await hasText('[data-testid=shelf] .pin-main[aria-current]', 'platform-gitops');
+    await click('[data-testid=project-head] [data-act=project-pin]');
+    await waitFor(async () => !(await pinsHave()), 'unpinned from the project\'s head');
+    await hasText('[data-testid=shelf-current]', 'not pinned');
     await nav('#sessions');
     await hasText('[data-testid=page-title]', 'Sessions');
     await hasText('[data-testid=sessions-count]', 'in the last 7 days');
@@ -1266,7 +1293,7 @@ try {
     await shot('06f-sessions-tags');
     await page.keyboard.press('Escape');
     // a project's tag reaches its sessions: tag platform-gitops from the Projects page, then filter by it
-    await nav('#projects');
+    await nav('#sessions?list=projects');
     await $('[data-testid=project-cards]');
     await exec("[...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops')).querySelector('.a-tagbtn').click()");
     await type('[data-testid=tag-new]', 'client-x\n');
@@ -1291,7 +1318,7 @@ try {
     assert.equal(line.w, 1280);
     assert.ok(Math.max(...line.mids) - Math.min(...line.mids) <= 1, 'one line: ' + line.mids);
     assert.equal(line.low, 0, 'every control at least 28 px tall');
-    assert.ok(/Group by ?Project ?Date ?Account ?Tool ?Tag ?7 d ?30 d ?All ?Project ▾ ?Tag ▾/.test(line.text), line.text);
+    assert.ok(/Group by ?Project ?Date ?Account ?Tool ?Tag ?Range ?7 d ?30 d ?All ?Project ?Tag/.test(line.text), line.text);
     // the Project picker lists what the rail listed: Live now and All projects first, the projects with their counts, every project last
     await click('[data-testid=pick-project]');
     await $('.menu [data-testid=pick-live]');
@@ -1325,10 +1352,12 @@ try {
     await click('[data-testid=pick-project]');
     await click('.menu [data-testid=pick-all]');
     await waitFor(async () => (await hash()) === '#sessions?group=date&days=30', 'every project again');
-    // Every project, with costs → opens Projects
+    // Every project, with costs → opens the list of projects, a view of Sessions with its way back
     await click('[data-testid=pick-project]');
     await click('.menu [data-testid=pick-projects]');
-    await waitFor(async () => (await hash()) === '#projects', 'the Projects page');
+    await waitFor(async () => (await hash()) === '#sessions?list=projects', 'the list of projects');
+    await $('[data-testid=project-cards]');
+    assert.equal(await exec("return document.querySelector('.back-chip').getAttribute('href')"), '#sessions', 'with the way back to Sessions');
   });
 
   await test('OpenCode and Antigravity sessions are listed and readable', async () => {
@@ -1336,7 +1365,9 @@ try {
     await waitFor(async () => (await exec("return [...new Set([...document.querySelectorAll('.a-srow .a-acct')].map((e) => e.title.split(' · ')[0]))].sort().join()")) === 'Antigravity,Claude Code,Codex,OpenCode', 'sessions of the four tools');
     const noFolder = await exec("return [...document.querySelectorAll('[data-testid=group]')].find((g) => g.textContent.includes('No folder')).textContent");
     assert.ok(!noFolder.includes('github.com'), 'a session without a folder has no repository');
-    assert.ok(noFolder.includes('1 msg') || noFolder.includes('2 msgs'));
+    // (how long it is: beside the inspector a row is its drawn columns, and the inspector says it)
+    await click('[data-testid=session-agy-conv-1]');
+    await waitFor(async () => /[12] messages?/.test(await exec("return document.querySelector('[data-testid=pane] .a-facts').innerText")), 'the inspector says how long it is');
     await dbl('[data-testid=read-ses_oc1]');
     await hasText('[data-testid=session-title]', 'Fix the flaky build');
     await hasText('[data-testid=chat]', 'cargo test --workspace');
@@ -1379,35 +1410,44 @@ try {
     assert.ok(md.includes('What changed'));
   });
 
-  await test('session: the head\'s actions sit on one row at 1280: one primary, Export as Markdown beside it, the rest behind ⋯', async () => {
+  await test('session: the rail\'s actions at 1280: one action for the state, Resume as…, Export as Markdown, the rest behind ⋯; the modes in the head', async () => {
     await nav('#session?profile=claude-main&id=s-main-1');
     await hasText('[data-testid=session-title]', 'Longhorn');
-    const head = () => exec(`const a = document.querySelector('.page-head .actions'), bs = [...a.querySelectorAll('button')], sheet = document.getElementById('sheet');
-      return { w: window.innerWidth, tops: [...new Set(bs.map((b) => Math.round(b.getBoundingClientRect().top)))], heights: [...new Set(bs.map((b) => Math.round(b.getBoundingClientRect().height)))],
-        inside: a.getBoundingClientRect().right <= sheet.getBoundingClientRect().right && sheet.scrollWidth <= sheet.clientWidth, labels: bs.map((b) => b.textContent.trim()),
-        primary: [...document.querySelectorAll('#sheet .btn.primary, #sheet .btn-primary')].filter((b) => b.getBoundingClientRect().width).map((b) => b.dataset.act) };`);
+    // (Resume as… is there when the tool has another account; it is checked where a session is resumed as one)
+    const head = () => exec(`const a = document.querySelector('[data-testid=session-actions]'), bs = [...a.querySelectorAll('button')].filter((b) => b.dataset.act !== 'resume-as-menu'), sheet = document.getElementById('sheet'), rail = document.querySelector('[data-testid=session-rail]');
+      const vis = (sel) => [...document.querySelectorAll(sel)].filter((b) => b.getBoundingClientRect().width).map((b) => b.dataset.act);
+      return { w: window.innerWidth, heights: [...new Set(bs.map((b) => Math.round(b.getBoundingClientRect().height)))], acts: bs.map((b) => b.dataset.act), named: bs.every((b) => (b.textContent.trim() || b.getAttribute('aria-label') || '').length > 0),
+        inside: rail.getBoundingClientRect().right <= sheet.getBoundingClientRect().right && bs.every((b) => b.getBoundingClientRect().right <= rail.getBoundingClientRect().right) && sheet.scrollWidth <= sheet.clientWidth,
+        modes: [...new Set([...document.querySelectorAll('.page-head [data-tour=modes] button')].map((b) => Math.round(b.getBoundingClientRect().top)))].length, h1: Math.round(document.querySelector('[data-testid=session-title]').getBoundingClientRect().height),
+        primary: vis('#sheet .btn.primary, #sheet .btn-primary'), tonal: vis('#sheet .btn.tonal') };`);
     const d = await head();
     assert.equal(d.w, 1280);
-    assert.ok(d.tops.length === 1 && d.inside, 'the actions on one row, inside the page: ' + JSON.stringify(d));
+    assert.ok(d.inside && d.named, 'the actions inside the rail, each with a name: ' + JSON.stringify(d));
     assert.deepEqual(d.heights, [36], 'each 36 px tall');
-    assert.ok(d.labels.length === 4 && d.labels[0] === 'Export as Markdown' && d.labels[1].startsWith('Resume in') && d.labels[2] === '▾' && d.labels[3] === '⋯', 'Export, Resume with its ▾, ⋯: ' + d.labels);
-    assert.deepEqual(d.primary, ['resume', 'terminal-menu'], 'one primary on the page: Resume, with the ▾ that is part of it');
-    // a title of three lines moves nothing: the name wraps, the actions stay one row
-    await exec("document.querySelector('[data-testid=session-title]').textContent = 'Longhorn backup target for staging, and every other cluster too '.repeat(4)");
+    assert.deepEqual(d.acts, ['resume', 'terminal-menu', 'export-md', 'session-menu'], 'Resume with its ▾, Export as Markdown, ⋯');
+    assert.ok((await exec("return document.querySelector('[data-testid=resume]').textContent.trim()")).startsWith('Resume in') && (await exec("return document.querySelector('[data-testid=export-md]').textContent.trim()")) === 'Export as Markdown', 'said in words');
+    assert.deepEqual([d.primary, d.tonal], [[], ['resume', 'terminal-menu']], 'the one filled button of the screen is New session in the top bar; the page\'s action for the state is Resume, with the ▾ that is part of it');
+    assert.equal(d.modes, 1, 'All, Changes and Failed on one row in the head');
+    // a title of three lines moves nothing: the name is cut on its line (whole on hover), the modes stay beside it
+    await exec("document.querySelector('[data-testid=session-title] .trunc').textContent = 'Longhorn backup target for staging, and every other cluster too '.repeat(4)");
     const long = await head();
-    assert.ok(long.tops.length === 1 && long.inside, 'still one row beside a long title: ' + JSON.stringify(long));
+    assert.ok(long.inside && long.modes === 1 && long.h1 <= 40, 'a long title is one line, inside the page: ' + JSON.stringify(long));
     // the rest is behind ⋯; the ▾ chooses the terminal
     await click('[data-testid=session-menu]');
     await hasText('.menu', 'Open the log file folder');
     await page.keyboard.press('Escape');
-    await click('.page-head [data-act=terminal-menu]');
+    await click('[data-testid=session-actions] [data-act=terminal-menu]');
     await hasText('.menu', 'Open sessions in a console window');
     await page.keyboard.press('Escape');
-    // the tiles, the conversation and its three views are where they were
-    assert.equal(await exec("return document.querySelectorAll('#sheet .account-stat').length"), 5, 'five tiles');
+    // the five readouts, the conversation and its three views are all there
+    assert.equal(await exec("return document.querySelectorAll('#sheet .account-stat').length"), 5, 'five readouts');
     assert.ok(await exec("return !!document.querySelector('[data-testid=conv-panel] [data-testid=chat]') && !!document.querySelector('[data-testid=follow-end]')"), 'the conversation, with its ↓ Latest');
-    // a session running here (the sandbox has no console, so the transcript is answered as open): the primary is
-    // Follow live, and Resume is behind ⋯ with the terminal choice
+    // the rail's facts: the project with its pin, the folder, the account, the tags
+    const facts = await exec("return [...document.querySelectorAll('[data-testid=session-rail] .a-facts dt')].map((e) => e.textContent)");
+    for (const f of ['Project', 'Folder', 'Account', 'Started', 'Steps', 'Tags']) assert.ok(facts.includes(f), 'the rail says ' + f + ': ' + facts);
+    assert.ok(await exec("return !!document.querySelector('[data-testid=session-rail] [data-testid=session-pin][data-act=project-pin]') && !!document.querySelector('[data-testid=session-rail] [data-act=tag-edit]')"), 'Pin project and the tags are in the rail');
+    // a session running here (the sandbox has no console, so the transcript is answered as open): the action is
+    // Follow, and Resume is behind ⋯ with the terminal choice
     await exec(`const t = window.__TAURI__; window.__core = t.core;
       t.core = { ...t.core, invoke: (cmd, a, o) => window.__core.invoke(cmd, a, o).then((r) => (a && a.op === 'transcript' ? { ...r, meta: { ...r.meta, open: true, source_path: '' } } : r)) };`);
     try {
@@ -1415,13 +1455,14 @@ try {
       await nav('#session?profile=claude-main&id=s-main-1');
       await $('[data-testid=follow-live]');
       const live = await head();
-      assert.deepEqual(live.labels, ['Export as Markdown', 'Follow live', '⋯'], 'a running session: Export, Follow live, ⋯');
-      assert.ok(live.tops.length === 1 && live.inside, 'on one row');
-      assert.deepEqual(live.primary, ['follow-end'], 'Follow live is the one primary');
-      await hasText('#sheet .a-pill.live', 'LIVE');
+      assert.deepEqual(live.acts, ['follow-end', 'export-md', 'session-menu'], 'a running session: Follow, Export, ⋯');
+      assert.ok(live.inside, 'inside the rail');
+      assert.deepEqual([live.primary, live.tonal], [[], ['follow-end']], 'Follow is the action for the state');
+      await hasText('#sheet .a-pill.live', 'Live');
+      assert.ok(await exec("return !!document.querySelector('#sheet .a-pill.live svg')"), 'said with an icon and a word, not a colour alone');
       await click('[data-testid=session-menu]');
       assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …')).filter((x) => !x.startsWith('Resume as '))"),
-        ['Resume in …', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the terminal and the log folder behind ⋯ (with Resume as …, checked where a session is read)');
+        ['Resume in …', 'Tags…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the tags, the terminal and the log folder behind ⋯ (with Resume as …, checked where a session is read)');
       await page.keyboard.press('Escape');
     } finally { await exec('window.__TAURI__.core = window.__core'); await nav('#sessions'); }
   });
@@ -1467,7 +1508,7 @@ try {
       '#home': ['Needs attention', 'Running now', 'Pick up where you left off', 'New session', 'Activity, 53 weeks', 'Latest replies'],
       '#accounts': ['Accounts', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Tokens per day, by account'],
       '#account?name=claude-main': ['claude-main', 'Limits', 'Login and folder', 'Tokens per day · 30 days', 'By model · 30 days', 'Recent sessions'],
-      '#projects': ['Projects', 'Where the tokens and the cost went'],
+      '#sessions?list=projects': ['Projects', 'Where the tokens and the cost went'],
       '#sessions': ['Sessions', 'platform-gitops'],
       '#session?profile=claude-main&id=s-main-1': ['Longhorn backup target for staging', 'Conversation'],
       '#computers': ['Computers', 'How your computers sync'],
@@ -1931,47 +1972,71 @@ try {
   const hashIs = (h, what) => waitFor(async () => (await exec('return location.hash')) === h, what + ' (' + h + ')');
   const SES = 'claude-main/s-main-1', SES_HASH = '#sessions?sel=claude-main%2Fs-main-1';
 
-  await test('detail pane, sessions: a click selects the row, puts sel in the address and shows the session beside the drawn columns; the arrows move the selection; Back clears it; Esc closes the pane and the rows are the 1.10 rows again; Enter, a double click and Open transcript open the full page', async () => {
+  /** The inspector of Sessions (the page's pane, drawn inside the page) and the list beside it, as measured. */
+  const inspFacts = () => exec(`const q = (s) => document.querySelector(s), p = q('#pane'), list = q('.a-list'), work = q('.a-work'), z = document.documentElement.currentCSSZoom || 1, at = document.activeElement.closest('[data-sel]');
+    const box = (e) => e.getBoundingClientRect(), vis = (sel) => [...document.querySelectorAll(sel)].filter((b) => box(b).width).map((b) => (b.closest('#pane') ? 'pane:' : 'page:') + b.textContent.trim());
+    return { hash: location.hash, pane: !!p, role: p && p.getAttribute('role'), label: p && p.getAttribute('aria-label'), width: p && Math.round(box(p).width / z), position: p && getComputedStyle(p).position,
+      beside: !!p && Math.abs(box(p).top - box(list).top) <= 1 && Math.abs(box(p).bottom - box(list).bottom) <= 1 && box(p).left >= box(list).right && Math.abs(box(p).right - box(work).right) <= 1,
+      list: Math.round(box(list).width / z), work: Math.round(box(work).width / z), current: [...document.querySelectorAll('#sheet [data-sel][aria-current]')].map((r) => r.dataset.sel), focus: at ? at.dataset.sel : document.activeElement.id || document.activeElement.tagName,
+      primaries: vis('#sheet .btn.primary'), tonal: vis('#sheet .btn.tonal') };`);
+
+  const shownIs = (id, what) => waitFor(async () => ((await inspFacts()).current[0] || '').endsWith('/' + id) && (await inspFacts()).pane, what || id + ' in the inspector');
+  /** A row's own action (the inspector closed); with the inspector open the row is selected, and the inspector's one
+   * action for its state is that action. */
+  const rowAction = async (id, tid) => {
+    if (await exec('return !!document.querySelector(arguments[0])', [`[data-testid="${tid}"]`])) return click(`[data-testid="${tid}"]`);
+    await click(`[data-testid="read-${id}"]`);
+    await shownIs(id);
+    await click('#pane [data-testid=pane-primary]');
+  };
+
+  await test('inspector, sessions: with nothing chosen the first row is shown; a click selects a row, puts sel in the address and shows the session beside the drawn columns; the arrows move the selection; Back clears it; Esc closes the inspector and the rows carry their own action again; Enter, a double click and Open transcript open the full page', async () => {
     await exec("localStorage.removeItem('hm.pane.sessions')");
     await nav('#home');
     await nav('#sessions');
     await drawn('sessions');
     await $('[data-testid=session-s-main-1]');
-    const rowOf = () => exec("const r = document.querySelector('[data-testid=session-s-main-1]'); return { cells: r.children.length, act: !!r.querySelector('.a-act [data-act=resume]'), where: !!r.querySelector('.a-where'), mail: !!r.querySelector('.a-acct small'), head: document.querySelector('.a-lh').children.length, primary: document.querySelector('[data-testid=session-new]').classList.contains('primary') }");
+    const rowOf = () => exec("const r = document.querySelector('[data-testid=session-s-main-1]'), w = (s) => { const e = r.querySelector(s); return !!e && e.getBoundingClientRect().width > 0; }; return { cells: r.children.length, act: w('.a-act [data-act=resume]'), where: w('.a-where'), mail: w('.a-acct small'), tokens: w(':scope > .num'), head: document.querySelector('.a-lh').children.length, pin: w('[data-act=project-pin]'), state: r.querySelector('.a-when').textContent.trim(), icon: w('.a-when svg'), tool: r.firstElementChild.matches('.a-tool') }");
+    // nothing chosen: the inspector is there with the first row on screen, which is marked as the one shown; the address is the list's
+    const first = await inspFacts();
+    assert.ok(first.pane && first.hash === '#sessions' && first.current.length === 1, 'the first row is shown in the inspector, and the address says nothing of it: ' + JSON.stringify(first));
+    assert.equal(first.current[0], await exec("return document.querySelector('.a-srow').dataset.sel"), 'it is the first row on screen');
     const before = await rowOf();
-    assert.ok(before.act && before.where && before.primary, 'the 1.10 row, with its Resume: ' + JSON.stringify(before));
+    assert.ok(!before.act && !before.where && !before.tokens && before.pin && before.tool && before.icon && /^Ended /.test(before.state), 'beside the inspector a row is the tool\'s mark, the title, the account, the state in words with its icon, and the pin of its project: ' + JSON.stringify(before));
     await withOps(async () => {
-      assert.deepEqual(await selectAsks('[data-testid=read-s-main-1]'), ['transcript:s-main-1', 'session_stats:s-main-1'], 'selecting a row reads the session for the pane, by the reads its page uses, and not the list again');
+      assert.deepEqual(await selectAsks('[data-testid=read-s-main-1]'), first.current[0] === SES ? [] : ['transcript:s-main-1', 'session_stats:s-main-1'], 'selecting a row reads the session for the inspector, by the reads its page uses, and not the list again');
       await $('#pane');
       await hasText('[data-testid=pane-reply]', 'What changed');
     });
-    const f = await paneFacts();
+    const f = await inspFacts();
     assert.equal(f.hash, SES_HASH, 'the selection is in the address');
-    assert.deepEqual([f.role, f.label, f.width, f.position], ['complementary', 'Longhorn backup target for staging', 380, 'static'], 'the pane: a region named by the session, 380 px, beside the list');
-    assert.deepEqual([f.list, f.edges], [f.sheet - 380, [0, 0, 0]], 'from under the top bar to the bottom, the list in the rest');
+    assert.deepEqual([f.role, f.label, f.width, f.position], ['complementary', 'Longhorn backup target for staging', 332, 'static'], 'the inspector: a region named by the session, 332 px, beside the list');
+    assert.ok(f.beside && Math.abs(f.list + 16 + 332 - f.work) <= 1, 'as tall as the list, at its right, the list in the rest: ' + JSON.stringify(f));
     assert.deepEqual([f.current, f.focus], [[SES], SES], 'the row is the current one, and the focus stays on it, in the list');
-    assert.deepEqual(f.primaries, ['pane:Resume'], 'one primary on the screen: the pane\'s');
-    const open = await rowOf();
-    assert.deepEqual([open.act, open.where, open.mail, open.primary, open.head, open.cells], [false, false, false, false, before.head - 1, before.cells - 1], 'beside the pane: the drawn columns, no action of its own, New session a secondary');
-    // what the pane says: the state, the account with its tool's icon, the four tiles, the last steps with their marks, the last reply
-    await hasText('[data-testid=pane-state]', 'ended');
-    await hasText('[data-testid=pane-state]', '1 failed');
-    assert.ok(await exec("return !!document.querySelector('[data-testid=pane-account] img[src*=claude]') && !!document.querySelector('#pane .pane-top img[src*=claude]')"), 'the tool\'s own icon, in the head and by the account');
+    assert.deepEqual([f.primaries, f.tonal], [[], ['pane:Resume']], 'the one filled button of the screen is New session in the top bar; the inspector has the one action for the state');
+    assert.ok(await exec("const r = document.querySelector('[data-testid=session-s-main-1]'), t = r.querySelector('.a-title b'), s = getComputedStyle(t); return +s.fontWeight >= 700 && r.getAttribute('aria-current') === 'true'"), 'the selected row says so by more than a colour: its title is heavier, and it is the current one to a screen reader');
+    // what the inspector says: the state, the account with its tool's icon, the facts, the four numbers, the last steps with their marks, the last reply, the failed step
+    await hasText('[data-testid=pane-state]', 'Ended');
+    await hasText('#pane .a-ihead', '1 failed');
+    assert.ok(await exec("return !!document.querySelector('[data-testid=pane-account] img[src*=claude]') && !!document.querySelector('[data-testid=pane-state] svg')"), 'the tool\'s own icon by the account, and the state with its icon');
     const p = await exec(`const q = (s) => [...document.querySelectorAll(s)]; return { tiles: q('#pane .pane-tile').map((t) => t.innerText.replace(/\\s+/g, ' ').trim()), marks: q('#pane .pn-mark').map((m) => m.getAttribute('aria-label')), steps: document.querySelector('[data-testid=pane-steps]').innerText.replace(/\\s+/g, ' '),
-      kv: document.querySelector('#pane .pane-kv').innerText.replace(/\\s+/g, ' '), acts: q('#pane .pane-acts > *').map((b) => b.textContent.trim()), open: document.querySelector('[data-testid=pane-open]').getAttribute('href') };`);
-    assert.deepEqual(p.tiles.map((t) => t.replace(/ [\d.,k%M—]+$/, '')), ['Tokens', 'Read from cache', 'Failed commands', 'Files changed'], 'four tiles: ' + p.tiles);
+      kv: document.querySelector('#pane .a-facts').innerText.replace(/\\s+/g, ' '), acts: q('#pane .pane-acts > *').map((b) => b.textContent.trim() || b.getAttribute('aria-label')), open: document.querySelector('[data-testid=pane-open]').getAttribute('href'),
+      pin: document.querySelector('#pane [data-testid=pane-pin]').getAttribute('aria-label'), tags: !!document.querySelector('#pane .a-facts [data-act=tag-edit]'), failed: document.querySelector('[data-testid=pane-failed]').innerText.replace(/\\s+/g, ' ') };`);
+    assert.deepEqual(p.tiles.map((t) => t.replace(/ [\d.,k%M—]+$/, '')), ['Tokens', 'Read from cache', 'Failed commands', 'Files changed'], 'four numbers: ' + p.tiles);
     assert.ok(p.tiles[2].endsWith(' 1') && p.tiles[3].endsWith(' 1'), 'one failed command, one file changed: ' + p.tiles);
     assert.deepEqual(p.marks, ['done', 'failed'], 'each step with its mark, named');
     assert.ok(p.steps.includes('Edit apps/longhorn/values-staging.yaml +2 −1') && p.steps.includes('Bash argocd app sync longhorn-staging failed'), 'the last steps, newest last: ' + p.steps);
-    assert.ok(/Account claude-main Tool Claude Code Model claude-opus-5-5 Started Today \d\d:\d\d · ended \d\d:\d\d · \d+ m/.test(p.kv), 'the facts: ' + p.kv);
-    assert.deepEqual([p.acts, p.open], [['Resume', 'Open transcript', 'Export as Markdown', '⋯'], '#session?profile=claude-main&id=s-main-1'], 'the primary with Open transcript, then Export and ⋯');
-    assert.deepEqual(await paneRules(), { small: [], low: [], wide: false, above: [] }, 'nothing under 12 px, no control under 28 px, nothing wider than the pane');
-    // ⋯ holds what the session page's ⋯ holds, and Esc closes the menu, not the pane
+    assert.ok(/^Project platform-gitops Account claude-main Tool Claude Code Model claude-opus-5-5 Computer .+ Started Today \d\d:\d\d · ended \d\d:\d\d · \d+ m Length \d+ messages? · \S+ tokens Tags/.test(p.kv), 'the facts: ' + p.kv);
+    assert.ok(/Pin project platform-gitops/.test(p.pin) && p.tags, 'the project with its Pin project, and the tags with their editor: ' + p.pin);
+    assert.ok(p.failed.includes('Failed step') && p.failed.includes('argocd app sync longhorn-staging') && p.failed.includes('connection closed'), 'the failed step: its command and its error: ' + p.failed);
+    assert.deepEqual([p.acts, p.open], [['Resume', 'Open transcript', 'More'], '#session?profile=claude-main&id=s-main-1'], 'the action for the state with Open transcript and ⋯');
+    assert.deepEqual(await paneRules(), { small: [], low: [], wide: false, above: [] }, 'nothing under 12 px, no control under 28 px, nothing wider than the inspector');
+    // ⋯ holds what the session page's ⋯ holds, with Export and the tags; Esc closes the menu, not the inspector
     await click('[data-testid=pane-menu]');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim()).filter((x) => !x.startsWith('Resume as '))"), ['Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'the terminal and the log folder behind ⋯');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim()).filter((x) => !x.startsWith('Resume as '))"), ['Export as Markdown', 'Tags…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Export, the tags, the terminal and the log folder behind ⋯');
     await page.keyboard.press('Escape');
     await waitFor(async () => !(await exec("return !!document.querySelector('.menu')")), 'the menu closed');
-    assert.ok((await paneFacts()).pane, 'and the pane stayed');
+    assert.ok((await inspFacts()).pane, 'and the inspector stayed');
     await shot('21-sessions-pane-light');
     for (const [brand, theme] of [['hm', 'dark'], ['vg', 'light']]) {
       await exec('document.documentElement.dataset.brand = arguments[0]; document.documentElement.dataset.theme = arguments[1]', [brand, theme]);
@@ -1979,63 +2044,66 @@ try {
       await shot(`21-sessions-pane-${brand === 'vg' ? 'vektragrid-' : ''}${theme}`);
     }
     await exec("document.documentElement.dataset.brand = 'hm'; document.documentElement.dataset.theme = 'light'");
-    // Export as Markdown works from the pane (the native save dialog cannot be driven; it is answered with a path)
+    // Export as Markdown works from the inspector's menu (the native save dialog cannot be driven; it is answered with a path)
     const exported = path.join(sb, 'export-pane.md');
     await exec('window.__TAURI__.dialog.save = async (o) => { window.__saveAs = o.defaultPath; return arguments[0]; }', [exported]);
-    await click('[data-testid=pane-export]');
+    await click('[data-testid=pane-menu]');
+    await click('.menu [data-testid=pane-export]');
     await waitFor(() => fs.existsSync(exported), 'the export file');
     assert.ok(fs.readFileSync(exported, 'utf8').startsWith('# Longhorn backup target for staging'), 'the session, as Markdown');
     assert.equal(await exec('return window.__saveAs'), 'Longhorn backup target for staging.md', 'offered under the title of the session shown');
     // Down and Up move the selection (and the focus with it) without a step in the history
     await page.focus('[data-testid=read-s-main-1]');
     const len = await exec('return history.length');
-    await page.keyboard.press('ArrowDown');
-    await waitFor(async () => { const g = await paneFacts(); return g.current.length === 1 && g.current[0] !== SES && g.focus === g.current[0] && g.label !== 'Longhorn backup target for staging'; }, 'Down selects the next row, shows it and takes the focus there');
-    await page.keyboard.press('ArrowUp');
-    await waitFor(async () => { const g = await paneFacts(); return g.current[0] === SES && g.focus === SES; }, 'Up selects the row above');
+    const rows = await exec("return [...document.querySelectorAll('#sheet [data-sel]')].map((r) => r.dataset.sel)"), at = rows.indexOf(SES), [away, back] = at < rows.length - 1 ? ['ArrowDown', 'ArrowUp'] : ['ArrowUp', 'ArrowDown'];
+    await page.keyboard.press(away);
+    await waitFor(async () => { const g = await inspFacts(); return g.current.length === 1 && g.current[0] === rows[at + (away === 'ArrowDown' ? 1 : -1)] && g.focus === g.current[0] && g.label !== 'Longhorn backup target for staging'; }, 'an arrow selects the next row, shows it and takes the focus there');
+    await page.keyboard.press(back);
+    await waitFor(async () => { const g = await inspFacts(); return g.current[0] === SES && g.focus === SES; }, 'the other arrow selects the row it came from');
     assert.equal(await exec('return history.length'), len, 'moving the selection adds no step to the history');
-    // Back clears the selection
+    // Back clears the selection from the address: the first row is the one shown again
     await exec('history.back()');
     await hashIs('#sessions', 'Back clears the selection');
-    await gone('the pane goes with the selection');
-    assert.deepEqual(await rowOf(), before, 'the 1.10 rows');
-    // Esc closes the pane: the selection stays in the address, the rows are the 1.10 rows, the list has the full width
+    await waitFor(async () => { const g = await inspFacts(); return g.pane && g.current.length === 1 && g.current[0] === first.current[0]; }, 'the inspector shows the first row again');
+    // Esc closes the inspector: the selection stays in the address, the list has the full width, and a row carries its tokens, where it ran and its own action
     await click('[data-testid=read-s-main-1]');
     await $('#pane');
+    await hashIs(SES_HASH, 'selected again');
     await page.keyboard.press('Escape');
-    await gone('Esc closes the pane');
-    const closed = await paneFacts();
+    await gone('Esc closes the inspector');
+    const closed = await inspFacts();
     assert.deepEqual([closed.hash, closed.current], [SES_HASH, [SES]], 'the selection stays');
-    assert.ok(closed.sheet - closed.list <= 16, 'the list takes the full width again: ' + closed.list + ' of ' + closed.sheet);
-    assert.deepEqual(await rowOf(), before, 'and the rows are the 1.10 rows again');
-    // closed is remembered for the page: the address with a selection opens no pane, until a click on a row
+    assert.equal(closed.list, closed.work, 'the list takes the full width again');
+    const wide = await rowOf();
+    assert.deepEqual([wide.act, wide.where, wide.tokens, wide.pin, wide.cells, wide.head], [true, true, true, true, before.cells + 2, before.head + 2], 'the wide row: its tokens and its own Resume too: ' + JSON.stringify(wide));
+    // closed is remembered for the page: the address with a selection opens no inspector, until a click on a row
     assert.equal(await exec("return localStorage.getItem('hm.pane.sessions')"), '0');
     await nav('#home');
     await nav(SES_HASH);
     await drawn('sessions');
-    assert.deepEqual([(await paneFacts()).pane, (await paneFacts()).current], [false, [SES]], 'closed stays closed, the row stays selected');
+    assert.deepEqual([(await inspFacts()).pane, (await inspFacts()).current], [false, [SES]], 'closed stays closed, the row stays selected');
     await click('[data-testid=session-s-main-1] .num');
     await $('#pane');
     assert.equal(await exec("return localStorage.getItem('hm.pane.sessions')"), '1', 'a click on a row opens it again');
-    // the pane's ✕ closes it too, and the focus goes back to the row
+    // the inspector's ✕ closes it too, and the focus goes back to the row
     await page.focus('[data-testid=pane-close]');
     await page.keyboard.press('Enter');
-    await gone('✕ closes the pane');
-    assert.equal((await paneFacts()).focus, SES, 'the focus is back on the row');
+    await gone('✕ closes the inspector');
+    assert.equal((await inspFacts()).focus, SES, 'the focus is back on the row');
     await click('[data-testid=read-s-main-1]');
     await $('#pane');
-    // a reload keeps the selection and the pane
+    // a reload keeps the selection and the inspector
     await page.reload();
-    await waitFor(() => exec("return !!document.getElementById('pane') && !!document.querySelector('[data-testid=pane-reply]')"), 'the pane after a reload', 30000);
-    assert.deepEqual([(await paneFacts()).hash, (await paneFacts()).label], [SES_HASH, 'Longhorn backup target for staging'], 'the same session');
-    // Enter on the selected row, a double click, and Open transcript go to the full page; Back returns to the pane
+    await waitFor(() => exec("return !!document.getElementById('pane') && !!document.querySelector('[data-testid=pane-reply]')"), 'the inspector after a reload', 30000);
+    assert.deepEqual([(await inspFacts()).hash, (await inspFacts()).label], [SES_HASH, 'Longhorn backup target for staging'], 'the same session');
+    // Enter on the selected row, a double click, and Open transcript go to the full page; Back returns to the inspector
     await page.focus('[data-testid=read-s-main-1]');
     await page.keyboard.press('Enter');
     await hashIs('#session?profile=claude-main&id=s-main-1', 'Enter on the selected row opens the session');
     await hasText('[data-testid=session-title]', 'Longhorn');
     await exec('history.back()');
     await $('#pane');
-    await dbl('[data-testid=session-s-main-1] .num');
+    await dbl('[data-testid=session-s-main-1] .a-state');
     await hashIs('#session?profile=claude-main&id=s-main-1', 'a double click opens the session');
     await exec('history.back()');
     await click('[data-testid=pane-open]');
@@ -2043,52 +2111,158 @@ try {
     await hasText('[data-testid=session-title]', 'Longhorn');
   });
 
-  await test('detail pane, sessions: its one primary per state: Follow live for a session running here, Resume here or the reason for one from another computer (which says where the rest is), the reason for an archived one', async () => {
+  await test('inspector, sessions: its one action per state: Follow for a session running here, Resume here or the reason for one from another computer (which says where the rest is), Restore for an archived one', async () => {
     // the sandbox has no running console, no second computer and no archive here: the list's answer says so for four sessions
     await exec("localStorage.removeItem('hm.pane.sessions')");
     await withOps(async () => {
       await nav('#home');
       await nav('#sessions');
       await drawn('sessions');
-      const pick = async (id) => { await ops(); await click(`[data-testid="read-${id}"]`); await waitFor(async () => ((await paneFacts()).current[0] || '').endsWith('/' + id) && (await paneFacts()).pane, id + ' in the pane'); };
+      const pick = async (id) => { await ops(); await click(`[data-testid="read-${id}"]`); await waitFor(async () => ((await inspFacts()).current[0] || '').endsWith('/' + id) && (await inspFacts()).pane && (await exec('return location.hash')).includes(encodeURIComponent('/' + id)), id + ' in the inspector'); };
       const pane = () => exec(`const q = (t) => document.querySelector('#pane [data-testid=' + t + ']'), tx = (t) => (q(t) ? q(t).textContent.trim() : null);
-        return { primary: tx('pane-primary'), reason: tx('pane-reason'), state: tx('pane-state'), rest: tx('pane-rest'), export: !!q('pane-export'), open: q('pane-open').getAttribute('href') };`);
-      // running here: Follow live, and the strip says it is live and followed, with the time of its last step
+        return { primary: tx('pane-primary'), reason: tx('pane-reason'), state: tx('pane-state'), icon: !!q('pane-state').querySelector('svg'), rest: tx('pane-rest'), menu: !!q('pane-menu'), note: tx('pane-archived'), open: q('pane-open').getAttribute('href') };`);
+      // running here: Follow, and the state says it runs and for how long, in words with its icon
       await pick('s-main-1');
       const live = await pane();
-      assert.equal(live.primary, 'Follow live');
-      assert.ok(/^live · following\s*last step \d\d:\d\d$/.test(live.state), 'the state strip: ' + live.state);
-      assert.deepEqual((await paneFacts()).primaries, ['pane:Follow live'], 'one primary');
+      assert.equal(live.primary, 'Follow');
+      assert.ok(/^Running \d/.test(live.state) && live.icon, 'the state: ' + live.state);
+      assert.deepEqual([(await inspFacts()).primaries, (await inspFacts()).tonal], [[], ['pane:Follow']], 'one action for the state');
       assert.equal(await exec("return document.querySelector('[data-testid=pane-primary]').getAttribute('href')"), '#session?profile=claude-main&id=s-main-1', 'which opens its page, following');
       await click('[data-testid=pane-menu]');
       assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …')).filter((x) => !x.startsWith('Resume as '))"),
-        ['Resume in …', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the terminal and the log folder behind ⋯, as on its page');
+        ['Resume in …', 'Export as Markdown', 'Tags…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, Export, the tags, the terminal and the log folder behind ⋯, as on its page');
       await page.keyboard.press('Escape');
       // from another computer, resumable here: Resume here; what the index knows is shown, the rest is said to be there, and nothing is fetched
       await pick('cx-1');
       const far = await pane();
-      assert.deepEqual([far.primary, far.export], ['Resume here', false]);
+      assert.deepEqual([far.primary, far.menu], ['Resume here', false]);
       assert.ok(far.rest.includes('in the transcript on LAPTOP'), 'where the rest is: ' + far.rest);
       assert.ok(far.open.includes('device=dev-laptop'), 'Open transcript opens the other computer\'s: ' + far.open);
       await sleep(400);
-      assert.ok(!(await ops()).some((o) => o.startsWith('transcript')), 'its transcript is not fetched for the pane');
-      await hasText('#pane .pane-top', 'LAPTOP');
-      // from another computer, not resumable here: the reason in the primary's place
+      assert.ok(!(await ops()).some((o) => o.startsWith('transcript')), 'its transcript is not fetched for the inspector');
+      await hasText('#pane .a-facts', 'LAPTOP');
+      // from another computer, not resumable here: the reason in the action's place
       await pick('ses_oc1');
       const no = await pane();
-      assert.deepEqual([no.primary, no.reason, (await paneFacts()).primaries], [null, 'running on LAPTOP', []], 'the reason, and no primary');
+      assert.deepEqual([no.primary, no.reason, (await inspFacts()).tonal], [null, 'running on LAPTOP', []], 'the reason, and no action');
       assert.ok((await exec("return document.querySelector('[data-testid=pane-reason]').title")).includes('close it there first'), 'the whole reason on hover');
-      // archived: Restore is its one action
+      // archived: Restore is its one action, and a note says it is read only
       await pick('agy-conv-1');
       const old = await pane();
       assert.deepEqual([old.primary, old.reason], ['Restore', null]);
-      assert.ok(old.state.startsWith('archived · ended'), old.state);
+      assert.ok(old.state.startsWith('Archived, ended') && /read only/.test(old.note), old.state + ' / ' + old.note);
     }, `if (op === 'sessions') for (const g of r.groups) for (const s of g.sessions) {
         if (s.id === 's-main-1') s.open = true;
         if (s.id === 'cx-1') Object.assign(s, { device: 'dev-laptop', device_name: 'LAPTOP', resumable: true });
         if (s.id === 'ses_oc1') Object.assign(s, { device: 'dev-laptop', device_name: 'LAPTOP', resumable: 'running on LAPTOP: close it there first' });
         if (s.id === 'agy-conv-1') s.archived = true;
       }`);
+    await nav('#home');
+  });
+
+  await test('sessions: the shelf filters the list: a pinned project\'s chip shows its sessions alone and is marked as the current one, All sessions takes the filter off, the cross unpins it, and All projects opens the list of every project', async () => {
+    await exec("localStorage.removeItem('hm.pane.sessions')");
+    await nav('#home');
+    await nav('#sessions?days=all');
+    await drawn('sessions');
+    await $('[data-testid=session-s-main-1] [data-act=project-pin]');
+    const key = await exec("return document.querySelector('[data-testid=session-s-main-1] [data-act=project-pin]').dataset.key");
+    const tap = (tid) => exec("[...document.querySelectorAll('#sheet [data-testid]')].find((e) => e.dataset.testid === arguments[0]).click()", [tid]);
+    const shelf = () => exec(`const q = (s) => [...document.querySelectorAll(s)]; return { chips: q('[data-testid=shelf] .td-pinned').map((c) => c.dataset.testid.slice(6)), cur: q('[data-testid=shelf] [aria-current]').map((c) => c.dataset.testid),
+      marked: q('[data-testid=shelf] [aria-current]').every((c) => !!c.querySelector('svg')), groups: q('[data-testid=group] .a-gname').map((g) => g.textContent.trim()), keys: [...new Set(q('.a-srow[data-sel] [data-act=project-pin]').map((b) => b.dataset.key))],
+      rows: q('.a-srow[data-sel]').length, hash: location.hash, wide: document.getElementById('sheet').scrollWidth - document.getElementById('sheet').clientWidth };`);
+    const was = (await shelf()).chips.includes(key);
+    if (!was) { await click('[data-testid=session-s-main-1] [data-act=project-pin]'); await hasText('#toast', 'Pinned. It is on your shelf.'); }
+    await waitFor(async () => (await shelf()).chips.includes(key), 'the project is on the shelf');
+    const all = await shelf();
+    assert.deepEqual([all.cur, all.marked], [['shelf-all'], true], 'All sessions is the current one, said with a tick too');
+    assert.ok(all.groups.length > 1 && all.wide <= 0, 'every project\'s sessions, nothing wider than the page: ' + JSON.stringify(all));
+    assert.ok(await exec("const c = [...document.querySelectorAll('[data-testid=shelf] .td-pinned')].find((e) => e.dataset.testid === 'shelf-' + arguments[0]); return !!c.querySelector('.pin-new') && !!c.querySelector('.pin-x') && /platform-gitops/.test(c.querySelector('.pin-main').textContent)", [key]), 'a chip: the name, New, and the cross');
+    // the chip narrows the list to its project, keeps the range, and is the current one; the project's head is over the list
+    await tap('shelf-open-' + key);
+    await waitFor(async () => (await shelf()).hash.includes('project=' + encodeURIComponent(key)) && (await shelf()).cur[0] === 'shelf-open-' + key, 'the chip is the filter');
+    await drawn('sessions');
+    await $('[data-testid=project-head]');
+    const one = await shelf();
+    assert.ok(one.hash.includes('days=all'), 'the range is kept: ' + one.hash);
+    assert.deepEqual([one.cur, one.marked, one.keys], [['shelf-open-' + key], true, [key]], 'only that project\'s sessions, the chip marked with a tick');
+    assert.ok(one.rows > 0 && one.rows < all.rows && one.wide <= 0, 'fewer rows: ' + one.rows + ' of ' + all.rows);
+    await hasText('[data-testid=project-title]', 'platform-gitops');
+    await hasText('[data-testid=pinned-tag]', 'Pinned');
+    await shot('22-sessions-shelf-project');
+    // All sessions takes the filter off
+    await tap('shelf-all');
+    await waitFor(async () => { const s = await shelf(); return !s.hash.includes('project=') && s.cur[0] === 'shelf-all' && s.groups.length > 1; }, 'All sessions shows every project again');
+    // the cross unpins: on the project's own view the chip goes, and the project shown is named as not pinned
+    await tap('shelf-open-' + key);
+    await $('[data-testid=project-head]');
+    await tap('shelf-unpin-' + key);
+    await waitFor(async () => { const s = await shelf(); return !s.chips.includes(key) && s.cur[0] === 'shelf-current'; }, 'unpinned: off the shelf, its sessions still shown');
+    await hasText('[data-testid=shelf-current]', 'not pinned');
+    assert.ok(!(await page.$('[data-testid=pinned-tag]')), 'the project\'s head says Pinned no more');
+    // All projects: the list of every project, with a way back
+    await tap('shelf-projects');
+    await hashIs('#sessions?list=projects', 'All projects opens the list');
+    await hasText('[data-testid=page-title]', 'Projects');
+    await $('[data-testid=project-cards] .a-pcard');
+    await click('#sheet .back-chip');
+    await hashIs('#sessions', 'and its back line returns to Sessions');
+    // (as it was before this test)
+    if (was) { await nav('#sessions?days=all'); await drawn('sessions'); await click('[data-testid=session-s-main-1] [data-act=project-pin]'); await waitFor(async () => (await shelf()).chips.includes(key), 'pinned again'); }
+  });
+
+  await test('sessions: the keyboard moves the selection: Down and Up go from row to row, the inspector and the address follow, and Enter opens the session', async () => {
+    await exec("localStorage.removeItem('hm.pane.sessions')");
+    await nav('#home');
+    await nav('#sessions?days=all');
+    await drawn('sessions');
+    await $('.a-srow[data-sel]');
+    const rows = await exec("return [...document.querySelectorAll('#sheet [data-sel]')].map((r) => [r.dataset.sel, r.querySelector('.a-title b').textContent.trim()])");
+    assert.ok(rows.length >= 3, 'three rows at least: ' + rows.length);
+    const shows = (i, what) => waitFor(async () => { const g = await inspFacts(); return g.current.length === 1 && g.current[0] === rows[i][0] && g.focus === rows[i][0] && g.label === rows[i][1] && g.hash.includes('sel='); }, what);
+    await exec("document.querySelector('#sheet [data-sel] [data-testid^=read-]').click()");
+    await shows(0, 'the first row selected by a click');
+    const len = await exec('return history.length');
+    await page.keyboard.press('ArrowDown');
+    await shows(1, 'Down: the second row is selected, has the focus, and is the one in the inspector');
+    await page.keyboard.press('ArrowDown');
+    await shows(2, 'Down again: the third');
+    await page.keyboard.press('ArrowUp');
+    await shows(1, 'Up: the second again');
+    assert.equal(await exec('return history.length'), len, 'the arrows add no step to the history');
+    assert.ok(await exec("const r = document.activeElement.closest('[data-sel]').getBoundingClientRect(), l = document.querySelector('.a-list').getBoundingClientRect(); return r.top >= l.top && r.bottom <= l.bottom"), 'the selected row is in sight');
+    await page.keyboard.press('Enter');
+    await waitFor(async () => (await exec('return location.hash')).startsWith('#session?'), 'Enter opens the session');
+    await hasText('[data-testid=session-title]', rows[1][1]);
+    await exec('history.back()');
+    await waitFor(async () => { const g = await inspFacts(); return g.current.length === 1 && g.current[0] === rows[1][0] && g.label === rows[1][1]; }, 'Back returns to the list with the same row selected and shown');
+  });
+
+  await test('the old Projects address: #projects is Sessions grouped by project, with what followed it; a link that chose the old list\'s sorting is the list of all projects', async () => {
+    const at = () => exec("return { hash: location.hash, title: document.title, lit: (document.querySelector('aside.rail a[data-nav].active') || { dataset: {} }).dataset.testid, find: document.getElementById('find').placeholder }");
+    await nav('#home');
+    await nav('#projects');
+    await hashIs('#sessions', '#projects became Sessions');
+    await drawn('sessions');
+    await $('[data-testid=group]');
+    assert.deepEqual(await at(), { hash: '#sessions', title: 'Sessions · Harness Manager', lit: 'nav-sessions', find: 'Search sessions' });
+    assert.ok(await exec("return document.querySelector('[data-testid=filters] [aria-pressed=true], [data-testid=filters] .active').textContent.trim() === 'Project' && !!document.querySelector('[data-testid=group] [data-act=project-pin]')"), 'grouped by project, each group with its Pin project');
+    await nav('#home');
+    await nav('#projects?days=all');
+    await hashIs('#sessions?days=all', 'the range is kept');
+    // a saved link to the old list, sorted by cost: the list itself, Projects by name, with Sessions lit and its own search
+    await nav('#home');
+    await nav('#projects?days=all&sort=cost');
+    await hashIs('#sessions?days=all&sort=cost&list=projects', 'the old list\'s address became the list\'s new one');
+    await $('[data-testid=project-cards] .a-pcard');
+    assert.deepEqual(await at(), { hash: '#sessions?days=all&sort=cost&list=projects', title: 'Projects · Harness Manager', lit: 'nav-sessions', find: 'Filter projects' });
+    await hasText('[data-testid=page-title]', 'Projects');
+    assert.ok(await exec("return !!document.querySelector('#sheet .back-chip[href=\"#sessions\"]')"), 'with the way back to Sessions');
+    // a project's row there opens its sessions, where its name, tags, pin, merge and New session are
+    await click('[data-testid=project-cards] .a-pcard .a-pname');
+    await waitFor(async () => /^#sessions\?.*project=/.test(await exec('return location.hash')), 'a project opens as Sessions of that project');
+    await $('[data-testid=project-head] [data-testid=project-new]');
+    assert.ok(await exec("const h = document.querySelector('[data-testid=project-head]'); return !!h.querySelector('[data-act=project-pin]') && !!h.querySelector('[data-testid=project-menu]') && !!h.querySelector('[data-testid=project-stats]')"), 'the project\'s head: Pin project, New session here, its menu and its numbers');
     await nav('#home');
   });
 
@@ -2106,7 +2280,7 @@ try {
         await nav('#sessions');
         await waitFor(() => exec("return !!document.querySelector('[data-testid=session-s-pane-live]')"), 'the new session in the list', 20000);
         await click('[data-testid=read-s-pane-live]');
-        await hasText('[data-testid=pane-primary]', 'Follow live');
+        await hasText('[data-testid=pane-primary]', 'Follow');
         await hasText('[data-testid=pane-reply]', 'First answer.');
         // every row is marked: a list drawn again from nothing would lose the marks
         await exec("for (const r of document.querySelectorAll('.a-srow')) r.__kept = true; document.querySelector('.a-smain').__kept = true");
@@ -2247,7 +2421,7 @@ try {
     await hasText('[data-testid=detail-name]', 'codex-main');
   });
 
-  await test('detail pane: at Large text the pane lies over the list instead of squeezing it, on Sessions and on Accounts', async () => {
+  await test('detail pane: at Large text the pane of Accounts lies over the list instead of squeezing it, and the inspector of Sessions keeps its narrow form beside the list', async () => {
     const size = (v) => exec("return window.__TAURI__.core.invoke('call', { op: 'settings_set', args: { key: 'text_size', value: arguments[0] } }).then(() => import('./core.js')).then((c) => c.loadState())", [v]);
     await exec("localStorage.removeItem('hm.pane.sessions'); localStorage.removeItem('hm.pane.accounts')");
     try {
@@ -2255,8 +2429,8 @@ try {
       await nav(SES_HASH);
       await drawn('sessions');
       await $('#pane');
-      const usual = await paneFacts();
-      assert.deepEqual([usual.position, usual.list], ['static', usual.sheet - 380], 'at the usual size: beside the list');
+      const usual = await inspFacts();
+      assert.deepEqual([usual.position, usual.width, usual.beside], ['static', 332, true], 'at the usual size: beside the list, 332 px');
       await size('large');
       await waitFor(async () => (await exec("return +getComputedStyle(document.documentElement).zoom")) === 1.12, 'Large');
       // (with the narrow Daybook rail both still fit at 1280; the window is too narrow for both at 1100, the smallest the design is checked at)
@@ -2265,9 +2439,18 @@ try {
         await nav(hash);
         await drawn(name);
         await $('#pane');
-        const big = await paneFacts();
-        assert.ok(big.sheet - 380 < 560, name + ': too narrow for both: ' + big.sheet);
-        assert.deepEqual([big.position, big.list, big.width, big.edges], ['absolute', big.sheet, 380, [0, 0, 0]], name + ': the pane lies over the list from the right, and the list keeps its width');
+        if (name === 'sessions') {
+          // Sessions: the design's narrow form (the 1100 picture): the inspector 312 px at the right, a row on two lines with the account under the title
+          const big = await inspFacts();
+          const row = await exec("const r = document.querySelector('.a-srow'), b = (e) => e.getBoundingClientRect(), z = document.documentElement.currentCSSZoom || 1, s = document.getElementById('sheet'); return { h: Math.round(b(r).height / z), under: b(r.querySelector('.a-acct')).top >= b(r.querySelector('.a-title')).bottom - 2, wide: s.scrollWidth - s.clientWidth }");
+          assert.deepEqual([big.position, big.width, big.beside], ['static', 312, true], 'sessions: the inspector stays beside the list, 312 px: ' + JSON.stringify(big));
+          assert.ok(big.list >= 420 && row.wide <= 0, 'sessions: the list keeps a readable width and nothing is wider than the page: ' + big.list + ', ' + row.wide);
+          assert.ok(row.h === 54 && row.under, 'sessions: a row is two lines, the account under the title: ' + JSON.stringify(row));
+        } else {
+          const big = await paneFacts();
+          assert.ok(big.sheet - 380 < 560, name + ': too narrow for both: ' + big.sheet);
+          assert.deepEqual([big.position, big.list, big.width, big.edges], ['absolute', big.sheet, 380, [0, 0, 0]], name + ': the pane lies over the list from the right, and the list keeps its width');
+        }
         assert.deepEqual(await paneRules(), { small: [], low: [], wide: false, above: [] }, name + ': the pane holds at this size');
         await shot(`23-${name}-pane-large`);
         await page.keyboard.press('Escape');
@@ -2605,7 +2788,7 @@ description: Bulk skill ${i}
     await nav('#prompts');
     await drawn('prompts');
     if (await exec("return !!document.querySelector('[data-act=prompt-sel][data-testid]')")) { await click('[data-act=prompt-sel][data-testid]'); await $('#pr-body'); }
-    for (const h of ['#sessions?days=all', '#session?profile=claude-main&id=s-main-1', '#projects?days=all', '#mcp', '#skills', '#prompts', '#routing', '#apps', '#cli']) {
+    for (const h of ['#sessions?days=all', '#session?profile=claude-main&id=s-main-1', '#sessions?list=projects&days=all', '#mcp', '#skills', '#prompts', '#routing', '#apps', '#cli']) {
       if (h !== '#prompts') { await nav(h); await drawn(h); }
       const d = await exec(`const sheet = document.getElementById('sheet'), box = (e) => e.getBoundingClientRect(), seen = (e) => box(e).width > 0 && box(e).height > 0;
         // what a pointer presses: a segmented choice counts as its frame; a tick box, a tag chip (20 px, in a line of text),
@@ -2623,7 +2806,7 @@ description: Bulk skill ${i}
       assert.ok(d.wide <= 0, `${h}: nothing wider than the page (${d.wide} px)`);
       // the same page in the VektraGrid theme, dark and light, for review (only the attributes the stylesheet reads
       // are changed, and put back: no setting is written)
-      const name = h.slice(1).split('?')[0];
+      const name = h.includes('list=projects') ? 'projects' : h.slice(1).split('?')[0];
       for (const theme of ['dark', 'light']) {
         await exec("document.documentElement.dataset.brand = 'vg'; document.documentElement.dataset.theme = arguments[0]; return document.fonts.ready.then(() => 1)", [theme]);
         await sleep(150);
@@ -2692,7 +2875,7 @@ description: Bulk skill ${i}
     await exec("document.querySelector('[data-testid=activity]').scrollIntoView()");
     await shot('17e-dark-overview-panels');
     // every other page in dark, to compare with the dark design pages
-    for (const [h, n] of [['#account?name=claude-main', 'account'], ['#projects', 'projects'], ['#sessions', 'sessions'], ['#session?profile=claude-main&id=s-main-1', 'session'],
+    for (const [h, n] of [['#account?name=claude-main', 'account'], ['#sessions?list=projects', 'projects'], ['#sessions', 'sessions'], ['#session?profile=claude-main&id=s-main-1', 'session'],
       ['#computers', 'computers'], ['#routing', 'routing'], ['#mcp', 'mcp'], ['#skills', 'skills'], ['#prompts', 'prompts'], ['#apps', 'apps'], ['#cli', 'cli']]) {
       await nav(h);
       await drawn(n);
@@ -2967,7 +3150,7 @@ description: Bulk skill ${i}
     await nav('#sessions');
     await $('[data-testid=group]');
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=pc-seg], .a-srow .a-pc')")), 'Sessions as before');
-    await nav('#projects');
+    await nav('#sessions?list=projects');
     await $('[data-testid=project-cards] .a-pcard');
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=pcard-pcs]')")), 'Projects as before');
   });
@@ -3425,11 +3608,11 @@ description: Bulk skill ${i}
     await click('[data-testid=pc-here]');
     await waitFor(async () => (await exec("return !!document.querySelector('[data-testid=session-s-main-1]')")) && !(await exec("return !!document.querySelector('[data-testid=session-laptop-s1]')")), 'only this computer\'s sessions');
     await click('[data-testid=pc-all]');
-    await hasText('[data-testid=session-laptop-s1] [data-act=open-session]', 'Follow');
+    await hasText('[data-testid=session-laptop-s1] .a-when', 'Running on LAPTOP');
     await click('[data-testid=read-laptop-s1]');
-    await hasText('[data-testid=pane-primary]', 'Follow live');
+    await hasText('[data-testid=pane-primary]', 'Follow');
     // Projects: the repository both computers have carries two dots; the counts sum both
-    await nav('#projects?days=all');
+    await nav('#sessions?list=projects&days=all');
     const card = () => exec("return [...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops'))?.querySelector('[data-testid=pcard-pcs]')?.outerHTML || ''");
     await waitFor(card, 'the repository card with its computers');
     assert.equal((await card()).match(/<i class="cdot /g).length, 2, 'a dot per computer that has the repository: ' + (await card()));
@@ -3650,9 +3833,9 @@ description: Bulk skill ${i}
     // the folder is chosen: a round merges the laptop's journal
     await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: { sync_mode: 'folder', sync_folder: arguments[0] } })", [sync]);
     await nav('#sessions?days=all');
-    await $('[data-testid=resume-here-laptop-s7]');
+    await $('[data-testid=session-laptop-s7]');
     // not cloned here: still offered, the dialog asks for a folder before it resumes
-    await click('[data-testid=resume-here-laptop-s8]');
+    await rowAction('laptop-s8', 'resume-here-laptop-s8');
     await hasText('[data-testid=resume-here-root]', 'not cloned here: choose a folder');
     assert.ok(await exec("return document.querySelector('[data-testid=resume-here-ok]').disabled"), 'no folder, no resume');
     await click('.modal-foot [data-act=dialog-close]');
@@ -3666,7 +3849,10 @@ description: Bulk skill ${i}
     await shot('42-session-remote');
     // Resume here: the dialog names the local clone, then the fake claude gets the copy's path and --fork-session, in the clone
     await nav('#sessions?days=all');
-    await click('[data-testid=resume-here-laptop-s7]');
+    await $('[data-testid=session-laptop-s7]');
+    await rowAction('laptop-s7', 'resume-here-laptop-s7');
+    // the dialog in its Daybook form: the facts in a well, Cancel beside the one filled button
+    assert.ok(await exec("const d = document.querySelector('[data-testid=resume-here-dialog]'); return !!d.querySelector('.a-dfacts [data-testid=resume-here-root]') && document.querySelector('[data-testid=resume-here-ok]').classList.contains('primary') && !!document.querySelector('[data-testid=resume-here-ok] svg')"), 'Resume here: its facts, and Resume here with its icon as the dialog\'s action');
     await hasText('[data-testid=resume-here-root]', 'platform-gitops');
     await hasText('[data-testid=resume-here-dialog]', 'the LAPTOP copy stays as it is');
     await $('[data-testid=resume-here-pick]');
@@ -3861,9 +4047,14 @@ description: Bulk skill ${i}
     hrm('index', 'refresh'); // the moved file leaves the index now, not at the app's next walk
     // the row keeps its place with the pill, reads from the archive, and offers no Resume
     await nav('#sessions?days=all');
-    await hasText('[data-testid=archived-s-old-1]', 'archived');
+    await hasText('[data-testid=archived-s-old-1]', 'Archived');
+    assert.ok(await exec("return !!document.querySelector('[data-testid=archived-s-old-1] svg')"), 'said with its icon');
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=session-s-old-1] [data-act=resume]')")), 'no Resume on an archived session');
-    await $('[data-testid=arestore-s-old-1]');
+    // Restore is its one action: in the inspector beside the list (on the row itself with the inspector closed), with a note that it is read only
+    await click('[data-testid=read-s-old-1]');
+    await shownIs('s-old-1');
+    await hasText('#pane [data-testid=pane-primary]', 'Restore');
+    await hasText('#pane [data-testid=pane-archived]', 'read only');
     await shot('45-sessions-archived');
     await dbl('[data-testid=read-s-old-1]');
     await hasText('[data-testid=chat] .a-msg.ai', 'The old manifests are tidy.');
@@ -3917,10 +4108,12 @@ description: Bulk skill ${i}
     await waitFor(async () => !(await exec("return !!document.querySelector('[data-testid=welcome-back]')")), 'the dialog closed');
     await nav('#sessions?days=all');
     await hasText('[data-testid=session-desk-s1] .a-pc', 'DESK');
-    assert.ok(!(await exec("return !!document.querySelector('[data-testid=session-desk-s1] [data-act=resume]')")), 'a past computer\'s session is not resumed here as a local one');
+    await click('[data-testid=read-desk-s1]');
+    await shownIs('desk-s1');
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=session-desk-s1] [data-act=resume], #pane [data-act=resume]')")), 'a past computer\'s session is not resumed here as a local one');
     // Restore: the archived session goes back where Claude Code looks for its folder, byte for byte, and resumes there
     const archived = zlib.zstdDecompressSync(fs.readFileSync(path.join(archiveDir, 'platform-gitops', month, 'claude-claude-main-s-old-1.jsonl.zst')));
-    await click('[data-testid=arestore-s-old-1]');
+    await rowAction('s-old-1', 'arestore-s-old-1');
     await hasText('#toast', 'Restored');
     const back = path.join(home, '.claude', 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'), 's-old-1.jsonl');
     assert.ok(fs.existsSync(back) && fs.readFileSync(back).equals(archived), 'back in the tool\'s folder, as it was archived');
@@ -4240,7 +4433,7 @@ description: Bulk skill ${i}
   });
 
   await test('a project name being typed in place is not wiped by a background refresh', async () => {
-    await nav('#projects?days=all');
+    await nav('#sessions?list=projects&days=all');
     await click('[data-testid=project-cards] [data-act=project-rename]');
     await page.fill('input.a-rename', 'Half typed');
     await refreshed();

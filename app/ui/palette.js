@@ -75,7 +75,8 @@ function build() {
   const live = st.profiles.reduce((n, p) => n + p.running.length, 0) + ((pcs || {}).peers || []).reduce((n, p) => n + (p.running || []).length, 0);
   for (const [id, desc] of PAGES) to(navIcon(id), PAGE[id], id === 'sessions' && live ? `${live} running now` : desc, id, {}, { top: true });
   for (const [tab, v, ic2] of LIBRARY) to(icon(ic2), 'Library › ' + PAGE[v], TAB_DESC[tab], 'library', { tab }, { name: PAGE[v] });
-  for (const [id, desc] of MORE) to(navIcon(id), PAGE[id], desc, id);
+  // (Projects is a view of Sessions: the list of every project with its numbers)
+  for (const [id, desc] of MORE) to(navIcon(id), PAGE[id], desc, id === 'projects' ? 'sessions' : id, id === 'projects' ? { list: 'projects' } : {});
   for (const a of accts) to(toolIcon(a.tool, 18), 'Accounts › ' + a.name, `${label(a.tool)}: Start, limits, sessions`, 'account', { name: a.id }, { name: a.name });
   for (const p of projects) to(navIcon('projects'), 'Projects › ' + p.name, [apart.get(p.key).hint, 'its sessions'].filter(Boolean).join(', '), 'sessions', { project: p.key }, { name: p.name });
   for (const s of settings) to(navIcon('settings'), 'Settings › ' + s.title, '', 'settings', { tab: s.id }, { name: s.title });

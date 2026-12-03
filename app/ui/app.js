@@ -43,7 +43,7 @@ const redrawSoon = () => {
     drawing = true;
     try {
       if (editing()) S.dirty = true; // a dialog, or a name being typed, stays as it is; the page catches up when it closes
-      else if (S.route.view === 'projects') await refreshProjects(); // the tiles and rows take the new numbers where they are
+      else if (S.route.view === 'sessions' && S.route.params.list === 'projects') await refreshProjects(); // the tiles and rows take the new numbers where they are
       else await render(true);
     } finally { drawing = false; lastDraw = Date.now(); if (again) { again = false; redrawSoon(); } }
   }, Math.max(250, 4000 - (Date.now() - lastDraw)));

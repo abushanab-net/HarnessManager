@@ -15,6 +15,7 @@ import { computersStatus, syncOn, computers, nameOf, scope, setScope } from './c
 import { pageHead, plural, seg } from './parts.js';
 import { resumeData, canResume, reasonShort } from './resume.js';
 import { sendAnswer } from './sessions.js';
+import { pinBtn as pinOf, pinMark as markOf, shelfHtml } from './shelf.js';
 
 const RANGES = [['today', 0], ['7d', 168], ['30d', 720], ['all', 24 * 400]], RANGE_LABEL = { today: 'Today', '7d': '7 d', '30d': '30 d', all: 'All' };
 // the range, as the tokens figure says it: "48.2M tokens today", "in 7 days"
@@ -446,13 +447,11 @@ function draw(sheet) {
   // a row's Pin project / Unpin, for the project its session ran in (none for a session without a folder); the
   // existing pin action does the work, and the shelf follows through the hm:pins event
   const isPinned = (key) => !!key && pins.some((p) => p.key === key);
-  const pinBtn = (key, name, small = false) => { if (!key) return '<span class="td-nopin"></span>'; const on = isPinned(key), sayPin = `${on ? 'Unpin project' : 'Pin project'} ${name || ''}`.trim();
-    return `<button type="button" class="btn sm td-pin ${small ? 'icon' : ''} ${on ? 'on' : ''}" data-act="project-pin" data-key="${esc(key)}" data-on="${on ? '' : '1'}" aria-pressed="${on}" aria-label="${esc(sayPin)}" title="${esc(sayPin)}${on ? '. It leaves the shelf; its sessions stay.' : '. It joins the shelf, ready for a new session.'}" data-testid="row-pin">${icon(on ? 'pinned' : 'pin', true)}<span class="lbl">${on ? 'Unpin' : 'Pin project'}</span></button>`; };
-  const pinMark = (key) => (isPinned(key) ? `${icon('pinned', true)}<span class="b-sr">Pinned project </span>` : '');
+  const pinBtn = (key, name, small = false) => pinOf(key, name, isPinned(key), small);
+  const pinMark = (key) => markOf(isPinned(key));
 
-  // ---- the shelf of pinned projects: the chip opens the project's sessions, New starts a session in it, ✕ unpins
-  const shelf = `<div class="td-shelf" role="group" aria-label="Pinned projects" data-key="shelf" data-testid="shelf"><span class="lbl-s">${icon('pinned', true)}<span class="lbl">Pinned projects</span></span>${pins.map((p) => `<div class="td-pinned" data-key="pin-${esc(p.key)}" data-testid="shelf-${esc(p.key)}"><a class="pin-main" href="#sessions?project=${encodeURIComponent(p.key)}" title="${esc(p.root || p.remote || p.name)}. Shows its sessions." data-testid="shelf-open-${esc(p.key)}">${icon('pinned', true)}<span class="trunc">${esc(p.name)}</span>${p.live ? `<span class="sub">${p.live} live</span>` : ''}</a>${p.root ? `<button type="button" class="pin-new" data-act="project-new" data-dir="${esc(p.root)}" data-name="${esc(p.name)}" data-profile="" aria-label="New session in ${esc(p.name)}" title="New session in ${esc(p.name)}" data-testid="shelf-new-${esc(p.key)}">${icon('plus', true)}<span class="lbl">New</span></button>` : ''}<button type="button" class="pin-x" data-act="pin-off" data-key="${esc(p.key)}" aria-label="Unpin ${esc(p.name)}" title="Unpin ${esc(p.name)}. It leaves the shelf; its sessions stay." data-testid="shelf-unpin-${esc(p.key)}">${icon('x', true)}</button></div>`).join('')
-    || `<span class="td-shelf-empty" data-testid="shelf-empty">${icon('pin', true)}Nothing pinned yet. Use Pin project on a session to keep its project here.</span>`}</div>`;
+  // ---- the shelf of pinned projects (shelf.js, shared with Sessions): the chip opens the project's sessions, New starts a session in it, ✕ unpins
+  const shelf = shelfHtml(pins);
 
   // ---- Running now: a row per session; the header counts them per computer, and a count shows that computer's alone
   const live = sessions.filter((s) => s.computer === me).length, others = pcl.slice(1).map((c) => ({ ...c, n: sessions.filter((s) => s.computer === c.id).length })).filter((c) => c.n);
