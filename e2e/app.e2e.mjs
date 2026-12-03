@@ -410,8 +410,13 @@ try {
       await $('[data-testid=att-update-codex]');
       const d = await exec(`const q = (s) => document.querySelector(s);
         return { n: q('[data-testid=attention-count]').textContent, status: q('[data-testid=page-status]').textContent, title: q('[data-testid=att-work-max]').title, href: q('[data-testid=att-codex-main] a').getAttribute('href'),
-          items: [...document.querySelectorAll('[data-testid=attention] .ov-item')].map((i) => [i.querySelector('.two b').textContent, i.querySelector('.two span').textContent, [...i.querySelectorAll('button, a')].map((b) => b.textContent).join('|'), !!i.querySelector('img.ticon')]) };`);
-      assert.equal(d.n, '4', 'the header counts the entries');
+          cleanup: [...document.querySelectorAll('[data-testid^=att-cleanup-]')].map((i) => [i.querySelector('.two span').textContent, i.querySelector('a').getAttribute('href'), i.title]),
+          items: [...document.querySelectorAll('[data-testid=attention] .ov-item:not([data-testid^=att-cleanup-])')].map((i) => [i.querySelector('.two b').textContent, i.querySelector('.two span').textContent, [...i.querySelectorAll('button, a')].map((b) => b.textContent).join('|'), !!i.querySelector('img.ticon')]) };`);
+      assert.equal(d.n, String(4 + d.cleanup.length), 'the header counts the entries');
+      // the sample's Claude account keeps 30 days and nothing saves its history: one entry, opening Settings
+      assert.ok(d.cleanup.length >= 1, 'a Claude account whose history its own cleanup can delete');
+      assert.deepEqual(d.cleanup[0].slice(0, 2), ['History deleted after 30 days', '#settings']);
+      assert.ok(d.cleanup[0][2].includes('the archive is off'), d.cleanup[0][2]);
       assert.deepEqual(d.items.map((i) => i[0]), ['codex-main', 'work-max', 'client-acme', 'Codex'], 'one entry per account: used up, then running out, then a login, then a tool update');
       assert.ok(/^Week used up · back \d\d:\d\d$/.test(d.items[0][1]), d.items[0][1]);
       assert.ok(/^≈ Out 2[12] h before reset$/.test(d.items[1][1]), d.items[1][1]);
@@ -1310,7 +1315,7 @@ try {
       assert.equal(says, `${rows} settings`, `${id}: the head counts its rows`);
       counts.push(rows);
     }
-    assert.deepEqual(counts, [5, 7, 2, 2, 3, 3, 3, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay');
+    assert.deepEqual(counts, [5, 7, 2, 2, 3, 3, 3, 10], 'settings per section: Appearance has Text size too, Window and terminal has Session states, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups has Leave out accounts, big sessions, keep and encrypt');
   });
 
   await test('usage lives on Accounts: the chart, each row\'s tokens and cost, the range, and the old address', async () => {
@@ -1867,10 +1872,10 @@ try {
       const no = await pane();
       assert.deepEqual([no.primary, no.reason, (await paneFacts()).primaries], [null, 'running on LAPTOP', []], 'the reason, and no primary');
       assert.ok((await exec("return document.querySelector('[data-testid=pane-reason]').title")).includes('close it there first'), 'the whole reason on hover');
-      // archived: read only
+      // archived: Restore is its one action
       await pick('agy-conv-1');
       const old = await pane();
-      assert.deepEqual([old.primary, old.reason], [null, 'archived: it can be read, not resumed']);
+      assert.deepEqual([old.primary, old.reason], ['Restore', null]);
       assert.ok(old.state.startsWith('archived · ended'), old.state);
     }, `if (op === 'sessions') for (const g of r.groups) for (const s of g.sessions) {
         if (s.id === 's-main-1') s.open = true;
@@ -3594,8 +3599,13 @@ description: Bulk skill ${i}
       dir: document.querySelector('[data-testid=st-archive-dir]').textContent, restore: !!document.querySelector('[data-testid=restore-open]') }`);
     assert.equal(d.title, 'Backups');
     assert.ok(d.folder && !d.transcripts, 'backups go to the sync folder; transcripts stay out by default');
-    assert.equal(d.days, '30 days');
+    assert.equal(d.days, 'Never', "the archive deletes the tools' files, so it waits for an age to be chosen");
     assert.ok(d.sync && d.dir.includes('No folder') && d.restore, JSON.stringify(d));
+    // Preview with the archive off: what an age would move, nothing moved, and how to start it
+    await click('[data-testid=archive-preview]');
+    await hasText('#toast', 'The archive is off');
+    // nothing copies Claude Code's sessions before it deletes them (30 days), so Settings says so
+    await hasText('[data-testid=st-cleanup-risk]', 'the archive is off');
     await exec("document.querySelector('[data-testid=sec-backups]').scrollIntoView()");
     await shot('44-settings-backups-archive');
     // an old session, three days old: a one-day age and hrm archive now move it into the chosen folder (and the sync folder)
@@ -3621,10 +3631,11 @@ description: Bulk skill ${i}
     await nav('#sessions?days=all');
     await hasText('[data-testid=archived-s-old-1]', 'archived');
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=session-s-old-1] [data-act=resume]')")), 'no Resume on an archived session');
+    await $('[data-testid=arestore-s-old-1]');
     await shot('45-sessions-archived');
     await dbl('[data-testid=read-s-old-1]');
     await hasText('[data-testid=chat] .a-msg.ai', 'The old manifests are tidy.');
-    await hasText('[data-testid=resume-reason]', 'archived');
+    await hasText('[data-testid=archive-restore]', 'Restore');
     await shot('46-session-archived');
     // Restore… from a backup made now: the preview counts this computer's history and names it; merging adds nothing
     await nav('#settings?tab=backups');
@@ -3675,6 +3686,15 @@ description: Bulk skill ${i}
     await nav('#sessions?days=all');
     await hasText('[data-testid=session-desk-s1] .a-pc', 'DESK');
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=session-desk-s1] [data-act=resume]')")), 'a past computer\'s session is not resumed here as a local one');
+    // Restore: the archived session goes back where Claude Code looks for its folder, byte for byte, and resumes there
+    const archived = zlib.zstdDecompressSync(fs.readFileSync(path.join(archiveDir, 'platform-gitops', month, 'claude-claude-main-s-old-1.jsonl.zst')));
+    await click('[data-testid=arestore-s-old-1]');
+    await hasText('#toast', 'Restored');
+    const back = path.join(home, '.claude', 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'), 's-old-1.jsonl');
+    assert.ok(fs.existsSync(back) && fs.readFileSync(back).equals(archived), 'back in the tool\'s folder, as it was archived');
+    await waitFor(() => readLines(termLog).some((t) => t.args && t.args[1] === 'claude-main' && t.args[3] === '--resume' && String(t.args[4]).endsWith('s-old-1.jsonl') && t.args[5] === '--fork-session'), 'resumed from the restored file');
+    assert.ok(fs.existsSync(path.join(archiveDir, 'platform-gitops', month, 'claude-claude-main-s-old-1.jsonl.zst')), 'the archive keeps its copy');
+    await waitFor(() => exec("return !document.querySelector('[data-testid=archived-s-old-1]')"), 'listed as a session of the tool again');
   });
 
   // ---- index and watcher (WP-10) ----

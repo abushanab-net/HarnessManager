@@ -670,7 +670,8 @@ fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>) -> Result<Vec<
         m.open_elsewhere = !l.archived && elsewhere.contains(&m.id);
         if l.archived {
             m.archived = true;
-            m.resumable = (m.device != *me).then(|| serde_json::json!(crate::archive::REFUSAL));
+            // null: Restore puts it back here (its copy is reachable and its account is here); else why not
+            m.resumable = crate::archive::unrestorable(reg, &m).map(|w| serde_json::json!(w));
         } else if m.device != *me {
             m.resumable = Some(crate::transcripts::resumable(&m, &roots, reg));
         } else {
@@ -865,7 +866,7 @@ pub fn transcript(ctx: &Ctx, profile: &str, session_id: &str) -> Result<Transcri
     let reg = ctx.registry()?;
     let p = reg.get(profile)?;
     let s = session_row(ctx, &reg, profile, session_id)?;
-    if s.archived { return crate::archive::transcript(&s); }
+    if s.archived { return crate::archive::transcript(ctx, &s); }
     let mut t = harness::of(p).transcript(ctx, p, &s)?;
     t.meta = s;
     Ok(t)
@@ -1302,6 +1303,8 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
     let mut fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
     let mut v = serde_json::to_value(&fresh.settings)?;
     if v.get(key).is_none() { bail!("no setting named {key}"); }
+    // choosing an age is what turns the archive on (Never turns it off): it is never on by a default alone
+    if key == "archive_days" { v["archive_on"] = serde_json::json!(value.as_u64().map(|d| d > 0).unwrap_or(false)); }
     v[key] = value;
     let from = fresh.registry_path();
     fresh.settings = serde_json::from_value(v).with_context(|| format!("that value does not fit {key}"))?;
@@ -1315,6 +1318,8 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
         // a list already there is kept (a second computer joins a shared one that way); else this one goes along
         if to.exists() { Registry::load(&to)?; } else { Registry::load(&from)?.save(&to).with_context(|| format!("could not put the account list at {}; it stays where it was", to.display()))?; }
     }
+    // sealing needs the ring key: the first computer to turn it on makes one (the window then shows its recovery key)
+    if key == "archive_seal" && fresh.settings.archive_seal && !crate::sync::hub::has_ring(&fresh) { crate::sync::hub::ring_make(&fresh)?; }
     fresh.save_settings()?;
     // the block goes into every prompt file, or out of it, with the switch
     if key == "agent_hint" { crate::items::apply_hint(&fresh, &fresh.registry()?)?; }
