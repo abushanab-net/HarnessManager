@@ -19,7 +19,7 @@ import './computers-page.js';
 import './palette.js';
 
 document.documentElement.dataset.theme = 'dark';
-document.getElementById('brand-mark').innerHTML = brandMark(26);
+document.getElementById('brand-mark').innerHTML = brandMark(26, true); // the Interlocking H in one ink, on the accent tile
 
 // moving to another page draws it (core.js closes the dialog, the menu and the notice of the page left)
 window.addEventListener('hashchange', () => render());
@@ -53,7 +53,7 @@ let stale = false;
 const refreshed = async () => {
   if (!(await shown())) { stale = true; return; }
   stale = false; setFresh();
-  if (['home', 'accounts', 'account', 'projects', 'sessions'].includes(S.route.view)) redrawSoon();
+  if (['home', 'accounts', 'account', 'usage', 'projects', 'sessions'].includes(S.route.view)) redrawSoon();
 };
 if (ev) ev.listen('refreshed', () => { S.usageAt = Date.now(); refreshed(); });
 if (ev) onShown(() => { if (stale) { stale = false; refreshed(); } });
@@ -63,7 +63,7 @@ if (ev) onShown(() => { if (stale) { stale = false; refreshed(); } });
 loadState().then((st) => { setAppUpdates(st.app_updates); const v = document.getElementById('nav-version'); if (v) v.textContent = 'v' + st.version; }).catch(() => {});
 // a newer Harness Manager found by an earlier check: the dot on Settings
 call('self_latest').then((v) => v && setSelfUpdate(v)).catch(() => {});
-// the pinned projects under Projects
+// the pinned projects: kept in S.pins for the pages that will draw their shelf (core.js drawPins)
 call('projects', { days: 30 }).then(drawPins).catch(() => {});
 restoreFolds();
 S.usageAt = Date.now();

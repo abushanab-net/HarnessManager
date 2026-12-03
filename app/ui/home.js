@@ -5,7 +5,7 @@
 // Measured numbers are plain; estimates carry ≈; — means not read. No tokens-per-second on this page.
 
 import { S, call, view, render, attempt, loadState, action, acctName, shownTools, warmPage, keepPage, patch, openDialog, dlgHead, dialogOpen, mutate, openMenu, needsMark } from './core.js';
-import { esc, fmt, hm, dur, toolIcon } from './lib.js';
+import { esc, fmt, hm, dur, toolIcon, brandMark } from './lib.js';
 import { accountViews, metricsOf, fmtDuration, fmtAbsoluteReset, money, TOOL, w5of, wkof, showUsed } from './accounts.js';
 import { creditText, freshCredits, freshReset, resetHint, limitSlots, roomCls, roomText } from './limits.js';
 import { computersStatus, syncOn, computers, nameOf, scope, setScope } from './computers.js';
@@ -287,7 +287,7 @@ function draw(sheet) {
   const tools = shownTools(state), accts = accountViews(state, k, now, pcs), pcl = pcList(state, pcs), me = pcl[0].id;
   const sessions = runningSessions(state, d, pcs, me, titles);
   const isFresh = !accts.some((a) => a.measured) && !d.requests.total && !sessions.length;
-  if (isFresh && (!accts.length || !localStorage.getItem('hm.firstrun'))) { patch(sheet, firstRun(state, accts, tools)); const m = sheet.querySelector('#empty-mark'); if (m) m.innerHTML = document.getElementById('brand-mark').innerHTML; keepPage(sheet, wk); return; }
+  if (isFresh && (!accts.length || !localStorage.getItem('hm.firstrun'))) { patch(sheet, firstRun(state, accts, tools)); const m = sheet.querySelector('#empty-mark'); if (m) m.innerHTML = brandMark(44); keepPage(sheet, wk); return; }
   const m = metricsOf(accts), risk = m.primaryRisk, peers = syncOn(pcs) && (pcs.peers || []).length > 0;
   const fmtAt = (at) => fmtAbsoluteReset(at, now);
   // the status: the accounts used up or on pace to run out before their reset (two at most), else what runs now

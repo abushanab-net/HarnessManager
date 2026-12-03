@@ -7,10 +7,21 @@ import { esc } from './lib.js';
 /** Every view's stable name: the head's title, the lit item in the sidebar and the window's title. A detail view
  * (an account, a session, an MCP server being edited) carries the name of the page it belongs to. */
 export const PAGE = {
-  home: 'Overview', sessions: 'Sessions', session: 'Sessions', projects: 'Projects', accounts: 'Accounts', account: 'Accounts',
-  computers: 'Computers', mcp: 'MCP servers', 'mcp-edit': 'MCP servers', skills: 'Skills', prompts: 'System prompts',
+  home: 'Today', sessions: 'Sessions', session: 'Sessions', projects: 'Projects', accounts: 'Accounts', account: 'Accounts', usage: 'Usage',
+  library: 'Library', computers: 'Computers', mcp: 'MCP servers', 'mcp-edit': 'MCP servers', skills: 'Skills', prompts: 'System prompts',
   routing: 'API keys & routing', apps: 'Apps', cli: 'CLI reference', settings: 'Settings',
 };
+
+/** The Daybook rail has six destinations; every view belongs to one, which is the item lit while the view shows.
+ * Computers has no item: it is reached from the computer switcher in the top bar, which is marked instead. */
+export const RAIL = {
+  home: 'home', sessions: 'sessions', session: 'sessions', projects: 'sessions', accounts: 'accounts', account: 'accounts', usage: 'usage',
+  library: 'library', mcp: 'library', 'mcp-edit': 'library', skills: 'library', prompts: 'library', routing: 'library', apps: 'library',
+  settings: 'settings', cli: 'settings', computers: '',
+};
+
+/** Library's tabs, in the order they are drawn: [tab (the address's ?tab=), the view that draws it, its icon in lib.js]. */
+export const LIBRARY = [['mcp', 'mcp', 'plug'], ['skills', 'skills', 'spark'], ['prompts', 'prompts', 'chat'], ['apps', 'apps', 'box'], ['routes', 'routing', 'key']];
 
 const head = (lead, title, titleAttrs, status, statusCls, actions) => `<header class="page-head" data-testid="page-head">${lead ? `<div class="lead">${lead}</div>` : ''}<div class="grow"><h1 class="title" ${titleAttrs}>${title}</h1>${status ? `<div class="status ${statusCls}" data-testid="page-status">${status}</div>` : ''}</div>${actions ? `<div class="actions">${actions}</div>` : ''}</header>`;
 

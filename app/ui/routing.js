@@ -6,8 +6,7 @@ import { call, view, go, attempt, mutate, changed, acctName, openDialog, closeDi
 import { esc, fmt, hm, dur } from './lib.js';
 import { pageHead } from './parts.js';
 
-// Usage by account lives on Accounts now; the old address still works
-view('usage', async () => { go('accounts'); });
+// (#usage was an old name of Accounts that led there; it is the Usage page now, drawn in accounts.js)
 
 const panel = (title, body, testid = '') => `<section class="panel-card" ${testid ? `data-testid="${testid}"` : ''}><div class="panel-head"><h2 class="panel-title">${title}</h2></div>${body}</section>`;
 const empty = (title, text = '') => `<div class="b-empty"><b>${esc(title)}</b><span class="muted">${esc(text)}</span></div>`;

@@ -71,7 +71,7 @@ action('apps-check', async () => {
 function watchVersion(id, before) {
   const end = Date.now() + 120000;
   const t = setInterval(async () => {
-    if (Date.now() > end || S.route.view !== 'apps') return clearInterval(t);
+    if (Date.now() > end || S.route.page !== 'apps') return clearInterval(t);
     const d = await call('apps').catch(() => null);
     const a = d && d.apps.find((x) => x.id === id);
     if (a && (a.version || null) !== before) { clearInterval(t); toast(a.path ? `${a.label} is now ${a.version || 'installed'}` : `${a.label} is uninstalled`); render(); }
