@@ -78,16 +78,27 @@ impl Keyed {
 /// A certificate's fingerprint as the QR code carries it: SHA-256 of its DER, hex.
 pub fn fingerprint(cert_der: &[u8]) -> String { hex::encode(Sha256::digest(cert_der)) }
 
-/// What the QR code says: `hm-phone:1?h=<host:port>&c=<code>&f=<fingerprint>`.
-pub fn qr(host_port: &str, code: &str, fingerprint: &str) -> String { format!("hm-phone:1?h={host_port}&c={code}&f={fingerprint}") }
+/// What the QR code says: `hm-phone:1?h=<host:port>&c=<code>&f=<fingerprint>`, and when the computer has more than
+/// one address, the others after the first in `a=<host:port>,<host:port>…`, in the order to try them. An app that
+/// reads only `h` still pairs at the first.
+pub fn qr(hosts: &[String], code: &str, fingerprint: &str) -> String {
+    let (first, rest) = hosts.split_first().map_or(("", &[][..]), |(f, r)| (f.as_str(), r));
+    let more = if rest.is_empty() { String::new() } else { format!("&a={}", rest.join(",")) };
+    format!("hm-phone:1?h={first}&c={code}&f={fingerprint}{more}")
+}
 
-/// A QR code read back: `(host:port, code, fingerprint)`.
-pub fn parse_qr(s: &str) -> Result<(String, String, String)> {
+/// A QR code read back: `(the addresses in order, h first; code; fingerprint)`.
+pub fn parse_qr(s: &str) -> Result<(Vec<String>, String, String)> {
     let q = s.trim().strip_prefix("hm-phone:1?").context("not a Harness Manager pairing code")?;
-    let get = |k: &str| q.split('&').find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('='))).map(String::from).with_context(|| format!("the pairing code has no {k}"));
+    let find = |k: &str| q.split('&').find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('='))).map(String::from);
+    let get = |k: &str| find(k).with_context(|| format!("the pairing code has no {k}"));
     let (h, c, f) = (get("h")?, get("c")?, get("f")?);
     check_code(&c)?;
-    Ok((h, c, f))
+    let mut hosts = vec![h];
+    for a in find("a").unwrap_or_default().split(',').map(str::trim).filter(|a| !a.is_empty()) {
+        if !hosts.iter().any(|h| h == a) { hosts.push(a.into()); }
+    }
+    Ok((hosts, c, f))
 }
 
 /// What the phone seals to the computer in `POST /pair/phone/finish`.
@@ -170,10 +181,25 @@ mod tests {
 
     #[test]
     fn the_qr_code_reads_back() {
-        let s = qr("pc.local:4242", "012345", "ab12");
+        let s = qr(&["pc.local:4242".into()], "012345", "ab12");
         assert_eq!(s, "hm-phone:1?h=pc.local:4242&c=012345&f=ab12");
-        assert_eq!(parse_qr(&s).unwrap(), ("pc.local:4242".into(), "012345".into(), "ab12".into()));
+        assert_eq!(parse_qr(&s).unwrap(), (vec!["pc.local:4242".into()], "012345".into(), "ab12".into()));
         assert!(parse_qr("hm-phone:1?h=x&c=1&f=y").is_err());
         assert!(parse_qr("https://example.com").is_err());
+    }
+
+    /// Several addresses: `h` is the first, so an app that reads only `h` (up to 1.16.0) still pairs; the rest ride in
+    /// `a`, in order, and a code from before `a` reads back as one address.
+    #[test]
+    fn several_addresses_ride_in_order_beside_the_first() {
+        let hosts: Vec<String> = vec!["192.168.3.189:51234".into(), "100.90.128.3:51234".into(), "PC.local:51234".into(), "PC:51234".into()];
+        let s = qr(&hosts, "012345", "ab12");
+        assert_eq!(s, "hm-phone:1?h=192.168.3.189:51234&c=012345&f=ab12&a=100.90.128.3:51234,PC.local:51234,PC:51234");
+        assert_eq!(parse_qr(&s).unwrap().0, hosts);
+        // what an app up to 1.16.0 read: h, c and f, whatever follows
+        let old = |k: &str| s.strip_prefix("hm-phone:1?").unwrap().split('&').find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('='))).unwrap().to_string();
+        assert_eq!((old("h"), old("c"), old("f")), ("192.168.3.189:51234".into(), "012345".into(), "ab12".into()));
+        // a repeated or empty entry is dropped; the order kept
+        assert_eq!(parse_qr("hm-phone:1?h=a:1&c=012345&f=ab&a=b:1,,a:1,c:1").unwrap().0, vec!["a:1".to_string(), "b:1".into(), "c:1".into()]);
     }
 }

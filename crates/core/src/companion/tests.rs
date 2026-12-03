@@ -73,8 +73,8 @@ fn joined(rt: &tokio::runtime::Runtime, d: &Desk) -> (PhoneIdentity, Joining) { 
 fn joined_as(rt: &tokio::runtime::Runtime, d: &Desk, me: PhoneIdentity) -> (PhoneIdentity, Joining) {
     let v = d.rt.phone_pair_start(&d.ctx, Some("127.0.0.1")).unwrap();
     let qr = v["qr"].as_str().unwrap().to_string();
-    let (host, code, _) = pairing::parse_qr(&qr).unwrap();
-    assert_eq!((host, code.as_str()), (format!("127.0.0.1:{}", v["port"]), v["code"].as_str().unwrap()));
+    let (hosts, code, _) = pairing::parse_qr(&qr).unwrap();
+    assert_eq!((hosts, code.as_str()), (vec![format!("127.0.0.1:{}", v["port"])], v["code"].as_str().unwrap()));
     let j = rt.block_on(join::join_qr(&qr, &me, "Pixel 9", "android")).unwrap();
     let st = d.rt.phone_pair_status().unwrap();
     assert_eq!((st["state"].as_str(), st["phone"]["name"].as_str()), (Some("confirm"), Some("Pixel 9")));

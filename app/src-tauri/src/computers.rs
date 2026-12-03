@@ -107,6 +107,13 @@ pub fn phones_pair_refuse(state: &AppState, _: &Ctx, a: &Value) -> Result<Value>
 
 pub fn phones_pair_cancel(state: &AppState, _: &Ctx, a: &Value) -> Result<Value> { state.peers()?.phone_pair_cancel(&s(a, "attempt")?) }
 
+/// Whether Windows Firewall likely refuses phones and computers on this network (`firewall::verdict`); `{fresh}` reads
+/// the rules again.
+pub fn firewall_check(_: &AppState, _: &Ctx, a: &Value) -> Result<Value> { crate::firewall::check(a["fresh"] == true) }
+
+/// The owner pressed Allow on this network…: the rule for this app on Private networks, then the check again.
+pub fn firewall_allow(_: &AppState, _: &Ctx, _: &Value) -> Result<Value> { crate::firewall::allow() }
+
 /// `text` as a QR code in SVG, black on white with its quiet zone (a phone camera reads it in either theme).
 fn qr_svg(text: &str) -> Result<String> {
     let svg = qrcode::QrCode::new(text)?.render::<qrcode::render::svg::Color>().min_dimensions(176, 176).build();
@@ -118,7 +125,7 @@ fn qr_svg(text: &str) -> Result<String> {
 mod tests {
     #[test]
     fn qr_svg_is_an_svg_element() {
-        let s = super::qr_svg("hm-phone:1?h=10.0.0.2:47100&c=481920&f=ab12").unwrap();
+        let s = super::qr_svg("hm-phone:1?h=10.0.0.2:47100&c=481920&f=ab12&a=PC.local:47100,PC:47100").unwrap();
         assert!(s.starts_with("<svg") && s.ends_with("</svg>") && s.contains("<path"), "{s}");
     }
 }

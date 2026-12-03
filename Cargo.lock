@@ -2166,6 +2166,7 @@ name = "hrm-app"
 version = "1.16.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "hrm-core",
  "qrcode",
  "serde_json",
