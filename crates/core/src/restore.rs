@@ -55,6 +55,8 @@ struct History {
     profiles: Vec<Value>,
     /// (device, incarnation, last seq) of every journal read from a folder
     cursors: Vec<(String, String, i64)>,
+    /// (zip, entry, device) of every `transcripts/<harness>/<profile>/<id>.jsonl.zst` a backup holds; read when merged
+    transcripts: Vec<(PathBuf, String, String)>,
 }
 
 impl History {
@@ -67,8 +69,15 @@ impl History {
             _ => { self.sessions.insert(key.to_string(), (m, device.to_string())); }
         }
     }
+    /// One row per session: a copy this computer can reach wins over one it cannot (a backup's row can name a
+    /// folder that moved since), else the first.
     fn archived(&mut self, row: Value) {
-        if let Some(k) = row["key"].as_str() { self.archived.entry(k.to_string()).or_insert(row); }
+        let Some(k) = row["key"].as_str() else { return };
+        let reachable = |r: &Value| Path::new(r["path"].as_str().unwrap_or("")).is_file();
+        match self.archived.get(k) {
+            Some(old) if reachable(old) || !reachable(&row) => {}
+            _ => { self.archived.insert(k.to_string(), row); }
+        }
     }
     fn device(&mut self, id: &str, name: &str) {
         if !id.is_empty() && !self.devices.iter().any(|(i, _)| i == id) { self.devices.push((id.to_string(), name.to_string())); }
@@ -112,11 +121,61 @@ fn read_zip(path: &Path, h: &mut History) -> Result<()> {
     if let Some(reg) = text("profiles.json").and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
         h.profiles.extend(reg["profiles"].as_array().cloned().unwrap_or_default());
     }
+    let names: Vec<String> = z.file_names().flatten().map(|n| n.to_string()).filter(|n| n.starts_with("transcripts/") && n.ends_with(".jsonl.zst")).collect();
+    for name in names { h.transcripts.push((path.to_path_buf(), name, me.clone())); }
     Ok(())
 }
 
+/// A backup's transcripts of sessions the tool no longer has come back as archived sessions: kept compressed in
+/// `<data>/transcripts/from-backup/<device>/...` with a sidecar like the archive's, listed, readable, and put back in
+/// the tool by `archive::restore`. A session whose file is still where the tool keeps it is left alone. Returns how many.
+fn restore_transcripts(ctx: &Ctx, h: &History) -> Result<usize> {
+    let mut n = 0;
+    for (zip, entry, device) in &h.transcripts {
+        let parts: Vec<&str> = entry.trim_end_matches(".jsonl.zst").split('/').collect();
+        let [_, harness_id, profile, id] = parts[..] else { continue };
+        if crate::harness::by_id(harness_id).is_none() || !crate::util::safe_name(profile) || !crate::util::safe_name(id) || !crate::sync::peer::store::safe_origin(device) { continue; }
+        let key = format!("{harness_id}/{profile}/{id}");
+        let Some((m, _)) = h.sessions.get(&key) else { continue };
+        if Path::new(&m.source_path).is_file() { continue; }
+        let known = ctx.db.with(|c| { crate::archive::tables(c)?; Ok(c.prepare("select 1 from archived where key=?")?.exists([&key])?) })?;
+        if known { continue; }
+        let packed = {
+            let mut z = zip::ZipArchive::new(std::fs::File::open(zip)?)?;
+            let mut f = z.by_name(entry)?;
+            let mut b = vec![];
+            f.read_to_end(&mut b)?;
+            b
+        };
+        // a sealed one opens with the ring key and is kept open here: the data folder is this computer's own
+        let packed = match crate::archive::unseal_copy(ctx, packed) { Ok(p) => p, Err(e) => { crate::log::warn(&format!("restore: {entry}: {e:#}")); continue } };
+        let Ok(plain) = zstd::decode_all(&packed[..]) else { crate::log::warn(&format!("restore: {entry} does not open")); continue };
+        let copy = ctx.data.join("transcripts").join("from-backup").join(device).join(harness_id).join(profile).join(format!("{id}.jsonl.zst"));
+        write_atomic(&copy, &packed)?;
+        let mut meta = m.clone();
+        meta.archived = true;
+        meta.open = false;
+        meta.open_elsewhere = false;
+        meta.source_path = copy.display().to_string();
+        let info = json!({"session": meta, "sha256": crate::util::sha256_hex(&packed), "source_sha256": crate::util::sha256_hex(&plain), "source_bytes": plain.len(), "bytes": packed.len(),
+            "archived_at": now_ms(), "device": device, "original": m.source_path, "from_backup": zip});
+        write_atomic(&crate::archive::sidecar(&copy), serde_json::to_string_pretty(&info)?.as_bytes())?;
+        ctx.db.with(|c| {
+            c.execute("insert or ignore into archived(key, harness, profile, id, device, json, path, bytes, at) values(?,?,?,?,?,?,?,?,?)",
+                params![key, harness_id, profile, id, device, serde_json::to_string(&meta)?, meta.source_path, packed.len() as i64, now_ms()])?;
+            // listed once: as the archived session it now is, not also as the journal's row of another computer, nor
+            // as the scan's cache row of the file that is gone
+            c.execute("delete from sessions where key=? and device=? and instr(key, '|') = 0 and device <> ?", params![key, device, ctx.db.device])?;
+            c.execute("delete from sessions where key=?", [format!("{harness_id}|{profile}|{}", m.source_path)])?;
+            Ok(())
+        })?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// A sync folder: every computer's journal in manifest order, the newest backup of each, and the archive's metas.
-fn read_folder(root: &Path, h: &mut History) -> Result<()> {
+fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
     let devices = root.join("devices");
     if !devices.is_dir() && !root.join("backups").is_dir() && !root.join("archive").is_dir() { bail!("{} is not a sync folder (no devices, backups or archive in it)", root.display()); }
     for e in std::fs::read_dir(&devices).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
@@ -160,9 +219,12 @@ fn read_folder(root: &Path, h: &mut History) -> Result<()> {
     let mut metas = vec![];
     walk_files(&root.join("archive"), &|f| f.extension().map(|e| e == "json").unwrap_or(false), &mut metas);
     for f in metas {
-        let Some(v) = crate::util::read_json(&f) else { continue };
+        // a sealed one opens with the ring key; without it, the session is not listed from here
+        let Some(v) = crate::archive::read_sidecar(ctx, &f) else { continue };
         let Ok(mut m) = serde_json::from_value::<SessionMeta>(v["session"].clone()) else { continue };
         let copy = f.with_extension("jsonl.zst");
+        // put back in the tool since: not archived any more (until it is archived again, after that)
+        if v["restored_at"].as_i64().unwrap_or(0) > v["archived_at"].as_i64().unwrap_or(0) { continue; }
         if m.id.is_empty() || !copy.is_file() { continue; }
         m.source_path = copy.display().to_string();
         m.archived = true;
@@ -173,11 +235,11 @@ fn read_folder(root: &Path, h: &mut History) -> Result<()> {
     Ok(())
 }
 
-fn read(src: &Source) -> Result<History> {
+fn read(ctx: &Ctx, src: &Source) -> Result<History> {
     let mut h = History::default();
     match src {
         Source::Zip(p) => read_zip(p, &mut h)?,
-        Source::Folder(p) => read_folder(p, &mut h)?,
+        Source::Folder(p) => read_folder(ctx, p, &mut h)?,
     }
     Ok(h)
 }
@@ -200,12 +262,12 @@ fn counts(ctx: &Ctx, h: &History, src: &Source) -> Value {
     let newest = h.usage.values().filter_map(|r| r["ts"].as_i64()).chain(h.sessions.values().map(|(m, _)| m.last_active_at)).max();
     let (kind, path) = match src { Source::Zip(p) => ("zip", p), Source::Folder(p) => ("folder", p) };
     json!({"source": kind, "path": path, "computers": computers, "requests": h.usage.len(), "tokens": tokens, "sessions": h.sessions.len(), "accounts": accounts.len(),
-        "archived": h.archived.len(), "newest": newest, "this": this_computer(ctx, h).map(|(id, name)| json!({"id": id, "name": name, "can_adopt": crate::sync::peer::identity::has_key(&id)})),
+        "archived": h.archived.len(), "transcripts": h.transcripts.len(), "newest": newest, "this": this_computer(ctx, h).map(|(id, name)| json!({"id": id, "name": name, "can_adopt": crate::sync::peer::identity::has_key(&id)})),
         "empty": h.usage.is_empty() && h.sessions.is_empty() && h.archived.is_empty() && h.quotas.is_empty()})
 }
 
 /// What a source holds, before anything is merged.
-pub fn preview(ctx: &Ctx, src: &Source) -> Result<Value> { Ok(counts(ctx, &read(src)?, src)) }
+pub fn preview(ctx: &Ctx, src: &Source) -> Result<Value> { Ok(counts(ctx, &read(ctx, src)?, src)) }
 
 /// Another computer answers to this id now: heard from or connected within five minutes.
 fn live_peer(ctx: &Ctx, id: &str) -> Result<bool> {
@@ -215,7 +277,7 @@ fn live_peer(ctx: &Ctx, id: &str) -> Result<bool> {
 
 /// The merge. Returns what was added: `{usage, sessions, quota, tags, peers, archived, profiles, adopted, device}`.
 pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
-    let h = read(src)?;
+    let h = read(ctx, src)?;
     let me = ctx.settings.device_id.clone();
     let this = this_computer(ctx, &h);
     let adopted = if adopt {
@@ -265,6 +327,10 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         tx.commit()?;
         Ok(json!({"usage": n[0], "sessions": n[1], "quota": n[2], "tags": n[3], "peers": n[4], "archived": n[5]}))
     })?;
+    // a backup's transcripts of sessions the tool lost: listed as archived, so they can be read and restored
+    let from_zip = restore_transcripts(ctx, &h)?;
+    added["archived"] = json!(added["archived"].as_u64().unwrap_or(0) + from_zip as u64);
+    added["transcripts"] = json!(from_zip);
     // the account list: accounts not here by name come back (no keys or logins: each asks to log in when first used)
     let mut profiles = 0;
     if !h.profiles.is_empty() {
@@ -378,7 +444,7 @@ mod tests {
         assert!(b.registry().unwrap().profiles.iter().any(|p| p.name == "work"));
         // again: nothing
         let r = run(&b, &src, false).unwrap();
-        assert_eq!(r, json!({"usage": 0, "sessions": 0, "quota": 0, "tags": 0, "peers": 0, "archived": 0, "profiles": 0, "adopted": false, "device": null}), "{r}");
+        assert_eq!(r, json!({"usage": 0, "sessions": 0, "quota": 0, "tags": 0, "peers": 0, "archived": 0, "transcripts": 0, "profiles": 0, "adopted": false, "device": null}), "{r}");
         assert_eq!((count(&b, "select count(*) from usage"), count(&b, "select count(*) from sessions"), count(&b, "select count(*) from quota_hist"), count(&b, "select count(*) from archived")), (2, 1, 2, 1));
     }
 

@@ -3,9 +3,9 @@
 // prompt whose text differs from the file says so, with the write as the next action, and the finding leads the head.
 
 import { S, call, view, toast, attempt, mutate, changed, confirmDialog, action, render, shownTools, patch } from './core.js';
-import { esc, toolIcon } from './lib.js';
-import { badge, field } from './mcp.js';
-import { pageHead, plural } from './parts.js';
+import { esc, toolIcon, icon } from './lib.js';
+import { badge } from './mcp.js';
+import { libHead, plural } from './parts.js';
 
 const FILE = { claude: 'CLAUDE.md', codex: 'AGENTS.md', opencode: 'AGENTS.md', agy: 'GEMINI.md', pi: 'AGENTS.md', omp: 'AGENTS.md' };
 let promptTool = 'claude', promptSel = null;
@@ -16,7 +16,7 @@ view('prompts', async (sheet) => {
   sheet.className = 'sheet';
   const d = await call('items');
   const hs = shownTools(S.state || await call('state')).filter((h) => h.caps.prompts);
-  if (!hs.length) return patch(sheet, `<div class="page-body b-page">${pageHead('prompts', 'No tool is shown; Apps chooses which tools to show.', '<button class="btn primary" data-act="go-apps">Choose tools</button>')}</div>`);
+  if (!hs.length) return patch(sheet, `<div class="page-body b-page">${libHead('prompts', 'No tool is shown; Apps chooses which tools to show.', '<button class="btn tonal" data-act="go-apps">Choose tools</button>')}</div>`);
   if (!hs.some((h) => h.id === promptTool)) promptTool = hs[0].id;
   const t = hs.find((h) => h.id === promptTool), file = FILE[t.id] || 'its prompt file';
   const list = d.prompts.filter((p) => p.harness === promptTool);
@@ -25,20 +25,24 @@ view('prompts', async (sheet) => {
   const on = list.find((p) => p.enabled), inFile = (p) => !!(live && p.enabled && p.body === live.own);
   // the status: the enabled prompt that is not what the file holds comes first; else which file the tool reads
   const status = `${on && live && !inFile(on) ? `${esc(on.title)} is enabled, but ${file} holds other text` : live ? `${file} is the file ${esc(t.label)} reads` : `${esc(t.label)} has no prompt file yet`}; ${plural(list.length, 'saved version')}.`;
-  const state = (p) => (inFile(p) ? badge('In the file', 'good') : p.enabled ? badge('Enabled · differs from the file', 'warn', 'Saved here with other text than the file holds; write it to apply') : '');
-  patch(sheet, `<div class="page-body b-page" data-b-page="prompts">${pageHead('prompts', status, `<button class="btn ${sel ? '' : 'primary'}" data-act="prompt-new" data-testid="prompt-new">New prompt</button>`)}
-    <nav class="page-tabs" aria-label="Prompt tool" data-testid="prompt-tabs">${hs.map((h) => `<button class="filter-chip ${h.id === promptTool ? 'active' : ''}" data-act="prompt-tool" data-v="${h.id}" title="${esc(h.label)} reads ${FILE[h.id] || 'its prompt file'}" aria-current="${h.id === promptTool ? 'page' : 'false'}">${toolIcon(h.id, 14)} ${esc(h.label)}</button>`).join('')}</nav>
-    ${live ? `<label class="chk" title="Adds a short block, between Harness Manager's own marks, to the end of every account's prompt file, for every tool: how to read hrm list, and to use another account only when you allow it. Off takes the block out. Nothing else in a file changes."><input type="checkbox" data-act="set-now" data-key="agent_hint" ${live.hint ? 'checked' : ''} data-testid="agent-hint"> Tell agents how to use hrm, in every account's prompt file <span class="muted">· a short block at the end; your own text is not changed</span></label>` : ''}
-    <div class="b-prompt-grid"><section class="panel-card b-prompt-list" aria-label="Saved prompt versions">
-      <button class="b-prompt-choice ${!sel ? 'active' : ''}" data-act="prompt-sel" data-id="" data-key="live"><b>The file now</b>${live ? badge('Live', 'good') : badge('No file')}<span class="muted">${esc(live ? first(live.body) : 'not there yet')}</span></button>
-      ${list.map((p) => `<button class="b-prompt-choice ${sel && sel.id === p.id ? 'active' : ''}" data-act="prompt-sel" data-id="${esc(p.id)}" data-key="${esc(p.id)}" data-testid="prompt-${esc(p.id)}"><b>${esc(p.title)}</b>${state(p)}<span class="muted">${esc(first(p.body))}</span></button>`).join('') || '<span class="muted">No saved prompts.</span>'}</section>
-    <section class="panel-card b-editor">${sel ? `${field('pr-title', 'Title', draft.title, { extra: 'data-f="title" aria-label="Prompt name"' })}${state(sel)}` : `<div class="panel-head"><h2 class="panel-title">The file now</h2>${live ? badge('Live', 'good') : badge('No file')}</div>`}
-      <div class="muted">${live ? `Every ${esc(t.label)} account follows this file` : `No profile of ${esc(t.label)} yet`}</div><div class="mono b-command">${esc(live ? live.path : '—')}</div>
-      ${sel ? `<label class="b-sr" for="pr-body">Prompt text</label><textarea id="pr-body" rows="16" data-f="body">${esc(draft.body)}</textarea>
-        <div class="b-toolbar"><span class="muted">${inFile(sel) ? 'This prompt is in the file now.' : sel.enabled ? 'Saved here, but the file holds other text.' : 'Not in the file yet.'}</span>
-          <button class="btn" data-act="prompt-delete" data-id="${esc(sel.id)}">Delete…</button><button class="btn" data-act="prompt-sel" data-id="">Show live file</button>
-          ${inFile(sel) ? '' : `<button class="btn" data-act="prompt-enable" data-id="${esc(sel.id)}" data-testid="prompt-enable">${sel.enabled ? 'Write to the file' : 'Use this prompt'}</button>`}<button class="btn primary" data-act="prompt-save" data-id="${esc(sel.id)}" data-testid="prompt-save">Save</button></div>`
-      : `<pre class="b-live-prompt" tabindex="0" aria-label="The file's text">${esc(live ? live.body || '(the file is empty)' : `No profile of ${t.label} yet.`)}</pre>`}</section></div></div>`);
+  const state = (p) => (inFile(p) ? badge('In the file', 'good') : p.enabled ? badge('Enabled, differs from the file', 'warn', 'Saved here with other text than the file holds; write it to apply') : '');
+  const where = `<div class="b-where"><span class="muted">${live ? `Every ${esc(t.label)} account follows this file` : `No profile of ${esc(t.label)} yet`}</span><span class="pathv mono trunc" title="${esc(live ? live.path : '')}">${esc(live ? live.path : 'no file')}</span></div>`;
+  // one panel: the tools and the hrm block on its first line, then the saved versions at the left ("The file now"
+  // first) and the editor, or the live file, at the right
+  patch(sheet, `<div class="page-body b-page" data-b-page="prompts">${libHead('prompts', status, `<button class="btn tonal" data-act="prompt-new" data-testid="prompt-new">${icon('plus')}New prompt</button>`)}
+    <section class="panel-card b-prompts" aria-label="System prompts">
+      <div class="b-one"><nav class="seg" aria-label="Prompt tool" data-testid="prompt-tabs">${hs.map((h) => `<button type="button" class="${h.id === promptTool ? 'on' : ''}" data-act="prompt-tool" data-v="${h.id}" title="${esc(h.label)} reads ${FILE[h.id] || 'its prompt file'}" aria-current="${h.id === promptTool ? 'page' : 'false'}">${toolIcon(h.id, 16)}<span class="hide-n">${esc(h.label)}</span></button>`).join('')}</nav><span class="grow"></span>
+        ${live ? `<label class="chk" title="Adds a short block, between Harness Manager's own marks, to the end of every account's prompt file, for every tool: how to read hrm list, and to use another account only when you allow it. Off takes the block out. Nothing else in a file changes. Your own text is not changed."><input type="checkbox" data-act="set-now" data-key="agent_hint" ${live.hint ? 'checked' : ''} data-testid="agent-hint"> Tell agents how to use hrm, in every account's prompt file</label>` : ''}</div>
+      <div class="b-prompt-grid"><div class="b-prompt-list" role="group" aria-label="Saved prompt versions">
+        <button class="b-prompt-choice ${!sel ? 'active' : ''}" aria-pressed="${!sel}" data-act="prompt-sel" data-id="" data-key="live"><b>The file now</b><span class="muted">${esc(live ? first(live.body) : 'not there yet')}</span>${live ? badge('Live', 'good', 'The text in the file of the tool now', 'check') : badge('No file')}</button>
+        ${list.map((p) => `<button class="b-prompt-choice ${sel && sel.id === p.id ? 'active' : ''}" aria-pressed="${!!(sel && sel.id === p.id)}" data-act="prompt-sel" data-id="${esc(p.id)}" data-key="${esc(p.id)}" data-testid="prompt-${esc(p.id)}"><b>${esc(p.title)}</b><span class="muted">${esc(first(p.body))}</span>${state(p) || badge('Saved here')}</button>`).join('') || '<span class="muted b-none">No saved prompts.</span>'}</div>
+      <div class="b-editor">${sel ? `<div class="b-titleline"><div class="form-field"><label for="pr-title">Title</label><input id="pr-title" type="text" value="${esc(draft.title)}" data-f="title" aria-label="Prompt name"></div>${state(sel) || badge('Not in the file')}</div>` : `<div class="panel-head"><h2 class="panel-title">The file now</h2>${live ? badge('Live', 'good', 'The text in the file of the tool now', 'check') : badge('No file')}</div>`}
+        ${where}
+        ${sel ? `<label class="b-sr" for="pr-body">Prompt text</label><textarea id="pr-body" class="mono" rows="12" data-f="body">${esc(draft.body)}</textarea>
+          <div class="b-toolbar"><span class="muted">${inFile(sel) ? 'This prompt is in the file now.' : sel.enabled ? 'Saved here, but the file holds other text.' : 'Not in the file yet.'}</span>
+            <button class="btn sm quiet danger" data-act="prompt-delete" data-id="${esc(sel.id)}">Delete…</button><button class="btn sm" data-act="prompt-sel" data-id="">Show live file</button>
+            ${inFile(sel) ? '' : `<button class="btn sm" data-act="prompt-enable" data-id="${esc(sel.id)}" data-testid="prompt-enable">${sel.enabled ? 'Write to the file' : 'Use this prompt'}</button>`}<button class="btn sm tonal" data-act="prompt-save" data-id="${esc(sel.id)}" data-testid="prompt-save">Save</button></div>`
+        : `<pre class="b-live-prompt mono" tabindex="0" aria-label="The file's text">${esc(live ? live.body || '(the file is empty)' : `No profile of ${t.label} yet.`)}</pre>`}</div></div></section></div>`);
 });
 document.addEventListener('input', (e) => {
   const el = e.target, f = el.dataset && el.dataset.f;

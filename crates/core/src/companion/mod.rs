@@ -269,7 +269,7 @@ fn transcript_of(ctx: &Ctx, harness: &str, profile: &str, id: &str) -> anyhow::R
     if let Some(f) = BEFORE_READ.with(|b| b.borrow_mut().take()) { f(); }
     let reg = ctx.registry()?;
     let p = reg.get(profile)?;
-    let mut t = if s.archived { crate::archive::transcript(&s)? } else { crate::harness::of(p).transcript(ctx, p, &s)? };
+    let mut t = if s.archived { crate::archive::transcript(ctx, &s)? } else { crate::harness::of(p).transcript(ctx, p, &s)? };
     t.meta = s;
     if !here(&t.meta) { anyhow::bail!("no such session"); }
     #[cfg(test)]

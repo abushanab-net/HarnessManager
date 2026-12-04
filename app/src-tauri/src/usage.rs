@@ -14,7 +14,9 @@ pub fn home(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let since = a["hours"].as_i64().map(hrm_core::util::since_hours);
     let (total, rows) = service::request_log_since(ctx, days, since, h, scope, a["limit"].as_i64().unwrap_or(50), a["offset"].as_i64().unwrap_or(0))?;
     Ok(json!({"overview": service::overview(ctx, days, h, scope)?, "requests": {"total": total, "rows": rows}, "five_hour_first": hrm_core::recommend::five_hour_first(ctx),
-              "dash": hrm_core::dash::dashboard(ctx, a["hours"].as_i64().unwrap_or(24), h, scope)?, "activity": service::activity(ctx, h, scope)?}))
+              "dash": hrm_core::dash::dashboard(ctx, a["hours"].as_i64().unwrap_or(24), h, scope)?, "activity": service::activity(ctx, h, scope)?,
+              // Claude accounts whose own cleanup can delete history before the archive or a backup keeps it
+              "cleanup": hrm_core::archive::cleanup_risks(ctx)}))
 }
 
 /// Use next's "5h first", kept in core so the phone and the widgets recommend the same account as the desktop.

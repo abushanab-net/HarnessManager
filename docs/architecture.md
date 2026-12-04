@@ -216,9 +216,9 @@ its own.
 the states are read. Codex's events have the same names and the mapping reads them, but Codex is not started with
 hooks yet, so its requests are not held.
 
-The app reads the table every second and emits `needs` when it changes: the Overview lists the sessions that wait,
-one line each, their rows (and a folded group's head) get an amber mark, the sidebar counts them, a toast says when
-one starts waiting, and the tray's tooltip and menu name them. The Overview's Open, the row's mark and the toast's
+The app reads the table every second and emits `needs` when it changes: Today leads with the sessions that wait,
+one card each, their rows (and a folded group's head) get an amber mark, the rail counts them, a toast says when
+one starts waiting, and the tray's tooltip and menu name them. Today's Read the session first, the row's mark and the toast's
 Show open the session's page, where a held request sits at the end of the conversation (the tool, the whole command
 or file and its description, Approve once and Deny; or the questions with their options and Send answer). Terminal
 brings the console window `hrm run` recorded to the front; in Windows Terminal that is the window, not the tab.
@@ -387,11 +387,14 @@ available elsewhere (`launch.rs`, `autostart`).
 
 `app/ui/`, plain JavaScript modules with no build step and no framework.
 
-- `index.html` loads `app.js`, which imports one module per page: `home.js` (Overview), `sessions.js`,
-  `projects.js`, `accounts.js`, `computers-page.js`, `mcp.js`, `skills.js`, `prompts.js`, `routing.js`,
-  `apps.js`, `cli.js`, `settings.js`; plus `computers.js` (the top-bar chip and the pairing, hub and recovery-key
+- `index.html` loads `app.js`, which imports one module per page: `home.js` (Today), `sessions.js`,
+  `projects.js` (the list of projects, a view of Sessions), `accounts.js` (Accounts and Usage), `computers-page.js`, `mcp.js`, `skills.js`, `prompts.js`, `routing.js`,
+  `apps.js`, `cli.js`, `settings.js`; plus `computers.js` (the top bar's computer switcher and the pairing, hub and recovery-key
   dialogs), `guide.js` (the page tour), `restore.js` and `resume.js` (their dialogs), `palette.js` (the command
-  palette on `Ctrl K`) and `pane.js` (the detail pane Sessions and Accounts share).
+  palette on `Ctrl K`) `shelf.js` (the pinned projects shelf of Today and Sessions) and `pane.js` (the detail pane of Accounts;
+  Sessions draws its inspector inside its page). The rail has six destinations (Today, Sessions, Accounts, Usage,
+  Library, Settings); `mcp.js`, `skills.js`, `prompts.js`, `apps.js` and `routing.js` draw Library's tabs, and the
+  addresses they had as pages redirect (`redirectOld` in `core.js`).
 - `limits.js` draws the limit ring and the account summary. It imports no page, so the tray popup (`popup.js`)
   loads it alone; `accounts.js` re-exports its names for the pages.
 - `core.js` is the shared runtime: backend calls, app state, the hash router (`view(name, render)`), the render
@@ -404,7 +407,7 @@ available elsewhere (`launch.rs`, `autostart`).
 - **Redraw model.** Renders run one after another, and a burst of requests collapses into one. A page draws
   with `patch(sheet, html)`: the reconciler matches children by id, `data-key` or `data-testid` and keeps scroll
   positions, focus, the caret and fields the reader is editing. When the backend emits `refreshed`, `app.js`
-  redraws the Overview, Accounts, Projects and Sessions in the background, at most one redraw at a time and at
+  redraws Today, Accounts, Usage, the projects list and Sessions in the background, at most one redraw at a time and at
   least four seconds apart; a window hidden in the tray draws once when it is shown again.
 - **Text size** (`text_size`: compact, comfortable, large) zooms the whole window to 0.92, 1 or 1.12
   (`applyTheme` in `core.js`); the tray popup keeps one size.

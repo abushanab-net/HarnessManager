@@ -1,18 +1,13 @@
 /* API keys & routing, Apps, CLI reference and Settings: what the reference's pages-b.css needs beyond the shared
-   .b-* rules in app.css, with the critics' fixes (the stats' state marks, compact empty cards, a visibly disabled
-   primary, the CLI's command column, content-sized controls that start after the description). */
+   .b-* rules in app.css, with the critics' fixes (the stats' state marks, compact empty cards,
+   the CLI's command column, content-sized controls that start after the description). */
 
-/* routing: a stat's word beside its number; a paused provider's chip; a disabled Add route reads as disabled */
+/* routing: a stat's word beside its number; a paused provider's chip */
 .b-router-stats b small { font-size: var(--fs-small); font-weight: 500; margin-left: 4px; }
-.b-chain .candidate-pill.b-warn { border-color: var(--warn-border); }
 .b-chain .candidate-pill.b-warn b, .b-chain .candidate-pill.b-warn span { color: var(--warn); }
-.b-page .btn-primary:disabled { background: var(--bg-card); color: var(--ink-muted); border: 1px solid var(--line-default); box-shadow: none; }
 .b-empty { padding: 4px 0 8px; min-height: 0; gap: 4px; }
-.b-route > .panel-head > b { font-size: 13px; }
-.b-route details > summary { width: max-content; }
 
 /* apps */
-.b-apps .b-name img { width: 16px; height: 16px; }
 .b-apps .page-actions { flex-wrap: nowrap; }
 
 /* cli: in a card the commands are one column, as wide as the longest of them, and every meaning starts 24 px after it
@@ -22,6 +17,14 @@
 .b-cli-grid > section > .panel-head { grid-column: 1 / -1; }
 .b-cli-row, .b-cli-examples > div { grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: 24px; align-items: baseline; }
 .b-cli-row code, .b-cli-examples code { overflow-wrap: anywhere; white-space: normal; }
+/* the Daybook's form: a command reads as code on the panel; an example's command sits in a well; rows parted by a hairline */
+.b-page[data-b-page="cli"] .b-cli-row { border-bottom: 0; border-top: 1px solid var(--line-default); padding: 8px 0; }
+.b-page[data-b-page="cli"] .b-cli-row:hover { background: var(--bg-panel-hi); }
+.b-page[data-b-page="cli"] .b-cli-examples { row-gap: 6px; }
+.b-page[data-b-page="cli"] .b-cli-examples code { padding: 6px 10px; border-radius: 8px; background: var(--bg-well); box-shadow: var(--inset-sm); }
+.b-page[data-b-page="cli"] .b-cli-examples > div { align-items: center; }
+.b-cli-start > .panel-head > svg { color: var(--ac-ink); flex: none; }
+.b-page[data-b-page="cli"] .panel-card { gap: 6px; }
 
 /* a list under a toolbar; a warning bar inside a page */
 .b-toolbar + .account-session, .account-session + .account-session { border-top: 0; }

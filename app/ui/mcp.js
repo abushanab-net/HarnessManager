@@ -4,12 +4,16 @@
 // never wait on the backend. The helpers at the top are shared with Skills and System prompts.
 
 import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, openMenu, action, shownTools, notice, clearNotice, patch } from './core.js';
-import { esc, ic, toolIcon, dur } from './lib.js';
-import { pageHead, plural } from './parts.js';
+import { esc, ic, icon, toolIcon, dur } from './lib.js';
+import { libHead, plural } from './parts.js';
 
 // ---------- the reference's pieces ----------
-export const badge = (text, tone = 'neutral', title = '') => `<span class="plan-pill b-${tone}"${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
-export const empty = (title, text = '') => `<div class="b-empty"><b>${esc(title)}</b>${text ? `<span class="muted">${esc(text)}</span>` : ''}</div>`;
+/** A state in a pill, in its tone ('good', 'warn', 'bad' or 'neutral'); `ico` (a name in lib.js) says it with a mark too, so the tone never rests on colour. */
+const TONE = { good: 'ok', warn: 'warn', bad: 'bad', neutral: '' };
+export const badge = (text, tone = 'neutral', title = '', ico = '') => `<span class="pill ${TONE[tone] || ''}"${title ? ` title="${esc(title)}"` : ''}>${ico ? icon(ico, true) : ''}${esc(text)}</span>`;
+export const empty = (title, text = '') => `<div class="b-empty">${icon('empty')}<span><b>${esc(title)}</b>${text ? ` <span class="muted">${esc(text)}</span>` : ''}</span></div>`;
+/** The ⋯ of a row: `attrs` carries its action and data. */
+export const more = (label, attrs) => `<button class="btn sm icon quiet" ${attrs} aria-label="${esc(label)}" title="${esc(label)}" aria-haspopup="menu">${icon('more')}</button>`;
 export const panel = (title, body, actions = '', attrs = '') => `<section class="panel-card" ${attrs}><div class="panel-head"><h2 class="panel-title">${title}</h2>${actions}</div>${body}</section>`;
 export const field = (id, label, value, { type = 'text', extra = '', testid = '' } = {}) => `<div class="form-field"><label for="${id}">${label}</label><input id="${id}" type="${type}" value="${esc(value)}" ${extra} ${testid ? `data-testid="${testid}"` : ''}></div>`;
 const dlgError = (msg) => (msg ? `<div class="dlg-text err" role="alert" id="dlg-err">${esc(msg)}</div>` : '');
@@ -18,14 +22,14 @@ export const dlgFoot = (okLabel, okAct, okTestid = '') => `<div class="modal-foo
 export function pagerHtml(n, st, act) {
   const max = Math.max(0, Math.ceil(n / st.per) - 1);
   st.page = Math.min(st.page, max);
-  const step = (by, label, glyph, id) => `<button class="btn sm icon" data-act="${act}-page" data-v="${st.page + by}" ${st.page + by < 0 || st.page + by > max ? 'disabled' : ''} aria-label="${label}" title="${label}" data-testid="${act}-${id}">${glyph}</button>`;
-  return `<div class="b-pager"><span>${n ? st.page * st.per + 1 : 0}–${Math.min(n, (st.page + 1) * st.per)} of ${n}</span>${step(-1, 'Previous page', '‹', 'prev')}${step(1, 'Next page', '›', 'next')}<label>Rows <select data-act="${act}-per" aria-label="Rows per page" data-testid="${act}-per">${[25, 50, 100].map((v) => `<option ${st.per === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>`;
+  const step = (by, label, glyph, id) => `<button class="btn sm icon quiet" data-act="${act}-page" data-v="${st.page + by}" ${st.page + by < 0 || st.page + by > max ? 'disabled' : ''} aria-label="${label}" title="${label}" data-testid="${act}-${id}">${icon(glyph, true)}</button>`;
+  return `<div class="b-pager"><span>${n ? st.page * st.per + 1 : 0}–${Math.min(n, (st.page + 1) * st.per)} of ${n}</span>${step(-1, 'Previous page', 'left', 'prev')}${step(1, 'Next page', 'right', 'next')}<label>Rows <select data-act="${act}-per" aria-label="Rows per page" data-testid="${act}-per">${[25, 50, 100].map((v) => `<option ${st.per === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>`;
 }
 /** A page of a matrix was turned: its first rows come into view under the line that stays put. */
 export const toMatrixTop = () => document.getElementById('sheet').scrollTo(0, 0);
-export const toolHead = (h, n, inner) => `<th class="b-tool-cell" title="${esc(h.label)}: ${n}" data-label="${esc(h.label)}"><span>${toolIcon(h.id, 24)}<span>${esc(h.label)}</span></span>${inner}</th>`;
+export const toolHead = (h, n, inner) => `<th class="b-tool-cell" title="${esc(h.label)}: ${n}" data-label="${esc(h.label)}"><span>${toolIcon(h.id, 18)}<span class="b-sr">${esc(h.label)}</span></span>${inner}</th>`;
 /** One tool's checkbox in a row; a hand-made entry the tool keeps shows "left alone" under it. */
-export const toolCell = (kind, name, h, on, kept = false) => `<td class="b-tool-cell ${kept ? 'b-kept' : ''}"><input type="checkbox" data-act="toggle-target" data-kind="${kind}" data-item="${esc(name)}" data-h="${h.id}" ${on ? 'checked' : ''} aria-label="${esc(name)} for ${esc(h.label)}" data-testid="t-${kind}-${esc(name)}-${h.id}">${kept ? `<span class="b-kept-mark" title="${esc(h.label)} has its own entry of this name, written by hand; it is left alone. Edit and save the server here to take it over.">left alone</span>` : ''}</td>`;
+export const toolCell = (kind, name, h, on, kept = false) => `<td class="b-tool-cell ${kept ? 'b-kept' : ''}"><label class="tick" title="${esc(name)} in ${esc(h.label)}"><input type="checkbox" data-act="toggle-target" data-kind="${kind}" data-item="${esc(name)}" data-h="${h.id}" ${on ? 'checked' : ''} aria-label="${esc(name)} for ${esc(h.label)}" data-testid="t-${kind}-${esc(name)}-${h.id}"></label>${kept ? `<span class="b-kept-mark" title="${esc(h.label)} has its own entry of this name, written by hand; it is left alone. Edit and save the server here to take it over.">left alone</span>` : ''}</td>`;
 export const findText = () => (document.getElementById('find')?.value || '').trim().toLowerCase();
 
 // ---------- shared with Skills ----------
@@ -80,18 +84,19 @@ function draw() {
   const left = sync ? (sync.conflicts || 0) + (sync.skipped || 0) : 0, n = d.mcp.length;
   const pg = pagerHtml(list.length, mp, 'mcp');
   const rows = list.slice(mp.page * mp.per, (mp.page + 1) * mp.per).map((it) => `<tr data-key="mcp-${esc(it.name)}" data-testid="mcp-row-${esc(it.name)}">
-      <td><div class="b-name"><b>${esc(it.name)}</b>${badge(it.transport)}${hs.some((h) => onFor(d, it.name, h.id)) ? '' : badge('Off', 'neutral', 'Not written to any tool')}<button class="icon-btn" data-act="mcp-info" data-name="${esc(it.name)}" aria-label="About ${esc(it.name)}" title="Where it is written" data-testid="mcp-info-${esc(it.name)}">${ic.info}</button></div>
+      <td><div class="b-name"><b>${esc(it.name)}</b>${badge(it.transport)}${hs.some((h) => onFor(d, it.name, h.id)) ? '' : badge('Off', 'warn', 'Not written to any tool')}<button class="btn sm icon quiet b-info" data-act="mcp-info" data-name="${esc(it.name)}" aria-label="About ${esc(it.name)}" title="Where it is written" data-testid="mcp-info-${esc(it.name)}">${ic.info}</button></div>
         <div class="mono b-command" title="${esc(line(it))}">${esc(line(it))}</div>${it.description ? `<div class="muted b-clamp" title="${esc(it.description)}">${esc(it.description)}</div>` : ''}</td>
       ${hs.map((h) => toolCell('mcp', it.name, h, onFor(d, it.name, h.id), keptIn(last, it.name, h.id))).join('')}
-      <td class="b-actions-cell"><button class="btn sm" data-act="mcp-edit" data-name="${esc(it.name)}" aria-label="Edit ${esc(it.name)}" data-testid="mcp-edit-${esc(it.name)}">Edit</button> <button class="icon-btn" data-act="mcp-menu" data-name="${esc(it.name)}" aria-label="More for ${esc(it.name)}" aria-haspopup="menu">${ic.dots}</button></td></tr>`).join('');
-  const table = `<div class="b-matrix-wrap"><table class="replies-table b-matrix" data-testid="mcp-matrix"><thead><tr><th>Server</th>${hs.map((h) => { const k = d.mcp.filter((it) => keptIn(last, it.name, h.id)).length; return toolHead(h, d.mcp.filter((it) => onFor(d, it.name, h.id)).length, `<small>${d.mcp.filter((it) => onFor(d, it.name, h.id)).length}${k ? ` · ${k} left alone` : ''}</small>`); }).join('')}<th><span class="b-sr">Actions</span></th></tr></thead>
+      <td class="b-actions-cell"><span class="racts"><button class="btn sm" data-act="mcp-edit" data-name="${esc(it.name)}" aria-label="Edit ${esc(it.name)}" data-testid="mcp-edit-${esc(it.name)}">Edit</button>${more('More for ' + it.name, `data-act="mcp-menu" data-name="${esc(it.name)}" data-testid="mcp-menu-${esc(it.name)}"`)}</span></td></tr>`).join('');
+  const table = `<div class="b-matrix-wrap"><table class="replies-table b-matrix" data-testid="mcp-matrix"><thead><tr><th>Server</th>${hs.map((h) => { const k = d.mcp.filter((it) => keptIn(last, it.name, h.id)).length; return toolHead(h, d.mcp.filter((it) => onFor(d, it.name, h.id)).length, `<small title="${k ? `${k} left alone` : ''}">${d.mcp.filter((it) => onFor(d, it.name, h.id)).length}</small>`); }).join('')}<th><span class="b-sr">Actions</span></th></tr></thead>
     <tbody>${rows || `<tr><td colspan="${hs.length + 2}">${empty('No server matches the search.')}</td></tr>`}</tbody></table></div>`;
-  // ONE line above the matrix (what was left alone, and the pager); it and the tools' header stay in view while the rows scroll
+  // ONE head for Library, its tabs, then the panel: its first line says what was left alone and holds the pager; it
+  // and the tools' header stay in view while the rows scroll
   patch(document.getElementById('sheet'), `<div class="page-body b-page" data-b-page="mcp">
-    ${pageHead('mcp', n ? `<span title="${plural(written, 'entry', 'entries')} written · ${sync ? 'checked ' + dur(Date.now() - sync.at) + ' ago' : 'not synced yet'}">${plural(n, 'server')} shared with ${plural(hs.length, 'tool')}; ${left ? `${plural(left, 'entry', 'entries')} left alone` : 'every entry is in step'}.</span>` : 'No MCP server yet.',
-    `<button class="btn" data-act="mcp-import-all" data-testid="mcp-import">Import from apps</button><button class="btn primary" data-act="mcp-new" data-testid="mcp-add">Add MCP server</button>`)}
-    ${n ? `<div class="b-one" data-testid="mcp-line">${badge(`${left} left alone`, left ? 'warn' : 'good')}<span class="muted trunc grow">${left ? 'Written by hand in a tool\'s file, so not managed here: edit and save the server to take it over.' : 'Handwritten entries stay until you take them over.'}</span>${pg}</div>
-      <section class="panel-card b-matrix-card" aria-label="Write to each tool"><h2 class="panel-title b-sr">Write to each tool</h2>${table}</section>`
+    ${libHead('mcp', n ? `<span title="${plural(written, 'entry', 'entries')} written, ${sync ? 'checked ' + dur(Date.now() - sync.at) + ' ago' : 'not synced yet'}">${plural(n, 'server')} shared with ${plural(hs.length, 'tool')}; ${left ? `${plural(left, 'entry', 'entries')} left alone` : 'every entry is in step'}.</span>` : 'No MCP server yet.',
+    `<button class="btn" data-act="mcp-import-all" data-testid="mcp-import">Import from apps</button><button class="btn tonal" data-act="mcp-new" data-testid="mcp-add">${icon('plus')}Add MCP server</button>`)}
+    ${n ? `<section class="panel-card b-matrix-card" aria-label="Write to each tool"><h2 class="panel-title b-sr">Write to each tool</h2>
+        <div class="b-one" data-testid="mcp-line">${badge(`${left} left alone`, left ? 'warn' : 'good', '', left ? 'alert' : 'check')}<span class="muted trunc grow">${left ? 'Written by hand in a tool\'s file, so not managed here: edit and save the server to take it over.' : 'Handwritten entries stay until you take them over.'}</span>${pg}</div>${table}</section>`
     : panel('Servers', empty('Add a server, or import from your tools.'))}</div>`);
 }
 async function mcpView(sheet) {
@@ -103,7 +108,7 @@ async function mcpView(sheet) {
 }
 view('mcp', mcpView);
 // the old add / edit route: the list, with the dialog open
-view('mcp-edit', async (sheet, params) => { history.replaceState(null, '', '#mcp'); await mcpView(sheet); editMcp(params.name || ''); });
+view('mcp-edit', async (sheet, params) => { history.replaceState(null, '', '#library?tab=mcp'); await mcpView(sheet); editMcp(params.name || ''); });
 action('mcp-page', (el) => { mp.page = +el.dataset.v; draw(); toMatrixTop(); });
 action('mcp-per', (el) => { mp.per = +el.value; mp.page = 0; draw(); });
 
@@ -120,7 +125,7 @@ action('mcp-info', async (el) => {
     <h3 class="panel-title">In each tool</h3>
     ${hs.map((h) => { const r = report.find((x) => x.harness === h.id), kept = !!(r && (r.kept || []).includes(name));
       const on = onFor(d, name, h.id) || (r && r.profile && d.targets.some((t) => t.kind === 'mcp' && t.item === name && t.harness === h.id && t.profile === r.profile));
-      return `<div class="account-session"><div><div class="b-name">${toolIcon(h.id, 16)}<b>${esc(h.label)}</b>${badge(kept ? 'Left alone' : on ? 'Written' : 'Not written', kept ? 'warn' : on ? 'good' : 'neutral')}</div>
+      return `<div class="account-session"><div><div class="b-name">${toolIcon(h.id, 16)}<b>${esc(h.label)}</b>${badge(kept ? 'Left alone' : on ? 'Written' : 'Not written', kept ? 'warn' : on ? 'good' : 'neutral', '', kept ? 'alert' : on ? 'check' : '')}</div>
         <div class="mono">${r && r.file ? `${esc(r.file)} ${r.exists === false ? '(not there yet)' : '(' + esc(r.part || '') + ')'}` : 'not read yet'}</div>
         ${kept ? '<span class="muted">Handwritten entry: edit and save here to take it over, or remove the tool\'s own entry.</span>' : ''}</div></div>`; }).join('')}
   </div><div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Close</button><button class="btn-primary" data-act="mcp-edit" data-name="${esc(name)}">Edit</button></span></div>`, { label: name });
@@ -129,11 +134,13 @@ action('mcp-info', async (el) => {
 action('mcp-new', () => editMcp(''));
 action('mcp-edit', (el) => editMcp(el.dataset.name));
 action('mcp-menu', (el) => openMenu(el, [
+  { label: 'Where it is written', run: () => document.querySelector(`[data-testid="mcp-info-${CSS.escape(el.dataset.name)}"]`)?.click() },
   { label: 'Copy as JSON', run: async () => {
     const it = (await call('items')).mcp.find((m) => m.name === el.dataset.name);
     await navigator.clipboard.writeText(JSON.stringify({ [it.name]: toJson(it) }, null, 2));
     toast('Copied');
   } },
+  { sep: true },
   { label: 'Remove…', danger: true, run: async () => {
     if (await confirmDialog('Remove ' + el.dataset.name, `Remove <b>${esc(el.dataset.name)}</b> from Harness Manager and from every tool it wrote it into? Handwritten entries stay.`, 'Remove')) {
       syncReport(await mutate(() => call('item_remove', { kind: 'mcp', name: el.dataset.name })));
@@ -170,19 +177,19 @@ function fromJson(text) {
 }
 const validUrl = (u) => /^https?:\/\/\S+$/i.test(u);
 const kvRows = (list, kind) => `${list.map(([k, v], i) => `<div class="b-kv" data-key="${kind}-${i}">${field(`mc-${kind}-${i}-k`, kind === 'env' ? 'NAME' : 'Header', k, { extra: `data-kv="${kind}" data-i="${i}" data-p="0" class="mono"` })}${field(`mc-${kind}-${i}-v`, 'Value', v, { type: 'password', extra: `data-kv="${kind}" data-i="${i}" data-p="1" class="mono"` })}<button class="btn-secondary" data-act="mc-peek" aria-label="Show or hide the value">Show</button><button class="btn-secondary" data-act="mc-del" data-list="${kind}" data-i="${i}" aria-label="Remove">Remove</button></div>`).join('')}
-  <div><button class="btn-secondary" data-act="mc-addrow" data-list="${kind}" data-testid="mc-add-${kind}">+ Add ${kind === 'env' ? 'variable' : 'header'}</button></div>`;
+  <div><button class="btn-secondary" data-act="mc-addrow" data-list="${kind}" data-testid="mc-add-${kind}">${icon('plus', true)}Add ${kind === 'env' ? 'variable' : 'header'}</button></div>`;
 function formHtml(hs) {
   const stdio = fd.transport === 'stdio';
   return `${dlgHead(fd.editing ? 'Edit MCP server' : 'Add MCP server')}<div class="b-dialog-content" data-testid="mcp-form">${dlgError(fd.error)}
     ${field('mc-name', 'Name *', fd.name, { extra: `class="mono" data-f="name" ${fd.editing ? 'readonly title="The name is the key in every tool\'s config"' : 'placeholder="github"'}`, testid: 'mc-name' })}
-    <div class="b-toolbar"><b>Connection</b><div class="chip-group" role="group" aria-label="Connection as"><button class="filter-chip ${fd.mode === 'form' ? 'active' : ''}" aria-pressed="${fd.mode === 'form'}" data-act="mc-mode" data-v="form" data-testid="mc-mode-form">Form</button><button class="filter-chip ${fd.mode === 'json' ? 'active' : ''}" aria-pressed="${fd.mode === 'json'}" data-act="mc-mode" data-v="json" data-testid="mc-mode-json">JSON</button></div></div>
+    <div class="b-toolbar"><b>Connection</b><div class="seg" role="group" aria-label="Connection as"><button type="button" class="${fd.mode === 'form' ? 'on' : ''}" aria-pressed="${fd.mode === 'form'}" data-act="mc-mode" data-v="form" data-testid="mc-mode-form">Form</button><button type="button" class="${fd.mode === 'json' ? 'on' : ''}" aria-pressed="${fd.mode === 'json'}" data-act="mc-mode" data-v="json" data-testid="mc-mode-json">JSON</button></div></div>
     ${fd.mode === 'json' ? `<div class="form-field"><label for="mc-json">Claude Code server JSON</label><textarea id="mc-json" class="mono" rows="12" spellcheck="false" data-f="json" data-testid="mc-json">${esc(fd.json)}</textarea><span class="muted">The server as Claude Code writes it: type, then command, args and env, or url and headers.</span></div>`
     : `<div class="form-field"><label for="mc-transport">Transport</label><select id="mc-transport" data-act="mc-transport" data-testid="mc-transport">${[['stdio', 'Local command (stdio)'], ['http', 'HTTP'], ['sse', 'SSE']].map(([k, l]) => `<option value="${k}" ${fd.transport === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       ${stdio ? `${field('mc-cmd', 'Command *', fd.command, { extra: 'class="mono" placeholder="npx" data-f="command"', testid: 'mc-cmd' })}<b>Arguments</b>
         ${fd.args.map((a, i) => `<div class="b-kv" data-key="arg-${i}">${field(`mc-arg-${i}`, `Argument ${i + 1}`, a, { extra: `class="mono" data-arg="${i}"`, testid: `mc-arg-${i}` })}<button class="btn-secondary" data-act="mc-del" data-list="args" data-i="${i}" aria-label="Remove argument ${i + 1}">Remove</button></div>`).join('')}
-        <div><button class="btn-secondary" data-act="mc-addrow" data-list="args" data-testid="mc-add-arg">+ Add argument</button></div><b>Environment variables</b>${kvRows(fd.env, 'env')}`
+        <div><button class="btn-secondary" data-act="mc-addrow" data-list="args" data-testid="mc-add-arg">${icon('plus', true)}Add argument</button></div><b>Environment variables</b>${kvRows(fd.env, 'env')}`
       : `${field('mc-url', 'URL *', fd.url, { extra: 'class="mono" placeholder="https://api.githubcopilot.com/mcp/" data-f="url"', testid: 'mc-url' })}<b>Headers</b>${kvRows(fd.headers, 'headers')}`}`}
-    <b>Write to</b><div class="b-toolbar">${hs.map((h) => `<label class="filter-chip"><input type="checkbox" data-wto="${h.id}" ${fd.targets.has(h.id) ? 'checked' : ''} data-testid="mc-to-${h.id}"> ${toolIcon(h.id, 14)} ${esc(h.label)}${h.installed ? '' : ' <span class="muted">(not installed)</span>'}</label>`).join('')}</div>
+    <b>Write to</b><div class="b-toolbar b-checks">${hs.map((h) => `<label class="chk"><input type="checkbox" data-wto="${h.id}" ${fd.targets.has(h.id) ? 'checked' : ''} data-testid="mc-to-${h.id}"> ${toolIcon(h.id, 14)} ${esc(h.label)}${h.installed ? '' : ' <span class="muted">(not installed)</span>'}</label>`).join('')}</div>
     <details ${fd.more ? 'open' : ''} id="mc-more"><summary>Description &amp; links · never written to a tool</summary>${field('mc-desc', 'Description', fd.description, { extra: 'data-f="description"' })}${field('mc-home', 'Homepage or docs', fd.homepage, { extra: 'placeholder="https://" data-f="homepage"' })}</details>
   </div>${dlgFoot(fd.editing ? 'Save' : 'Add server', 'mc-save', 'mc-save')}`;
 }

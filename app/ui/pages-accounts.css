@@ -1,121 +1,107 @@
-/* Accounts and the page of one account (1.10, Option A · Tighten): the drawing is
-   docs/project-review-2026-11/mockups/a-accounts.html with a.css; the shell, the page head and the shared parts
-   (.btn, .seg, .pill, .card, .trunc) are app.css's. Everything here hangs from a class of these two pages. */
+/* Accounts, the page of one account and Usage (Daybook): the drawing is design/variations/daybook (the "accounts"
+   and "usage" screens); the shell, the page head and the shared parts (.btn, .seg, .pill, .card, .blocks, .meter)
+   are app.css's. Everything here hangs from a class of these pages. */
 
-/* ---- the list: one line of filters, then one card per tool ---- */
-.a-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; flex: none; min-width: 0; }
-.a-filters > :last-child { margin-left: auto; }
-.a-groups { display: flex; flex-direction: column; gap: 8px; }
-.tool-group-card { overflow: hidden; }
-/* a group's line: the tool, how many accounts, and at the right the next reset and the range's tokens and ≈ cost; a click folds the group */
-.tool-group-header { width: 100%; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid var(--line-subtle); text-align: left; white-space: nowrap; }
-.tool-group-header[aria-expanded="false"] { border-bottom: 0; }
-.tool-group-header:hover { background: var(--bg-card); }
+/* ---- the roster (Daybook, design/variations/daybook: the "accounts" screen): one panel, the columns named once, a
+   band per tool, a row per account, the legend of the meters' marks under them ---- */
+.a-table { padding: 6px 6px 10px; display: flex; flex-direction: column; min-width: 0; }
+.acct-cols, .acct-row { display: grid; grid-template-columns: minmax(190px, 236px) minmax(250px, 1fr) minmax(230px, 318px) 128px; column-gap: 20px; align-items: center; padding: 0 14px; }
+.acct-cols { height: 32px; font-size: var(--fs-small); font-weight: 600; color: var(--ink-secondary); white-space: nowrap; }
+.acct-cols > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tool-group-card { display: flex; flex-direction: column; min-width: 0; }
+.tool-group-card + .tool-group-card { margin-top: 6px; }
+/* a tool's band: the tool and how many accounts, and at the right the next reset and the period's tokens and ≈ cost; a click folds the group */
+.tool-group-header { width: 100%; min-height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-radius: 10px; background: var(--bg-well); box-shadow: var(--inset-sm); text-align: left; white-space: nowrap; transition: background-color .12s; }
+.tool-group-header:hover { background: var(--bg-canvas); }
+.tool-group-header:active { box-shadow: var(--inset); }
 .tool-group-header:focus-visible { outline-offset: -2px; }
-.tool-group-header h2 { font-size: var(--fs-body); font-weight: 650; }
-.tool-group-header .chev { color: var(--ink-dim); font-size: var(--fs-small); }
-.tool-group-header .chev::before { content: "▾"; } .tool-group-header[aria-expanded="false"] .chev::before { content: "▸"; }
-.tool-group-header .sum { margin-left: auto; display: flex; gap: 16px; font-size: var(--fs-small); color: var(--ink-muted); min-width: 0; }
-.tool-group-header .sum b { font-weight: 650; }
+.tool-group-header h2 { font-size: 13.5px; font-weight: 700; }
+.tool-group-header .cnt { font-size: var(--fs-small); color: var(--ink-secondary); }
+.tool-group-header .chev { color: var(--ink-secondary); display: inline-flex; }
+.tool-group-header .sum { margin-left: auto; display: flex; gap: 16px; font-size: var(--fs-small); color: var(--ink-secondary); min-width: 0; overflow: hidden; }
+.tool-group-header .sum b { font-weight: 700; color: var(--ink-primary); }
+.group-empty { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 14px; font-size: var(--fs-small); color: var(--ink-secondary); }
 
-/* an account: 56 px, eight columns (ring, who, plan, limits, the week's reset, sparkline, usage, actions); nothing in it wraps */
-.acct-row { height: 56px; display: grid; grid-template-columns: 44px minmax(0, 1fr) 112px 240px 176px 96px 112px 100px; gap: 14px; align-items: center; padding: 0 14px; border-bottom: 1px solid var(--line-subtle); cursor: pointer; white-space: nowrap; }
-.acct-row:last-child { border-bottom: 0; }
-.acct-row:hover { background: var(--bg-card-hover); }
+/* an account: its mark and name, its limits in three columns, its state and what to expect, its one button and ⋯ */
+.acct-row { min-height: 50px; padding-top: 6px; padding-bottom: 6px; border-top: 1px solid var(--line-subtle); border-radius: 10px; cursor: pointer; transition: background-color .12s; }
+.tool-group-header + .acct-row { border-top-color: transparent; }
+.acct-row:hover { background: var(--bg-panel-hi); }
+.acct-row:active { background: var(--bg-well); }
 .acct-row:focus-visible { outline-offset: -2px; }
 .acct-row > * { min-width: 0; }
-.acct-row .who { line-height: 17px; }
-.acct-row .who b { font-weight: 650; }
-.acct-row .pill.plan { display: inline-block; line-height: 18px; max-width: 104px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
-.acct-row .unread { font-size: var(--fs-small); color: var(--ink-muted); }
-.acct-row .unread .neg { color: var(--neg); }
+.acct-row .who { display: flex; align-items: center; gap: 10px; }
+.acct-row .badge { width: 34px; height: 34px; border-radius: 12px; background: var(--bg-panel-hi); box-shadow: var(--raise-sm); display: grid; place-items: center; flex: none; }
+.acct-row .nm { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* (the name is a link: 28 px tall, the least a control may be; the plan under it moves up into that room) */
+.a-name { display: inline-block; max-width: 100%; font-size: 14.5px; font-weight: 700; line-height: 28px; color: var(--ink-primary); text-decoration: underline; text-decoration-color: var(--ac-mid); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.a-name:hover { color: var(--ac-ink); text-decoration-color: var(--ac); }
+.a-main { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: var(--radius-pill); background: var(--bg-well); color: var(--ink-secondary); font-size: var(--fs-tiny); font-weight: 600; white-space: nowrap; flex: none; }
+.acct-row .meta { font-size: var(--fs-small); line-height: 17px; margin-top: -5px; color: var(--ink-secondary); }
+/* an account that cannot start now (a login to renew, a limit used up): its name and mark step back; the state says why in words */
+.acct-row.is-off .a-name { color: var(--ink-secondary); }
+.acct-row.is-off .badge > * { filter: grayscale(1); opacity: .6; }
 
-/* the 44 px ring: the number is text over the SVG, at the 12 px floor */
-.a-ring { position: relative; display: inline-grid; place-items: center; width: 44px; height: 44px; flex: none; }
-.a-ring svg { display: block; }
-.a-ring b { position: absolute; font-size: var(--fs-small); font-weight: 700; }
-.a-ring .track { stroke: var(--line-default); } .a-ring .val { stroke: var(--ac); }
-.a-ring.warn .val { stroke: var(--warn); } .a-ring.neg .val { stroke: var(--neg); } .a-ring.r2 .val { stroke: var(--r2); }
-.a-ring.none .track { stroke: var(--neg-border); } .a-ring.none b { color: var(--ink-dim); }
+/* the limits: the week, a model's own limit and the 5-hour window, each in its own column on every row */
+.acct-row .lims { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 18px; align-items: center; }
+.acct-row .lims.more { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; column-gap: 10px; }
+.acct-row .lim { min-width: 0; }
+.acct-row .lim.cap { grid-column: 1 / -1; max-width: 318px; }
+/* a long name of a limit is cut inside its column, never wider than it (its whole name is in the title) */
+:is(.acct-row .lim, .pn-win, .account-limit) .meter.stack { grid-template-columns: minmax(0, 1fr); }
+:is(.acct-row .lim, .pn-win, .account-limit) .m-l { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.acct-row .lim-more { font-size: var(--fs-small); font-weight: 700; color: var(--ink-secondary); align-self: end; }
+/* no limits to draw: the mark that says which case it is (hatched cells, a rail, a dashed rail), then the words */
+.a-wide { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; min-width: 0; font-size: var(--fs-small); color: var(--ink-secondary); }
+.a-wide > .blocks, .a-wide > .rail-line { flex: 0 1 132px; min-width: 60px; }
+.a-wide > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-wide b { font-weight: 700; color: var(--ink-primary); }
 
-/* limits in one line: a short label and the % over a bar, three at most; a long label is cut, never wrapped */
-.acct-row .lims { display: flex; gap: 12px; align-items: center; }
-.acct-row .lim { width: 72px; flex: none; }
-.acct-row .lim.cap { width: 156px; }
-.acct-row .lims.more { gap: 10px; } .acct-row .lims.more .lim { width: 60px; }
-.acct-row .lim .t { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: var(--fs-small); line-height: 16px; }
-.acct-row .lim .t span { color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.acct-row .lim .t b { font-weight: 650; } .acct-row .lim .t b.neg { color: var(--neg); }
-.acct-row .lim .win-track { margin-top: 3px; border: 0; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-subtle); }
-.acct-row .lim-more { font-size: var(--fs-small); font-weight: 600; color: var(--ink-muted); }
-
-.acct-row .spark { color: var(--ac); line-height: 0; }
-.acct-row .spark svg { display: block; }
-.acct-row .spark span { display: block; font-size: var(--fs-small); line-height: 15px; color: var(--ink-muted); }
-.acct-row .use { text-align: right; line-height: 17px; }
-/* ONE button for the account's state, then ⋯: Log in wears the warning outline, so it never reads as Start */
+/* the state as a tagged word (an icon and the word, never the colour alone), and what to expect under it */
+.acct-row .state { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.acct-row .state .v { font-size: var(--fs-small); line-height: 16px; color: var(--ink-secondary); font-weight: 400; overflow-wrap: anywhere; }
+/* ONE button for the account's state, then ⋯ */
 .acct-row .acts { display: flex; gap: 6px; justify-content: flex-end; }
-.acct-row .acts .btn:first-child { width: 64px; padding: 0; justify-content: center; }
-.acct-row .btn.login { color: var(--warn); border-color: var(--warn-border); }
-.acct-row .btn.login:hover { background: var(--warn-soft); border-color: var(--warn); }
-.acct-row .btn[aria-expanded="true"] { background: var(--bg-card-hover); border-color: var(--line-strong); }
-/* the week's reset: the time left and the date over the seven days from now (a line at every midnight, a mark at the
-   reset); under a day away it wears the accent. The days' names are once above the cards, over the same column */
-.acct-row .wk-reset .t { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: var(--fs-small); line-height: 16px; }
-.acct-row .wk-reset .t b { font-size: var(--fs-body); font-weight: 650; }
-.acct-row .wk-reset .t span { color: var(--ink-muted); }
-.acct-row .wk-reset.soon .t b { color: var(--ac); }
-.acct-row .wk-reset.none { font-size: var(--fs-small); color: var(--ink-muted); }
-svg.wk-track { display: block; width: 100%; height: 6px; margin-top: 4px; overflow: visible; border-radius: 3px; background: var(--track-bg); box-shadow: inset 0 0 0 1px var(--line-subtle); }
-.wk-track .till { fill: var(--ac-soft); }
-.wk-track .day { stroke: var(--line-strong); stroke-width: 1; }
-.wk-track .at { stroke: var(--ac); stroke-width: 3; stroke-linecap: round; }
-.wk-axis { display: grid; grid-template-columns: 44px minmax(0, 1fr) 112px 240px 176px 96px 112px 100px; column-gap: 14px; height: 16px; padding: 0 15px; }
-.wk-axis svg { grid-column: 5; display: block; width: 100%; height: 16px; overflow: visible; }
-.wk-axis text { font-family: var(--font-text); font-size: 12px; fill: var(--ink-dim); }
-/* a list with no room for the track (the window at its first size, 1280) keeps the reset's two texts, one over the
-   other, in the sparkline's place: the sparkline's numbers stay in the usage column */
-@container sheet (max-width: 1160px) {
-  .acct-row { grid-template-columns: 44px minmax(0, 1fr) 112px 240px 96px 112px 100px; }
-  .acct-row .wk-reset .t { flex-direction: column; align-items: flex-start; gap: 0; line-height: 17px; }
-  .acct-row .spark, svg.wk-track, .wk-axis { display: none; }
+.acct-row .acts .btn:first-child { flex: 1; min-width: 0; padding: 0 8px; }
+.acct-row .btn[aria-expanded="true"] { background: var(--bg-well); box-shadow: var(--inset-sm); }
+
+.a-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; padding: 10px 14px 0; border-top: 1px solid var(--line-subtle); font-size: var(--fs-small); color: var(--ink-secondary); }
+.a-legend > span { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.a-legend .rail-line { flex: none; width: 36px; }
+
+/* the tool filter: a tool's name leaves its chip when there are many tools; its title and its label for a screen reader keep it */
+.a-tools.brief .lbl { display: none; }
+.a-tools.brief > button:first-child .lbl { display: inline; } /* Sessions' "All tools" keeps its words */
+.a-tools .n { font-weight: 500; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+
+/* less room (the window at 1100, or Large text): tighter columns, and the head keeps its controls on one line */
+@container sheet (max-width: 1100px) {
+  .acct-cols, .acct-row { grid-template-columns: minmax(170px, 200px) minmax(230px, 1fr) minmax(190px, 250px) 122px; column-gap: 14px; }
+  .acct-row .lims { column-gap: 10px; }
+  .a-accounts .page-head .status, .a-accounts .page-head .actions > .btn .lbl, .u-page .page-head .status { display: none; }
+  .a-accounts .page-head .actions > .btn:has(.lbl) { width: 36px; padding: 0; }
+  .a-tools .lbl { display: none; }
+  .tool-group-header .sum > :first-child { display: none; }
 }
-/* a narrow window (or Large text at 1280) drops the reset too: the Wk bar says it on hover */
-@container sheet (max-width: 960px) {
-  .acct-row { grid-template-columns: 44px minmax(0, 1fr) 112px 240px 112px 100px; }
-  .acct-row .wk-reset { display: none; }
+@container sheet (max-width: 900px) {
+  .acct-cols, .acct-row { grid-template-columns: minmax(150px, 190px) minmax(200px, 1fr) minmax(150px, 200px) 112px; column-gap: 12px; }
+  .acct-row .lims { column-gap: 8px; }
 }
 
-/* ---- beside the pane (b-accounts.html): the drawn columns only (ring, who, limits, the range's usage, state) on
-   44 px rows, their names once above the cards; the pane carries the row's actions ---- */
-.acct-cols, .acct-row.paned { grid-template-columns: 38px minmax(0, 1fr) 226px 60px 116px; column-gap: 12px; }
-.acct-cols { display: grid; align-items: center; height: 20px; padding: 0 15px; white-space: nowrap; }
-.acct-row.paned { height: 44px; }
-.acct-row.paned .a-ring, .acct-row.paned .a-ring svg { width: 38px; height: 38px; }
-.acct-row.paned .a-ring b { letter-spacing: -.03em; }
-.acct-row.paned .who { line-height: 16px; }
-.acct-row.paned .lims { gap: 8px; } .acct-row.paned .lim { width: 70px; } .acct-row.paned .lim.cap { width: 226px; }
-.acct-row.paned .lims.more .lim { width: 58px; }
-.acct-row.paned .lim .t { line-height: 15px; }
-.acct-row.paned .use, .acct-row.paned .state { line-height: 16px; }
-.acct-row .state .v { font-weight: 600; }
-.a-groups:has(> .acct-cols) .tool-group-header .sum > :first-child { display: none; }
-/* a list with room for them (a wide window): the limits at their usual width, and a wider state */
-@container sheet (min-width: 800px) {
-  .acct-cols, .acct-row.paned { grid-template-columns: 38px minmax(0, 1fr) 240px 64px 140px; }
-  .acct-row.paned .lims { gap: 12px; } .acct-row.paned .lim { width: 72px; } .acct-row.paned .lims.more .lim { width: 60px; }
+/* ---- beside the pane: the three drawn columns; the pane carries the row's actions ---- */
+.a-table.paned .acct-cols, .acct-row.paned { grid-template-columns: minmax(150px, 200px) minmax(210px, 1fr) minmax(130px, 190px); column-gap: 14px; }
+.acct-row.paned .lims { column-gap: 10px; }
+.a-table.paned .tool-group-header .sum > :first-child { display: none; }
+@container sheet (max-width: 700px) {
+  .a-table.paned .acct-cols, .acct-row.paned { grid-template-columns: minmax(130px, 170px) minmax(190px, 1fr) auto; column-gap: 10px; }
+  .acct-row.paned .state .v, .a-table.paned .tool-group-header .sum { display: none; }
+  .a-table.paned .acct-cols > :last-child { visibility: hidden; }
 }
 
-/* ---- the pane of an account: the ring with every limit window, the week's runway, its tabs ---- */
-.pn-limits { display: flex; gap: 14px; align-items: center; }
-.a-ring.big, .a-ring.big svg { width: 72px; height: 72px; }
-.a-ring.big b { font-size: 16px; line-height: 17px; text-align: center; }
-.a-ring.big b small { display: block; font-size: var(--fs-small); font-weight: 500; color: var(--ink-muted); }
-.pn-wins { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, auto) minmax(40px, 1fr) 36px 66px; column-gap: 8px; align-items: center; font-size: var(--fs-small); line-height: 18px; }
-.pn-wins > b { text-align: right; font-weight: 650; }
-.pn-wins > .h { color: var(--ink-dim); } .pn-wins > .h:first-child { grid-column: 1 / 3; font-weight: 600; color: var(--ink-muted); }
-.pn-wins > .wide { grid-column: 1 / -1; }
-.pn-wins .win-track { height: 5px; border: 0; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-subtle); }
+.acct-row .unread { font-size: var(--fs-small); color: var(--ink-muted); }
+
+/* ---- the pane of an account: its limit windows as block meters, the week's runway, its tabs ---- */
+.pn-limits { display: grid; gap: 12px; }
+.pn-win { display: grid; gap: 3px; min-width: 0; }
 svg.pn-run { display: block; width: 100%; height: 54px; overflow: visible; }
 .pn-run text { font-family: var(--font-text); font-size: 12px; fill: var(--ink-dim); }
 .pn-run text.lbl { font-weight: 600; fill: var(--ink-primary); }
@@ -134,21 +120,18 @@ svg.pn-run { display: block; width: 100%; height: 54px; overflow: visible; }
 .pane-tab .account-session:last-child { border-bottom: 0; }
 
 /* the ⋯ menu of an account (the shared .menu, as the drawing draws it): 30 px items, a line before Remove… */
-.menu.acct-menu { min-width: 196px; border-radius: var(--radius-card); }
-.menu.acct-menu button { height: 30px; padding: 0 10px; font-size: var(--fs-body); white-space: nowrap; }
+.menu.acct-menu { min-width: 216px; }
+.menu.acct-menu button { white-space: nowrap; } /* the size is every menu's (app.css .menu) */
 .menu.acct-menu button.danger { position: relative; margin-top: 8px; }
+.menu.acct-menu button.danger .ic { color: inherit; }
 .menu.acct-menu button.danger::before { content: ""; position: absolute; left: -4px; right: -4px; top: -5px; border-top: 1px solid var(--line-subtle); }
 
-/* the two charts, folded under the groups until asked for */
-.a-usage .panel-title.fold { min-height: 28px; }
-.a-charts { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.a-charts > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .model-rows .win-bar-line { grid-template-columns: minmax(92px, 170px) 1fr 64px 76px; }
 
 /* ---- the page of one account ---- */
 /* its small controls (the tabs, Open and Follow on a session, the folder, All N) at the 28 px floor */
 :is(.a-account, .pane-tab) :is(.filter-chip:not(.back-chip), .btn-follow, .facts-grid dd .btn-secondary) { min-height: 28px; }
-.page-head .actions .btn > .trunc { max-width: 220px; }
+.page-head .actions .btn > .trunc { max-width: 190px; }
 /* nothing read: the Limits card is one line across the page (the reason, then the action that fixes it), and the login's
    facts take two columns under it, so no half of the row is an empty box */
 .account-columns.solo { grid-template-columns: minmax(0, 1fr); }
@@ -160,3 +143,54 @@ svg.pn-run { display: block; width: 100%; height: 54px; overflow: visible; }
 /* ---- Add account: the dialog as it is, on the type scale (13 px for what is read and typed, 12 px for labels and notes) ---- */
 .modal-card[aria-label="Add account"] .modal-head h2 { font-size: var(--fs-section); }
 .modal-card[aria-label="Add account"] :is(.tool-pick-name, .kind-pick-card b, .form-field input, .form-field select, .btn-primary, .btn-secondary) { font-size: var(--fs-body); }
+
+/* ---- the page of one account (Daybook): its limits as the roster's block meters, each with its reset ---- */
+.account-limits { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px 24px; }
+.account-limit { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.account-limit .meter { font-size: var(--fs-body); }
+.account-limit .when { font-size: var(--fs-small); color: var(--ink-secondary); }
+.account-limit .note { font-size: var(--fs-small); }
+.a-account .page-head .status .pill { vertical-align: middle; }
+
+/* ---- Usage (Daybook, the "usage" screen): the period's totals over the days as columns, then where the tokens went ---- */
+.u-panel { padding: 18px 20px 14px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.u-totals { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px 34px; min-width: 0; }
+.u-totals > div { min-width: 0; }
+.u-totals b { display: block; font-size: 27px; font-weight: 800; line-height: 32px; letter-spacing: -.01em; white-space: nowrap; }
+.u-totals span { font-size: var(--fs-small); color: var(--ink-secondary); white-space: nowrap; }
+.u-totals .aside { margin-left: auto; max-width: 318px; font-size: var(--fs-small); line-height: 17px; color: var(--ink-secondary); text-align: right; }
+.u-chart { display: grid; grid-template-columns: 34px minmax(0, 1fr); grid-template-rows: 210px auto; gap: 8px 10px; padding-top: 22px; min-width: 0; }
+.u-yax { display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-size: var(--fs-tiny); color: var(--ink-secondary); }
+.u-yax span { height: 0; line-height: 0; white-space: nowrap; }
+svg.u-plot { display: block; width: 100%; height: 100%; overflow: visible; }
+.u-plot .grid { stroke: var(--line-subtle); stroke-width: 1; }
+.u-plot rect { fill: var(--ac-mid); transition: fill .12s; }
+.u-plot g.now rect { fill: var(--ac); }
+.u-plot g:hover rect { fill: var(--ac-ink); }
+.u-plot text.v { font-size: var(--fs-small); font-weight: 700; fill: var(--ink-primary); }
+.u-days { grid-column: 2; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); font-size: var(--fs-small); line-height: 16px; min-height: 16px; color: var(--ink-secondary); }
+.u-days span { display: flex; justify-content: center; white-space: nowrap; min-width: 0; }
+.u-days .now { color: var(--ac-ink); font-weight: 700; }
+.u-days.n30 span:last-child { justify-content: flex-end; }
+.u-empty { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: var(--fs-small); color: var(--ink-secondary); }
+.u-breaks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.u-brk { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 11px; min-width: 0; }
+.u-brk > header { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.u-brk > header { align-items: baseline; }
+.u-brk > header > span { font-size: var(--fs-small); color: var(--ink-secondary); white-space: nowrap; }
+.u-brk > header .btn { margin: -4px -6px -4px auto; align-self: center; }
+.u-brow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 40px; gap: 4px 8px; align-items: center; font-size: 13.5px; line-height: 18px; min-width: 0; }
+.u-brow .k { grid-column: 1; font-weight: 600; }
+.u-brow .k.mono { font-size: var(--fs-small); }
+.u-brow .k a { color: inherit; text-decoration: none; } .u-brow .k a:hover { color: var(--ac-ink); text-decoration: underline; }
+.u-brow .spark { grid-column: 2; color: var(--ac); line-height: 0; }
+.u-brow .n { grid-column: 3; font-size: var(--fs-small); color: var(--ink-secondary); white-space: nowrap; }
+.u-brow .p { grid-column: 4; text-align: right; font-weight: 700; }
+svg.u-bar { grid-column: 1 / -1; display: block; width: 100%; height: 10px; border-radius: 5px; background: var(--bg-well); box-shadow: var(--inset-sm); }
+.u-bar rect { fill: var(--ac-mid); } .u-bar.acc rect { fill: var(--ac); }
+@container sheet (max-width: 1100px) {
+  .u-totals .aside, .u-brow .spark { display: none; }
+  .u-totals { gap: 10px 26px; } .u-totals b { font-size: 24px; }
+  .u-chart { grid-template-rows: 170px auto; }
+  .u-breaks { gap: 12px; } .u-brk { padding: 12px 14px 14px; }
+}

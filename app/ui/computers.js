@@ -1,4 +1,5 @@
-// Across computers: the computers chip in the top bar, the "All computers · This computer" choice, and the helpers
+// Across computers: the computer switcher in the top bar (this computer's name, a dot per computer, and the menu of
+// your computers), the "All computers · This computer" choice, and the helpers
 // every page uses to draw per-computer data (dots, names). The operations (computers_status,
 // computers_now, computers_set and the per-computer fields of home, sessions, projects and live) come from the sync
 // core; until it is there, an "unknown operation" answer reads as "sync off, no peers", so every page draws as today.
@@ -8,8 +9,8 @@
 // first-run choice "Add this computer to your others". The dialogs are drawn as the reference draws them. Phones:
 // Pair a phone… (a QR code, then the phone's three words and its grants to approve), as the S24 frames draw it.
 
-import { S, call, action, render, openDialog, closeDialog, dlgHead, toast, notice, changed, confirmDialog, pickFolder, mutate, redrawLive, shown } from './core.js';
-import { esc, dur } from './lib.js';
+import { S, call, action, render, go, openMenu, openDialog, closeDialog, dlgHead, toast, notice, changed, confirmDialog, pickFolder, mutate, redrawLive, shown } from './core.js';
+import { esc, dur, icon } from './lib.js';
 
 const OFF = { mode: 'off', folder: '', this: null, peers: [], last_run: null, error: null };
 const unknownOp = (e) => /unknown operation/i.test(String(e));
@@ -51,10 +52,11 @@ export const scope = () => { try { return localStorage.getItem(SCOPE_KEY) === 'h
 export const setScope = (v) => { try { localStorage.setItem(SCOPE_KEY, v); } catch {} };
 action('scope', (el) => { setScope(el.dataset.v); render(); });
 
-// ---------- the chip in the top bar ----------
+// ---------- the computer switcher in the top bar ----------
 const ago = (t) => (Date.now() - t < 60000 ? 'just now' : dur(Date.now() - t) + ' ago');
-/** A dot per computer in its colour (the name and when it was heard on hover), dimmed when not heard from within three
- *  minutes, then "N computers" with the last sync round on hover; hidden with sync off. As the reference draws it. */
+/** Inside the switcher, beside this computer's name: a dot per computer in its colour (the name and when it was heard
+ *  on hover), dimmed when not heard from within three minutes, then "N computers" for a screen reader, with the last
+ *  sync round on hover; hidden with sync off. The menu says each computer's state in words. */
 function drawChip(c) {
   const el = document.getElementById('pcs');
   if (!el) return;
@@ -64,6 +66,21 @@ function drawChip(c) {
   el.innerHTML = computers(c).map((d) => cdot(c, d.id, `${d.name}${d === c.this ? ' · this computer' : d.last_seen ? ' · heard ' + ago(d.last_seen) : ' · not heard from yet'}`, d === c.this || heardOn(d, now) ? 'on' : '')).join('')
     + `<span title="${c.last_run ? 'synced ' + ago(c.last_run) : 'not synced yet'}">${n} ${n === 1 ? 'computer' : 'computers'}</span>`;
 }
+/** The switcher's menu: your computers with whether each is online and what runs there, then Sync now (with sync on),
+ *  Pair a computer… and the Computers page. A computer's row opens that page, where its card is. */
+const press = (act) => { const b = Object.assign(document.createElement('button'), { hidden: true }); b.dataset.act = act; document.body.append(b); b.click(); b.remove(); };
+action('computer-menu', async (el) => {
+  const c = S.cache.computers || await computersStatus().catch(() => null) || { ...OFF, this: { id: '', name: (S.state && S.state.computer) || 'this computer' } };
+  const now = Date.now(), n = (d) => (d.running || []).length, runs = (d) => (n(d) ? `, ${n(d)} running` : '');
+  const mine = (S.state ? S.state.profiles.reduce((s, p) => s + p.running.length, 0) : 0);
+  const row = (d, here) => ({ html: `${icon(here ? 'monitor' : 'laptop')}<span class="trunc">${esc(d.name)}</span>`, testid: here ? 'pcm-this' : 'pcm-' + d.id,
+    hint: here ? `this computer${mine ? `, ${mine} running` : ''}` : heardOn(d, now) ? 'online' + runs(d) : d.last_seen ? 'last heard ' + ago(d.last_seen) : 'not heard from yet', run: () => go('computers') });
+  openMenu(el, [{ head: 'Your computers' }, row(c.this, true), ...c.peers.map((d) => row(d, false)), { sep: true },
+    ...(syncOn(c) ? [{ html: icon('refresh') + 'Sync now', hint: c.last_run ? 'synced ' + ago(c.last_run) : 'not synced yet', testid: 'pcm-sync', run: () => press('computers-now') }] : []),
+    { html: icon('plus') + 'Pair a computer…', testid: 'pcm-pair', run: () => pairDialog('show') },
+    { html: icon('settings') + 'Computers and sync…', testid: 'pcm-page', run: () => go('computers') }]);
+});
+
 // after a page is drawn, and once a minute: the status the page read, or a fresh one
 document.addEventListener('rendered', () => { const c = S.cache.computers; (c && Date.now() - c.at < 5000 ? Promise.resolve(c) : computersStatus()).then(drawChip).catch(() => {}); });
 // every 10 s while the direct connection is on or a peer is connected (presence arrives every 10 s), else once a minute;
@@ -316,7 +333,7 @@ export async function inviteDialog() {
   } catch (e) { if (el.isConnected) el.innerHTML = `<p class="b-danger" data-testid="hub-error">${esc(errText(e))}</p>`; }
 }
 /** The recovery key, shown once at the first hub use (and again from the Computers page behind a confirm). */
-async function ringShowDialog(first = false) {
+export async function ringShowDialog(first = false) {
   openDialog(`${dlgHead('Your recovery key')}<div class="b-dialog-content" id="ring-body" data-testid="ring-body"><p class="muted">Reading…</p></div>${foot('<button class="btn-primary" data-act="dialog-close" data-testid="ring-saved">I saved it in my password manager</button>')}`, { size: 'sm', label: 'Your recovery key' });
   const el = document.getElementById('ring-body');
   try {
