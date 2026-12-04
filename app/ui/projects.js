@@ -4,12 +4,12 @@
 // `project_pin`, `project_alias`. The page's state is in the hash (#projects?days=30&sort=cost&metric=cost&per=25&page=2)
 // through replaceState; every choice redraws through patch(), so the tiles stay the same nodes.
 
-import { S, call, view, go, attempt, mutate, changed, openDialog, closeDialog, dlgHead, openMenu, action, drawPins, patch, render, editing } from './core.js';
+import { S, call, go, attempt, mutate, changed, openDialog, closeDialog, dlgHead, openMenu, action, drawPins, patch, render, editing } from './core.js';
 import { esc, fmt, when, ic, icon } from './lib.js';
 import { pinBtn as pinOf } from './shelf.js';
 import { computersStatus, syncOn, computers, nameOf, cdot } from './computers.js';
 import { tagsHtml, href, money } from './sessions.js';
-import { pageHead, detailHead, seg, plural } from './parts.js';
+import { detailHead, seg, plural } from './parts.js';
 
 const pj = { list: null, fetched: '', days: '7', sort: 'active', metric: 'tokens', per: 10, page: 0, tiles: {}, q: '' };
 /** The list is a view of Sessions (#sessions?list=projects): whether it is the page shown. */
@@ -66,8 +66,6 @@ export async function projectsPage(sheet, params) {
   if (find) { find.placeholder = 'Filter projects'; find.setAttribute('aria-label', find.placeholder); }
   draw();
 }
-// (#projects is redirected to Sessions before any page is read, core.js redirectOld: nothing reaches this registration now)
-view('projects', projectsPage);
 
 /** A segmented choice of the page's state: the range, the sort, the metric, the rows a page. */
 const pseg = (k, opts, cur, label, tid) => seg(label, opts, cur, (v) => `data-act="p-set" data-k="${k}" data-v="${v}" data-testid="${tid}-${v}"`);

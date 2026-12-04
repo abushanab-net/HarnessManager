@@ -3,7 +3,7 @@
 // Resume as: one of this computer's sessions continued with another account of the same tool.
 
 import { S, call, toast, notice, attempt, changed, acctName, openDialog, closeDialog, dlgHead, action, pickFolder } from './core.js';
-import { esc, when, ic, icon } from './lib.js';
+import { esc, when, icon } from './lib.js';
 
 const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi' };
 

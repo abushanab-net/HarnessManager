@@ -208,7 +208,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
       const d = await exec(`const q = (s) => document.querySelector(s), h1 = q('#sheet .page-head h1.title'), st = q('#sheet [data-testid=page-status]'), on = q('aside.rail a[data-nav].active .nav-label'), tab = q('#sheet [data-testid=lib-tabs] [aria-current=page]');
         return { h1s: document.querySelectorAll('#sheet h1').length, title: h1 && h1.textContent.trim(), status: st && st.textContent.trim(), lines: st && Math.round(st.getBoundingClientRect().height / parseFloat(getComputedStyle(st).lineHeight)),
           doc: document.title, focus: document.activeElement && document.activeElement.id, lit: on && on.textContent.trim(), lits: document.querySelectorAll('aside.rail a[aria-current=page]').length, pc: q('#computer').getAttribute('aria-current'),
-          tab: tab && tab.dataset.testid, tabs: document.querySelectorAll('#sheet [data-testid=lib-tabs] a').length, strip: q('#subnav').hidden, wide: document.documentElement.scrollWidth <= innerWidth && q('.workspace').scrollWidth <= q('.workspace').clientWidth,
+          tab: tab && tab.dataset.testid, tabs: document.querySelectorAll('#sheet [data-testid=lib-tabs] a').length, strip: !q('#subnav') && q('#notice').nextElementSibling === q('#sheet'), wide: document.documentElement.scrollWidth <= innerWidth && q('.workspace').scrollWidth <= q('.workspace').clientWidth,
           find: q('#find').placeholder, back: !!q('#sheet .back-chip'),
           first: q('#sheet .page-body').firstElementChild.className, pad: getComputedStyle(q('#sheet > .page-body')).padding, gap: getComputedStyle(q('#sheet > .page-body')).rowGap };`);
       assert.equal(d.h1s, 1, `${hash}: one h1`);
@@ -218,7 +218,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
       assert.equal(d.lits, lit ? 1 : 0, `${hash}: and no other`);
       assert.equal(d.pc, hash === '#computers' ? 'page' : null, `${hash}: the computer switcher is the current page on Computers only`);
       assert.deepEqual([d.tab, d.tabs], TAB[hash] ? ['lib-tab-' + TAB[hash], 5] : [null, 0], `${hash}: Library's five tabs on its pages only, this one chosen`);
-      assert.ok(d.strip, `${hash}: the tabs are part of the page, under its head; the strip under the top bar stays empty`);
+      assert.ok(d.strip, `${hash}: the tabs are part of the page, under its head; nothing lies between the top bar and the page`);
       assert.ok(d.wide, `${hash}: nothing scrolls sideways`);
       assert.equal(d.focus, 'sheet', `${hash}: the page has the keyboard focus`);
       assert.equal(d.find, FIND[hash] || 'Search sessions', `${hash}: the search box says what it does here`);

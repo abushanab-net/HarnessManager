@@ -4,15 +4,13 @@
 // block meters and its state in words, the recommended one and why, and Start. Under the first screen, as before: the
 // 53-week year clock and the latest replies with the request log behind a button.
 // Measured numbers are plain; estimates carry ≈; — means not read. No tokens-per-second on this page.
-// The 1.10 accounts runway (its table, lanes, legend and the selected-route strip) has no place in this page: its code
-// is kept below without a caller and listed in design/variations/shared/DEAD.md.
 
 import { S, call, view, render, attempt, loadState, action, acctName, shownTools, warmPage, keepPage, patch, openDialog, dlgHead, dialogOpen, mutate, openMenu, needsMark, pickFolder, toast } from './core.js';
 import { esc, fmt, hm, dur, when, toolIcon, brandMark, icon, blockCells } from './lib.js';
 import { accountViews, metricsOf, fmtDuration, fmtAbsoluteReset, money, TOOL, w5of, wkof, showUsed } from './accounts.js';
-import { creditText, freshCredits, freshReset, resetHint, limitSlots, roomCls, roomText, modelName, lockOf, acctState as stateOf, limitMeter } from './limits.js';
+import { creditText, freshCredits, freshReset, resetHint, modelName, lockOf, acctState as stateOf, limitMeter } from './limits.js';
 import { computersStatus, syncOn, computers, nameOf, scope, setScope } from './computers.js';
-import { pageHead, plural, seg } from './parts.js';
+import { plural } from './parts.js';
 import { resumeData, canResume, reasonShort } from './resume.js';
 import { sendAnswer } from './sessions.js';
 import { pinBtn as pinOf, pinMark as markOf, shelfHtml } from './shelf.js';
@@ -20,14 +18,13 @@ import { pinBtn as pinOf, pinMark as markOf, shelfHtml } from './shelf.js';
 const RANGES = [['today', 0], ['7d', 168], ['30d', 720], ['all', 24 * 400]], RANGE_LABEL = { today: 'Today', '7d': '7 d', '30d': '30 d', all: 'All' };
 // the range, as the tokens figure says it: "48.2M tokens today", "in 7 days"
 const RANGE_WORD = { today: 'today', '7d': 'in 7 days', '30d': 'in 30 days', all: 'in all' };
-const WINDOWS = [['both', '5h + Week'], ['5h', '5-hour only'], ['week', 'Weekly only']];
 const USE_KEY = 'hm.usenext';
 // the page's own choices: the tool the replies are of, the tool the recommendation is for (remembered), which
 // computer's sessions, the range of the totals, the year clock's computer, the 5-hour preference, the account picked in
 // the roster (none: the recommended one), the folder a new session starts in (none: where the tool starts), and the
-// loaded replies. `windowMode` was the runway's choice of window; verdictOf still reads it, always as 'both'.
-const st = { harness: '', useTool: (() => { try { return localStorage.getItem(USE_KEY) || ''; } catch { return ''; } })(), livePc: 'all', range: 'today', device: '', windowMode: 'both', preferExpiring: false, selected: null, dir: '', rows: [], total: 0 };
-const H = 3600e3, DAY = 24 * H, HORIZON = 7 * DAY;
+// loaded replies.
+const st = { harness: '', useTool: (() => { try { return localStorage.getItem(USE_KEY) || ''; } catch { return ''; } })(), livePc: 'all', range: 'today', device: '', preferExpiring: false, selected: null, dir: '', rows: [], total: 0 };
+const H = 3600e3, DAY = 24 * H;
 const ago = (ms) => (ms < 60000 ? 'just now' : dur(ms) + ' ago');
 const TIMING = 'Approximate: worked out from the times each tool wrote the parts of the answer to its log';
 const firstReply = (r) => (r.ttft_ms != null ? `≈ ${(r.ttft_ms / 1000).toFixed(1)} s` : '<span class="dash">—</span>');
@@ -62,12 +59,6 @@ function change(cur, prev, kind) {
   if (kind === 'money') { const d = cur - prev; return `≈ ${d >= 0 ? '+' : '−'}${money(Math.abs(d), 0)}`; }
   const d = Math.round((cur - prev) * 100); return `≈ ${d >= 0 ? '+' : '−'}${Math.abs(d)} pt`;
 }
-function readouts(k, nPcs) {
-  const c = k.cur, p = k.prev, fresh = !p.requests || st.range === 'all';
-  const vs = (...a) => (fresh ? '' : ` · ${change(...a)} against the period before`);
-  const rd = (key, value, label, title) => `<div title="${esc(title)}" data-testid="kpi-${key}"><b>${value}</b><span>${label}</span></div>`;
-  return `<div class="ov-readouts">${rd('tokens', fmt(c.tokens), 'tokens', `${plural(c.requests, 'request')} ${RANGE_LABEL[st.range].toLowerCase()}${nPcs > 1 ? `, ${nPcs} computers combined` : ''}${vs(c.tokens, p.tokens, 'pct')}`)}${rd('cost', c.cost == null ? '—' : '≈ ' + money(c.cost, c.cost >= 100 ? 0 : 2), 'at list prices', `What these tokens would cost at API list prices; subscriptions are not billed per token${vs(c.cost, p.cost, 'money')}`)}${rd('hit', `${Math.round(c.hit * 100)}%`, 'cached', `The share of input read from the cache${vs(c.hit, p.hit, 'pt')}`)}</div>`;
-}
 
 // ---------- the year clock: 53 weeks around, Monday inside to Sunday outside; crisp wedge cells ----------
 function yearClock(days, pcs, dev) {
@@ -93,51 +84,16 @@ function yearClock(days, pcs, dev) {
 
 // ---------- what a window says, in the few words a row has room for ----------
 // (modelName, lockOf and the roster's state word are limits.js's: Accounts says the same)
-const shortName = (w) => (w.kind === '5h' ? '5h' : w.kind === 'week' ? 'Wk' : modelName(w));
 const longName = (w) => (w.kind === '5h' ? '5-hour' : w.kind === 'week' ? 'Week' : modelName(w));
 /** "15:07" today, "Fri 09:00" another day, "next Tue" on today's weekday a week away. */
 const clock = (at, now) => (at - now > DAY && new Date(at).getDay() === new Date(now).getDay() ? 'next ' + new Date(at).toLocaleDateString('en-US', { weekday: 'short' }) : fmtAbsoluteReset(at, now).replace(/^Today /, ''));
 const dayOf = (at, now) => fmtAbsoluteReset(at, now).replace(/^Today /, 'today ');
 /** A stretch of time in one unit, for a line with little room: "40 m", "21 h", "3 d". */
 const about = (ms) => (ms < H ? `${Math.max(1, Math.round(ms / 60000))} m` : ms < 2 * DAY ? `${Math.round(ms / H)} h` : `${Math.round(ms / DAY)} d`);
-/** The window a row's lane and verdict speak for: the 5-hour or the weekly one when that is the choice; else a window
- * that is used up, else the one on pace to run out first, else the week. */
+/** The window a row's verdict speaks for: one that is used up, else the one on pace to run out first, else the week. */
 function governing(a) {
   const w5 = w5of(a), wk = wkof(a);
-  if (st.windowMode === '5h') return w5 || null;
-  if (st.windowMode === 'week') return wk && wk !== w5 ? wk : null;
   return lockOf(a) || a.windows.find((w) => w.open && w.left === 0) || a.windows.filter((w) => w.outAt).sort((x, y) => x.outAt - y.outAt)[0] || wk || w5 || null;
-}
-const toneOf = (w) => (w.left === 0 ? 'bad' : w.kind === '5h' ? (w.left <= 25 ? 'warn' : w.open && w.resetMs <= 2 * H && w.left >= 75 ? 'spare' : '') : (w.outMs != null || w.left <= 30 ? 'warn' : ''));
-/** A limit bar: what is left (or used) filled, as an SVG whose width is an attribute. */
-const bar = (pct, tone) => `<svg class="ov-bar" aria-hidden="true"><rect class="${tone}" width="${Math.max(0, Math.min(100, pct))}%" height="100%" rx="3"/></svg>`;
-
-/** Column 2: the limits in one line, in three fixed places (week, a model's own, 5-hour), each coloured by what is
- * left of it; a second model's limit and further sit behind "+N". */
-function limitsCell(a, used, now) {
-  const lim = (name, title, pct, tone, num) => `<div class="ov-lim" title="${esc(title)}"><div class="t"><span>${esc(name)}</span><b class="${num}">${pct}%</b></div>${bar(pct, tone)}</div>`;
-  if (a.cap) {
-    const leftUsd = a.cap.limitUsd - a.cap.spentUsd, left = Math.max(0, Math.round((leftUsd / a.cap.limitUsd) * 100));
-    return `<div class="ov-lims">${lim('Cap', `Daily router spend cap: ${money(leftUsd)} left of ${money(a.cap.limitUsd)}`, used ? 100 - left : left, 'r2', left === 0 ? 'negT' : '')}</div>`;
-  }
-  if (!a.measured) return `<span class="ov-unread" title="${a.needsLogin ? 'Not read: log in to read its limits' : a.noPlan ? 'No plan limits to read' : 'Not read yet: its limits show after it runs on this computer, or after a refresh'}">—</span>`;
-  // three fixed places (week, a model's own limit, 5-hour), so each limit is in the same column on every row
-  const { slots, rest: more } = limitSlots(a);
-  const tip = (w) => `${w.label}: ${w.left}% left (${w.used}% used)${w.open ? ' · resets ' + fmtAbsoluteReset(w.resetsAt, now) : ''}${toneOf(w) === 'spare' ? ' · spare room before the reset' : ''}`;
-  return `<div class="ov-lims ${more.length ? 'more' : ''}">${slots.map((w) => (w ? lim(shortName(w), tip(w), used ? w.used : w.left, roomCls(w.left), roomText(w.left)) : '<div class="ov-lim gap" aria-hidden="true"></div>')).join('')}${more.length ? `<span class="ov-more" title="${esc(more.map(tip).join('\n'))}" data-testid="more-${esc(a.id)}">+${more.length}</span>` : ''}</div>`;
-}
-/** Column 3: one lane from now to +7 d (+5 h for the 5-hour window alone): filled to the reset's tick; from the
- * estimated run-out to the reset it is striped. */
-function laneCell(a, w, now) {
-  const short = st.windowMode === '5h', scale = short ? 5 * H : HORIZON, parts = short ? 5 : 7;
-  const cap = !short && a.cap ? { open: true, resetMs: a.cap.resetMs, left: 1, outMs: null } : null;
-  w = w || cap;
-  if (!w || !w.open) return '<svg class="ov-lane none" aria-hidden="true"><line x1="0" x2="100%" y1="4" y2="4"/></svg>';
-  const at = (ms) => Math.min(100, (ms / scale) * 100), gate = at(w.resetMs), out = w.left === 0 ? 0 : w.outMs != null ? at(w.outMs) : null;
-  // a stretch too short to see is drawn 2.5% wide, and the tick stands at its end
-  const end = out === null ? gate : Math.max(gate, Math.min(100, out + 2.5));
-  const grid = Array.from({ length: parts - 1 }, (_, i) => `<line class="g" x1="${(((i + 1) / parts) * 100).toFixed(2)}%" x2="${(((i + 1) / parts) * 100).toFixed(2)}%" y1="0" y2="8"/>`).join('');
-  return `<svg class="ov-lane" aria-hidden="true">${grid}${out === null ? `<rect class="fill" width="${gate.toFixed(1)}%" height="8" rx="2"/>` : `<rect class="fill warn" width="${out.toFixed(1)}%" height="8" rx="2"/><rect class="starve" x="${out.toFixed(1)}%" width="${(end - out).toFixed(1)}%" height="8"/>`}<rect class="tick" x="${end.toFixed(1)}%" y="-5" width="2" height="18" rx="1" transform="translate(-1 0)"/></svg>`;
 }
 /** Column 4: ONE short phrase, with its tone and what a hover adds; `today` is the list price of today's tokens. */
 function verdictOf(a, w, now, today) {
@@ -145,7 +101,7 @@ function verdictOf(a, w, now, today) {
   if (a.cap) return ['plain', `≈ ${money(a.cap.spentUsd)} of ${money(a.cap.limitUsd)} today`, `Routed through ${a.route || 'the local router'}: the daily cap resets in ${fmtDuration(a.cap.resetMs)}`];
   if (a.kind !== 'subscription') return ['plain', `Pay per use${today != null ? ` · ≈ ${money(today)} today` : ''}`, a.kind === 'routed' ? `Routed through ${a.route || 'the local router'}; no daily cap` : 'An API key: billed per token, no plan limits'];
   if (!a.measured) return ['plain', a.noPlan ? 'No plan limits' : 'Limits not read', a.noPlan ? `${TOOL[a.tool] || a.tool} has no plan limits to read` : 'Its limits show after it runs on this computer, or after a refresh'];
-  if (!w) return ['plain', '—', st.windowMode === '5h' ? 'No 5-hour window' : 'No weekly window'];
+  if (!w) return ['plain', '—', 'No weekly window'];
   const model = w.kind === 'model' ? modelName(w) + ' ' : '';
   if (w.open && w.left === 0) return ['negT', `${model ? model + 'used up' : 'Used up'} · back ${clock(w.resetsAt, now)}`, `${w.label}: nothing left until its reset ${fmtAbsoluteReset(w.resetsAt, now)}`];
   if (w.outAt) return ['warnT', `≈ ${model ? model + 'out' : 'Out'} ${dayOf(w.outAt, now)}`, `${w.label}: at this pace it runs out ${fmtDuration(w.resetMs - w.outMs)} before its reset ${fmtAbsoluteReset(w.resetsAt, now)} (an estimate)`];
@@ -159,20 +115,6 @@ function quotaChips(a) {
   const creditChip = value ? `<span class="pill quiet" data-testid="quota-chip">${esc(a.tool === 'claude' ? 'Usage credits ' + value.toLowerCase() : value)}</span>` : '';
   const resetChip = reset?.holds_unused_reset && freshReset(reset, now) ? '<span class="pill quiet" title="Unused reset reported" data-testid="quota-chip">Unused reset</span>' : '';
   return creditChip || resetChip ? `<div class="row ov-quota-chips">${creditChip}${resetChip}</div>` : '';
-}
-
-/** One row of the runway: account | limits | lane | verdict | the one action that works in its state. */
-function runwayRow(a, sel, used, pcs, now, today) {
-  const w = governing(a), [tone, text, tip] = verdictOf(a, w, now, today), lock = lockOf(a);
-  const hint = resetHint(a, w);
-  const plan = a.needsLogin ? '' : a.kind === 'api_key' ? 'API key' : a.kind === 'routed' ? 'Routed' : a.p.identity.plan || '';
-  const on = a.computers.map((id) => (pcs.find((c) => c.id === id) || {}).name || id);
-  const where = a.openSessions ? `${plural(a.openSessions, 'session')} open${on.length ? ' on ' + on.join(', ') : ''}` : 'No session open';
-  return `<tr class="${sel ? 'sel' : ''}" tabindex="0" data-act="home-select" data-name="${esc(a.id)}" data-key="lane-${esc(a.id)}" data-testid="lane-${esc(a.id)}" title="${esc(where)}">
-    <td><div class="row">${toolIcon(a.tool, 16)}<b class="trunc ov-name">${esc(a.name)}</b>${plan ? `<span class="pill ov-plan" title="${esc(a.kind === 'routed' ? a.plan : plan)}">${esc(plan)}</span>` : ''}${a.isMain ? `<span class="pill quiet" title="The tool's own profile (${esc(a.folder)})">main</span>` : ''}</div>${quotaChips(a)}</td>
-    <td>${limitsCell(a, used, now)}</td><td>${laneCell(a, w, now)}</td>
-    <td><span class="ov-verdict trunc ${tone}" title="${esc(tip)}" data-testid="verdict-${esc(a.id)}">${esc(text)}</span>${hint ? `<span class="small muted trunc ov-verdict-note" title="${esc(hint)}" data-testid="reset-hint">${esc(hint)}</span>` : ''}</td>
-    <td>${a.needsLogin ? `<button class="btn sm" data-act="login" data-name="${esc(a.id)}" data-testid="lane-login-${esc(a.id)}">Log in</button>` : `<button class="btn sm" data-act="start" data-name="${esc(a.id)}" ${lock ? `disabled title="Used up · back ${esc(clock(lock.resetsAt, now))}"` : `title="Start ${esc(a.name)} in a terminal"`} data-testid="lane-start-${esc(a.id)}">Start</button>`}</td></tr>`;
 }
 
 /** The account Use next names for one tool, among `accts` (accountViews), by the rule its card draws with: the most
@@ -479,32 +421,8 @@ function draw(sheet) {
   keepPage(sheet, wk);
 }
 
-/** The 1.10 accounts runway, with the selected route under it: the table Daybook's roster replaces. Nothing calls it
- * (design/variations/shared/DEAD.md); it is kept as it was drawn. `c` is what draw() had in hand. */
-function runwayCard({ state, accts, tools, pcl, pcs, me, peers, used, now, today, m }) {
-  const risk = m.primaryRisk;
-  const selected = accts.find((a) => a.id === st.selected) || (risk ? risk.acct : accts[0]);
-  const filtered = accts.filter((a) => (!st.harness || a.tool === st.harness) && (scope() !== 'here' || !a.openSessions || a.computers.includes(me)));
-  // a tool is named while the head line has room at the usual window width (about 590 px for the tools and the
-  // computers' choice: 55 px a tool, 6.6 px a letter); in a fuller line, and a tool without accounts, by icon and count
-  const nOf = (h) => accts.filter((a) => a.tool === h.id).length;
-  const named = tools.reduce((n, h) => n + 55 + (nOf(h) ? 6.6 * h.label.length : 0), 0) + (peers ? 127 : 0) <= 590;
-  const toolSeg = segOf('Filter by tool', [['', `All <span class="dim">${accts.length}</span>`, '', 'tool-all'], ...tools.map((h) => [h.id, `${toolIcon(h.id, 14)}${named && nOf(h) ? esc(h.label) + ' ' : ''}<span class="dim">${nOf(h)}</span>`, h.label, 'tool-' + h.id])], st.harness, 'home-tool');
-  const ttft = (id) => { const t = st.rows.filter((r) => r.profile === id && r.ttft_ms != null).map((r) => r.ttft_ms).sort((a, b) => a - b); return t.length ? `≈ ${(t[Math.floor(t.length / 2)] / 1000).toFixed(1)}s` : '—'; };
-  return `<section class="card ov-runway" aria-label="Accounts runway" data-testid="horizon"><div class="ov-tbl-head" data-testid="home-filters"><h2 class="section">Accounts runway</h2>${toolSeg}
-      <span class="ov-picks">${pick('home-window-menu', 'The window the lanes draw', WINDOWS.find((x) => x[0] === st.windowMode)[1], 'window-pick')}${pick('home-used-menu', 'Limits shown as', used ? '% used' : '% left', 'used-pick')}${peers ? pick('home-scope-menu', 'Computers', scope() === 'here' ? 'This computer' : 'All computers', 'scope') : ''}
-      <button type="button" class="btn sm icon" data-act="home-legend" aria-haspopup="menu" aria-label="Legend" title="Legend: a bar shows what is ${used ? 'used' : 'left'}. The lane runs from now to ${st.windowMode === '5h' ? '+5 h' : '+7 d'}; the tick is the reset; a striped stretch is an estimated time with nothing left before the reset." data-testid="legend">i</button></span></div>
-    <table class="ov-table"><colgroup><col class="c-acct"><col class="c-lims"><col><col class="c-verdict"><col class="c-act"></colgroup>
-      <thead><tr><th>Account</th><th>Limits ${used ? 'used' : 'left'}</th><th><div class="ov-axis"><span>Now</span><span>${st.windowMode === '5h' ? '+5 h' : '+7 d'}</span></div></th><th>Verdict</th><th aria-label="Action"></th></tr></thead>
-      <tbody>${filtered.map((a) => runwayRow(a, a.id === st.selected, used, pcl, now, today[a.id])).join('') || '<tr class="none"><td colspan="5" class="muted">No account of that tool.</td></tr>'}</tbody></table>
-    ${selected ? `<div class="route-inspector-bar" data-testid="route"><div class="route-chain"><span class="route-label">Selected route:</span><span class="route-node"><span class="pc-dots">${(selected.computers.length ? selected.computers : [me]).map((id) => `${pcDot(pcl, id)}<span>${esc(nameOf(pcs, id) || pcl[0].name)}</span>`).join(' + ')}</span></span><span class="route-arrow">→</span><span class="route-node">${toolIcon(selected.tool, 14)}<b>${esc(selected.name)}</b><span class="route-muted">(${selected.measured ? `${wkof(selected).used}% ${esc(wkof(selected).label.toLowerCase())} used` : '— not read'})</span></span><span class="route-arrow">→</span><span class="route-node"><b>${esc(TOOL[selected.tool] || selected.tool)}</b>${(S.appVersions || {})[selected.tool] ? `<span class="route-muted">v${esc(S.appVersions[selected.tool])}</span>` : ''}<span class="route-live">· first reply ${ttft(selected.id)} · ${selected.openSessions} open</span></span></div>
-      <div class="route-right">${st.selected ? '<span class="esc-hint"><kbd class="kbd">Esc</kbd> resets selection</span>' : ''}<a class="btn sm" href="#account?name=${encodeURIComponent(selected.id)}" data-testid="route-open">Open ${esc(selected.name)}</a></div></div>` : ''}</section>`;
-}
-
 // a choice that changes what is read (the range, the tool, the computers) reads again; the others only draw again
-action('home-range', (el) => { st.range = el.dataset.v; render(); });
 action('home-tool', (el) => { st.harness = el.dataset.v; render(); });
-action('home-use-tool', (el) => { st.useTool = el.dataset.v; try { localStorage.setItem(USE_KEY, st.useTool); } catch {} show(); });
 action('home-device', (el) => { st.device = el.dataset.v; show(); });
 action('home-live-pc', (el) => { st.livePc = st.livePc === el.dataset.v ? 'all' : el.dataset.v; show(); });
 // "5h first" is kept in core, where the phone's Use next reads it too
@@ -527,16 +445,8 @@ action('home-answer', (el) => {
   if (!q) return toast('That request was answered in the terminal or has expired.');
   return sendAnswer(r.ask.id, { answers: { [q.question]: [el.dataset.v] } }, 'Answer sent.');
 });
-action('home-window-menu', (el) => openMenu(el, WINDOWS.map(([v, label]) => ({ label, on: st.windowMode === v, testid: 'window-' + v, run: () => { st.windowMode = v; show(); } }))));
 action('home-used-menu', (el) => openMenu(el, [['left', '% left'], ['used', '% used']].map(([v, label]) => ({ label, on: showUsed() === (v === 'used'), testid: 'used-' + v, run: () => mutate(() => call('settings_set', { key: 'quota_display', value: v })) }))));
 action('home-scope-menu', (el) => openMenu(el, [['all', `All computers (${computers(S.cache.computers).length})`], ['here', `This computer (${(S.state && S.state.computer) || 'this computer'})`]].map(([v, label]) => ({ label, on: scope() === v, testid: 'scope-' + v, run: () => { setScope(v); render(); } }))));
-// the legend, drawn with the marks it explains
-action('home-legend', (el) => openMenu(el, [
-  ['<svg class="ov-bar"><rect width="64%" height="100%" rx="3"/></svg>', `A bar: what is ${showUsed() ? 'used' : 'left'} of a limit (measured)`],
-  ['<svg class="ov-lane"><rect class="fill" width="70%" height="8" rx="2"/><rect class="tick" x="70%" y="-5" width="2" height="18" rx="1"/></svg>', `The lane: now to ${st.windowMode === '5h' ? '+5 h' : '+7 d'}; the tick is the reset`],
-  ['<svg class="ov-lane"><rect class="fill warn" width="35%" height="8" rx="2"/><rect class="starve" x="35%" width="35%" height="8"/><rect class="tick" x="70%" y="-5" width="2" height="18" rx="1"/></svg>', 'Striped: ≈ nothing left before the reset (an estimate)'],
-  ['<svg class="ov-lane none"><line x1="0" x2="100%" y1="4" y2="4"/></svg>', '— Not read, or no plan limits'],
-].map(([mark, text]) => ({ html: `<span class="ov-legend">${mark}<span>${esc(text)}</span></span>`, run: () => {} }))));
 action('home-log', () => openRequestLog());
 action('home-more', async (el) => {
   if (el.disabled) return;

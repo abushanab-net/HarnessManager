@@ -1,30 +1,25 @@
-// Accounts: one card per tool with a 56 px row per account, the charts folded under them; Account detail with its four tabs;
+// Accounts: one card per tool with a row per account; Account detail with its four tabs;
 // Add account with sign-in; Start in a folder; the account menu. A click on a row selects the account and shows it in the
 // pane at the right (pane.js; zone 3 of docs/project-review-2026-11/mockups/b-accounts.html). The account adapter, the one
-// eligibility rule, the ring renderer and the tray popup's rings are limits.js's (the Overview and the popup share them);
+// eligibility rule and the tray popup's lines are limits.js's (the Overview and the popup share them);
 // their names are still exported here.
 
 import { S, call, view, go, toast, attempt, mutate, changed, acctName, refreshText, shownTools, listedTools, openDialog, closeDialog, dlgHead, openMenu, action, loadState, render, pickFolder, saveFile, patch, keyStore, rectOf, windowSize, confirmDialog } from './core.js';
-import { esc, fmt, hm, when, dur, toolIcon, ic, icon, blockMeter, blockCells } from './lib.js';
-import { TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, roomCls, roomText, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft } from './limits.js';
+import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells } from './lib.js';
+import { TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft } from './limits.js';
 import './sessions.js'; // nothing of it is used here: kept so the window's modules still load in the order they did
 import { syncOn, nameOf } from './computers.js';
-import { pageHead, detailHead, seg, needsAttention, plural } from './parts.js';
+import { pageHead, detailHead, seg, plural } from './parts.js';
 import { paneOf, selected, paneOpen, rowAttrs, paneHtml, patchPane, drawWithPane } from './pane.js';
 
 // the names other modules import from here, as before limits.js held them
-export { TOOL, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, renderRingSvg, winTrack, trayHtml, drawTray } from './limits.js';
+export { TOOL, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, trayHtml, drawTray } from './limits.js';
 const agoText = (t, now) => (t == null ? 'never' : now - t < 60000 ? 'just now' : dur(now - t) + ' ago');
 // ---------- the Accounts page (1.10, Option A: docs/project-review-2026-11/mockups/a-accounts.html) ----------
-// usage drawn into the rows: the range, each account's breakdown and day series, and the colour it has in the chart
-const au = { days: 7, by: {}, series: {}, all: {}, accounts: [], today: {}, color: {}, models: [], days_list: null };
+// usage drawn into the rows: the range and each account's breakdown
+const au = { days: 7, by: {}, all: {}, accounts: [], today: {}, models: [], days_list: null };
 let acctTool = '';
 const folded = new Set();
-// the two charts under the groups are one panel, folded until asked for; the choice is remembered on this computer
-const CHARTS_KEY = 'hm.accounts.charts';
-let chartsOpen = false;
-try { chartsOpen = localStorage.getItem(CHARTS_KEY) === '1'; } catch {}
-const SERIES = 8;
 /** fmt() without the zeros it pads with: "168M", "285.5M", "9.5M". */
 const fmtTrim = (n) => fmt(n).replace(/(\.\d*?)0+(?=\D*$)/, '$1').replace(/\.(?=\D*$)/, '');
 /** A cost at list prices: whole dollars from $100, cents under it. */
@@ -33,22 +28,6 @@ const usd = (c) => money(c, c >= 100 ? 0 : 2);
 function sparkLine(vals) {
   const v = vals.length > 1 ? vals : [vals[0] || 0, vals[0] || 0], m = Math.max(1, ...v), w = 96, h = 20;
   return `<svg width="${w}" height="${h}" role="img" aria-label="Tokens per day, last ${au.days} days"><polyline points="${v.map((x, i) => `${((i * w) / (v.length - 1)).toFixed(1)},${(h - 2 - (x / m) * (h - 4)).toFixed(1)}`).join(' ')}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
-}
-
-/** The 44 px ring of a row: the week (or the daily cap) left, or used by the setting, with the number inside at 12 px;
- * dashed with "—" when there is nothing read, in the failed colour when the login is the reason. `note` ends its title. */
-function rowRing(a, used, note, px = 44) {
-  // (the pane draws the same ring at 72 px, with what it measures under the number)
-  const big = px > 44, h = px / 2, sw = big ? 5 : 3, r = h - sw, c = 2 * Math.PI * r, circle = (cls, extra) => `<circle class="${cls}" cx="${h}" cy="${h}" r="${r}" fill="none" stroke-width="${sw}" ${extra}/>`;
-  const draw = (title, pct, tone, what = 'week') => `<span class="a-ring ${tone}${big ? ' big' : ''}" title="${esc(title + note)}"><svg width="${px}" height="${px}" viewBox="0 0 ${px} ${px}" aria-hidden="true">${circle('track', pct == null ? 'stroke-dasharray="3 3"' : '')}${pct == null ? '' : circle('val', `stroke-linecap="round" stroke-dasharray="${((c * pct) / 100).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 ${h} ${h})"`)}</svg><b>${pct == null ? '—' : pct + '%'}${big ? `<small>${what}</small>` : ''}</b></span>`;
-  if (a.cap) {
-    const left = Math.max(0, Math.round(100 - (a.cap.spentUsd / a.cap.limitUsd) * 100));
-    return draw(`${a.name}: daily cap ${money(a.cap.limitUsd - a.cap.spentUsd)} left of ${money(a.cap.limitUsd)}`, used ? 100 - left : left, left === 0 ? 'neg' : left <= 30 ? 'warn' : 'r2', 'cap');
-  }
-  if (a.needsLogin) return draw('Log in to read its limits', null, 'none');
-  if (!a.measured) return draw(a.kind === 'api_key' ? 'API key: no plan limits' : a.noPlan ? 'No plan limits' : 'Limits not read', null, '');
-  const wk = wkof(a);
-  return draw(`${a.name}: ${wk.label.toLowerCase()} ${wk.left}% left (${wk.used}% used)${wk.open ? ', resets ' + fmtAbsoluteReset(wk.resetsAt) : ''}`, used ? wk.used : wk.left, roomCls(wk.left));
 }
 
 /** A Claude account whose limits were last read over an hour ago: use elsewhere (claude.ai, another computer) is not in them. */
@@ -61,69 +40,6 @@ const noLimits = (a) => (a.needsLogin ? [a.p.identity.logged_in ? 'Login expired
   : a.kind === 'routed' ? ['No plan limits · no daily cap', 'A routed account has no plan limits. Daily spend cap… in the ⋯ menu sets the most it may spend in a day.']
   : a.noPlan ? ['No plan limits', `${TOOL[a.tool] || a.tool} has no plan limits to read: usage only.`]
   : ['Limits not read', 'Limits show up after this account runs on this computer. Refresh limits in the ⋯ menu reads them now.']);
-
-/** An account's state in one short phrase, as the drawing's State column says it beside the pane: [tone, the phrase,
- * the line under it, what a hover adds]. Estimates carry ≈. */
-function stateOf(a, now) {
-  const open = a.openSessions ? plural(a.openSessions, 'session') + ' open' : '';
-  if (a.needsLogin) return ['negT', a.p.identity.logged_in ? 'Login expired' : 'Not logged in', open, 'Log in to read its plan and limits'];
-  if (a.cap) return ['', `≈ ${money(a.cap.spentUsd)} of ${money(a.cap.limitUsd)}`, 'today · daily cap', `The daily spend cap resets in ${fmtDuration(a.cap.resetMs)}`];
-  if (a.kind !== 'subscription') return ['', a.kind === 'routed' ? 'Routed' : 'Pay per use', open || (a.kind === 'routed' ? a.route || '' : ''), noLimits(a)[1]];
-  if (!a.measured) return ['muted', a.noPlan ? 'Usage only' : 'Limits not read', open, noLimits(a)[1]];
-  const spent = a.windows.filter((w) => w.open && w.left === 0).sort((x, y) => y.resetMs - x.resetMs)[0];
-  if (spent) return ['negT', spent.kind === 'model' ? spent.label.split(' · ').pop() + ' used up' : 'Used up', 'back ' + fmtAbsoluteReset(spent.resetsAt, now), `${spent.label}: nothing left until its reset`];
-  const out = a.windows.filter((w) => w.outAt).sort((x, y) => x.outAt - y.outAt)[0];
-  if (out) return ['warnT', '≈ Out ' + fmtAbsoluteReset(out.outAt, now), open, `${out.label}: at this pace it runs out ${fmtDuration(out.resetMs - out.outMs)} before its reset (an estimate)`];
-  if (!a.windows.some((w) => w.open)) return ['muted', 'Idle', open, 'No limit window is open; the next one starts with the next request'];
-  return ['acT', 'Lasts until reset', open, 'At this pace every limit lasts until its reset'];
-}
-
-/** A row's limits in ONE line: a short label and the % over a bar, three at most (the rest behind "+N"); a long label is
- * cut with … and every bar says the whole of it in its title. An account with nothing to draw says why in their place. */
-function limsLine(a, best, used, now, brief = false) {
-  const out = a.windows.find((w) => w.outAt);
-  const advice = best && a.id === best.id ? 'Most room of any account: start here next.' : out ? `${out.label} runs out ≈ ${fmtAbsoluteReset(out.outAt, now)} at this pace.` : '';
-  const lim = (label, title, pct, tone, num, cls = '') => `<div class="lim ${cls}" title="${esc(title)}"><div class="t"><span>${esc(label)}</span><b class="${num}">${pct}%</b></div>${winTrack(pct, tone)}</div>`;
-  if (a.cap) {
-    const left = Math.max(0, Math.round(100 - (a.cap.spentUsd / a.cap.limitUsd) * 100));
-    return `<div class="lims">${lim(`${money(a.cap.limitUsd)} daily cap`, `Daily spend cap: ${money(a.cap.limitUsd - a.cap.spentUsd)} left of ${money(a.cap.limitUsd)} (${money(a.cap.spentUsd)} spent today), resets in ${fmtDuration(a.cap.resetMs)}`, used ? 100 - left : left, left === 0 ? 'neg' : left <= 30 ? 'warn' : 'r2', left === 0 ? 'neg' : '', 'cap')}</div>`;
-  }
-  if (a.needsLogin || !a.windows.length) {
-    const [text, why, bad] = noLimits(a);
-    // beside the pane the State column says the state: here, only what to do about the missing limits
-    if (brief) return `<div class="unread trunc" title="${esc(why)}">— ${a.needsLogin ? 'log in to read' : a.noPlan ? 'no plan limits' : 'not read yet'}</div>`;
-    return `<div class="unread trunc" title="${esc(why)}"><span class="${bad ? 'neg' : ''}">— ${esc(text)}</span></div>`;
-  }
-  const title = (w) => `${w.label}: ${w.left}% left (${w.used}% used)${w.open ? ', resets ' + fmtAbsoluteReset(w.resetsAt, now) + ' (in ' + fmtDuration(w.resetMs) + ')' : w.resetsAt ? ', window has reset' : ''}`;
-  // three fixed places (week, a model's own limit, 5-hour), so each limit is in the same column on every row
-  const { slots, rest } = limitSlots(a);
-  return `<div class="lims ${rest.length ? 'more' : ''}" ${best && a.id === best.id ? 'data-testid="best-note"' : ''} title="${esc(advice)}">${slots.map((w) => (w ? lim(w.kind === '5h' ? '5h' : w.kind === 'week' ? 'Wk' : w.label.split(' · ').pop(), title(w) + (advice ? '\n' + advice : ''), used ? w.used : w.left, roomCls(w.left), roomText(w.left)) : '<div class="lim gap" aria-hidden="true"></div>')).join('')}${rest.length ? `<span class="lim-more" title="${esc(rest.map(title).join('\n'))}">+${rest.length}</span>` : ''}</div>`;
-}
-
-// ---- the week's reset, on the seven days from now ----
-const WEEK_MS = 7 * 86400e3, weekPct = (ms) => Math.min(100, Math.max(0, (ms / WEEK_MS) * 100)).toFixed(1);
-/** The seven midnights after `now`, each as its place (%) on the seven days from now and the day that starts there. */
-const midnights = (now) => { const t = new Date(now); return Array.from({ length: 7 }, (_, i) => { const d = new Date(t.getFullYear(), t.getMonth(), t.getDate() + i + 1); return { at: (d.getTime() - now) / WEEK_MS * 100, day: d.toLocaleDateString('en-US', { weekday: 'short' }) }; }); };
-/** The day names over the week tracks, once above the cards: each over its own day; a day with no
- * room for its name (the part of today that is left, the part of the last day that is in) goes without. */
-function weekAxis(now) {
-  const days = [{ at: 0, day: new Date(now).toLocaleDateString('en-US', { weekday: 'short' }) }, ...midnights(now)];
-  // two letters, in the middle of the day: seven three-letter names touch each other on 176 px
-  return `<div class="wk-axis" aria-hidden="true"><svg>${days.map((d, i) => { const end = days[i + 1] ? days[i + 1].at : 100; return end - d.at < 10 ? '' : `<text x="${((d.at + end) / 2).toFixed(1)}%" y="12" text-anchor="middle">${d.day.slice(0, 2)}</text>`; }).join('')}</svg></div>`;
-}
-/** When an account's WEEK resets: the time left and the date, over a track of the seven days from now with a line at
- * every midnight and a mark at the reset. An account with no week window gets a dash, with the reason on hover. */
-function weekReset(a, now) {
-  const w = a.needsLogin ? null : a.windows.find((x) => x.kind === 'week');
-  if (!w || !w.open) {
-    const [text, why] = !w ? ['—', a.needsLogin ? 'Log in to read its weekly reset' : 'No weekly limit to reset'] : w.resetsAt ? ['has reset', 'The week has reset; the next one starts with the next request'] : ['not started', 'No week is open; it starts with the next request'];
-    return `<div class="wk-reset none" title="${esc(why)}" data-testid="reset-${esc(a.id)}">${text}</div>`;
-  }
-  const t = new Date(w.resetsAt), date = `${t.toLocaleDateString('en-US', { weekday: 'short' })} ${t.getDate()} ${t.toLocaleDateString('en-US', { month: 'short' })}`;
-  const hhmm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`, at = weekPct(w.resetMs);
-  return `<div class="wk-reset ${w.resetMs < 86400e3 ? 'soon' : ''}" title="${esc(`${w.label} resets ${date} at ${hhmm}, in ${fmtDuration(w.resetMs)}`)}" data-testid="reset-${esc(a.id)}"><div class="t"><b>${esc(fmtDuration(w.resetMs))}</b><span>${esc(date)}</span></div>
-    <svg class="wk-track" aria-hidden="true"><rect class="till" width="${at}%" height="100%" rx="3"/>${midnights(now).map((d) => `<line class="day" x1="${d.at.toFixed(1)}%" x2="${d.at.toFixed(1)}%" y1="0" y2="6"/>`).join('')}<line class="at" x1="${at}%" x2="${at}%" y1="-2" y2="8"/></svg></div>`;
-}
 
 /** Why Start cannot work now ('' when it can): said on the disabled Start of a row, of the pane and of the account's page.
  * A shared limit used up does not disable it, as it never did on Accounts: the reading can be older than the tool's
@@ -201,16 +117,6 @@ function accountRow(a, c) {
 /** What the meters' marks mean, under the roster: the state of a limit is never said by colour alone. */
 const LEGEND = () => `<div class="a-legend" data-testid="legend"><span>${blockCells(75, 'room', 4)}Has room</span><span>${blockCells(38, 'low', 4)}Running low, striped</span><span>${blockCells(0, 'out', 4)}0% left, used up</span><span>${blockCells(null, 'unread', 4)}Not read</span><span><span class="rail-line" aria-hidden="true"></span>No plan limit</span><span><span class="rail-line paid" aria-hidden="true"></span>Pay per use</span></div>`;
 
-function stackedChart(days, series, short) {
-  const totals = days.map((d, i) => series.reduce((s, x) => s + (x.vals[i] || 0), 0)), max = Math.max(1, ...totals), H = short ? 58 : 90;
-  return `<div class="stacked-chart-box ${short ? 'short' : ''}">${days.map((d, i) => {
-    const total = totals[i], h = total ? Math.max(8, Math.round((total / max) * H)) : 0; let y = h;
-    const segs = series.map((x) => { const v = x.vals[i] || 0; if (!v || !total) return ''; const sh = Math.max(1, Math.round((v / total) * h)); y -= sh; return `<rect class="c${x.ci}" y="${Math.max(0, y)}" width="100%" height="${sh}"><title>${esc(x.name)}: ${fmt(v)}</title></rect>`; }).join('');
-    const label = new Date(d + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
-    return `<div class="stack-col" title="${esc(label)}: ${fmt(total)} tokens"><span class="stack-tot">${total ? fmt(total) : ''}</span><svg class="stack-bars" height="${h}" aria-hidden="true">${segs}</svg><span class="stack-lbl">${days.length > 14 && i % 2 ? '' : esc(label)}</span></div>`;
-  }).join('')}</div>`;
-}
-
 /** Read the state, the range's usage (into `au`: the Accounts groups, the pane and the Usage page draw from it) and the
  * limits' extras. Beside them, today's list price per account, asked only when an account pays per use. */
 async function readUsage() {
@@ -220,11 +126,9 @@ async function readUsage() {
   S.cache.extra = x;
   if (u) {
     au.by = Object.fromEntries(u.accounts.map((b) => [b.key, b]));
-    au.series = u.summary.by_profile || {};
     au.all = u.summary.all_by_profile || {};
     au.accounts = u.accounts;
     au.models = u.models || [];
-    au.color = Object.fromEntries(u.accounts.map((b, i) => [b.key, i % SERIES]));
     au.days_list = u.summary.days;
   }
   // (null: not asked or not read; an account that spent nothing today is not in the answer, and is 0)
@@ -303,17 +207,7 @@ view('usage', async (sheet) => {
     <div class="u-breaks">${shareCard('project', 'By project', 'by-project', byProject, tok)}${shareCard('account', 'By account', 'by-account', byAccount, tok)}${shareCard('model', 'By model', 'models-panel', byModel, tok, true)}</div></div>`);
 });
 
-/** Tokens per day by account, and the range by model: the panel folded under the Accounts list, and the body of the
- * Usage page, where it is always open (`fold` false). */
-function usagePanel(accts, fold = true) {
-  const series = accts.filter((a) => au.series[a.id] && au.series[a.id].some((v) => v)).map((a) => ({ name: a.name, ci: au.color[a.id] || 0, vals: au.series[a.id] }));
-  const topModel = au.models[0] ? au.models[0].tokens : 1, title = `Tokens per day, by account, and by model · ${au.days} days`;
-  return `<section class="panel-card a-usage" data-testid="usage-panel"><div class="panel-head">${fold ? `<button class="panel-title fold" data-act="acct-fold" data-h="charts" aria-expanded="${chartsOpen}">${title}</button>` : `<h2 class="panel-title">${title}</h2>`}<span class="panel-note">Cost at API list prices ≈</span></div>
-      ${chartsOpen || !fold ? `<div class="a-charts"><div>${series.length && au.days_list ? `<div class="chart-legend">${series.map((s) => `<span><i class="pc-dot c${s.ci}"></i>${esc(s.name)}</span>`).join('')}</div><div data-testid="usage-ledger">${stackedChart(au.days_list, series, true)}</div>` : '<span class="muted" data-testid="usage-ledger">No usage in this range.</span>'}</div>
-        <div data-testid="models-panel"><h3 class="label">By model</h3><div class="model-rows">${au.models.map((m) => `<div class="win-bar-line"><span class="mono trunc" title="${esc(m.key)}">${esc(m.key)}</span>${winTrack(Math.max(4, Math.round((m.tokens / topModel) * 100)))}<span>${fmt(m.tokens)}</span><span class="r">${m.cost == null ? '—' : '≈ ' + money(m.cost)}</span></div>`).join('') || '<span class="muted">No usage yet.</span>'}</div></div></div>` : ''}</section>`;
-}
-
-// what the list last read: a choice that only changes what is shown (a group folded, the charts opened, a tool chosen)
+// what the list last read: a choice that only changes what is shown (a group folded, a tool chosen)
 // draws from it again, without asking the backend
 let last = null;
 view('accounts', async (sheet, params) => {
@@ -464,8 +358,7 @@ action('acct-csv', async () => {
 action('acct-tool', (el) => { acctTool = el.dataset.v; show(); });
 action('acct-fold', (el) => {
   const h = el.dataset.h;
-  if (h === 'charts') { chartsOpen = !chartsOpen; try { localStorage.setItem(CHARTS_KEY, chartsOpen ? '1' : '0'); } catch {} }
-  else if (folded.has(h)) folded.delete(h); else folded.add(h);
+  if (folded.has(h)) folded.delete(h); else folded.add(h);
   show();
 });
 // ---------- account detail ----------

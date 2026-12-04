@@ -1,5 +1,5 @@
-// Limits, with no page behind them: the account as every page draws it, the one rule for a recommendation, the week
-// ring and the tray popup's rings. The Overview, Accounts and the tray popup (popup.js) share these; nothing here
+// Limits, with no page behind them: the account as every page draws it, the one rule for a recommendation and
+// the tray popup's lines. The Overview, Accounts and the tray popup (popup.js) share these; nothing here
 // imports a page, so the popup's small window loads no page's timers or listeners.
 
 import { S, call, listedTools, patch } from './core.js';
@@ -116,16 +116,11 @@ export function acctState(a, m) {
 }
 /** A limit as a block meter: "Week", "5 h" or the model's name, with what is left (or used, by the setting) in words.
  * `row` is the one-line form of a roster; the cells always show what is left. */
-export const limitLabel = (w) => (w.kind === '5h' ? '5 h' : w.kind === 'week' ? 'Week' : modelName(w));
+const limitLabel = (w) => (w.kind === '5h' ? '5 h' : w.kind === 'week' ? 'Week' : modelName(w));
 export const limitMeter = (w, used = showUsed(), row = false) => blockMeter({ label: limitLabel(w), left: w.left, row, text: used ? `${w.used}%<small> used</small>` : '' });
 /** What is left of a routed account's daily cap, 0 to 100. */
 export const capLeft = (a) => Math.max(0, Math.round(100 - (a.cap.spentUsd / a.cap.limitUsd) * 100));
 
-/** The classes that colour a limit by what is left of it (app.css, "room"): green when untouched, warming to amber at
- * half, red under half and darker the less is left, the darkest at 1% and used up. */
-export const roomCls = (left) => `room rl${Math.max(0, Math.min(100, Math.round(left)))} ${left <= 1 ? 'out' : left < 50 ? 'lo' : 'hi'}`;
-/** The same colour on a limit's number, only under half left. */
-export const roomText = (left) => (left < 50 ? 'roomT ' + roomCls(left) : '');
 /** Most room, resets soonest, and every window running out: the Overview's deck, the Accounts finding and the tray share these. */
 export function metricsOf(accts) {
   const measured = accts.filter((a) => a.measured);
@@ -138,20 +133,6 @@ export function metricsOf(accts) {
   return { bestRoomAcct, expiringAcct, atRisk, primaryRisk: atRisk[0] || null };
 }
 
-/** The week ring (36 px, the label an SVG text that fits inside): what is left (or used, by the setting); ∞ for an API key, a dotted — when not read, red dashes for a login to renew. */
-const R = 15.5, C = 2 * Math.PI * R;
-const ring = (title, circles, label) => `<div class="ring-wrap" title="${title}"><svg viewBox="0 0 36 36" aria-hidden="true"><g transform="rotate(-90 18 18)">${circles}</g><text class="ring-val ${label.length > 3 ? 'long' : ''}" x="18" y="18" text-anchor="middle" dominant-baseline="central">${label}</text></svg></div>`;
-const arc = (pct, cls) => `<circle class="track" cx="18" cy="18" r="${R}" fill="none" stroke-width="3"/><circle class="fill ${cls}" cx="18" cy="18" r="${R}" fill="none" stroke-width="3" stroke-linecap="round" stroke-dasharray="${((pct / 100) * C).toFixed(1)} ${C.toFixed(1)}"/>`;
-export function renderRingSvg(a, used = showUsed()) {
-  if (a.kind === 'api_key') return ring('API key · no plan limit', '', '∞');
-  if (a.cap) {
-    const left = Math.max(0, Math.round(100 - (a.cap.spentUsd / a.cap.limitUsd) * 100)), pct = used ? 100 - left : left;
-    return ring(`${esc(a.name)}: daily cap ${money(a.cap.limitUsd - a.cap.spentUsd)} left of ${money(a.cap.limitUsd)}`, arc(pct, 'r2'), `${pct}%`);
-  }
-  if (a.needsLogin || !a.measured) return ring(a.needsLogin ? 'Sign in to read its limits' : a.noPlan ? 'No plan limits' : 'Limits not read (—)', `<circle class="unread ${a.needsLogin ? 'neg' : ''}" cx="18" cy="18" r="${R}" fill="none" stroke-width="2.8" stroke-dasharray="3.4 3.4"/>`, '—');
-  const wk = wkof(a), pct = used ? wk.used : wk.left;
-  return ring(`${esc(a.name)}: ${esc(wk.label.toLowerCase())} ${wk.left}% left (${wk.used}% used)${wk.open ? ', resets ' + esc(fmtAbsoluteReset(wk.resetsAt)) : ''}`, arc(pct, roomCls(wk.left)), `${pct}%`);
-}
 /** A room bar: the track with what is left (or used) filled, as an SVG whose width is an attribute. */
 export const winTrack = (pct, tone = '', forecastAt = null) => `<svg class="win-track" aria-hidden="true"><rect class="win-fill ${tone}" width="${Math.max(0, Math.min(100, pct))}%" height="100%" rx="3"/>${forecastAt != null ? `<line class="limit-forecast" x1="${forecastAt}%" x2="${forecastAt}%" y1="-3" y2="9"/>` : ''}</svg>`;
 

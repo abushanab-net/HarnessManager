@@ -100,7 +100,7 @@ export const icon = (name, small = false) => `<svg class="ic${small ? ' ic-sm' :
  *   blockMeter({ label: 'Week', left: null })                  not read
  *   blockMeter({ state: 'paid', text: '≈ $4.20 today' })       a rail with the caller's words (markup) beside it
  * `text` replaces the number (markup: esc() what you put in it), as "22% used" does when the reader chose % used. */
-export const meterState = (left) => (left == null ? 'unread' : left <= 0 ? 'out' : left < 50 ? 'low' : 'room');
+const meterState = (left) => (left == null ? 'unread' : left <= 0 ? 'out' : left < 50 ? 'low' : 'room');
 const METER_SAYS = { room: '', low: ', running low', out: ', used up', unread: 'not read', none: 'no plan limit', paid: 'pay per use' };
 /** The cells alone: `n` of them (ten in a meter, fewer in a legend), filled to `left`. */
 export function blockCells(left, state = meterState(left), n = 10) {
