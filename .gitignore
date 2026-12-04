@@ -23,4 +23,5 @@ docs/design-committee-2026-11/round2/app/review.html
 /docs/project-review-2026-11/shots/
 /docs/project-review-2026-11/mockups/*.png
 /docs/project-review-2026-11/mockups/c-*
-/graphify-out/
+/graphify-out/# the design variations' screenshots stay local, like the other review shots; the mock-ups and the ledger are tracked
+/design/variations/*/shots/
