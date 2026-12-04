@@ -2,7 +2,7 @@
 // errors and paused providers red, with the word beside the number), the routes as provider chains, the providers
 // table and the recent requests; Add provider / Add route as dialogs. The old usage address still redirects.
 
-import { call, view, go, attempt, mutate, changed, acctName, openDialog, closeDialog, dlgHead, confirmDialog, action, patch, loadState, keyStore } from './core.js';
+import { call, view, attempt, mutate, changed, acctName, openDialog, closeDialog, dlgHead, confirmDialog, action, patch, loadState, keyStore } from './core.js';
 import { esc, fmt, hm, dur, icon } from './lib.js';
 import { libHead } from './parts.js';
 

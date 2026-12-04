@@ -680,9 +680,9 @@ try {
     } finally { await sampleOff(); await overview(); }
   });
 
-  await test('rail: Library holds the old Setup pages as tabs, an old address lands on its tab, the pinned projects are kept unseen, the tray popup', async () => {
+  await test('rail: Library holds the old Setup pages as tabs, an old address lands on its tab, the rail holds no pinned projects, the tray popup', async () => {
     await nav('#home');
-    const tabs = () => exec("const s = document.querySelector('#sheet [data-testid=lib-tabs]'); return !s || !document.getElementById('subnav').hidden ? null : [...s.querySelectorAll('a')].map((a) => a.textContent.trim() + (a.getAttribute('aria-current') === 'page' ? '*' : '')).join('|')");
+    const tabs = () => exec("const s = document.querySelector('#sheet [data-testid=lib-tabs]'); return !s || document.getElementById('subnav') ? null : [...s.querySelectorAll('a')].map((a) => a.textContent.trim() + (a.getAttribute('aria-current') === 'page' ? '*' : '')).join('|')");
     assert.equal(await tabs(), null, 'no tabs on Today');
     // Library from the rail: its first tab, the tabs under the page's one head ("Library")
     await click('[data-testid=nav-library]');
@@ -707,7 +707,7 @@ try {
     await waitFor(async () => (await exec('return location.hash')) === '#library?tab=apps', 'Enter on a tab opens it');
     await waitFor(async () => (await tabs() || '').includes('Apps*'), 'Apps chosen');
     // the pinned projects left the rail: their list is still kept (the projects test pins one), in a holder nobody sees
-    assert.ok(await exec("const p = document.querySelector('[data-testid=nav-pins]'); return p.hidden && !p.closest('aside.rail') && !p.textContent.trim()"), 'no pins in the rail, and none yet in the holder');
+    assert.ok(await exec("return !document.querySelector('[data-testid=nav-pins]') && !document.querySelector('aside.rail [data-nav-project], aside.rail [data-testid^=pin-]')"), 'no pin rows in the rail, and no hidden holder of them');
   });
 
   // (here, before any other test opens Accounts: the report is made once, at the first launch)
@@ -1213,7 +1213,7 @@ try {
     await waitFor(pinsHave, 'pinned: in the list the shelves draw');
     assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).pinned_projects.length === 1, 'saved in settings');
     assert.deepEqual(await exec("return import('./core.js').then((c) => c.S.pins.map((p) => p.name || p.label || p.key).length)"), 1, 'one pinned project');
-    assert.ok(await exec("return document.getElementById('nav-pins').hidden && !document.querySelector('aside.rail [data-nav-project]')"), 'the rail does not show it');
+    assert.ok(await exec("return !document.getElementById('nav-pins') && !document.querySelector('aside.rail [data-nav-project], aside.rail [data-testid^=pin-]')"), 'the rail does not show it');
     assert.deepEqual(await exec(`const b = ${cardPin}; return [b.getAttribute('aria-pressed'), b.getAttribute('aria-label'), b.dataset.on]`), ['true', 'Unpin project platform-gitops', ''], 'the button says it is pinned, in words');
     assert.ok(await exec("return document.getElementById('pj-tiles') === window.__tiles"), 'pinning did not redraw the page');
     // the same button unpins; the card pins it again, and off once more
@@ -1567,7 +1567,7 @@ try {
       const d = await exec(`const q = (s) => document.querySelector(s), head = q('#sheet .page-head'), nav = q('#sheet [data-testid=lib-tabs]'), kids = [...q('#sheet > .page-body').children];
         return { h1: [...document.querySelectorAll('#sheet h1')].map((h) => h.textContent.trim()), order: [kids.indexOf(head), kids.indexOf(nav)], on: [...nav.querySelectorAll('[aria-current=page]')].map((a) => a.dataset.testid),
           acts: [...head.querySelectorAll('.actions [data-testid]')].map((b) => b.dataset.testid), primary: document.querySelectorAll('#sheet .btn.primary, #sheet .btn-primary').length, tonal: head.querySelectorAll('.actions .btn.tonal').length,
-          head: [Math.round(head.getBoundingClientRect().top), Math.round(nav.getBoundingClientRect().top)], strip: q('#subnav').hidden, find: q('#find').placeholder }`);
+          head: [Math.round(head.getBoundingClientRect().top), Math.round(nav.getBoundingClientRect().top)], strip: !q('#subnav') && q('#notice').nextElementSibling === q('#sheet'), find: q('#find').placeholder }`);
       assert.deepEqual(d.h1, ['Library'], `${tab}: one h1, and it says Library`);
       assert.deepEqual(d.order, [0, 1], `${tab}: the head, then the tabs, then the tab's body`);
       assert.deepEqual(d.on, ['lib-tab-' + tab], `${tab}: its tab is the chosen one`);
@@ -2655,7 +2655,7 @@ try {
       f.onerror = () => fail(new Error('limits.html did not load')); document.body.append(f); })`);
     for (const need of ['popup.js', 'limits.js', 'core.js', 'lib.js']) assert.ok(loaded.includes(need), need + ' is loaded: ' + loaded);
     for (const none of ['sessions.js', 'projects.js', 'computers.js', 'resume.js', 'restore.js', 'accounts.js', 'pane.js']) assert.ok(!loaded.includes(none), none + ' is not loaded by the popup: ' + loaded);
-    const missing = await exec("return import('./accounts.js').then((a) => ['TOOL', 'money', 'fmtDuration', 'fmtAbsoluteReset', 'showUsed', 'acctView', 'accountViews', 'eligible', 'w5of', 'wkof', 'metricsOf', 'renderRingSvg', 'winTrack', 'trayHtml', 'drawTray'].filter((n) => a[n] === undefined))");
+    const missing = await exec("return import('./accounts.js').then((a) => ['TOOL', 'money', 'fmtDuration', 'fmtAbsoluteReset', 'showUsed', 'acctView', 'accountViews', 'eligible', 'w5of', 'wkof', 'metricsOf', 'winTrack', 'trayHtml', 'drawTray'].filter((n) => a[n] === undefined))");
     assert.deepEqual(missing, [], 'the names other modules import from accounts.js are still there');
     assert.ok(await exec("return Promise.all([import('./accounts.js'), import('./limits.js')]).then(([a, l]) => a.metricsOf === l.metricsOf && a.drawTray === l.drawTray)"), 'and they are the limits module\'s');
     // a picture of the popup at its window's size (main.rs sizes it by the number of accounts), for the eye: the tray window itself is outside this page's reach

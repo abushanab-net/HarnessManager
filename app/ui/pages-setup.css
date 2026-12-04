@@ -14,7 +14,6 @@
 .b-one > .panel-title { flex: none; }
 .b-one > .muted { font-size: var(--fs-small); }
 .b-one > label { display: flex; align-items: center; gap: 8px; white-space: nowrap; flex: none; }
-.b-one > .plan-pill { flex: none; }
 .b-one .b-pager { padding: 0; flex: none; white-space: nowrap; }
 .b-one .b-pager label { margin-left: 4px; }
 .b-one select { height: 30px; padding: 0 8px; }
@@ -25,9 +24,7 @@
 .b-page[data-b-page] .b-tool-cell > span .ticon { width: 20px; height: 20px; }
 .b-matrix input[type=checkbox] { width: 16px; height: 16px; }
 .b-matrix .b-actions-cell { text-align: right; }
-.b-matrix .b-actions-cell .icon-btn { vertical-align: middle; }
 /* the ⓘ beside a server's name: 28 px to press, quiet until pointed at */
-.b-matrix .b-name .icon-btn { border-color: transparent; background: none; color: var(--ink-muted); margin: -4px 0 -4px -4px; }
 .b-matrix .b-name .b-info { width: 28px; height: 28px; margin: -4px 0 -4px -4px; color: var(--ink-muted); }
 /* a row's actions at its right edge; a tick in its 28 px square, which lights under the pointer */
 .racts { display: inline-flex; align-items: center; gap: 4px; justify-content: flex-end; }
@@ -59,14 +56,11 @@
 .b-disc .b-into { border-top: 1px solid var(--line-subtle); }
 .b-repo svg { color: var(--ink-muted); }
 .b-repo:hover svg { color: var(--neg); }
-/* "Install into": the tools stand together after the label; a repository's card keeps the page's gap from the next */
-.b-page[data-b-page=skills] .b-toolbar > label.filter-chip { margin-left: 0; }
+/* a repository's card keeps the page's gap from the next */
 .b-page[data-b-page=skills] [data-testid=discover] { display: flex; flex-direction: column; gap: 12px; }
 
 /* ---------- System prompts ---------- */
-.b-page[data-b-page=prompts] .page-tabs .filter-chip { min-height: 28px; }
-/* a status pill in a card keeps its natural width; the live file sizes to its text, with a floor */
-.b-editor > .plan-pill, .b-prompt-choice > .plan-pill { align-self: flex-start; }
+/* the live file sizes to its text, with a floor */
 .b-editor .b-toolbar > .muted { flex: 1; min-width: 0; }
 .b-live-prompt { min-height: 160px; }
 .b-live-prompt:focus-visible { outline: 2px solid var(--line-focus); outline-offset: 2px; }
@@ -108,8 +102,6 @@
 .b-page[data-b-page=routing] .b-chain .pill.candidate-pill.ok :is(b, span) { color: var(--pos); }
 .b-page[data-b-page=routing] .b-chain .pill.candidate-pill.warn { background: var(--warn-soft); }
 .b-page[data-b-page=routing] .replies-table .num { text-align: right; }
-.b-route-head { display: flex; align-items: center; gap: 8px; min-height: 44px; min-width: 0; }
-.b-page[data-b-page=routing] .b-route details summary { padding: 6px 0; }
 .b-page[data-b-page=routing] .b-chain .candidate-pill { min-height: 44px; justify-content: center; }
 .b-page[data-b-page=routing] .replies-table th { padding: 8px 12px 8px 0; }
 .b-page[data-b-page=routing] .replies-table td { height: 44px; padding: 4px 12px 4px 0; }
@@ -141,7 +133,7 @@
 
 /* ---------- the dialogs (the Add / Edit server form is the wide one) ---------- */
 .modal-card.mcp-dlg { max-width: 760px; }
-.mcp-dlg .filter-chip, .modal-card .chip-group .filter-chip { min-height: 28px; }
+.modal-card .chip-group .filter-chip { min-height: 28px; }
 .dlg .b-kv { display: flex; gap: 8px; align-items: flex-end; }
 .dlg .b-kv .form-field { flex: 1; min-width: 0; }
 .dlg .b-kv .btn-secondary { flex: none; }
@@ -152,7 +144,6 @@
 .dlg details .form-field + .form-field { margin-top: 8px; }
 .dlg .b-command { white-space: normal; overflow-wrap: anywhere; }
 .dlg .account-session .mono { overflow-wrap: anywhere; white-space: normal; }
-.dlg label.filter-chip { cursor: pointer; }
 .dlg .b-checks { gap: 6px 14px; }
 .dlg .b-checks .chk { height: 28px; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
 .mcp-dlg .seg { align-self: flex-start; }

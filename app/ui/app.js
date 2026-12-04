@@ -1,6 +1,6 @@
 // Starts the window: icons, navigation, search, and live refresh after background imports.
 
-import { S, render, go, call, setAppUpdates, setFresh, loadState, toast, drawPins, restoreFolds, editing, shown, onShown, drawNeeds } from './core.js';
+import { S, render, go, call, setAppUpdates, setFresh, loadState, toast, drawPins, editing, shown, onShown, drawNeeds } from './core.js';
 import { brandMark } from './lib.js';
 import './accounts.js';
 import './home.js';
@@ -65,7 +65,6 @@ loadState().then((st) => { setAppUpdates(st.app_updates); const v = document.get
 call('self_latest').then((v) => v && setSelfUpdate(v)).catch(() => {});
 // the pinned projects: kept in S.pins for the pages that will draw their shelf (core.js drawPins)
 call('projects', { days: 30 }).then(drawPins).catch(() => {});
-restoreFolds();
 S.usageAt = Date.now();
 if (ev) ev.listen('app-updates', (e) => setAppUpdates(e.payload));
 // a new Harness Manager: Settings > Updates offers it; the hourly check also withdraws an offer that is no longer one

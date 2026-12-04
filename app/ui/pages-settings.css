@@ -113,21 +113,6 @@
 .way .pathv { max-width: min(100%, 520px); }
 .way [data-testid=hub-line] { flex: none; font-size: var(--fs-small); }
 
-/* the card a computer had until the Daybook (a head, four facts beside a key number, the two ways as radio tiles):
-   no screen draws these now; they are listed in design/variations/shared/DEAD.md */
-.pcs { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; flex: none; }
-.pc-head { height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line-subtle); min-width: 0; }
-.pc-head .pc-dot { width: 9px; height: 9px; flex: none; }
-.pc-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 14px 12px; }
-.kv { display: grid; grid-template-columns: 84px minmax(0, 1fr); row-gap: 4px; line-height: 18px; }
-.kv dt { font-size: var(--fs-small); color: var(--ink-muted); }
-.count { text-align: center; min-width: 76px; padding-left: 12px; border-left: 1px solid var(--line-subtle); }
-.count .key { display: block; line-height: 28px; }
-.count span { font-size: var(--fs-small); color: var(--ink-muted); }
-.way .radio { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--line-strong); flex: none; display: grid; place-items: center; }
-.way.on .radio { border-color: var(--ac); }
-.way.on .radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ac); }
-
 /* ---- Computers › Phones (S24): a row per phone with its three grants as switches; the Pair a phone dialog ---- */
 /* a phone a row of the table: its name over its line, a switch under each grant's name, Revoke… at the right */
 .phs .thead, .phs .ph-row { grid-template-columns: var(--cols); gap: 12px; }

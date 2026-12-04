@@ -1,7 +1,7 @@
 // Shared runtime: backend calls, app state, navigation, the keyed reconciler that redraws a page in place, the one
-// dialog controller, the popover menu, the one notice channel, theme, the sidebar's folds and pins.
+// dialog controller, the popover menu, the one notice channel, theme, the pinned projects.
 
-import { esc, dur, icon } from './lib.js';
+import { esc, dur } from './lib.js';
 import { PAGE, RAIL, LIBRARY, alertIcon, needsAttention } from './parts.js';
 
 export const S = { state: null, route: { view: 'accounts', params: {} }, cache: {} };
@@ -39,17 +39,11 @@ export function setAppUpdates(n) {
   badge('apps-count', n ? unit(n, 'update') : '', n ? `${n} ${n === 1 ? 'tool has' : 'tools have'} a newer version: Apps installs them` : '');
 }
 
-/** The pinned projects (at most five); one with a session running says "N live". They hung under Projects in the old
- * sidebar; the Daybook rail has no room for them, so until the Today and Sessions pages draw their shelf they are kept
- * in S.pins (the projects themselves, as the backend lists them) and drawn into #nav-pins, which is not shown. */
+/** The pinned projects (at most five), kept in S.pins (the projects themselves, as the backend lists them) for the
+ * shelf of Today and Sessions (shelf.js), which draws them again when `hm:pins` fires. */
 export function drawPins(list) {
-  const el = document.getElementById('nav-pins'), chip = document.querySelector('[data-fold=nav-pins]');
   const pins = S.pins = list.filter((p) => p.pinned).slice(0, 5);
   document.dispatchEvent(new CustomEvent('hm:pins', { detail: pins }));
-  if (!el) return;
-  const cur = S.route.view === 'sessions' ? S.route.params.project : '';
-  el.innerHTML = pins.map((p) => `<a class="nav-subitem ${p.key === cur ? 'active' : ''}" href="#sessions?project=${encodeURIComponent(p.key)}" data-nav-project="${esc(p.key)}" title="${esc(p.remote || p.root || p.name)}" data-testid="pin-${esc(p.key)}"><span class="nav-label">${esc(p.name)}</span>${p.live ? `<span class="pill ok badge">${p.live} live</span>` : ''}<span class="unpin" data-act="pin-off" data-key="${esc(p.key)}" role="button" tabindex="0" title="Unpin ${esc(p.name)}" aria-label="Unpin ${esc(p.name)}" data-testid="unpin-${esc(p.key)}">✕</span></a>`).join('');
-  if (chip) chip.hidden = !pins.length; // nothing pinned, nothing to fold
 }
 
 /** "limits read 2 m ago" in the top bar, on every page; when the usage was last read is on hover. */
@@ -161,17 +155,6 @@ function redirectOld() {
   // that chose the old list's sort, metric or page is that list, which lives at #sessions?list=projects
   else if (v === 'projects') { const p = new URLSearchParams(q || ''), list = ['sort', 'metric', 'per', 'page'].some((k) => p.has(k)); if (list) p.set('list', 'projects'); const s = p.toString(); history.replaceState(null, '', '#sessions' + (s ? '?' + s : '')); }
 }
-/** A destination's own tabs, in the strip between the top bar and the page: Library's while one of its pages shows. */
-function drawSubnav(page) {
-  const el = document.getElementById('subnav');
-  if (!el) return;
-  const on = RAIL[page] === 'library' ? (LIBRARY.find(([, v]) => v === page) || LIBRARY[0])[0] : '';
-  el.hidden = !on;
-  if (el.dataset.on === on) return; // the same tabs: left as they are, with the focus one of them may hold
-  el.dataset.on = on;
-  el.setAttribute('aria-label', 'Library');
-  el.innerHTML = on ? `<div class="seg lib-tabs" data-testid="lib-tabs">${LIBRARY.map(([t, v, ic]) => `<a href="#library?tab=${t}" class="${t === on ? 'on' : ''}" ${t === on ? 'aria-current="page"' : ''} data-testid="lib-tab-${t}">${icon(ic, true)}${esc(PAGE[v])}</a>`).join('')}</div>` : '';
-}
 
 // renders run one after another, so a slow earlier page never paints over the one you moved to
 let chain = Promise.resolve(), queued = null, quiet = true, keepEdits = false;
@@ -215,12 +198,6 @@ async function renderNow(background) {
   // Computers has no item in the rail: the computer switcher that leads to it is marked instead
   const pc = document.getElementById('computer');
   if (pc) { if (page === 'computers') pc.setAttribute('aria-current', 'page'); else pc.removeAttribute('aria-current'); }
-  // (Library's tabs are part of its page now, under the one head: parts.js libHead. The strip between the top bar and
-  // the page stays empty and hidden; drawSubnav is listed in design/variations/shared/DEAD.md)
-  document.querySelectorAll('#nav-pins a[data-nav-project]').forEach((a) => a.classList.toggle('active', S.route.view === 'sessions' && a.dataset.navProject === S.route.params.project));
-  // a page inside a shut fold of the rail opens the fold
-  const fold = document.querySelector('.nav a[data-nav].active')?.closest('.nav-sublist');
-  if (fold && fold.hidden) setFold(fold.id, false);
   const fn = routes[S.route.view] || routes.home;
   const sheet = document.getElementById('sheet');
   if (!sameHash) { delete sheet.dataset.warm; sheet.scrollTop = 0; }
@@ -605,23 +582,8 @@ export async function pickFile(filter) {
   return await d.open({ multiple: false, directory: false, filters: [filter] });
 }
 
-// ---------- the rail's folds and pins ----------
-// (the Daybook rail has neither the Setup fold nor the pins: the folds below have no screen now and are listed in
-// design/variations/shared/DEAD.md; unpinning, pin-off, is still what a shelf's ✕ will call)
-// the pinned projects and the Setup pages fold; the shut ones are remembered on this computer (Setup starts shut)
-const FOLD_KEY = 'hm.nav.shut';
-const shutFolds = () => { try { const v = JSON.parse(localStorage.getItem(FOLD_KEY)); return Array.isArray(v) ? v : ['nav-setup']; } catch { return ['nav-setup']; } };
-function setFold(id, shut, save = true) {
-  const f = document.getElementById(id), head = document.querySelector(`[data-fold="${id}"]`);
-  if (!f || !head) return;
-  f.hidden = shut;
-  head.classList.toggle('shut', shut);
-  head.setAttribute('aria-expanded', String(!shut));
-  if (save) { const v = shutFolds().filter((x) => x !== id); if (shut) v.push(id); try { localStorage.setItem(FOLD_KEY, JSON.stringify(v)); } catch {} }
-}
-export function restoreFolds() { const shut = shutFolds(); for (const id of ['nav-pins', 'nav-setup']) setFold(id, shut.includes(id), false); }
-action('nav-fold', (el) => setFold(el.dataset.fold, !document.getElementById(el.dataset.fold).hidden));
-// the ✕ beside a pinned project in the rail
+// ---------- the pins ----------
+// the ✕ beside a pinned project on the shelf (shelf.js)
 action('pin-off', async (el) => {
   await attempt(() => call('project_pin', { key: el.dataset.key, on: false }));
   call('projects', { days: 30 }).then(drawPins).catch(() => {});
