@@ -28,7 +28,7 @@ const navIcon = (id) => icon(NAV[id] || id);
 
 // ---------- what it lists ----------
 // the six destinations of the rail, in its order: the "Go to" list with nothing typed
-const PAGES = [['home', 'Use next, needs attention, running now'], ['sessions', "Every tool's sessions"], ['accounts', 'Limits and the state of each account'], ['usage', 'Tokens and cost by day, account and model'],
+const PAGES = [['home', 'What waits for you, what runs now, where you left off'], ['sessions', "Every tool's sessions"], ['accounts', 'Limits and the state of each account'], ['usage', 'Tokens and cost by day, account and model'],
   ['library', 'MCP servers, skills, system prompts, apps and routing'], ['settings', 'Theme, limits, updates, backups']];
 // the pages inside them and beside them, found by typing: Library's tabs, Projects, Computers, the CLI reference
 const TAB_DESC = { mcp: 'shared with every tool', skills: 'shared with every tool', prompts: "each tool's instructions file", apps: 'the tools and their versions', routes: 'providers, routes, the router' };

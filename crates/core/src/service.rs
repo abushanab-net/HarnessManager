@@ -638,6 +638,17 @@ pub fn sessions_total(ctx: &Ctx, f: &SessionFilter) -> Result<i64> {
     ctx.db.read(|c| Ok(c.query_row(&format!("select count(*) from ({ROWS}) where {w}"), rusqlite::params_from_iter(p), |r| r.get(0))?))
 }
 
+/// How many sessions a filter matches for each tool, the filter's own tool apart: the counts beside the tools of
+/// Sessions' tool filter, which say what choosing another tool would list.
+pub fn sessions_by_tool(ctx: &Ctx, f: &SessionFilter) -> Result<std::collections::BTreeMap<String, i64>> {
+    let (w, p) = filter_sql(ctx, &SessionFilter { harness: None, per: None, page: None, ..f.clone() });
+    ctx.db.read(|c| {
+        let mut st = c.prepare(&format!("select harness, count(*) from ({ROWS}) where {w} group by harness"))?;
+        let v = st.query_map(rusqlite::params_from_iter(p), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    })
+}
+
 /// A first launch with an empty index reads the folders now; after that the background refresh keeps it.
 fn ensure_index(ctx: &Ctx) -> Result<()> {
     if ctx.db.kv_get("index:refreshed_at")?.is_none() { crate::index::refresh(ctx, crate::index::Scope::All)?; }

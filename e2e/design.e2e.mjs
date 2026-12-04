@@ -271,6 +271,168 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
     }
   });
 
+  // ---------- the polish pass (phase 6): every page at the narrow size, in dark, its tour, and the shared forms ----------
+  const slug = (name, own) => (own ? name.toLowerCase() + '-detail' : name.toLowerCase().replace(/[^a-z]+/g, '-'));
+  const settle = () => exec('return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))))');
+
+  await test('design: every main page at 1100 × 720: nothing scrolls sideways, runs out of the window, lies over its neighbour or is cut without an ellipsis', async () => {
+    const off = [];
+    await page.setViewportSize({ width: 1100, height: 720 });
+    try {
+      for (const [hash, name, own] of PAGES) {
+        await open(hash);
+        await settle();
+        const d = await exec(`const q = (s) => document.querySelector(s), say = (e) => e.tagName.toLowerCase() + (e.dataset.testid ? '[' + e.dataset.testid + ']' : e.dataset.key ? '[key=' + e.dataset.key + ']' : '') + '.' + String(e.className.baseVal ?? e.className).trim().split(/\\s+/).slice(0, 2).join('.');
+          const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+          const out = { wide: [], outside: [], over: [], cut: [] }, sheet = q('#sheet'), W = innerWidth;
+          if (document.documentElement.scrollWidth > W) out.wide.push('the window');
+          for (const c of [sheet, q('.workspace'), ...sheet.querySelectorAll('.page-body, .panel-card, .card')]) if (c && c.scrollWidth > c.clientWidth + 1 && /auto|scroll|visible/.test(getComputedStyle(c).overflowX)) {
+            const lim = c.getBoundingClientRect().right + 1, far = [...c.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > lim && e.parentElement.getBoundingClientRect().right <= lim);
+            out.wide.push(say(c) + ' (' + (far.slice(0, 2).map(say).join(', ') || '?') + ')');
+          }
+          // the shell's and the head's parts stay inside the window, and no two of a row lie over each other
+          const rows = [[...q('.topbar').children, ...q('.topbar-right').children].filter((e) => !e.classList.contains('topbar-right')), [...(q('#sheet .page-head') || { children: [] }).children], [...(q('#sheet .page-head .actions') || { children: [] }).children]];
+          for (const row of rows) {
+            const list = row.filter(seen);
+            for (const e of list) { const r = e.getBoundingClientRect(); if (r.right > W + 0.5 || r.left < -0.5) out.outside.push(say(e)); }
+            for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+              const a = list[i].getBoundingClientRect(), b = list[j].getBoundingClientRect();
+              if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) out.over.push(say(list[i]) + ' × ' + say(list[j]));
+            }
+          }
+          // words cut by their box say so with an ellipsis (a title keeps them in full); a button never cuts its label
+          for (const e of q('.frame').querySelectorAll('*')) {
+            if (!seen(e) || e.closest('.b-sr') || ![...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+            const cs = getComputedStyle(e);
+            if (e.scrollWidth > e.clientWidth + 1 && cs.overflowX === 'hidden' && cs.textOverflow !== 'ellipsis' && cs.display !== 'inline') out.cut.push(say(e) + ' "' + e.textContent.trim().slice(0, 24) + '"');
+          }
+          return out;`);
+        for (const [k, v] of Object.entries(d)) if (v.length) off.push(`${hash}: ${k}: ${[...new Set(v)].slice(0, 6).join(', ')}`);
+        await shot('24-1100-' + slug(name, own));
+        // Today is longer than the window: its lower half (the year of activity, the latest replies) is looked at too
+        if (hash === '#home' && await exec("const e = document.querySelector('[data-testid=activity]'); if (e) e.scrollIntoView(); return !!e")) { await settle(); await shot('24-1100-today-lower'); }
+      }
+    } finally { await page.setViewportSize({ width: 1280, height: 800 }); }
+    assert.deepEqual(off, [], 'at 1100 × 720:\n' + off.join('\n'));
+  });
+
+  await test('design: the dark theme: a change of theme is not eased, and on every page the text, the tags and the meters\' words keep AA contrast on their grounds', async () => {
+    /** Every element on screen with text of its own whose colour is under 4.5:1 (3:1 for large text) on the ground behind it. */
+    const scan = () => exec(`const rgb = (s) => { const k = /color\\(srgb ([^)]+)\\)/.exec(s); // (a colour mixed in CSS is given as color(srgb r g b / a), 0 to 1)
+        if (k) { const p = k[1].split(/[ ,/]+/).map(Number); return [p[0] * 255, p[1] * 255, p[2] * 255, p.length > 3 ? p[3] : 1]; }
+        const m = /rgba?\\(([^)]+)\\)/.exec(s); if (!m) return null; const p = m[1].split(/[ ,/]+/).map(Number); return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; };
+      const over = (f, b) => [0, 1, 2].map((i) => f[i] * f[3] + b[i] * (1 - f[3])).concat(1);
+      const lum = (c) => { const v = c.slice(0, 3).map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+      const ground = (e) => { const stack = []; for (let n = e; n; n = n.parentElement) { const c = rgb(getComputedStyle(n).backgroundColor); if (c && c[3] > 0) { stack.push(c); if (c[3] === 1) break; } }
+        let g = rgb(getComputedStyle(document.body).backgroundColor) || [255, 255, 255, 1]; for (const c of stack.reverse()) g = over(c, g); return g; };
+      const out = []; let read = 0;
+      for (const e of document.querySelectorAll('.frame *')) {
+        const r = e.getBoundingClientRect();
+        if (!r.width || !r.height || ![...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+        const cs = getComputedStyle(e);
+        if (cs.visibility === 'hidden' || +cs.opacity === 0 || e.closest(':disabled, [aria-disabled=true], .b-sr, svg')) continue;
+        const g = ground(e), f = over(rgb(cs.color) || [0, 0, 0, 1], g), a = lum(f), b = lum(g), ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        const big = parseFloat(cs.fontSize) >= 24 || (parseFloat(cs.fontSize) >= 18.66 && +cs.fontWeight >= 700);
+        read++;
+        if (ratio < (big ? 3 : 4.5) - 0.05) out.push(ratio.toFixed(2) + ' ' + e.tagName.toLowerCase() + '.' + String(e.className.baseVal ?? e.className).trim().replace(/\\s+/g, '.') + ' "' + e.textContent.trim().slice(0, 24) + '"');
+      }
+      return [[...new Set(out)], read];`);
+    await open('#usage');
+    await settle();
+    const fills = () => exec("return ['#computer', '.topbar .search-box', '[data-testid=refresh-now]', '[data-testid=tour-start]', '[data-testid=new-session]'].map((s) => getComputedStyle(document.querySelector(s)).backgroundColor)");
+    const off = [];
+    try {
+      // the top bar's controls ease their fill on hover; a change of theme must not be caught half way (light fills on the dark bar)
+      const first = await exec("document.documentElement.dataset.theme = 'dark'; return new Promise((r) => requestAnimationFrame(() => r(['#computer', '.topbar .search-box', '[data-testid=refresh-now]', '[data-testid=tour-start]', '[data-testid=new-session]'].map((s) => getComputedStyle(document.querySelector(s)).backgroundColor))))");
+      await settle();
+      assert.deepEqual(first, await fills(), 'on the first frame in dark the top bar\'s controls already have their dark fills');
+      assert.equal(await exec("return document.documentElement.classList.contains('theme-switch')"), false, 'and the mark that stills the change is off again');
+      for (const [hash, name, own] of PAGES) {
+        // (a page that reads the state again takes the theme of the settings: dark is put on once it is drawn)
+        await open(hash);
+        await exec("document.documentElement.dataset.theme = 'dark'");
+        await settle();
+        const [low, read] = await scan();
+        assert.ok(read >= 20 && (await exec('return getComputedStyle(document.body).backgroundColor')) === 'rgb(22, 22, 29)', `${hash}: the page's text was measured in dark (${read} elements)`);
+        if (low.length) off.push(`${hash}: ${low.slice(0, 8).join(', ')}`);
+        await shot('25-dark-' + slug(name, own));
+      }
+    } finally { await exec("document.documentElement.dataset.theme = 'light'"); await settle(); }
+    assert.deepEqual(off, [], 'text under AA contrast in dark:\n' + off.join('\n'));
+    // and in light, where the tokens come from the design
+    const offLight = [];
+    for (const [hash] of PAGES) { await open(hash); await exec("document.documentElement.dataset.theme = 'light'"); await settle(); const [low] = await scan(); if (low.length) offLight.push(`${hash}: ${low.slice(0, 8).join(', ')}`); }
+    assert.deepEqual(offLight, [], 'text under AA contrast in light:\n' + offLight.join('\n'));
+  });
+
+  await test('design: every page has a tour, and every part a tour names is drawn by the app', async () => {
+    // the parts that are on a page only in some state (a session waits, a tag exists, the list is not empty): the tour
+    // leaves a step out when its part is not there, so these may be missing here; any other missing part is a stale step
+    const SOMETIMES = { home: ['[data-testid=waiting]', '[data-testid=shelf]', '[data-testid=running-now]', '[data-testid=latest-replies]', '[data-testid=attention]', '[data-testid=pick-up]'],
+      sessions: ['[data-act=tag-edit]', '[data-testid=pane]', '[data-testid=group]', '[data-testid=tool-seg]'], session: ['[data-testid=session-ask]', '[data-tour=modes]'], mcp: ['[data-testid=mcp-line]'],
+      accounts: ['[data-testid=accounts-table] .lims', '[data-testid=accounts-table] .state', '[data-testid=accounts-table] .acts .btn', '[data-testid=accounts-table] [data-act=account-menu]', '[data-testid=legend]', '[data-testid=tool-filter]'],
+      usage: ['[data-testid=by-project]', '[data-testid=by-account]', '[data-testid=models-panel]', '[data-testid=usage-ledger]'], projects: ['[data-testid=project-tiles]', '[data-testid=project-cards]'],
+      computers: ['[data-testid=phones]', '[data-key=setting-direct]', '[data-testid=pair-head]'], prompts: ['[data-testid=prompt-tabs]', '[data-testid=prompt-new]'], skills: ['[data-testid=skill-line]'], routing: ['[data-testid=router-state]'], apps: ['[data-testid=apps-installed]'] };
+    const stale = [], seen = new Set();
+    for (const [hash] of PAGES) {
+      await open(hash);
+      await settle();
+      const d = await exec(`return Promise.all([import('./guide.js'), import('./core.js')]).then(([g, c]) => { const page = c.S.route.page, steps = g.TOURS[page] || [];
+        return { page, n: steps.length, here: steps.filter(([s]) => !s || document.querySelector(s)).length, missing: steps.filter(([s]) => s && !document.querySelector(s)).map(([s]) => s) }; })`);
+      seen.add(d.page);
+      assert.ok(d.n >= 2, `${hash}: the page "${d.page}" has a tour`);
+      for (const s of d.missing) if (!(SOMETIMES[d.page] || []).includes(s)) stale.push(`${d.page}: ${s}`);
+      // the ? starts it here, it frames a part that is on screen, and Esc ends it
+      await click('[data-testid=tour-start]');
+      await $('[data-testid=tour]');
+      const t = await exec(`const p = document.querySelector('[data-testid=tour]'), s = document.querySelector('.tour-spot').getBoundingClientRect(), r = p.getBoundingClientRect();
+        return { of: +(/of (\\d+)/.exec(p.querySelector('.tour-step').textContent) || [])[1], in: r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1, spot: s.left < innerWidth && s.top < innerHeight };`);
+      assert.deepEqual([t.of, t.in, t.spot], [d.here, true, true], `${hash}: the tour shows the ${d.here} parts that are on the page, inside the window`);
+      assert.ok(d.here >= 2, `${hash}: at least two parts of its tour are on the page (${d.here} of ${d.n})`);
+      await page.keyboard.press('Escape');
+      await waitFor(async () => !(await exec("return !!document.querySelector('[data-testid=tour]')")), 'Esc ends the tour');
+    }
+    assert.deepEqual(stale, [], 'tour steps that point at a part the page does not draw:\n' + stale.join('\n'));
+    const all = await exec("return import('./guide.js').then((g) => Object.keys(g.TOURS))");
+    assert.deepEqual(all.filter((p) => !seen.has(p)), [], 'every tour belongs to a page that was opened');
+  });
+
+  await test('design: the shared forms hold on every page: one solid primary (New session), tonal page actions, state tags with an icon and a word, tabular figures, a focus ring on every control', async () => {
+    const off = [];
+    await page.keyboard.press('Tab'); // the keyboard is the way in: a focus set from here on shows its ring
+    for (const [hash] of PAGES) {
+      await open(hash);
+      await settle();
+      const d = await exec(`const say = (e) => e.tagName.toLowerCase() + (e.dataset.testid ? '[' + e.dataset.testid + ']' : '') + '.' + String(e.className.baseVal ?? e.className).trim().split(/\\s+/).slice(0, 3).join('.');
+        const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }, out = { primary: [], tags: [], figures: [], ring: [], head: [] };
+        const sheet = document.getElementById('sheet');
+        // the window's one solid primary is New session, in the top bar; Today's Start, in its New session panel, is that same action for the account picked
+        out.primary = [...sheet.querySelectorAll('.btn.primary, .btn-primary')].filter((b) => seen(b) && !b.closest('[data-testid=use-next]')).map(say);
+        // a state is never colour alone: a toned tag carries an icon with its word (a bare count is a badge, not a state)
+        out.tags = [...sheet.querySelectorAll('.pill.ok, .pill.warn, .pill.bad')].filter((p) => seen(p) && !p.querySelector('svg, img') && !/^[\\d\\s.,%+-]*$/.test(p.textContent) && !/^\\d/.test(p.textContent.trim())).map((p) => say(p) + ' "' + p.textContent.trim().slice(0, 20) + '"');
+        // figures that sit in a column, one above another, are tabular
+        out.figures = [...sheet.querySelectorAll('td.num, th.num, .num, .n, .m-v, .mono')].filter((e) => seen(e) && /\\d/.test(e.textContent) && !getComputedStyle(e).fontVariantNumeric.includes('tabular-nums')).map(say);
+        // the head: a name, one status, the actions at the right of the name's block
+        const h = sheet.querySelector('.page-head'), acts = h && h.querySelector('.actions'), grow = h && h.querySelector('.grow');
+        if (h && acts && grow && seen(acts) && acts.getBoundingClientRect().left < grow.getBoundingClientRect().left) out.head.push('the actions are not at the right');
+        // every control shows where the keyboard is
+        const ctrls = [...document.querySelectorAll('.frame button, .frame a[href], .frame input, .frame select, .frame textarea, .frame [tabindex="0"]')].filter((e) => seen(e) && !e.disabled);
+        const was = document.activeElement;
+        for (const e of ctrls) {
+          const before = getComputedStyle(e).boxShadow + getComputedStyle(e.parentElement).boxShadow;
+          e.focus({ preventScroll: true });
+          if (document.activeElement !== e) continue;
+          const cs = getComputedStyle(e), ps = getComputedStyle(e.parentElement);
+          const ring = (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) >= 1.5) || cs.boxShadow + ps.boxShadow !== before || (ps.outlineStyle !== 'none' && parseFloat(ps.outlineWidth) >= 1.5);
+          if (!ring) out.ring.push(say(e));
+        }
+        if (was && was.focus) was.focus({ preventScroll: true }); else document.activeElement.blur();
+        return out;`);
+      for (const [k, v] of Object.entries(d)) if (v.length) off.push(`${hash}: ${k}: ${[...new Set(v)].slice(0, 8).join(', ')}`);
+    }
+    assert.deepEqual(off, [], 'the shared forms:\n' + off.join('\n'));
+  });
+
   await test('design: a sidebar badge appears only for something to act on or watch, with its unit', async () => {
     await open('#home');
     const r = await exec(`return import('./core.js').then(async (c) => {

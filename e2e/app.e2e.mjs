@@ -134,7 +134,7 @@ write(path.join(home, 'my-skill', 'SKILL.md'), '---\nname: my-skill\n---\nDo thi
 // (Microsoft's documented way to automate WebView2 apps; the app is started with remote debugging on.)
 let page;
 /** What the watcher below reported: "where: the element that sticks out", once each. */
-const wide = [], dialogs = new Set();
+const wide = [], dialogs = new Set(), dlgForm = [];
 // Any box that scrolls (a dialog, the page, a pane) and is wider than its frame logs where and what sticks out; a
 // row of a long folder path once pushed Start in a folder's button out of its dialog this way.
 const WIDE_WATCH = `if (!window.__wideWatch) {
@@ -142,7 +142,33 @@ const WIDE_WATCH = `if (!window.__wideWatch) {
   const said = new Set(), log = (m) => { if (!said.has(m)) { said.add(m); console.log(m); } };
   const say = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (e.dataset.testid ? '[' + e.dataset.testid + ']' : '') + [...e.classList].slice(0, 2).map((c) => '.' + c).join('');
   const check = () => {
-    for (const d of document.querySelectorAll('.modal-card')) log('HRM-DLG ' + (d.getAttribute('aria-label') || d.querySelector('h2')?.textContent || '?'));
+    for (const d of document.querySelectorAll('.modal-card')) {
+      const name = d.getAttribute('aria-label') || d.querySelector('h2')?.textContent || '?';
+      log('HRM-DLG ' + name);
+      // every dialog the run draws is measured against the Daybook dialog (in the Harness look at the comfortable
+      // size): a padded panel with the dialog's corners, the focus inside it, controls at least 28 px tall with
+      // rounded corners, no text under 12 px, and the action that goes on at the right end of its foot
+      const root = document.documentElement;
+      if (root.dataset.brand !== 'hm' || (root.style.zoom && +root.style.zoom !== 1)) continue;
+      const bad = (m) => log('HRM-DLGFORM "' + name + '": ' + m), cs = getComputedStyle(d), pal = d.classList.contains('pal');
+      if (!pal && parseFloat(cs.paddingLeft) < 16) bad('padded ' + cs.paddingLeft);
+      if (parseFloat(cs.borderTopLeftRadius) < 16) bad('corners of ' + cs.borderTopLeftRadius);
+      // (looked at a moment later: a dialog that draws its steps again is between two drawings for a frame)
+      if (!d.contains(document.activeElement)) setTimeout(() => { if (d.isConnected && !d.contains(document.activeElement)) bad('the focus is not inside it (it is on ' + (document.activeElement ? say(document.activeElement) : 'nothing') + ')'); }, 250);
+      for (const e of d.querySelectorAll('button, a.btn, input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=range]):not([type=file]), select, textarea')) {
+        const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+        if (!r.width || !r.height || e.closest('.b-sr')) continue;
+        if (r.height < 27.5) bad(say(e) + ' is ' + Math.round(r.height) + ' px tall');
+        if (parseFloat(s.borderTopLeftRadius) < 6 && !(pal && e.matches('input'))) bad(say(e) + ' has corners of ' + s.borderTopLeftRadius);
+      }
+      for (const e of d.querySelectorAll('*')) {
+        const r = e.getBoundingClientRect();
+        if (!r.width || !r.height || ![...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+        if (parseFloat(getComputedStyle(e).fontSize) < 12) bad(say(e) + ' is ' + getComputedStyle(e).fontSize + ' text');
+      }
+      const foot = [...d.querySelectorAll('.modal-foot button')].filter((b) => b.getBoundingClientRect().width), go = foot.filter((b) => b.matches('.btn-primary, .primary'));
+      if (go.length && foot.some((b) => b.getBoundingClientRect().left > go[go.length - 1].getBoundingClientRect().left + 1 && Math.abs(b.getBoundingClientRect().top - go[0].getBoundingClientRect().top) < 8)) bad('the primary action is not the last of its foot');
+    }
     for (const c of document.querySelectorAll('body *')) {
       if (c.scrollWidth <= c.clientWidth + 1 || !c.clientWidth || !/auto|scroll/.test(getComputedStyle(c).overflowX)) continue;
       const lim = c.getBoundingClientRect().left + c.clientLeft + c.clientWidth + 1;
@@ -219,7 +245,7 @@ try {
   page.on('console', (m) => { if (m.type() === 'error') console.log('     [window] ' + m.text()); });
   page.on('pageerror', (e) => console.log('     [window] ' + e.message));
   // every dialog and page the run draws, watched for content wider than its frame (a sideways scroll bar)
-  page.on('console', (m) => { const t = m.text(); if (t.startsWith('HRM-WIDE ') && !wide.includes(t.slice(9))) wide.push(t.slice(9)); if (t.startsWith('HRM-DLG ')) dialogs.add(t.slice(8)); });
+  page.on('console', (m) => { const t = m.text(); if (t.startsWith('HRM-WIDE ') && !wide.includes(t.slice(9))) wide.push(t.slice(9)); if (t.startsWith('HRM-DLG ')) dialogs.add(t.slice(8)); if (t.startsWith('HRM-DLGFORM ') && !dlgForm.includes(t.slice(12))) dlgForm.push(t.slice(12)); });
   await page.addInitScript(WIDE_WATCH);
   // the window may still be loading its page when it is first reached: a script run then is lost with the old page, so it is tried again
   await waitFor(() => exec(WIDE_WATCH).then(() => true), 'the window ready for scripts', 30000);
@@ -503,9 +529,12 @@ try {
           items: [...document.querySelectorAll('[data-testid=attention] .ov-item:not([data-testid^=att-cleanup-])')].map((i) => [i.querySelector('.two b').textContent, i.querySelector('.two span').textContent, [...i.querySelectorAll('button, a')].map((b) => b.textContent).join('|'), !!i.querySelector('img.ticon')]),
           flagged: ['codex-main', 'work-max', 'client-acme'].map((n) => q('[data-testid=verdict-' + n + ']').textContent) };`);
       assert.equal(d.n, String(4 + d.cleanup.length), 'the header counts the entries');
-      // the sample's Claude account keeps 30 days and nothing saves its history: one entry, opening Settings
+      // the sample's Claude account keeps 30 days and nothing saves its history: one entry, opening Settings at
+      // Session archive, the section that says the same warning and turns the archive on
       assert.ok(d.cleanup.length >= 1, 'a Claude account whose history its own cleanup can delete');
-      assert.deepEqual(d.cleanup[0].slice(0, 2), ['History deleted after 30 days', '#settings']);
+      assert.deepEqual(d.cleanup[0].slice(0, 2), ['History deleted after 30 days', '#settings?tab=archive']);
+      // no link of the page goes by an address of the old structure (they still redirect, for the tray and the CLI)
+      assert.deepEqual(await exec("return [...document.querySelectorAll('#sheet a[href^=\"#\"]')].map((a) => a.getAttribute('href')).filter((h) => /^#(apps|routing|mcp|skills|prompts|projects)\\b/.test(h))"), [], 'Today links by the Daybook addresses');
       assert.ok(d.cleanup[0][2].includes('the archive is off'), d.cleanup[0][2]);
       assert.deepEqual(d.items.map((i) => i[0]), ['codex-main', 'work-max', 'client-acme', 'Codex'], 'one entry per account: used up, then running out, then a login, then a tool update');
       assert.ok(/^Week used up · back \d\d:\d\d$/.test(d.items[0][1]), d.items[0][1]);
@@ -1093,6 +1122,19 @@ try {
     assert.ok(await exec("return !!document.querySelector('[data-testid=session-cx-1] > .a-tool img[src*=codex]')"), 'with the mark of its tool first on the row');
     assert.ok((await exec("return document.querySelector('[data-testid=acct-cx-1]').title")).includes('alex@example.org'), 'and its title does');
     await shot('06-sessions');
+    // the tool filter counts each tool's sessions, as Accounts' does: All is their sum and the number the status says,
+    // and choosing a tool lists that many while the other tools keep their counts
+    const toolCounts = () => exec(`return Object.fromEntries([...document.querySelectorAll('[data-testid=tool-seg] button')].map((b) => [b.dataset.v, [+(b.querySelector('.n') || {}).textContent, b.getAttribute('aria-label'), getComputedStyle(b.querySelector('.n')).fontVariantNumeric]]))`);
+    const tc = await toolCounts(), sum = Object.entries(tc).filter(([v]) => v).reduce((a, [, c]) => a + c[0], 0);
+    const listed = async () => +(await text('[data-testid=sessions-count]')).replace(/[^\d]/g, ' ').trim().split(/\s+/)[0];
+    assert.ok(tc.claude[0] >= 1 && tc.codex[0] >= 1, 'Claude Code and Codex each count their sessions: ' + JSON.stringify(tc));
+    assert.deepEqual([tc[''][0], await listed()], [sum, sum], 'All tools is the sum, and the number the status says');
+    assert.ok(/^Codex: \d+ sessions?$/.test(tc.codex[1]) && tc.codex[2].includes('tabular-nums'), 'a count is said with its tool, in tabular figures: ' + tc.codex);
+    await click('[data-testid=tool-seg] [data-testid=tool-codex]');
+    await waitFor(async () => (await listed()) === tc.codex[0] && (await exec("return document.querySelector('[data-testid=tool-seg] [data-testid=tool-codex]').getAttribute('aria-pressed')")) === 'true', 'Codex chosen: the list holds its count');
+    assert.deepEqual(Object.fromEntries(Object.entries(await toolCounts()).map(([k, v]) => [k, v[0]])), Object.fromEntries(Object.entries(tc).map(([k, v]) => [k, v[0]])), 'the counts stay while one tool is chosen');
+    await click('[data-testid=tool-seg] [data-testid=tool-all]');
+    await waitFor(async () => (await listed()) === sum, 'All tools again');
     // a new session in the project's folder, as any account: the project's latest account comes first
     await exec(`[...document.querySelectorAll('[data-testid=group]')].find((g) => g.innerText.includes('platform-gitops')).querySelector('[data-testid=project-new]').click()`);
     await hasText('[data-testid=np-dir]', repo);
@@ -1824,7 +1866,10 @@ try {
       assert.deepEqual([o.state, o.out, o.on, o.says, o.aria], ['out', true, 0, '0% left', 'Week, 0% left, used up'], 'used up: ten outlined cells, none filled, and the words');
       assert.deepEqual([o.tag, o.off], ['Used up', true], 'the state says Used up, and the row steps back');
       assert.ok(/^Back today \d\d:\d\d$/.test(o.expect), 'what to expect: when it is back: ' + o.expect);
-      assert.ok(o.start[0] && o.start[1].startsWith('Week used up. Back today ') && o.start[1].includes('Start in a folder… still starts it'), 'Start is disabled with the reason and the way around it: ' + o.start);
+      // a used-up limit does not disable Start on Accounts (it never did before the redesign): Start and the menu's
+      // Start in a folder… agree, Start says the limit, and it is not the one offered in the tonal form
+      assert.ok(!o.start[0] && o.start[1].startsWith('Week used up. Back today ') && o.start[1].includes('It still starts'), 'Start works, as Start in a folder… does, and says the limit: ' + o.start);
+      assert.equal(await exec("return document.querySelector('[data-testid=start-codex-main]').classList.contains('tonal')"), false, 'a used-up account is not offered in the tonal form');
       assert.ok(/1 used up/.test(o.status), 'the status sentence counts it: ' + o.status);
       assert.ok(o.paid.length >= 1 && o.paid.every((t) => t === 'Pay per use'), 'pay per use: a dashed rail and the words: ' + o.paid);
       assert.ok(o.unread.length >= 1 && o.unread.every((t) => /Not logged in|Login expired|Not read/.test(t)), 'not read: hatched cells and the words: ' + o.unread);
@@ -4452,7 +4497,7 @@ description: Bulk skill ${i}
     await search('transcripts');
     await shot('14e-settings-search');
     // cleared, the chosen section is back; choosing a section from the list ends a search too
-    assert.deepEqual(await search(''), ['Appearance: Theme, Light and dark, Limits shown as, Moving routes, Text size']);
+    assert.deepEqual(await search(''), ['Appearance: Theme, Light and dark, Limits shown as, Animations, Text size']);
     await search('router');
     await click('[data-testid=set-tab-log]');
     await $('[data-testid=sec-log] [data-testid=log-open]');
@@ -4570,7 +4615,7 @@ description: Bulk skill ${i}
     try {
       await nav('#accounts');
       await nav('#home');
-      const item = '[data-testid=attention] [data-testid=att-updates] a[href="#apps"]';
+      const item = '[data-testid=attention] [data-testid=att-updates] a[href="#library?tab=apps"]';
       await $(item);
       await page.focus(item);
       await page.keyboard.press('Enter');
@@ -5118,6 +5163,35 @@ description: Bulk skill ${i}
     await sleep(500);
     console.log('     dialogs checked: ' + [...dialogs].sort().join(' | '));
     assert.deepEqual(wide, [], 'these scrolled sideways:\n' + wide.join('\n'));
+  });
+
+  await test('dialogs: every dialog the run drew has the Daybook form, and Esc closes one and returns the focus to what opened it', async () => {
+    assert.deepEqual(dlgForm, [], 'dialogs off the Daybook form:\n' + dlgForm.join('\n'));
+    // from a button of the page, from an item of a menu, and from the palette: Esc closes, and the focus is back on the opener
+    await nav('#accounts');
+    await $('[data-testid=add-account]');
+    const back = async (what, expect) => {
+      await $('.modal-card');
+      assert.ok(await exec("return document.querySelector('.modal-card').contains(document.activeElement)"), what + ': the focus is inside the dialog');
+      // Tab stays inside: after more Tabs than it has controls, the focus has not left it
+      const n = await exec("return document.querySelectorAll('.modal-card button, .modal-card input, .modal-card select, .modal-card textarea, .modal-card a[href]').length");
+      for (let i = 0; i <= Math.min(n, 12); i++) await page.keyboard.press('Tab');
+      assert.ok(await exec("return document.querySelector('.modal-card').contains(document.activeElement) && document.querySelector('.frame').inert"), what + ': Tab stays inside it, and the page behind is inert');
+      await page.keyboard.press('Escape');
+      await waitFor(async () => !(await exec("return !!document.querySelector('.modal-card')")), what + ': Esc closes it');
+      assert.equal(await exec('return document.activeElement.dataset.testid || document.activeElement.id'), expect, what + ': the focus is back on what opened it');
+    };
+    await page.focus('[data-testid=add-account]');
+    await page.keyboard.press('Enter');
+    await back('Add account', 'add-account');
+    const row = await exec("return document.querySelector('[data-testid^=menu-]').dataset.testid");
+    await page.focus(`[data-testid=${row}]`);
+    await page.keyboard.press('Enter');
+    await click('[data-testid=am-folder]');
+    await back('Start in a folder, from a row\'s menu', row);
+    await page.focus('#find');
+    await page.keyboard.press('Control+k');
+    await back('The command palette', 'find');
   });
 
   exitCode =results.some((r) => r[1] !== 'ok') ? 1 : 0;

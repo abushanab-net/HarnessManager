@@ -125,14 +125,14 @@ function weekReset(a, now) {
     <svg class="wk-track" aria-hidden="true"><rect class="till" width="${at}%" height="100%" rx="3"/>${midnights(now).map((d) => `<line class="day" x1="${d.at.toFixed(1)}%" x2="${d.at.toFixed(1)}%" y1="0" y2="6"/>`).join('')}<line class="at" x1="${at}%" x2="${at}%" y1="-2" y2="8"/></svg></div>`;
 }
 
-/** Why Start cannot work now ('' when it can): said on the disabled Start of a row, of the pane and of the account's page. */
+/** Why Start cannot work now ('' when it can): said on the disabled Start of a row, of the pane and of the account's page.
+ * A shared limit used up does not disable it, as it never did on Accounts: the reading can be older than the tool's
+ * own, a model with its own limit may still answer, and Start in a folder… starts the same account. Start then says
+ * the limit (usedWhy) and is not offered in the tonal form. */
 const atOf = (t, now) => fmtAbsoluteReset(t, now).replace(/^Today /, 'today ');
-const blockedWhy = (a, now, installed = true) => {
-  const lock = lockOf(a);
-  return a.needsLogin ? (a.p.identity.logged_in ? 'Its login has expired: log in first' : 'Not logged in: log in first')
-    : !installed ? `${TOOL[a.tool] || a.tool} is not installed on this computer`
-    : lock ? `${lock.label} used up. Back ${atOf(lock.resetsAt, now)}. Start in a folder… still starts it.` : '';
-};
+const blockedWhy = (a, now, installed = true) => (a.needsLogin ? (a.p.identity.logged_in ? 'Its login has expired: log in first' : 'Not logged in: log in first')
+  : !installed ? `${TOOL[a.tool] || a.tool} is not installed on this computer` : '');
+const usedWhy = (a, now) => { const lock = lockOf(a); return lock ? `${lock.label} used up. Back ${atOf(lock.resetsAt, now)}. It still starts; the tool says its limit itself.` : ''; };
 
 /** What to expect of an account, in one sentence under its state word: [the sentence, what a hover adds]. It lasts
  * until its reset, it is on pace to run out, it is used up and when it is back, its login has expired, it pays per use,
@@ -195,7 +195,7 @@ function accountRow(a, c) {
   if (paned) return row + '</div>';
   return `${row}
     <div class="acts">${a.needsLogin ? `<button class="btn tonal login" data-act="login" data-name="${esc(a.id)}" title="${p.identity.logged_in ? 'Its login has expired' : 'Not logged in yet'}: sign in to start it" data-testid="login-${esc(a.id)}">${icon('key', true)}Log in</button>`
-      : `<button class="btn ${rec && !blocked ? 'tonal' : ''}" data-act="start" data-name="${esc(a.id)}" ${blocked ? 'disabled' : ''} title="${esc(blocked || 'Start a new session with ' + a.name)}" data-testid="start-${esc(a.id)}">Start</button>`}<button class="btn icon" data-act="account-menu" data-name="${esc(a.id)}" data-home="${esc(a.folder)}" data-main="${a.isMain ? 1 : ''}" title="More actions" aria-label="More actions for ${esc(a.name)}" aria-haspopup="menu" data-testid="menu-${esc(a.id)}">${icon('more')}</button></div></div>`;
+      : `<button class="btn ${rec && !blocked && !lockOf(a) ? 'tonal' : ''}" data-act="start" data-name="${esc(a.id)}" ${blocked ? 'disabled' : ''} title="${esc(blocked || usedWhy(a, now) || 'Start a new session with ' + a.name)}" data-testid="start-${esc(a.id)}">Start</button>`}<button class="btn icon" data-act="account-menu" data-name="${esc(a.id)}" data-home="${esc(a.folder)}" data-main="${a.isMain ? 1 : ''}" title="More actions" aria-label="More actions for ${esc(a.name)}" aria-haspopup="menu" data-testid="menu-${esc(a.id)}">${icon('more')}</button></div></div>`;
 }
 
 /** What the meters' marks mean, under the roster: the state of a limit is never said by colour alone. */
@@ -427,7 +427,7 @@ function acctPane(a, c) {
   const blocked = blockedWhy(a, now, (st.harnesses.find((h) => h.id === a.tool) || { installed: true }).installed);
   const menu = `<button class="btn icon" data-act="account-menu" data-name="${esc(a.id)}" data-home="${esc(a.folder)}" data-main="${a.isMain ? 1 : ''}" title="More actions" aria-label="More actions for ${esc(a.name)}" aria-haspopup="menu" data-testid="pane-menu">${icon('more')}</button>`;
   const acts = a.needsLogin ? `<button class="btn tonal grow" data-act="login" data-name="${esc(a.id)}" data-testid="pane-primary">${icon('key', true)}Log in</button><button class="btn" disabled title="${esc(blocked)}" data-testid="pane-start">Start</button>${menu}`
-    : `<button class="btn ${blocked ? '' : 'tonal'} grow" data-act="start" data-name="${esc(a.id)}" ${blocked ? `disabled title="${esc(blocked)}"` : ''} data-testid="${blocked ? 'pane-start' : 'pane-primary'}">${icon('play', true)}Start</button><button class="btn" data-act="start-in-folder" data-name="${esc(a.id)}" data-testid="pane-folder">Start in folder…</button>${menu}`;
+    : `<button class="btn ${blocked || lockOf(a) ? '' : 'tonal'} grow" data-act="start" data-name="${esc(a.id)}" ${blocked ? `disabled title="${esc(blocked)}"` : `title="${esc(usedWhy(a, now))}"`} data-testid="${blocked ? 'pane-start' : 'pane-primary'}">${icon('play', true)}Start</button><button class="btn" data-act="start-in-folder" data-name="${esc(a.id)}" data-testid="pane-folder">Start in folder…</button>${menu}`;
   // the tabs: Overview, Sessions and Projects are drawn here; Settings is a form that needs the page's width, so it
   // is a link to its place on the account's page
   const tabs = `<nav class="pane-tabs" aria-label="Sections of ${esc(a.name)}">${[['overview', 'Overview'], ['sessions', 'Sessions'], ['projects', 'Projects']].map(([k, l]) => `<button type="button" class="${k === tab ? 'on' : ''}" ${k === tab ? 'aria-current="true"' : ''} data-act="pane-tab" data-v="${k}" data-testid="pane-tab-${k}">${l}</button>`).join('')}<a href="${page}&tab=settings" data-testid="pane-tab-settings">Settings${icOpen}</a></nav>`;
@@ -607,7 +607,7 @@ view('account', async (sheet, params) => {
       // for a login that is missing or expired (Start stays, disabled, with the reason), Start otherwise
       actions: `<button class="btn" data-act="start-in-folder" data-name="${esc(name)}">${icon('folder')}Start in a folder…</button>${a.needsLogin
         ? `<button class="btn" disabled title="${esc(blocked)}" data-testid="detail-start">Start</button><button class="btn tonal" data-act="login" data-name="${esc(name)}" data-testid="detail-login">${icon('key', true)}Log in</button>`
-        : `<button class="btn ${blocked ? '' : 'tonal'}" data-act="start" data-name="${esc(name)}" ${blocked ? `disabled title="${esc(blocked)}"` : ''} data-testid="detail-start">${icon('play', true)}<span class="trunc">Start ${esc(p.label)}</span></button>`}<button class="btn icon" data-act="account-menu" data-name="${esc(name)}" data-home="${esc(p.home)}" data-main="${p.main ? 1 : ''}" aria-label="More actions" aria-haspopup="menu" title="More actions" data-testid="detail-menu">${icon('more')}</button>` })}
+        : `<button class="btn ${blocked || lockOf(a) ? '' : 'tonal'}" data-act="start" data-name="${esc(name)}" ${blocked ? `disabled title="${esc(blocked)}"` : `title="${esc(usedWhy(a, now))}"`} data-testid="detail-start">${icon('play', true)}<span class="trunc">Start ${esc(p.label)}</span></button>`}<button class="btn icon" data-act="account-menu" data-name="${esc(name)}" data-home="${esc(p.home)}" data-main="${p.main ? 1 : ''}" aria-label="More actions" aria-haspopup="menu" title="More actions" data-testid="detail-menu">${icon('more')}</button>` })}
     <nav class="page-tabs" aria-label="Account tabs">${tabs.map(([k, l]) => `<a class="filter-chip ${k === tab ? 'active' : ''}" ${k === tab ? 'aria-current="page"' : ''} href="#account?name=${encodeURIComponent(name)}&tab=${k}" data-testid="tab-${k}">${l}</a>`).join('')}</nav>${body}</div>`);
 });
 
@@ -874,6 +874,8 @@ async function startLogin(name) {
     if (send) send.onclick = () => attempt(() => call('login_submit', { id: flow.id, code: document.getElementById('lg-code').value }), 'Code sent');
     const c = document.getElementById('lg-cancel');
     if (c) c.onclick = () => closeDialog();
+    // a redraw takes the focused button away with it: the focus stays in the dialog (on Done once it is there)
+    if (!dlg.contains(document.activeElement)) (dlg.querySelector('#lg-code, [data-act=login-done], #lg-cancel') || dlg).focus({ preventScroll: true });
   };
   // closed in any way (Cancel, X, Escape, outside click, Done): stop the sign-in process and forget the flow
   let closed = false;

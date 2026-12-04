@@ -181,8 +181,10 @@ function draw(sheet) {
   const keep = clean({ group: params.group, days: params.days });
   // the head: what runs now and how many sessions the range (or the search) holds; at its right, the tool
   const tools = [...new Set(((S.state && S.state.profiles) || []).map((p) => p.harness))], tool = params.harness || '';
-  const toolBtn = (v, label, mark) => `<button type="button" class="${tool === v ? 'on' : ''}" aria-pressed="${tool === v}" data-act="s-set" data-k="harness" data-v="${esc(v)}" title="${esc(v ? 'Only ' + label + ' sessions' : 'Sessions of every tool')}" aria-label="${esc(label)}" data-testid="tool-${esc(v || 'all')}">${mark}<span class="lbl">${esc(label)}</span></button>`;
-  const toolSeg = tools.length > 1 ? `<div class="seg a-tools" role="group" aria-label="Tool" data-testid="tool-seg">${toolBtn('', 'All tools', '')}${tools.map((h) => toolBtn(h, TOOL[h] || h, toolIcon(h, 16))).join('')}</div>` : '';
+  // each tool with how many sessions the other filters leave it (the backend counts them, this choice apart), as Accounts' filter has
+  const byTool = ans.tools || null, nOf = (v) => (byTool ? (v ? byTool[v] || 0 : Object.values(byTool).reduce((a, n) => a + n, 0)) : null);
+  const toolBtn = (v, label, mark) => { const n = nOf(v), says = n === null ? '' : `: ${n.toLocaleString()} ${n === 1 ? 'session' : 'sessions'}`; return `<button type="button" class="${tool === v ? 'on' : ''}" aria-pressed="${tool === v}" data-act="s-set" data-k="harness" data-v="${esc(v)}" title="${esc((v ? 'Only ' + label + ' sessions' : 'Sessions of every tool') + says)}" aria-label="${esc(label + says)}" data-testid="tool-${esc(v || 'all')}">${mark}<span class="lbl">${esc(label)}</span>${n === null ? '' : ` <span class="n">${n.toLocaleString()}</span>`}</button>`; };
+  const toolSeg = tools.length > 1 ? `<div class="seg a-tools ${tools.length > 4 ? 'brief' : ''}" role="group" aria-label="Tool" data-testid="tool-seg">${toolBtn('', 'All tools', '')}${tools.map((h) => toolBtn(h, TOOL[h] || h, toolIcon(h, 16))).join('')}</div>` : '';
   const status = `${running.length ? `${running.length} running now` : 'No session is running'}; <span data-testid="sessions-count">${total.toLocaleString()} ${filtered ? (total === 1 ? 'matches ' : 'match ') : ''}${days === 'all' || live ? 'in all' : 'in the last ' + esc(days) + ' days'}</span>${cur ? ` in ${esc(cur.name)}` : ''}.`;
   if (!total && !filtered && !cur && days === 'all') {
     drawWithPane(sheet, `<div class="page-body a-page" data-tour="sessions">${pageHead('sessions', 'No session yet.', '<button class="btn primary" data-act="session-new" data-testid="session-new">New session</button>')}<section class="panel-card empty-state"><span class="muted">Sessions appear here as your tools write their logs.</span></section></div>`, 'sessions:' + last.key);
@@ -288,7 +290,7 @@ action('s-more', (el) => { sMore.add(el.dataset.k); render(); });
 action('s-fold', (el) => { const k = el.dataset.k; if (sFold.has(k)) sFold.delete(k); else sFold.add(k); show(); });
 paneOf('sessions', show);
 action('go-live', () => go('sessions', { live: '1' }));
-action('go-apps', () => go('apps'));
+action('go-apps', () => go('library', { tab: 'apps' }));
 
 // ---------- the inspector: the selected session beside the list (Daybook, data-screen="work") ----------
 // what the inspector last read of the selected session, by the reads its own page uses (`transcript`, `session_stats`):
@@ -494,7 +496,7 @@ function drawSession(sheet) {
       <div class="groove"></div>
       <dl class="a-facts"><dt>Project</dt><dd class="row">${pkey ? `<a class="td-lnk trunc" href="${href('sessions', { project: pkey })}">${esc(project)}</a>` : `<span class="trunc">${esc(project)}</span>`}${pinOf(pkey, project, isPinned, true, 'session-pin')}</dd>
         ${m.cwd ? `<dt>Folder</dt><dd>${params.device ? `<span class="mono a-pathv">${esc(m.cwd)}</span>` : `<button class="mono a-pathv" data-act="open-folder" data-path="${esc(m.cwd)}" title="Open the folder">${esc(m.cwd)}</button>`}</dd>` : ''}
-        <dt>Account</dt><dd data-testid="session-account">${toolIcon(m.harness, 14)} ${esc(acctName(m.profile))}${!params.device && acctEmail(m.profile) ? ' · ' + esc(acctEmail(m.profile)) : ''} · ${esc(tool)}</dd>
+        <dt>Account</dt><dd class="a-who" data-testid="session-account">${toolIcon(m.harness, 14)}<span>${esc(acctName(m.profile))}${!params.device && acctEmail(m.profile) ? ' · ' + esc(acctEmail(m.profile)) : ''} · ${esc(tool)}</span></dd>
         ${left != null ? `<dt>Limit</dt><dd>${blockMeter({ left, row: true })}</dd>` : ''}
         ${params.device ? `<dt>Computer</dt><dd data-testid="session-from">${cdot(pcs, params.device, m.device_name, 'on')} ${far ? 'running' : 'ran'} on ${esc(m.device_name || 'another computer')}</dd>` : m.continued_from ? `<dt>Computer</dt><dd data-testid="session-from">continued from ${esc(m.continued_from)}</dd>` : ''}
         ${m.model ? `<dt>Model</dt><dd class="mono">${esc(m.model)}</dd>` : ''}

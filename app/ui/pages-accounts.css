@@ -70,7 +70,8 @@
 
 /* the tool filter: a tool's name leaves its chip when there are many tools; its title and its label for a screen reader keep it */
 .a-tools.brief .lbl { display: none; }
-.a-tools .n { font-weight: 500; color: var(--ink-secondary); }
+.a-tools.brief > button:first-child .lbl { display: inline; } /* Sessions' "All tools" keeps its words */
+.a-tools .n { font-weight: 500; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
 
 /* less room (the window at 1100, or Large text): tighter columns, and the head keeps its controls on one line */
 @container sheet (max-width: 1100px) {

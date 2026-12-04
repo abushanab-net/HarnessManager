@@ -141,7 +141,7 @@
 
 /* ---------- the dialogs (the Add / Edit server form is the wide one) ---------- */
 .modal-card.mcp-dlg { max-width: 760px; }
-.mcp-dlg .filter-chip { min-height: 28px; }
+.mcp-dlg .filter-chip, .modal-card .chip-group .filter-chip { min-height: 28px; }
 .dlg .b-kv { display: flex; gap: 8px; align-items: flex-end; }
 .dlg .b-kv .form-field { flex: 1; min-width: 0; }
 .dlg .b-kv .btn-secondary { flex: none; }

@@ -307,6 +307,11 @@ pub(crate) mod tests {
         assert_eq!(ids(&ctx, &page), vec!["s3", "s2"]);
         assert_eq!(sessions_total(&ctx, &page).unwrap(), 3);
         assert_eq!(ids(&ctx, &SessionFilter { page: Some(1), ..page.clone() }), vec!["s1"]);
+        // the count per tool: the whole filter, its paging and its own tool apart; the other filters hold
+        let by = |f: &SessionFilter| crate::service::sessions_by_tool(&ctx, f).unwrap().into_iter().collect::<Vec<_>>();
+        assert_eq!(by(&page), vec![("claude".to_string(), 3)]);
+        assert_eq!(by(&SessionFilter { harness: Some("codex".into()), ..Default::default() }), vec![("claude".to_string(), 3)], "another tool chosen still counts this one");
+        assert_eq!(by(&SessionFilter { query: Some("longhorn".into()), ..Default::default() }), vec![("claude".to_string(), 1)]);
         // the search: a word of the title (FTS5), case apart, and a prefix of one
         assert_eq!(ids(&ctx, &SessionFilter { query: Some("longhorn".into()), ..Default::default() }), vec!["s1"]);
         assert_eq!(ids(&ctx, &SessionFilter { query: Some("certif".into()), ..Default::default() }), vec!["s2"]);
