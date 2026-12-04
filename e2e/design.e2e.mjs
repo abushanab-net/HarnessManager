@@ -12,10 +12,11 @@
 //   the badges   only for something to act on or watch, with its unit: "N live", "▲ N", "N updates", "N waiting"
 // A page worker who redraws a page changes that page's numbers here, in `PARTS`, and nothing in the shell's.
 
-/** Every main page: its address, its stable name, and (for a detail page) the name its own h1 carries. */
+/** Every main page: its address, its stable name, (for a detail page) the name its own h1 carries, and (for a tab of
+ *  Library, which has ONE head for its five tabs) what the h1 says instead of the tab's name. */
 export const PAGES = [
   ['#home', 'Today'], ['#sessions', 'Sessions'], ['#sessions?list=projects', 'Projects', 'Projects'], ['#accounts', 'Accounts'], ['#usage', 'Usage'], ['#computers', 'Computers'],
-  ['#library?tab=mcp', 'MCP servers'], ['#library?tab=skills', 'Skills'], ['#library?tab=prompts', 'System prompts'], ['#library?tab=routes', 'API keys & routing'], ['#library?tab=apps', 'Apps'],
+  ['#library?tab=mcp', 'MCP servers', null, 'Library'], ['#library?tab=skills', 'Skills', null, 'Library'], ['#library?tab=prompts', 'System prompts', null, 'Library'], ['#library?tab=routes', 'API keys & routing', null, 'Library'], ['#library?tab=apps', 'Apps', null, 'Library'],
   ['#cli', 'CLI reference'], ['#settings', 'Settings'],
   ['#account?name=claude-main', 'Accounts', 'claude-main'], ['#session?profile=claude-main&id=s-main-1', 'Sessions', 'Longhorn backup target for staging'],
 ];
@@ -58,8 +59,12 @@ const PARTS = {
   '#library?tab=skills': [['.b-one', 'display', 'flex'], ['.b-one', 'flexWrap', 'nowrap'], ['.b-one', 'position', 'sticky']],
   '#library?tab=prompts': [['.b-prompt-grid', 'display', 'grid']],
   '#cli': [['.b-cli-grid', 'display', 'grid'], ['.b-cli-row', 'display', 'grid']],
-  '#settings': [['.set', 'gridTemplateColumns', '200px 956px'], ['.set-find', 'height', '32px'], ['.set-nav a', 'height', '32px'], ['.set-pane', 'padding', '0px'], ['.pane-head', 'height', '48px'], ['.srow', 'minHeight', '60px'], ['.srow', 'gridTemplateColumns', '380px 528px'], ['.srow .what p', 'fontSize', '12.5px']],
-  '#computers': [['.pc-head', 'height', '48px'], ['.kv dt', 'fontSize', '12.5px'], ['.count .key', 'fontSize', '24px'], ['.ways', 'display', 'grid'], ['.way', 'minHeight', '68px'], ['.pane-head', 'height', '48px'], ['.srow', 'minHeight', '60px'], ['.sw > i', 'width', '44px']],
+  // Settings as the Daybook draws it: the list of sections 218 wide (a section 36 px, with its mark and its count), 16 from the chosen
+  // section's panel; a row at least 58 px, its control at the right; a switch 44 wide
+  '#settings': [['.set', 'gridTemplateColumns', '218px 934px'], ['.set', 'columnGap', '16px'], ['.set-find', 'height', '36px'], ['.set-nav a', 'height', '36px'], ['.set-nav a .n', 'fontSize', '12.5px'], ['.set-pane', 'padding', '6px 8px 10px'], ['.pane-head h2', 'fontSize', '18px'], ['.pane-head h2', 'fontWeight', '800'],
+    ['.srow', 'minHeight', '58px'], ['.srow .what b', 'fontWeight', '700'], ['.srow .what p', 'fontSize', '12.5px'], ['.sw > i', 'width', '44px']],
+  // Computers: a breadcrumb over the name; the computers as one table (a head line, a row a computer); the two ways to sync a row each, over the switches
+  '#computers': [['.crumb', 'fontSize', '13px'], ['.pctab', 'padding', '6px 8px 10px'], ['.pctab .thead', 'display', 'grid'], ['.pc', 'display', 'grid'], ['.pc', 'minHeight', '54px'], ['.pc-n', 'fontWeight', '700'], ['.ways', 'display', 'grid'], ['.way', 'minHeight', '68px'], ['.way', 'display', 'grid'], ['.way > svg', 'width', '18px'], ['.pane-head h2', 'fontSize', '18px'], ['.srow', 'minHeight', '58px'], ['.sw > i', 'width', '44px']],
 };
 
 export async function designTests({ test, exec, nav, $, click, waitFor, assert, page, shot }) {
@@ -197,13 +202,13 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
 
   await test('design: every page shows its stable name and one status sentence, names the window, and takes the focus', async () => {
     const off = []; // each page's own parts that do not measure as drawn, all of them in one report
-    for (const [hash, name, own] of PAGES) {
+    for (const [hash, name, own, h1Name = name] of PAGES) {
       await exec("document.getElementById('find').blur()");
       await open(hash);
-      const d = await exec(`const q = (s) => document.querySelector(s), h1 = q('#sheet .page-head h1.title'), st = q('#sheet [data-testid=page-status]'), on = q('aside.rail a[data-nav].active .nav-label'), tab = q('#subnav:not([hidden]) [aria-current=page]');
+      const d = await exec(`const q = (s) => document.querySelector(s), h1 = q('#sheet .page-head h1.title'), st = q('#sheet [data-testid=page-status]'), on = q('aside.rail a[data-nav].active .nav-label'), tab = q('#sheet [data-testid=lib-tabs] [aria-current=page]');
         return { h1s: document.querySelectorAll('#sheet h1').length, title: h1 && h1.textContent.trim(), status: st && st.textContent.trim(), lines: st && Math.round(st.getBoundingClientRect().height / parseFloat(getComputedStyle(st).lineHeight)),
           doc: document.title, focus: document.activeElement && document.activeElement.id, lit: on && on.textContent.trim(), lits: document.querySelectorAll('aside.rail a[aria-current=page]').length, pc: q('#computer').getAttribute('aria-current'),
-          tab: tab && tab.dataset.testid, tabs: q('#subnav').hidden ? 0 : q('#subnav').querySelectorAll('a').length, wide: document.documentElement.scrollWidth <= innerWidth && q('.workspace').scrollWidth <= q('.workspace').clientWidth,
+          tab: tab && tab.dataset.testid, tabs: document.querySelectorAll('#sheet [data-testid=lib-tabs] a').length, strip: q('#subnav').hidden, wide: document.documentElement.scrollWidth <= innerWidth && q('.workspace').scrollWidth <= q('.workspace').clientWidth,
           find: q('#find').placeholder, back: !!q('#sheet .back-chip'),
           first: q('#sheet .page-body').firstElementChild.className, pad: getComputedStyle(q('#sheet > .page-body')).padding, gap: getComputedStyle(q('#sheet > .page-body')).rowGap };`);
       assert.equal(d.h1s, 1, `${hash}: one h1`);
@@ -213,6 +218,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
       assert.equal(d.lits, lit ? 1 : 0, `${hash}: and no other`);
       assert.equal(d.pc, hash === '#computers' ? 'page' : null, `${hash}: the computer switcher is the current page on Computers only`);
       assert.deepEqual([d.tab, d.tabs], TAB[hash] ? ['lib-tab-' + TAB[hash], 5] : [null, 0], `${hash}: Library's five tabs on its pages only, this one chosen`);
+      assert.ok(d.strip, `${hash}: the tabs are part of the page, under its head; the strip under the top bar stays empty`);
       assert.ok(d.wide, `${hash}: nothing scrolls sideways`);
       assert.equal(d.focus, 'sheet', `${hash}: the page has the keyboard focus`);
       assert.equal(d.find, FIND[hash] || 'Search sessions', `${hash}: the search box says what it does here`);
@@ -224,7 +230,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
       } else {
         // Today greets instead: its name is in the rail and the window's title
         if (hash === '#home') assert.ok(/^Good (morning|afternoon|evening)$/.test(d.title), `${hash}: the greeting: ${d.title}`);
-        else assert.equal(d.title, name, `${hash}: its stable name`);
+        else assert.equal(d.title, h1Name, `${hash}: its stable name (Library's tabs share the one head, "Library")`);
         assert.ok(d.first.includes('page-head'), `${hash}: the head comes first`);
         assert.ok(/[.…]$/.test(d.status), `${hash}: the status is a sentence: ${d.status}`);
         assert.equal(d.lines, 1, `${hash}: one line of status`);

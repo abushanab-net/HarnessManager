@@ -3,18 +3,18 @@
 // a sub-row, and the Harness Manager card. Installs and updates open in a terminal; the page watches the version after.
 
 import { S, call, view, go, toast, attempt, mutate, confirmDialog, openMenu, openDialog, closeDialog, dlgHead, action, render, setAppUpdates, patch } from './core.js';
-import { esc, hm, toolIcon } from './lib.js';
-import { pageHead, plural } from './parts.js';
+import { esc, hm, toolIcon, icon } from './lib.js';
+import { libHead, plural } from './parts.js';
 
 // "2.10.0" is newer than "2.9.3"
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 const KIND = { native: 'native', npm: 'npm', brew: 'Homebrew', winget: 'winget', scoop: 'Scoop', choco: 'Chocolatey', unknown: 'manual' };
-const kindOf = (c, a) => (KIND[c.kind] || c.kind) + (c.kind === 'native' && a.auto_updates ? ' · updates itself' : '');
-const panel = (title, body, testid) => `<section class="panel-card" data-testid="${testid}"><div class="panel-head"><h2 class="panel-title">${title}</h2></div>${body}</section>`;
+const kindOf = (c, a) => (KIND[c.kind] || c.kind) + (c.kind === 'native' && a.auto_updates ? ', updates itself' : '');
+const panel = (title, count, body, testid) => `<section class="panel-card b-list" data-testid="${testid}"><div class="panel-head"><h2 class="panel-title">${title}</h2><span class="n">${count}</span></div>${body}</section>`;
 
 view('apps', async (sheet) => {
   sheet.className = 'sheet';
-  if (!S.cache.apps) patch(sheet, `<div class="page-body b-page">${pageHead('apps', 'Reading each tool\'s version…')}</div>`);
+  if (!S.cache.apps) patch(sheet, `<div class="page-body b-page" data-b-page="apps">${libHead('apps', 'Reading each tool\'s version…')}<section class="panel-card b-list"><div class="b-empty">${icon('clock')}<span class="muted">Reading each tool's version…</span></div></section></div>`);
   const [d, me] = await Promise.all([call('apps'), call('self_latest').catch(() => null)]);
   const st = S.state || (await call('state'));
   const hidden = st.settings.hidden_tools || [];
@@ -26,7 +26,7 @@ view('apps', async (sheet) => {
   const warn = installed.filter((a) => a.copies.length > 1).map((a) => {
     const runs = a.copies.find((c) => c.runs), other = a.copies.find((c) => !c.runs);
     const same = runs.version && other.version && runs.version === other.version;
-    return `<div class="notice-bar warn" role="alert" data-testid="app-twice-${a.id}"><span><b>${esc(a.label)} is installed ${a.copies.length} times.</b> Your terminals run the ${esc(kindOf(runs, a))} copy${runs.version ? ' (' + esc(runs.version) + ')' : ''}; the ${esc(kindOf(other, a))} copy in <span class="mono">${esc(other.path)}</span> ${same ? 'is the same version' : other.version ? 'is ' + esc(other.version) : 'could not say its version'}. Keep one.</span>
+    return `<div class="notice-bar warn" role="alert" data-testid="app-twice-${a.id}">${icon('alert')}<span><b>${esc(a.label)} is installed ${a.copies.length} times.</b> Your terminals run the ${esc(kindOf(runs, a))} copy${runs.version ? ' (' + esc(runs.version) + ')' : ''}; the ${esc(kindOf(other, a))} copy in <span class="mono">${esc(other.path)}</span> ${same ? 'is the same version' : other.version ? 'is ' + esc(other.version) : 'could not say its version'}. Keep one.</span>
       <button class="btn sm" data-act="app-remove-copy" data-id="${a.id}" data-path="${esc(other.path)}" data-kind="${esc(kindOf(other, a))}" data-testid="app-remove-${a.id}">Remove the ${esc(kindOf(other, a).split(' ')[0])} copy…</button></div>`;
   }).join('');
   // one row per tool: where it is, its version, the newest one, how it was installed, the action and Show; other copies under it
@@ -34,24 +34,24 @@ view('apps', async (sheet) => {
     const l = latest[a.id], n = upd(a), runs = a.copies.find((c) => c.runs);
     const act = !a.path
       ? (a.install.length ? `<button class="btn sm" data-act="app-install" data-id="${a.id}" data-testid="app-install-${a.id}">Install…</button>` : a.download ? `<button class="btn sm" data-act="app-site" data-url="${esc(a.download)}">Website</button>` : '')
-      : a.update ? (n ? `<button class="btn sm" data-act="app-update" data-id="${a.id}" data-label="${esc(a.label)}" data-to="${esc(l)}" title="${esc(a.update.label)}: ${esc(a.update.command)}" data-testid="app-update-${a.id}">Update to ${esc(l)}</button>` : `<span class="muted">${l ? 'Up to date' : 'Not checked'}</span><button class="btn sm" data-act="app-update" data-id="${a.id}" data-label="${esc(a.label)}" title="${esc(a.update.label)}: ${esc(a.update.command)}" data-testid="app-update-${a.id}">Update</button>`) : '';
-    const newest = l ? `<span class="${n ? 'b-warn' : ''}" title="${n ? 'Newer than the installed version' : 'The newest version the vendor offers'}">${esc(l)}</span>` : errors[a.id] ? `<span class="muted" title="${esc(errors[a.id])}">could not check</span>` : '<span class="muted">—</span>';
-    return `<tr data-key="app-${a.id}" data-testid="app-${a.id}"><td><div class="b-name">${toolIcon(a.id, 16)}<b>${esc(a.label)}</b></div><div class="mono b-command" title="${esc(a.path || '')}">${a.path ? esc(a.path) : a.install.length ? 'Not installed' : 'Not installed; get it from its website'}</div></td>
-      <td>${a.path ? esc(a.version || '?') : '—'}</td><td>${newest}</td><td data-testid="app-kind-${a.id}">${runs ? esc(kindOf(runs, a)) : '—'}</td>
-      <td><div class="page-actions">${act}${a.path ? `<button class="icon-btn" data-act="app-menu" data-id="${a.id}" data-path="${esc(a.path)}" aria-label="More for ${esc(a.label)}">⋯</button>` : ''}</div></td>
-      <td><label class="b-switch"><input type="checkbox" data-act="app-show" data-id="${a.id}" ${hidden.includes(a.id) ? '' : 'checked'} aria-label="Show ${esc(a.label)} on Accounts, MCP servers, Skills and System prompts" data-testid="app-show-${a.id}"> Show</label></td></tr>
-      ${a.copies.filter((c) => !c.runs).map((c) => `<tr class="b-copy-row" data-key="copy-${esc(c.path)}" data-testid="app-copy-${a.id}"><td colspan="4"><span class="mono">${esc(c.path)}</span><span class="muted"> · ${esc(c.version || '?')} · ${esc(kindOf(c, a))} · second copy, not on PATH first</span></td><td colspan="2"><button class="btn sm" data-act="app-remove-copy" data-id="${a.id}" data-path="${esc(c.path)}" data-kind="${esc(kindOf(c, a))}">Remove…</button></td></tr>`).join('')}`;
+      : a.update ? (n ? `<button class="btn sm tonal" data-act="app-update" data-id="${a.id}" data-label="${esc(a.label)}" data-to="${esc(l)}" title="${esc(a.update.label)}: ${esc(a.update.command)}" data-testid="app-update-${a.id}">Update to ${esc(l)}</button>` : `<span class="pill ${l ? 'ok' : ''}">${icon(l ? 'check' : 'empty', true)}${l ? 'Up to date' : 'Not checked'}</span><button class="btn sm quiet" data-act="app-update" data-id="${a.id}" data-label="${esc(a.label)}" title="${esc(a.update.label)}: ${esc(a.update.command)}" data-testid="app-update-${a.id}">Update</button>`) : '';
+    const newest = l ? `<span class="${n ? 'b-newer' : ''}" title="${n ? 'Newer than the installed version' : 'The newest version the vendor offers'}">${esc(l)}</span>` : errors[a.id] ? `<span class="muted" title="${esc(errors[a.id])}">could not check</span>` : '<span class="muted">not checked</span>';
+    const shown = !hidden.includes(a.id);
+    return `<tr data-key="app-${a.id}" data-testid="app-${a.id}"><td><div class="b-tool">${toolIcon(a.id, 22)}<div><b>${esc(a.label)}</b><div class="${a.path ? 'mono ' : ''}b-command" title="${esc(a.path || '')}">${a.path ? esc(a.path) : a.install.length ? 'Not installed' : 'Not installed; get it from its website'}</div></div></div></td>
+      <td>${a.path ? esc(a.version || '?') : '<span class="muted">none</span>'}</td><td>${newest}</td><td data-testid="app-kind-${a.id}">${runs ? esc(kindOf(runs, a)) : ''}</td>
+      <td><div class="page-actions">${act}${a.path ? `<button class="btn sm icon quiet" data-act="app-menu" data-id="${a.id}" data-path="${esc(a.path)}" aria-label="More for ${esc(a.label)}" title="More for ${esc(a.label)}" aria-haspopup="menu">${icon('more')}</button>` : ''}</div></td>
+      <td><label class="sw"><input type="checkbox" role="switch" data-act="app-show" data-id="${a.id}" ${shown ? 'checked' : ''} aria-label="Show ${esc(a.label)} on Accounts, MCP servers, Skills and System prompts" data-testid="app-show-${a.id}"><i></i><b></b></label></td></tr>
+      ${a.copies.filter((c) => !c.runs).map((c) => `<tr class="b-copy-row" data-key="copy-${esc(c.path)}" data-testid="app-copy-${a.id}"><td colspan="4"><span class="mono">${esc(c.path)}</span><span class="muted">, ${esc(c.version || '?')}, ${esc(kindOf(c, a))}; a second copy, not first on the PATH</span></td><td colspan="2"><button class="btn sm quiet danger" data-act="app-remove-copy" data-id="${a.id}" data-path="${esc(c.path)}" data-kind="${esc(kindOf(c, a))}">Remove…</button></td></tr>`).join('')}`;
   };
-  const table = (rows) => `<table class="replies-table b-apps"><thead><tr><th>Tool</th><th>Installed</th><th>Newest</th><th>Installed by</th><th>Action</th><th>Show</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table>`;
+  const table = (rows, head = true) => `<table class="replies-table b-apps"><thead class="${head ? '' : 'b-sr-head'}"><tr><th>Tool</th><th>Installed</th><th>Newest</th><th>Installed by</th><th>Action</th><th>Show</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table>`;
   const status = `${installed.length} of ${plural(d.apps.length, 'tool')} installed; ${updates.length ? `${plural(updates.length, 'tool has', 'tools have')} an update` : !d.latest ? 'the newest versions are not checked yet' : 'all up to date'}${d.latest ? ', checked ' + esc(hm(d.latest.at)) : ''}.`;
   patch(sheet, `<div class="page-body b-page" data-b-page="apps">
-    ${pageHead('apps', status, '<button class="btn primary" data-act="apps-check" data-testid="apps-check">Check for updates</button>')}
+    ${libHead('apps', status, `<button class="btn tonal" data-act="apps-check" data-testid="apps-check">${icon('refresh')}Check for updates</button>`)}
     ${warn}
-    ${panel(`Installed · ${installed.length}`, installed.length ? table(installed) : '<div class="b-empty"><b>None of the tools is installed yet.</b><span class="muted">Install one below.</span></div>', 'apps-installed')}
-    ${missing.length ? panel(`Not installed · ${missing.length}`, table(missing), 'apps-missing') : ''}
-    <section class="panel-card"><div class="panel-head"><h2 class="panel-title">Harness Manager</h2></div>
-      <div class="b-toolbar"><span>${esc(st.version)} · ${me && me.version ? `${esc(me.version)} available` : me ? 'the newest' : 'not checked yet'}</span><span class="plan-pill ${me && me.version ? 'b-warn' : me ? 'b-good' : ''}">${me && me.version ? 'Update available' : me ? 'Up to date' : 'Not checked'}</span><button class="btn sm" data-act="go-settings-updates">Settings › Updates</button></div>
-      <span class="muted">Checks at launch and every hour · signed updates only</span></section>
+    ${panel('Installed', installed.length, installed.length ? table(installed) : `<div class="b-empty">${icon('empty')}<span><b>None of the tools is installed yet.</b> <span class="muted">Install one below.</span></span></div>`, 'apps-installed')}
+    ${missing.length ? panel('Not installed', missing.length, table(missing, false), 'apps-missing') : ''}
+    <section class="panel-card b-list b-self"><div class="b-one"><h2 class="panel-title">Harness Manager</h2><span>${esc(st.version)}, ${me && me.version ? `${esc(me.version)} available` : me ? 'the newest' : 'not checked yet'}</span><span class="pill ${me && me.version ? 'warn' : me ? 'ok' : ''}">${icon(me && me.version ? 'alert' : me ? 'check' : 'empty', true)}${me && me.version ? 'Update available' : me ? 'Up to date' : 'Not checked'}</span>
+      <span class="grow"></span><span class="muted hide-n">Checks at launch and every hour, signed updates only</span><button class="btn sm" data-act="go-settings-updates">Update settings</button></div></section>
   </div>`);
   S.cache.apps = d.apps;
   if (d.updates != null) setAppUpdates(d.updates); // counted against the versions installed now: an applied update leaves it
@@ -88,7 +88,7 @@ action('app-update', async (el) => {
 action('app-install', (el) => {
   const a = (S.cache.apps || []).find((x) => x.id === el.dataset.id);
   if (!a) return;
-  openDialog(`${dlgHead('Install ' + a.label)}${a.install.map((m) => `<div class="account-session"><div><b>${esc(m.label)}</b><div class="mono b-command">${esc(m.command)}</div></div><button class="btn-secondary" data-act="app-install-method" data-id="${a.id}" data-m="${esc(m.id)}">Use method</button></div>`).join('')}
+  openDialog(`${dlgHead('Install ' + a.label)}${a.install.map((m) => `<div class="account-session"><div><b>${esc(m.label)}</b><div class="mono b-command">${esc(m.command)}</div></div><button class="btn sm tonal" data-act="app-install-method" data-id="${a.id}" data-m="${esc(m.id)}">Use method</button></div>`).join('')}
     <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button></span></div>`, { size: 'sm', label: 'Install ' + a.label });
 });
 action('app-install-method', async (el) => { closeDialog(); runIn(await attempt(() => call('app_install', { id: el.dataset.id, method: el.dataset.m })), el.dataset.id, null); });
@@ -111,6 +111,7 @@ action('app-menu', (el) => {
     { label: 'Open its folder', run: () => attempt(() => call('open_folder', { path: el.dataset.path.replace(/[\\/][^\\/]+$/, '') })) },
     { label: 'Copy its path', run: async () => { await navigator.clipboard.writeText(el.dataset.path); toast('Copied'); } },
     ...(a.update ? [{ label: 'Copy the update command', run: async () => { await navigator.clipboard.writeText(a.update.command); toast('Copied: ' + a.update.command); } }] : []),
+    { sep: true },
     { label: 'Uninstall…', danger: true, testid: `app-uninstall-${a.id}`, run: () => uninstall(a) },
   ]);
 });

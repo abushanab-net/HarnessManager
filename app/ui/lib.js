@@ -84,6 +84,8 @@ const ICONS = {
   tag: '<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11l9 9-7 7-9-9z"/><path d="M8 8h.2"/>',
   refresh: '<path d="M19 12a7 7 0 1 1-2.2-5.1M19 4v4h-4"/>',
   list: '<path d="M8 7h12M8 12h12M8 17h12M4 7h.5M4 12h.5M4 17h.5"/>',
+  brush: '<path d="M14.5 4.5 19.5 9.5 11 18H6v-5zM4 20.5h16"/>',
+  phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17.5h2"/>',
 };
 export const icon = (name, small = false) => `<svg class="ic${small ? ' ic-sm' : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 

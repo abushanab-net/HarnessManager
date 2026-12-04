@@ -1,9 +1,10 @@
-// CLI reference, as the reference draws it: the finding, a Start here card of examples, and the seven command groups
-// as cards in two columns. Static: no state, no empty state.
+// CLI reference, in the Daybook's form: under its breadcrumb from Settings, a Start here panel of examples (each
+// command in a well), and the command groups as panels in two columns, each with its count. Static: no state, no
+// empty state. Reached from Settings and from the command palette.
 
 import { view, patch, keyStore } from './core.js';
-import { esc } from './lib.js';
-import { pageHead } from './parts.js';
+import { esc, icon } from './lib.js';
+import { crumbHead } from './parts.js';
 
 const CLI = [
   ['Accounts', [['list', 'Accounts with plan, limits, tokens and open consoles'], ['show', 'One account in detail'], ['add', 'Add an account (subscription login by default)'],
@@ -29,8 +30,8 @@ const slug = (g) => g.toLowerCase().replace(/[^a-z]+/g, '-');
 view('cli', async (sheet) => {
   sheet.className = 'sheet';
   patch(sheet, `<div class="page-body b-page" data-b-page="cli">
-    ${pageHead('cli', `${CLI.reduce((a, [, rows]) => a + rows.length, 0)} <span class="mono">hrm</span> commands in ${CLI.length} groups; add <span class="mono">--json</span> to one for scripts.`)}
-    <section class="panel-card"><div class="panel-head"><h2 class="panel-title">Start here</h2></div><div class="b-cli-examples">${EX.map(([c, d]) => `<div><code>${esc(c)}</code><span class="muted">${esc(d)}</span></div>`).join('')}</div></section>
-    <div class="b-cli-grid">${CLI.map(([g, rows]) => `<section class="panel-card" id="cli-${slug(g)}"><div class="panel-head"><h2 class="panel-title">${esc(g)}</h2></div>${rows.map(([c, d]) => `<div class="b-cli-row"><code>hrm ${esc(c)}</code><span>${esc(d.replace('{store}', keyStore()))}</span></div>`).join('')}</section>`).join('')}</div>
+    ${crumbHead('cli', ['#settings', 'Settings'], 'CLI reference', `${CLI.reduce((a, [, rows]) => a + rows.length, 0)} <span class="mono">hrm</span> commands in ${CLI.length} groups; add <span class="mono">--json</span> to one for scripts.`)}
+    <section class="panel-card b-list b-cli-start"><div class="panel-head">${icon('terminal')}<h2 class="panel-title">Start here</h2></div><div class="b-cli-examples">${EX.map(([c, d]) => `<div><code>${esc(c)}</code><span class="muted">${esc(d)}</span></div>`).join('')}</div></section>
+    <div class="b-cli-grid">${CLI.map(([g, rows]) => `<section class="panel-card b-list" id="cli-${slug(g)}"><div class="panel-head"><h2 class="panel-title">${esc(g)}</h2><span class="n" title="${rows.length} commands">${rows.length}</span></div>${rows.map(([c, d]) => `<div class="b-cli-row"><code>hrm ${esc(c)}</code><span>${esc(d.replace('{store}', keyStore()))}</span></div>`).join('')}</section>`).join('')}</div>
   </div>`);
 });

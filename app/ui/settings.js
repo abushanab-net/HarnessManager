@@ -1,30 +1,34 @@
-// Settings, as the 1.10 drawing draws it (docs/project-review-2026-11/mockups/a-settings.html): the head, then two
-// columns: a list of the sections with "Search settings" on top, and the chosen section alone as a card ("N settings")
-// of rows: a label with its ⓘ (what the help line leaves out, and the default), a one-line help, the control at the
+// Settings, as the Daybook draws it (design/variations/daybook, the "settings" screen): the head, then two
+// columns: a list of the sections, each with its mark and how many settings it holds, with "Search settings" on top,
+// and the chosen section alone as a card ("N settings") of rows: a label with its ⓘ (what the help line leaves out, and the default), a one-line help, the control at the
 // right. The chosen section is in the address (#settings?tab=backups), so Back and a link to a section work. Typing
 // in the search shows the rows of every section whose label or help has the words. Choices save at once; typed fields
 // have a button beside them. Computers is a page of its own (computers-page.js, which draws its rows with the parts
 // exported here). Harness Manager's own update lives here.
 
 import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName } from './core.js';
-import { esc, when } from './lib.js';
+import { esc, when, icon } from './lib.js';
 import { computersStatus, ringShowDialog } from './computers.js';
 import { pageHead, seg, plural } from './parts.js';
 
 // ---------- the parts ----------
 /** An ⓘ that explains a setting on hover or keyboard focus. */
 export const info = (id, html) => `<span class="b-tip"><button type="button" class="icon-btn" aria-label="About this setting" aria-describedby="tip-${esc(id)}" data-testid="tip-${esc(id)}">i</button><span role="tooltip" id="tip-${esc(id)}">${html}</span></span>`;
-const line = (key, title, tip, text, ctl) => `<div class="srow" data-key="${key}"><div class="what"><div class="row"><b>${title}</b>${tip || ''}</div><p>${text}</p></div><div class="ctl">${ctl}</div></div>`;
+const line = (key, title, tip, text, ctl, cls = '') => `<div class="srow ${cls}" data-key="${key}"><div class="what"><div class="row"><b>${title}</b>${tip || ''}</div><p>${text}</p></div><div class="ctl">${ctl}</div></div>`;
 /** A row: the label with its ⓘ, the one-line help, the control at the right. */
 export const row = (key, title, tip, text, ctl) => line('setting-' + key, title, tip, text, ctl);
 /** A row that is not a setting (the list of backups, the archive): drawn and searched like one, not counted as one. */
 const block = (key, title, text, ctl) => line('block-' + key, title, '', text, ctl);
-/** A box with its words, saved as soon as it is ticked (Settings), and a switch that says On or Off (Computers). */
-const sw = (key, on, label, testid, act = 'set-now') => `<label class="chk"><input type="checkbox" data-act="${act}" data-key="${key}" ${on ? 'checked' : ''} data-testid="${testid}"> ${label}</label>`;
-export const toggle = (key, on, label, testid, act = 'set-now') => `<label class="sw"><input type="checkbox" role="switch" aria-label="${esc(label)}" data-act="${act}" data-key="${key}" ${on ? 'checked' : ''} data-testid="${testid}"><i></i><b></b></label>`;
+/** A switch that says On or Off, saved as soon as it is flipped; `label` is what a screen reader calls it. (`sw` is the
+ * name the rows below use: until the Daybook it drew a tick box with the label beside it.) */
+export const toggle = (key, on, label, testid, act = 'set-now', extra = '') => `<label class="sw" title="${esc(label)}"><input type="checkbox" role="switch" aria-label="${esc(label)}" data-act="${act}" ${key ? `data-key="${key}"` : ''} ${on ? 'checked' : ''} data-testid="${testid}" ${extra}><i></i><b></b></label>`;
+const sw = toggle;
 /** A choice that saves as soon as it is made. */
 const pick = (key, cur, opts, testid) => seg(key.replaceAll('_', ' '), opts, cur, (v) => `data-act="set-now" data-key="${key}" data-v="${v}"`, testid);
 const field = (id, label, extra = '') => `<input id="${id}" aria-label="${esc(label)}" ${extra}>`;
+const pathv = (v, none, testid = '') => `<span class="pathv ${v ? 'mono' : 'is-none'} trunc" title="${esc(v || '')}" ${testid ? `data-testid="${testid}"` : ''}>${esc(v || none)}</span>`;
+/** Each section's mark in the list. */
+const MARK = { appearance: 'brush', window: 'monitor', updates: 'refresh', limits: 'usage', connections: 'plug', log: 'list', maintenance: 'box', backups: 'shield', archive: 'archive' };
 const btn = (label, act, extra = '') => `<button class="btn sm" data-act="${act}" ${extra}>${label}</button>`;
 const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 const stamp = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -46,18 +50,18 @@ function sections(st, b, ar, path) {
       + row('needs', 'Session states', info('needs', 'Claude Code started from Harness Manager gets a hook that runs <span class="mono">hrm hook</span> on a few events, so the session shows as working, needs you or done: on its row, on the Overview, in the tray and in a message when it starts waiting. A permission request or a question can be answered on the session\'s page while the terminal prompt stays answerable; after the time set below only the terminal answers it. The hook comes with each start, from a file in Harness Manager\'s own folder; no account\'s files change, and sessions started elsewhere are not touched.<br><b>Default: on.</b> Off: the next start goes without it.'), 'Show when a session started here needs you.', sw('session_hooks', s.session_hooks, 'Show session states', 'st-needs'))
       + row('request', 'Answer in the app', info('request', 'How long a permission request or a question waits for your answer in Harness Manager. After that the terminal prompt alone answers it; it stays answerable there all along, and the first answer wins.<br><b>Default: 5 min.</b> Off: the app shows that the session waits, and you answer in the terminal.'), 'How long a request waits for an answer here.', pick('request_seconds', String(s.request_seconds), [['0', 'Off'], ['60', '1 min'], ['300', '5 min'], ['900', '15 min']], 'st-request'))
       + (win ? row('ownterm', 'Own terminal', info('ownterm', 'Sessions started from Harness Manager run in a terminal it owns inside the window Windows Terminal or the console opens, so the session\'s page can send a reply line and Stop (Ctrl+C) to it. You type in that window as before.<br><b>Default: off.</b> It applies from the next start; a session already running keeps the terminal it has.'), 'Reply to and stop a session from its page.', sw('own_terminal', s.own_terminal, 'Use Harness Manager\'s own terminal', 'st-ownterm')) : '')
-      + (win ? row('auto', 'Launch at sign-in', info('auto', 'Starts Harness Manager in the tray when you sign in to Windows, so usage and limits are current when you open it.<br><b>Default: off.</b>'), 'Starts hidden in the tray.', `<label class="chk"><input type="checkbox" data-act="autostart" ${st.autostart ? 'checked' : ''} data-testid="st-autostart"> Start with Windows</label>`) : '')
+      + (win ? row('auto', 'Launch at sign-in', info('auto', 'Starts Harness Manager in the tray when you sign in to Windows, so usage and limits are current when you open it.<br><b>Default: off.</b>'), 'Starts hidden in the tray.', toggle('', st.autostart, 'Start with Windows', 'st-autostart', 'autostart')) : '')
       + (win ? row('term', 'Terminal', info('term', '<b>Windows Terminal</b> (the default): Start and Resume open a new Windows Terminal window running the account.<br><b>Console window</b>: the classic console, for computers without Windows Terminal or if you prefer it.'), 'Where Start and Resume open a console.', pick('terminal', s.terminal, [['wt', 'Windows Terminal'], ['console', 'Console']], 'st-term')) : '')
       + row('cli-path', 'hrm on the PATH', '', !path ? 'Could not read the terminal PATH.' : path.on_path ? 'New terminals find this copy of hrm.' : 'New terminals do not find this copy of hrm.',
         (path?.can_add ? btn('Add', 'cli-path', 'data-add="true" aria-label="Add hrm to the PATH"') : '')
         + (path?.can_remove ? btn('Remove', 'cli-path', 'aria-label="Remove hrm from the PATH"') : ''))],
     ['updates', 'Updates',
-      row('self', 'Harness Manager', info('self', 'New versions are looked for at launch and every hour; only signed updates are installed.<br><b>Default: checks at launch and every hour.</b>'), selfUpd && selfUpd.version ? `Version <b>${esc(selfUpd.version)}</b> is available; you have ${esc(st.version)}.${selfUpd.notes ? ' ' + esc(selfUpd.notes) : ''} Signed updates only.` : `Version ${esc(st.version)}${selfUpd ? ' · the newest' : ''}. Signed updates only.`,
-        selfUpd && selfUpd.version ? '<button class="btn sm primary" data-act="self-install" data-testid="self-install">Update and restart…</button>' : btn('Check for updates', 'self-check', 'data-testid="self-check"'))
+      row('self', 'Harness Manager', info('self', 'New versions are looked for at launch and every hour; only signed updates are installed.<br><b>Default: checks at launch and every hour.</b>'), selfUpd && selfUpd.version ? `Version <b>${esc(selfUpd.version)}</b> is available; you have ${esc(st.version)}.${selfUpd.notes ? ' ' + esc(selfUpd.notes) : ''} Signed updates only.` : `Version ${esc(st.version)}${selfUpd ? ', the newest' : ''}. Signed updates only.`,
+        selfUpd && selfUpd.version ? '<button class="btn sm tonal" data-act="self-install" data-testid="self-install">Update and restart…</button>' : btn('Check for updates', 'self-check', 'data-testid="self-check"'))
       + row('upd', 'New versions of your tools', info('upd', 'Asks each vendor for the newest Claude Code, Codex, OpenCode and Antigravity CLI when Harness Manager starts; Apps in the sidebar shows how many have one.<br><b>Default: off.</b> Apps &gt; Check for updates looks at any time.'), 'Ask vendors for new versions when the app starts.', sw('check_updates_at_launch', s.check_updates_at_launch, 'Check at launch', 'st-updcheck'))],
     ['limits', 'Limits',
       row('refresh', 'Refresh', info('refresh', 'How often, in minutes, Harness Manager reads new usage from the tools\' logs and the cached limits, in the background.<br><b>Default: 5.</b> A smaller number updates sooner but reads the logs more often. The ↻ at the top reads them at once whatever this is.'), 'Read usage and cached limits in the background.', pick('refresh_minutes', String(s.refresh_minutes), [['1', '1 min'], ['5', '5 min'], ['15', '15 min']], 'st-refresh'))
-      + row('live', 'Live Claude limits', info('live', '<b>Off (the default):</b> limits are what Claude Code last saved, so they are as fresh as the account\'s last run; a window whose reset time has passed shows as empty.<br><b>On:</b> when those numbers are more than 10 minutes old, Harness Manager asks Anthropic for current ones with the login Claude Code saved, while it is valid. It never refreshes or copies that login, never starts a session and never reads conversations.'), 'Read current limits with the login Claude Code saved.', `<label class="chk"><input type="checkbox" id="st-live" data-act="live-now" ${st.live_quota ? 'checked' : ''} data-testid="st-live"> Ask Anthropic for current limits</label>`)],
+      + row('live', 'Live Claude limits', info('live', '<b>Off (the default):</b> limits are what Claude Code last saved, so they are as fresh as the account\'s last run; a window whose reset time has passed shows as empty.<br><b>On:</b> when those numbers are more than 10 minutes old, Harness Manager asks Anthropic for current ones with the login Claude Code saved, while it is valid. It never refreshes or copies that login, never starts a session and never reads conversations.'), 'Read current limits with the login Claude Code saved.', toggle('', st.live_quota, 'Ask Anthropic for current limits', 'st-live', 'live-now', 'id="st-live"'))],
     ['connections', 'Connections',
       row('push-relay', 'Phone push relay', info('push-relay', 'Enter the HTTPS address of the relay you host. While this app is running, a newly opened request can wake your enrolled phones. The notification says “A session needs you”.<br><b>Default: off.</b>'), 'Leave empty to turn off phone notifications from this computer.', `${field('st-push-relay', 'Relay HTTPS address', `type="url" class="mono wide" value="${esc(s.push_relay_url || '')}" placeholder="https://push.example.com"`)}${btn('Save', 'set-field', 'data-key="push_relay_url" data-from="st-push-relay" data-testid="st-push-relay-save"')}`) +
       row('port', 'Router port', info('port', 'The port of the local router that routed accounts talk to. It listens on 127.0.0.1 only, so nothing outside this computer can reach it.<br><b>Default: 15731.</b> Change it only if another program uses that port; routed accounts use the new port the next time they start.'), '127.0.0.1 only.', `${field('st-port', 'Port', `class="mono" type="number" min="1" max="65535" value="${s.router_port}"`)}${btn('Change', 'set-field', 'data-key="router_port" data-from="st-port" data-testid="st-port-save"')}`)
@@ -71,7 +75,9 @@ function sections(st, b, ar, path) {
       row('find', 'Find tools again', info('find', 'Adds a main profile for each tool found on this computer that has none yet.<br><b>Default: run manually.</b>'), 'Add the main profiles of detected tools.', btn('Find tools', 'detect'))
       + row('import', 'Old launcher', info('import', 'Reads claude-accounts.json of the old PowerShell launcher on this computer. Keys can only be read on the computer that saved them.<br><b>Default: run manually.</b>'), 'Import accounts and keys from <span class="mono">claude-accounts.json</span>.', btn('Import…', 'import-ps', 'data-testid="import-ps"'))
       + row('relink', 'Link copies to the main profile', info('relink', 'Accounts made as independent copies of the tool\'s settings are replaced with links to the main profile, so one change reaches every account. The originals are kept in .hrm-backup beside them.<br><b>Default: run manually.</b>'), 'Replace independent copies with links to the main profile.', btn('Link copies…', 'relink'))],
-    ['backups', 'Backups', b ? backupsSection(b, ar, s) : '<p class="set-none">Backups could not be read.</p>'],
+    ['backups', 'Backups', b ? backupsSection(b, s) : '<p class="set-none">Backups could not be read.</p>'],
+    // the archive deletes the tools' own files, so it is a section of its own, not a row among the backups
+    ['archive', 'Session archive', b ? archiveSection(ar, s) : '<p class="set-none">The archive could not be read.</p>'],
   ];
 }
 
@@ -79,6 +85,8 @@ function sections(st, b, ar, path) {
 let drawn = [], chosen = 'appearance', query = '';
 const count = (body) => (body.match(/data-key="setting-/g) || []).length;
 const pane = (id, title, body, note) => `<section class="card panel-card set-pane" id="sec-${id}" data-testid="sec-${id}"><div class="pane-head"><h2 class="section">${title}</h2><span class="small muted">${note}</span></div>${body}</section>`;
+/** A group's words in the list: its mark, its name, how many settings it holds. */
+const tab = (id, title, body) => `${icon(MARK[id] || 'settings', true)}<span class="t">${title}</span><span class="n" title="${plural(count(body), 'setting')}">${count(body)}</span>`;
 /** The right side: the chosen section, or with words in the search the rows of every section that have them. */
 function panes() {
   const q = query.trim().toLowerCase();
@@ -90,7 +98,7 @@ function panes() {
     t.innerHTML = body;
     const rows = [...t.content.querySelectorAll('.srow')].filter(has);
     return rows.length ? pane(id, title, rows.map((r) => r.outerHTML).join(''), `${rows.length} found`) : '';
-  }).join('') || '<section class="card panel-card set-pane" data-testid="set-none"><p class="set-none">No setting matches.</p></section>';
+  }).join('') || `<section class="card panel-card set-pane" data-testid="set-none"><p class="set-none">${icon('search', true)}<span>No setting matches.</span></p></section>`;
 }
 /** What Search settings looks through, for the command palette (palette.js): every section with its rows, each row
  * by the label and the help line the search above matches: [{ id, title, rows: [{ label, help }] }]. From the sections
@@ -111,10 +119,10 @@ export async function settingRows() {
 function columns() {
   const finding = !!query.trim(), lit = (id) => (!finding && id === chosen ? 'class="on" aria-current="true"' : '');
   return `<nav class="card set-nav" aria-label="Settings sections" data-testid="set-nav"><div>
-      <label class="set-find"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/></svg><input id="set-find" type="search" aria-label="Search settings" placeholder="Search settings" autocomplete="off" value="${esc(query)}" data-testid="set-find"></label>
-      ${drawn.map(([id, title]) => `<a href="#settings?tab=${id}" ${lit(id)} data-act="set-tab" data-v="${id}" data-testid="set-tab-${id}">${title}</a>`).join('')}
+      <label class="set-find">${icon('search', true)}<input id="set-find" type="search" aria-label="Search settings" placeholder="Search settings" autocomplete="off" value="${esc(query)}" data-testid="set-find"></label>
+      ${drawn.map(([id, title, body]) => `<a href="#settings?tab=${id}" ${lit(id)} data-act="set-tab" data-v="${id}" data-testid="set-tab-${id}">${tab(id, title, body)}</a>`).join('')}
       <div class="groove" role="separator"></div>
-      <a href="#computers" data-testid="set-go-computers">Computers and sync</a><a href="#cli" data-testid="set-go-cli">CLI reference</a>
+      <a href="#computers" data-testid="set-go-computers">${icon('laptop', true)}<span class="t">Computers and sync</span></a><a href="#library?tab=apps" data-testid="set-go-apps">${icon('box', true)}<span class="t">Apps</span></a><a href="#cli" data-testid="set-go-cli">${icon('terminal', true)}<span class="t">CLI reference</span></a>
     </div></nav>
     <div class="set-panes" id="set-panes" data-testid="set-panes">${panes()}</div>`;
 }
@@ -145,20 +153,26 @@ action('set-tab', (el) => { query = document.getElementById('set-find').value = 
 window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#settings')) query = ''; });
 
 // ---------- Backups ----------
-function backupsSection(b, ar, s) {
-  const folderOn = !!(S.cache.computers && S.cache.computers.mode === 'folder');
-  // off until the owner picks an age: the archive deletes the tools' files, so no default turns it on
-  const days = s.archive_on ? (s.archive_days ?? 30) : 0, loc = (ar && ar.locations) || [], shared = b.in_sync_folder || [];
-  return row('data', 'Data folder', info('data', 'The account list (unless it lives elsewhere), settings, the usage database, backups and the log.<br><b>Default: this computer\'s app data.</b>'), 'The local usage index and shared setup.', `<span class="mono trunc" title="${esc(b.data)}">${esc(b.data)}</span>${btn('Open', 'open-folder', `data-path="${esc(b.data)}"`)}`)
+function backupsSection(b, s) {
+  const folderOn = !!(S.cache.computers && S.cache.computers.mode === 'folder'), shared = b.in_sync_folder || [];
+  return row('data', 'Data folder', info('data', 'The account list (unless it lives elsewhere), settings, the usage database, backups and the log.<br><b>Default: this computer\'s app data.</b>'), 'The local usage index and shared setup.', `${pathv(b.data, '')}${btn('Open', 'open-folder', `data-path="${esc(b.data)}"`)}`)
     + row('bk', 'Automatic backups', info('bk', 'A backup holds the account list, settings, what Harness Manager wrote into each tool, the folders of the skills it manages, and the history: every request, session, limit reading and tag, with the computer each came from, and the archived sessions. API keys and saved logins stay in ' + esc(keyStore()) + ' and are never in a backup.<br><b>Default: every 24 hours, keeping 10.</b>'), 'Registry, usage and limits; keys and logins never enter backups.',
       `${pick('backup_hours', s.backup_hours, [[0, 'Off'], [6, '6 h'], [12, '12 h'], [24, '24 h'], [168, 'Week']], 'st-bkhours')}<label class="chk">Keep <select data-act="set-now" data-key="backup_keep" aria-label="Backups kept" data-testid="st-bkkeep">${[3, 5, 10, 20, 50].map((v) => `<option value="${v}" ${s.backup_keep === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`)
     + row('bkfolder', 'Also in the sync folder', info('bkfolder', 'Every backup is also copied to <span class="mono">backups\\&lt;this computer&gt;</span> in the sync folder, keeping as many there as here, so a fresh computer finds its history beside the journal.<br><b>Default: on.</b>'), folderOn ? `Copy backups to ${esc(s.sync_folder)}.` : 'Once a sync folder is chosen.', sw('backup_in_sync_folder', s.backup_in_sync_folder !== false, 'Copy backups there', 'st-bk-folder'))
     + row('bktr', 'Include transcripts', info('bktr', 'The zip also holds this computer\'s session transcripts, compressed, so a restore brings the conversations back too, including sessions a tool has deleted since. Backups get larger. <b>Transcripts are not encrypted:</b> prompts and tool output can hold keys, code and customer data, and anyone who can read the backups (or the sync folder they are copied to) can read them.<br><b>Default: off.</b>'), 'Include session transcripts in backups.', sw('backup_transcripts', !!s.backup_transcripts, 'Include transcripts', 'st-bk-transcripts'))
-    + block('backups', 'Backups', `${b.list.length} · ${kb(b.list.reduce((a, x) => a + x.size, 0))}`, `${btn('Import…', 'backup-import', 'data-testid="backup-import"')}${btn('Export…', 'backup-export', 'data-testid="backup-export"')}${btn('Back up now', 'backup-now', 'data-testid="backup-now"')}`)
-    + `<div class="set-list" data-key="list-backups">${b.list.map((x) => `<div class="set-item" data-key="backup-${esc(x.name)}" data-testid="backup-${esc(x.label)}"><div class="grow"><b>${esc(x.label)}</b><p>${esc(stamp(x.at))} · ${kb(x.size)}</p></div>${btn('Rename', 'backup-rename', `data-name="${esc(x.name)}" data-label="${esc(x.label)}"`)}${btn('Restore…', 'backup-restore', `data-name="${esc(x.name)}" data-testid="restore-${esc(x.label)}"`)}<button class="btn sm danger" data-act="backup-delete" data-name="${esc(x.name)}">Delete…</button></div>`).join('') || '<p class="set-none">No backups yet.</p>'}</div>`
-    + block('folder-backups', 'In the sync folder', `${shared.length} · every computer's`, '')
-    + `<div class="set-list" data-key="list-folder-backups">${shared.map((x) => `<div class="set-item" data-key="folder-backup-${esc(x.path)}" data-testid="folder-backup-${esc(x.label)}"><div class="grow"><b>${esc(x.label)} · ${esc(x.device_name)}</b><p>${esc(stamp(x.at))} · ${kb(x.size)}</p></div>${btn('Restore…', 'restore-src', `data-zip="${esc(x.path)}"`)}</div>`).join('') || '<p class="set-none">No shared backups.</p>'}</div>`
-    + row('arch', 'Archive sessions older than', info('arch', 'Transcripts of sessions older than this move from the tools\' folders into the archive, compressed by project and month, once a day while the app runs and with Archive now. Each copy is checked, byte for byte, before the original is deleted. The session stays in the list with its numbers and stays readable; Restore puts it back where its tool keeps it and resumes it. Usage is never touched.<br><b>Default: Never.</b> Archiving deletes the files the tools keep, so it starts only when you pick an age.'), 'Archive old transcripts; keep the usage index.',
+    + block('backups', 'Backups', `${b.list.length}, ${kb(b.list.reduce((a, x) => a + x.size, 0))} in all.`, `${btn('Import…', 'backup-import', 'data-testid="backup-import"')}${btn('Export…', 'backup-export', 'data-testid="backup-export"')}${btn('Back up now', 'backup-now', 'data-testid="backup-now"')}`)
+    + `<div class="set-list" data-key="list-backups">${b.list.map((x) => `<div class="set-item" data-key="backup-${esc(x.name)}" data-testid="backup-${esc(x.label)}"><div class="grow"><b>${esc(x.label)}</b><p>${esc(stamp(x.at))}, ${kb(x.size)}</p></div>${btn('Rename', 'backup-rename', `data-name="${esc(x.name)}" data-label="${esc(x.label)}"`)}${btn('Restore…', 'backup-restore', `data-name="${esc(x.name)}" data-testid="restore-${esc(x.label)}"`)}<button class="btn sm quiet danger" data-act="backup-delete" data-name="${esc(x.name)}">Delete…</button></div>`).join('') || '<p class="set-none">No backups yet.</p>'}</div>`
+    + block('folder-backups', 'In the sync folder', `${shared.length}, every computer's.`, '')
+    + `<div class="set-list" data-key="list-folder-backups">${shared.map((x) => `<div class="set-item" data-key="folder-backup-${esc(x.path)}" data-testid="folder-backup-${esc(x.label)}"><div class="grow"><b>${esc(x.label)}, ${esc(x.device_name)}</b><p>${esc(stamp(x.at))}, ${kb(x.size)}</p></div>${btn('Restore…', 'restore-src', `data-zip="${esc(x.path)}"`)}</div>`).join('') || '<p class="set-none">No shared backups.</p>'}</div>`
+    + block('restore', 'Restore from…', "Merge a backup or the sync folder's history into this computer.", btn('Restore from…', 'restore-pick', 'data-testid="restore-open"'));
+}
+
+// ---------- Session archive ----------
+function archiveSection(ar, s) {
+  const folderOn = !!(S.cache.computers && S.cache.computers.mode === 'folder');
+  // off until the owner picks an age: the archive deletes the tools' files, so no default turns it on
+  const days = s.archive_on ? (s.archive_days ?? 30) : 0, loc = (ar && ar.locations) || [];
+  return row('arch', 'Archive sessions older than', info('arch', 'Transcripts of sessions older than this move from the tools\' folders into the archive, compressed by project and month, once a day while the app runs and with Archive now. Each copy is checked, byte for byte, before the original is deleted. The session stays in the list with its numbers and stays readable; Restore puts it back where its tool keeps it and resumes it. Usage is never touched.<br><b>Default: Never.</b> Archiving deletes the files the tools keep, so it starts only when you pick an age.'), 'Archive old transcripts; keep the usage index.',
       `${pick('archive_days', days, [[0, 'Never'], [30, '30 days'], [90, '90 days'], [365, '1 year']], 'st-archive-days')}${field('st-archive-custom', 'Custom days', `class="mono" type="number" min="0" max="36500" value="${days}" data-testid="st-archive-custom"`)}${btn('Save', 'archive-days-custom', 'data-testid="st-archive-custom-save"')}`)
     + cleanupRow(ar)
     + excludeRow(s)
@@ -167,11 +181,10 @@ function backupsSection(b, ar, s) {
     + row('archkeep', 'Keep archived sessions', info('archkeep', 'Archived sessions older than this, counted from the day they were archived, are deleted for good: their copies in the archive locations, their sidecars and their rows. Only this computer\u2019s own copies are deleted, and each one is named in the log.<br><b>Default: Forever.</b>'), 'Delete archived sessions after a while.',
       pick('archive_keep_days', s.archive_keep_days || 0, [[0, 'Forever'], [90, '90 days'], [365, '1 year'], [1095, '3 years']], 'st-archive-keep'))
     + row('archseal', 'Encrypt the copies', info('archseal', 'Archive copies, their sidecars and the transcripts in backups are sealed with the ring key (ChaCha20-Poly1305), so the sync folder and the cloud that syncs it hold nothing readable without it. The ring key is the one the hub uses; paired computers share it, and a new computer needs the recovery key typed in. <b>Without the recovery key, sealed copies cannot be opened.</b> Copies made before stay as they are.<br><b>Default: off.</b>'), 'Seal archive copies and backup transcripts with the ring key.',
-      `<label class="chk"><input type="checkbox" data-act="archive-seal" ${s.archive_seal ? 'checked' : ''} data-testid="st-archive-seal"> Encrypt</label>`)
+      toggle('', s.archive_seal, 'Encrypt the copies', 'st-archive-seal', 'archive-seal'))
     + row('archloc', 'Archive location', info('archloc', 'Where the copies go: the sync folder (<span class="mono">archive\\&lt;this computer&gt;</span>, so every computer and a fresh install can read them), a folder of your choice, or both. <b>The copies are not encrypted:</b> anyone who can read that folder, or the cloud account that syncs it, can read the conversations.<br><b>Default: the sync folder.</b> With neither, nothing is archived.'), 'Copy archived transcripts to these locations.',
-      `${sw('archive_in_sync_folder', s.archive_in_sync_folder !== false, `Sync folder${folderOn ? '' : ' (none chosen yet)'}`, 'st-archive-sync')}<span class="${s.archive_dir ? 'mono trunc' : 'muted'}" title="${esc(s.archive_dir)}" data-testid="st-archive-dir">${esc(s.archive_dir || 'No folder chosen')}</span>${btn(s.archive_dir ? 'Change…' : 'Choose…', 'archive-dir-pick', 'data-testid="st-archive-dir-pick"')}${s.archive_dir ? btn('None', 'archive-dir-clear', 'data-testid="st-archive-dir-clear"') : ''}`)
-    + block('archive', 'Archive', (ar ? `${ar.archived} archived · ${kb(ar.bytes)}${ar.last && ar.last.at ? ` · last run ${esc(when(ar.last.at))}` : ''}` : 'Nothing archived yet.') + (loc.length ? ' · ' + loc.map((l) => `${l.kind === 'sync_folder' ? 'sync folder' : 'folder'}: ${l.sessions} (${l.on ? 'on' : 'off'})`).join(' · ') : ''), btn('Preview', 'archive-preview', 'data-testid="archive-preview"') + btn('Archive now', 'archive-now', 'data-testid="archive-now"'))
-    + block('restore', 'Restore', "Merge a backup or the sync folder's history into this computer.", btn('Restore…', 'restore-pick', 'data-testid="restore-open"'));
+      `<label class="chk"><input type="checkbox" data-act="set-now" data-key="archive_in_sync_folder" ${s.archive_in_sync_folder !== false ? 'checked' : ''} data-testid="st-archive-sync"> Sync folder${folderOn ? '' : ' (none chosen yet)'}</label>${pathv(s.archive_dir, 'No folder chosen', 'st-archive-dir')}${btn(s.archive_dir ? 'Change…' : 'Choose…', 'archive-dir-pick', 'data-testid="st-archive-dir-pick"')}${s.archive_dir ? btn('None', 'archive-dir-clear', 'data-testid="st-archive-dir-clear"') : ''}`)
+    + block('archive', 'Archive', (ar ? `${ar.archived} archived, ${kb(ar.bytes)}${ar.last && ar.last.at ? `, last run ${esc(when(ar.last.at))}` : ''}` : 'Nothing archived yet.') + (loc.length ? '; ' + loc.map((l) => `${l.kind === 'sync_folder' ? 'sync folder' : 'folder'}: ${l.sessions} (${l.on ? 'on' : 'off'})`).join(', ') : ''), btn('Preview', 'archive-preview', 'data-testid="archive-preview"') + btn('Archive now', 'archive-now', 'data-testid="archive-now"'));
 }
 action('archive-now', async () => {
   const r = await attempt(() => call('archive_now'));
@@ -273,7 +286,7 @@ function cleanupRow(ar) {
   const tip = 'Claude Code deletes session transcripts older than <span class="mono">cleanupPeriodDays</span> (30 days unless the account sets it) each time it starts. Turn on the archive at a shorter age, or include transcripts in automatic backups, so a copy is made first.';
   const text = risks.map((r) => `${esc(acctName(r.profile))} keeps ${r.keeps_days} days: ${esc(r.why)}`).join('<br>');
   // a warning, not a setting: not counted with the section's settings
-  return line('note-cleanup', 'Claude Code deletes old sessions', info('cleanup', tip), `<span data-testid="st-cleanup-risk">${text}</span>`, '');
+  return line('note-cleanup', `${icon('alert', true)}Claude Code deletes old sessions`, info('cleanup', tip), `<span data-testid="st-cleanup-risk">${text}</span>`, '', 'is-warn');
 }
 
 // what the step would move and free, nothing moved; with the archive off, at the age it would use
