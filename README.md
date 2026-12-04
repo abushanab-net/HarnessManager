@@ -469,6 +469,13 @@ files, pushes the hub's image to `ghcr.io`, publishes the release with the `late
 check, and keeps only the newest two releases (their tags stay). A failed or cancelled build discards the
 draft. Only maintainers can push release tags.
 
+The phone app lives in a private repository and shares the desktop's version. Each release also carries its signed
+Android APKs (`harness-manager-android-<version>-<abi>.apk`) and `android.json`, which the phone app reads to update
+itself. The `android` job builds them from the app repository at the same tag, so the order is: tag the app repository
+first (with `pubspec.yaml` at that version), then tag this one. The job fails, and with it the release, when the app's
+tag is missing or its version does not match. To add or replace the Android assets of a release that is already
+published, run the workflow by hand: `gh workflow run release.yml -f tag=vX.Y.Z`. Only the `android` job runs then.
+
 ## License
 
 [MIT](LICENSE). The tool icons in `app/ui/icons` are trademarks of their owners and are used only to name
