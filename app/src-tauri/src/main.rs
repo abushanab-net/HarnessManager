@@ -16,6 +16,7 @@ use tauri::{Emitter, Manager};
 
 mod accounts;
 mod computers;
+mod firewall;
 mod ops;
 mod sessions;
 mod settings;

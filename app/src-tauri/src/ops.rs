@@ -103,6 +103,9 @@ pub static OPS: &[Op] = &[
     op("phones_pair_approve", computers::phones_pair_approve, NO_LOCK),
     op("phones_pair_refuse", computers::phones_pair_refuse, NO_LOCK),
     op("phones_pair_cancel", computers::phones_pair_cancel, NO_LOCK),
+    // Windows Firewall for the pairing ports: the check reads only; the allow asks for one UAC prompt
+    op("firewall_check", computers::firewall_check, NO_LOCK | NO_CHANGE),
+    op("firewall_allow", computers::firewall_allow, NO_LOCK | NO_CHANGE),
     op("hub_join", computers::hub_join, NO_LOCK),
     op("hub_leave", computers::hub_leave, NO_LOCK),
     op("hub_invite", computers::hub_invite, NO_LOCK),

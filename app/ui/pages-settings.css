@@ -129,6 +129,9 @@
 .ph-step h3 .n { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: var(--fs-small); font-variant-numeric: tabular-nums; background: var(--bg-card-hover); color: var(--ink-secondary); }
 .ph-step p { font-size: var(--fs-small); color: var(--ink-secondary); }
 .ph-step p.muted { color: var(--ink-muted); } .ph-step p.b-good { color: var(--ac); } .ph-step p.b-danger { color: var(--neg); }
+.ph-more { overflow-wrap: anywhere; }
+.fw-notice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 14px; padding: 10px 12px; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft); font-size: var(--fs-small); line-height: 18px; }
+.fw-notice[hidden] { display: none; }
 .ph-qr { position: relative; align-self: center; width: 176px; height: 176px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line-default); background: #fff; }
 .ph-qr svg { display: block; width: 100%; height: 100%; }
 .ph-qr .used { display: none; }
