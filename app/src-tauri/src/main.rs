@@ -301,12 +301,12 @@ fn limits_popup(app: &tauri::AppHandle, at: tauri::PhysicalPosition<f64>, icon: 
     // by the icon: above a tray at the foot of the screen (Windows), under one at the top (macOS), and within the screen
     let m = app.monitor_from_point(at.x, at.y).ok().flatten();
     let scale = m.as_ref().map_or(1.0, |m| m.scale_factor());
-    // sized at every open, by the accounts shown now: two rings to a row (app.css .tray-rings-grid), a row tall enough
-    // for a name on two lines, all of it scaled as Text size zooms the page
+    // sized at every open, by the accounts shown now: an account to a line (app.css .tray-rings-grid: 42 px and a
+    // gap of 4), under the title and the two lines of "Use next", all of it scaled as Text size zooms the page
     let (n, z) = { let ctx = app.state::<Arc<AppState>>().ctx(); let hidden = &ctx.settings.hidden_tools;
         let tools: Vec<String> = service::harnesses().into_iter().filter(|h| h.installed && !hidden.contains(&h.id)).map(|h| h.id).collect();
         (ctx.registry().map(|r| r.profiles.iter().filter(|p| tools.contains(&p.harness)).count()).unwrap_or(0), match ctx.settings.text_size.as_str() { "compact" => 0.92, "large" => 1.12, _ => 1.0 }) };
-    let (lw, lh) = (372.0 * z, (69.0 + n.max(1).div_ceil(2) as f64 * 70.0) * z);
+    let (lw, lh) = (372.0 * z, (90.0 + n.max(1) as f64 * 46.0) * z);
     let _ = w.set_size(tauri::LogicalSize::new(lw, lh));
     let (sw, sh) = (lw * scale, lh * scale);
     let (mx, my, mw, mh) = m.map(|m| (m.position().x as f64, m.position().y as f64, m.size().width as f64, m.size().height as f64)).unwrap_or((0.0, 0.0, at.x + sw, at.y + sh));

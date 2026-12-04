@@ -1,6 +1,6 @@
 // Starts the window: icons, navigation, search, and live refresh after background imports.
 
-import { S, render, go, call, setAppUpdates, setFresh, loadState, toast, drawPins, restoreFolds, editing, shown, onShown, drawNeeds } from './core.js';
+import { S, render, go, call, setAppUpdates, setFresh, loadState, toast, drawPins, editing, shown, onShown, drawNeeds } from './core.js';
 import { brandMark } from './lib.js';
 import './accounts.js';
 import './home.js';
@@ -19,7 +19,7 @@ import './computers-page.js';
 import './palette.js';
 
 document.documentElement.dataset.theme = 'dark';
-document.getElementById('brand-mark').innerHTML = brandMark(26);
+document.getElementById('brand-mark').innerHTML = brandMark(26, true); // the Interlocking H in one ink, on the accent tile
 
 // moving to another page draws it (core.js closes the dialog, the menu and the notice of the page left)
 window.addEventListener('hashchange', () => render());
@@ -43,7 +43,7 @@ const redrawSoon = () => {
     drawing = true;
     try {
       if (editing()) S.dirty = true; // a dialog, or a name being typed, stays as it is; the page catches up when it closes
-      else if (S.route.view === 'projects') await refreshProjects(); // the tiles and rows take the new numbers where they are
+      else if (S.route.view === 'sessions' && S.route.params.list === 'projects') await refreshProjects(); // the tiles and rows take the new numbers where they are
       else await render(true);
     } finally { drawing = false; lastDraw = Date.now(); if (again) { again = false; redrawSoon(); } }
   }, Math.max(250, 4000 - (Date.now() - lastDraw)));
@@ -53,7 +53,7 @@ let stale = false;
 const refreshed = async () => {
   if (!(await shown())) { stale = true; return; }
   stale = false; setFresh();
-  if (['home', 'accounts', 'account', 'projects', 'sessions'].includes(S.route.view)) redrawSoon();
+  if (['home', 'accounts', 'account', 'usage', 'projects', 'sessions'].includes(S.route.view)) redrawSoon();
 };
 if (ev) ev.listen('refreshed', () => { S.usageAt = Date.now(); refreshed(); });
 if (ev) onShown(() => { if (stale) { stale = false; refreshed(); } });
@@ -63,9 +63,8 @@ if (ev) onShown(() => { if (stale) { stale = false; refreshed(); } });
 loadState().then((st) => { setAppUpdates(st.app_updates); const v = document.getElementById('nav-version'); if (v) v.textContent = 'v' + st.version; }).catch(() => {});
 // a newer Harness Manager found by an earlier check: the dot on Settings
 call('self_latest').then((v) => v && setSelfUpdate(v)).catch(() => {});
-// the pinned projects under Projects
+// the pinned projects: kept in S.pins for the pages that will draw their shelf (core.js drawPins)
 call('projects', { days: 30 }).then(drawPins).catch(() => {});
-restoreFolds();
 S.usageAt = Date.now();
 if (ev) ev.listen('app-updates', (e) => setAppUpdates(e.payload));
 // a new Harness Manager: Settings > Updates offers it; the hourly check also withdraws an offer that is no longer one

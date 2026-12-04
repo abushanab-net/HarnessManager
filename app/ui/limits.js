@@ -1,9 +1,9 @@
-// Limits, with no page behind them: the account as every page draws it, the one rule for a recommendation, the week
-// ring and the tray popup's rings. The Overview, Accounts and the tray popup (popup.js) share these; nothing here
+// Limits, with no page behind them: the account as every page draws it, the one rule for a recommendation and
+// the tray popup's lines. The Overview, Accounts and the tray popup (popup.js) share these; nothing here
 // imports a page, so the popup's small window loads no page's timers or listeners.
 
 import { S, call, listedTools, patch } from './core.js';
-import { esc, toolIcon } from './lib.js';
+import { esc, toolIcon, icon, blockMeter } from './lib.js';
 
 // sync is on with a folder or a hub, or with paired computers: computers.js's rule, said again here because that module
 // carries the Computers dialogs and their timers
@@ -96,11 +96,31 @@ export function limitSlots(a) {
   while (slots.length && !slots[slots.length - 1]) slots.pop();
   return { slots, rest: models.slice(1) };
 }
-/** The classes that colour a limit by what is left of it (app.css, "room"): green when untouched, warming to amber at
- * half, red under half and darker the less is left, the darkest at 1% and used up. */
-export const roomCls = (left) => `room rl${Math.max(0, Math.min(100, Math.round(left)))} ${left <= 1 ? 'out' : left < 50 ? 'lo' : 'hi'}`;
-/** The same colour on a limit's number, only under half left. */
-export const roomText = (left) => (left < 50 ? 'roomT ' + roomCls(left) : '');
+/** A limit's own short name: "Fable" of "Week · Fable". */
+export const modelName = (w) => w.label.split(' · ').pop();
+/** The limit that stops an account now: its 5-hour window or its week used up, the one that comes back last. A
+ * model's own limit used up stops that model only, so it does not lock the account. */
+export const lockOf = (a) => [w5of(a), wkof(a)].filter((w, i, l) => w && l.indexOf(w) === i && w.kind !== 'model' && w.open && w.left === 0).sort((x, y) => y.resetMs - x.resetMs)[0] || null;
+/** What an account's row says in a word or two, as [tone, icon, the words]: Today's roster and the Accounts roster say
+ * the same, and the state never rests on the meter's colour. `m` is metricsOf() of the accounts drawn. */
+export function acctState(a, m) {
+  if (a.needsLogin) return ['bad', 'key', a.p.identity.needs_login ? 'Login expired' : 'Not logged in'];
+  if (a.cap) return ['acc', 'coin', 'Daily cap'];
+  if (a.kind !== 'subscription') return ['acc', 'coin', 'Pay per use'];
+  if (!a.measured) return a.noPlan ? ['', 'infinity', 'No plan limits'] : ['', 'empty', 'Not read'];
+  if (lockOf(a)) return ['bad', 'empty', 'Used up'];
+  const spent = a.windows.find((w) => w.open && w.left === 0);
+  if (spent) return ['warn', 'alert', `${modelName(spent)} used up`];
+  if (m.atRisk.some((r) => r.acct === a)) return ['warn', 'alert', 'Running out'];
+  return Math.min(...a.windows.map((w) => w.left)) < 25 ? ['warn', 'alert', 'Running low'] : ['ok', 'check', 'Has room'];
+}
+/** A limit as a block meter: "Week", "5 h" or the model's name, with what is left (or used, by the setting) in words.
+ * `row` is the one-line form of a roster; the cells always show what is left. */
+const limitLabel = (w) => (w.kind === '5h' ? '5 h' : w.kind === 'week' ? 'Week' : modelName(w));
+export const limitMeter = (w, used = showUsed(), row = false) => blockMeter({ label: limitLabel(w), left: w.left, row, text: used ? `${w.used}%<small> used</small>` : '' });
+/** What is left of a routed account's daily cap, 0 to 100. */
+export const capLeft = (a) => Math.max(0, Math.round(100 - (a.cap.spentUsd / a.cap.limitUsd) * 100));
+
 /** Most room, resets soonest, and every window running out: the Overview's deck, the Accounts finding and the tray share these. */
 export function metricsOf(accts) {
   const measured = accts.filter((a) => a.measured);
@@ -113,31 +133,20 @@ export function metricsOf(accts) {
   return { bestRoomAcct, expiringAcct, atRisk, primaryRisk: atRisk[0] || null };
 }
 
-/** The week ring (36 px, the label an SVG text that fits inside): what is left (or used, by the setting); ∞ for an API key, a dotted — when not read, red dashes for a login to renew. */
-const R = 15.5, C = 2 * Math.PI * R;
-const ring = (title, circles, label) => `<div class="ring-wrap" title="${title}"><svg viewBox="0 0 36 36" aria-hidden="true"><g transform="rotate(-90 18 18)">${circles}</g><text class="ring-val ${label.length > 3 ? 'long' : ''}" x="18" y="18" text-anchor="middle" dominant-baseline="central">${label}</text></svg></div>`;
-const arc = (pct, cls) => `<circle class="track" cx="18" cy="18" r="${R}" fill="none" stroke-width="3"/><circle class="fill ${cls}" cx="18" cy="18" r="${R}" fill="none" stroke-width="3" stroke-linecap="round" stroke-dasharray="${((pct / 100) * C).toFixed(1)} ${C.toFixed(1)}"/>`;
-export function renderRingSvg(a, used = showUsed()) {
-  if (a.kind === 'api_key') return ring('API key · no plan limit', '', '∞');
-  if (a.cap) {
-    const left = Math.max(0, Math.round(100 - (a.cap.spentUsd / a.cap.limitUsd) * 100)), pct = used ? 100 - left : left;
-    return ring(`${esc(a.name)}: daily cap ${money(a.cap.limitUsd - a.cap.spentUsd)} left of ${money(a.cap.limitUsd)}`, arc(pct, 'r2'), `${pct}%`);
-  }
-  if (a.needsLogin || !a.measured) return ring(a.needsLogin ? 'Sign in to read its limits' : a.noPlan ? 'No plan limits' : 'Limits not read (—)', `<circle class="unread ${a.needsLogin ? 'neg' : ''}" cx="18" cy="18" r="${R}" fill="none" stroke-width="2.8" stroke-dasharray="3.4 3.4"/>`, '—');
-  const wk = wkof(a), pct = used ? wk.used : wk.left;
-  return ring(`${esc(a.name)}: ${esc(wk.label.toLowerCase())} ${wk.left}% left (${wk.used}% used)${wk.open ? ', resets ' + esc(fmtAbsoluteReset(wk.resetsAt)) : ''}`, arc(pct, roomCls(wk.left)), `${pct}%`);
-}
 /** A room bar: the track with what is left (or used) filled, as an SVG whose width is an attribute. */
 export const winTrack = (pct, tone = '', forecastAt = null) => `<svg class="win-track" aria-hidden="true"><rect class="win-fill ${tone}" width="${Math.max(0, Math.min(100, pct))}%" height="100%" rx="3"/>${forecastAt != null ? `<line class="limit-forecast" x1="${forecastAt}%" x2="${forecastAt}%" y1="-3" y2="9"/>` : ''}</svg>`;
 
-// ---------- the tray popup: every account's ring, in the tray's own window (limits.html) ----------
+// ---------- the tray popup: every account on a line with its week as a block meter, in the tray's own window (limits.html) ----------
 export function trayHtml(accts) {
-  const { bestRoomAcct: best } = metricsOf(accts), b5 = best && w5of(best);
-  const line = (a) => { const wk = a.measured && wkof(a); return wk && wk.open ? `↻ ${fmtDuration(wk.resetMs)}` : a.cap ? `Daily cap · ${money(a.cap.limitUsd - a.cap.spentUsd)} left` : a.kind === 'api_key' ? 'Pay per use' : a.needsLogin ? '— sign in to read' : a.noPlan ? 'No plan limits' : '— unread'; };
+  const { bestRoomAcct: best } = metricsOf(accts), b5 = best && w5of(best), bw = best && wkof(best), used = showUsed();
+  // under the name: when the week resets, or why there is no meter to draw
+  const line = (a) => { const wk = a.measured && wkof(a); return a.needsLogin ? 'Sign in to read its limits' : wk && wk.open ? `resets in ${fmtDuration(wk.resetMs)}` : a.cap ? `Daily cap · ${money(a.cap.limitUsd - a.cap.spentUsd)} left` : a.kind !== 'subscription' ? 'Pay per use' : !a.measured ? (a.noPlan ? 'No plan limits' : 'Limits not read') : wk.resetsAt ? 'The week has reset' : 'No week open'; };
+  const meter = (a) => (a.needsLogin ? '' : a.cap ? blockMeter({ label: 'Cap', left: capLeft(a), row: true, text: used ? `${100 - capLeft(a)}%<small> used</small>` : '' }) : a.measured ? limitMeter(wkof(a), used, true) : '');
+  const why = best ? [b5 && b5.open ? `${used ? b5.used : b5.left}% of the 5 h window ${used ? 'used' : 'left'}` : '', bw && bw.open ? `${esc(bw.label.toLowerCase())} resets ${esc(fmtAbsoluteReset(bw.resetsAt))}` : ''].filter(Boolean).join(', ') : '';
   return `<aside class="tray-popup" role="dialog" aria-label="Limits of every account" tabindex="-1">
-    <div class="tray-head"><span class="tray-title"><span class="brand-logo" id="tray-mark"></span>Limits · ${accts.length} ${accts.length === 1 ? 'account' : 'accounts'}</span></div>
-    <div class="tray-next">${best ? `Use next: <b>${esc(best.name)}</b>${b5 && b5.open ? ` (${b5.left}% 5h · ↻ ${fmtDuration(b5.resetMs)})` : ''}` : accts.length ? '— Limits not read; no recommendation' : 'No accounts configured'}</div>
-    ${accts.length ? `<div class="tray-rings-grid" data-testid="nav-limits">${accts.map((a) => `<button class="tray-ring-card" data-act="tray-open" data-name="${esc(a.id)}" data-key="${esc(a.id)}" title="Inspect ${esc(a.name)}" data-testid="nav-limit-${esc(a.id)}">${renderRingSvg(a)}<span class="who"><span class="name">${toolIcon(a.tool, 14)}<b>${esc(a.name)}</b></span><span class="sub">${esc(line(a))}</span></span></button>`).join('')}</div>` : '<div class="tray-empty">No accounts configured. Add one on Accounts.</div>'}
+    <div class="tray-head"><span class="tray-title"><span class="brand-logo" id="tray-mark"></span>Limits, ${accts.length} ${accts.length === 1 ? 'account' : 'accounts'}</span></div>
+    <div class="tray-next">${best ? `Use next: <b>${esc(best.name)}</b>${why ? ` (${why})` : ''}.` : accts.length ? 'Limits not read: no recommendation.' : 'No accounts configured.'}</div>
+    ${accts.length ? `<div class="tray-rings-grid" data-testid="nav-limits">${accts.map((a) => `<button class="tray-ring-card" data-act="tray-open" data-name="${esc(a.id)}" data-key="${esc(a.id)}" title="Open ${esc(a.name)}" data-testid="nav-limit-${esc(a.id)}">${toolIcon(a.tool, 18)}<span class="who"><b class="name">${esc(a.name)}</b><span class="sub">${esc(line(a))}</span></span>${meter(a)}</button>`).join('')}</div>` : '<div class="tray-empty">No accounts configured. Add one on Accounts.</div>'}
   </aside>`;
 }
 /** Draw the popup window's content (limits.html) from the state read; the mark is drawn by the caller. */

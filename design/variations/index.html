@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harness Manager: three directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Hallmark · shape: app screen · theme: custom (review board) · v2.0.0 */
+:root {
+  --paper: #eef1f2; --sheet: #fbfcfc; --well: #e1e6e8; --ink: #16191c; --soft: #4a5258; --line: #cbd3d7;
+  --go: #1f5f4f; --go-ink: #fdfbf6; --go-soft: #dcebe4; --warn: #8a4a00; --warn-soft: #f6e6cc;
+  --day: #4f3fc4; --base: #0a6b5c; --room: #a8430e;
+  --display: "Bricolage Grotesque", "Figtree", system-ui, sans-serif; --body: "Figtree", system-ui, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --shadow: 0 1px 2px rgb(40 34 20 / .06), 0 10px 30px rgb(40 34 20 / .08);
+}
+* { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.55 var(--body); accent-color: var(--go); caret-color: var(--go); }
+::selection { background: var(--go); color: var(--go-ink); }
+html { scrollbar-color: var(--line) var(--paper); }
+:focus-visible { outline: 2px solid var(--go); outline-offset: 3px; border-radius: 4px; }
+a { color: var(--go); text-underline-offset: 3px; }
+h1, h2, h3 { font-family: var(--display); font-weight: 700; line-height: 1.1; margin: 0; overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
+p { margin: 0; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 28px; }
+
+.bar { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--paper) 92%, transparent); border-bottom: 1px solid var(--line); }
+.bar .wrap { display: flex; align-items: center; gap: 24px; height: 56px; }
+.bar b { font-family: var(--display); font-size: 17px; white-space: nowrap; }
+.bar nav { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+.bar nav a { padding: 6px 12px; border-radius: 8px; color: var(--ink); text-decoration: none; font-weight: 500; font-size: 15px; }
+.bar nav a:hover { background: var(--well); }
+.bar nav a.cta { background: var(--go); color: var(--go-ink); }
+.bar nav a.cta:hover { filter: brightness(1.12); }
+
+.top { padding: 64px 0 40px; display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 56px; align-items: end; }
+.top h1 { font-size: clamp(40px, 5vw, 64px); letter-spacing: -0.02em; }
+.top .lede { margin-top: 20px; font-size: 19px; color: var(--soft); max-width: 46ch; }
+.how { border-top: 2px solid var(--ink); padding-top: 16px; }
+.how h2 { font-size: 18px; margin-bottom: 10px; }
+.how ol { margin: 0; padding-left: 20px; color: var(--soft); }
+.how li { margin: 4px 0; }
+.how li b { color: var(--ink); }
+
+section { padding: 56px 0; }
+section > .wrap > h2 { font-size: 34px; letter-spacing: -0.015em; margin-bottom: 8px; }
+.sub { color: var(--soft); max-width: 68ch; margin-bottom: 32px; }
+
+.finding { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; }
+.position { font-family: var(--display); font-size: 26px; line-height: 1.25; font-weight: 500; }
+.position + p { margin-top: 16px; color: var(--soft); }
+.jobs { margin: 0; padding: 0; list-style: none; counter-reset: job; border-top: 1px solid var(--line); }
+.jobs li { counter-increment: job; display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 4px 12px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.jobs li::before { content: counter(job); font-family: var(--display); font-weight: 700; font-size: 22px; color: var(--go); line-height: 1.2; }
+.jobs b { display: block; }
+.jobs span { grid-column: 2; color: var(--soft); font-size: 15px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; color: var(--soft); border-bottom-color: var(--ink); }
+td:first-child, th:first-child { width: 22%; font-weight: 600; }
+.scroll { overflow-x: auto; }
+.moves { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; margin-top: 40px; }
+.moves h3 { font-size: 20px; margin-bottom: 12px; }
+.navlist { margin: 0; padding: 0; list-style: none; }
+.navlist li { padding: 10px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; }
+.navlist li b { font-weight: 600; }
+.navlist li span { color: var(--soft); font-size: 15px; }
+.old { color: var(--soft); font-size: 15px; }
+.old code { font-family: var(--body); background: var(--well); padding: 2px 8px; border-radius: 6px; margin: 0 4px 6px 0; display: inline-block; color: var(--ink); }
+
+.dir { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 40px; padding: 40px 0; border-top: 1px solid var(--line); align-items: start; }
+.dir:nth-of-type(even) .shot { order: 2; }
+.shot { display: block; border-radius: 12px; overflow: hidden; background: var(--well); box-shadow: var(--shadow); border: 1px solid var(--line); aspect-ratio: 16 / 10; }
+.shot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top left; transition: transform .5s cubic-bezier(.16, 1, .3, 1); }
+.shot:hover img { transform: scale(1.02); }
+.dir h3 { font-size: 40px; letter-spacing: -0.02em; }
+.dir .tag { display: inline-block; margin-top: 10px; padding: 3px 10px; border-radius: 12px; font-size: 14px; font-weight: 600; color: var(--sheet); }
+.dir[data-v=daybook] .tag { background: var(--day); } .dir[data-v=basecamp] .tag { background: var(--base); } .dir[data-v=signalroom] .tag { background: var(--room); }
+.dir .idea { margin-top: 16px; font-size: 18px; }
+.dir dl { margin: 20px 0 0; display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 16px; font-size: 15px; }
+.dir dt { font-weight: 600; } .dir dd { margin: 0; color: var(--soft); }
+.r2 { padding: 36px 0; border-top: 1px solid var(--line); }
+.r2 h2 { margin-bottom: 6px; } .r2 > .wrap > p { color: var(--soft); max-width: 70ch; }
+.r2 .ask { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px; padding: 24px 0; border-top: 1px solid var(--line); margin-top: 20px; align-items: start; }
+.r2 .ask h3 { font-size: 22px; } .r2 .ask p { margin-top: 8px; color: var(--soft); } .r2 .ask .said { color: var(--ink); font-weight: 600; }
+.r2 .ask img { width: 100%; display: block; border-radius: 10px; border: 1px solid var(--line); }
+@media (max-width: 860px) { .r2 .ask { grid-template-columns: minmax(0, 1fr); } }
+.r3 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin-top: 24px; }
+.r3 figure { margin: 0; } .r3 figure img { width: 100%; display: block; border-radius: 10px; border: 1px solid var(--line); }
+.r3 figcaption { margin-top: 10px; } .r3 figcaption b { display: block; font-size: 17px; } .r3 figcaption span { color: var(--soft); font-size: 15px; }
+.r3 figure a { color: inherit; text-decoration: none; } .r3 figure a:hover b { text-decoration: underline; }
+@media (max-width: 860px) { .r3 .grid { grid-template-columns: minmax(0, 1fr); } }
+.screens { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+.btn { display: inline-flex; align-items: center; height: 38px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--sheet); color: var(--ink); text-decoration: none; font: 500 15px var(--body); cursor: pointer; transition: background-color .15s, transform .1s; }
+.btn:hover { background: var(--well); } .btn:active { transform: translateY(1px); }
+.btn.primary { background: var(--go); border-color: var(--go); color: var(--go-ink); font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.12); }
+.btn[disabled] { opacity: .5; cursor: not-allowed; }
+.thumbs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.thumbs a { display: block; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--well); aspect-ratio: 16 / 10; }
+.thumbs img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
+.thumbs a:hover { border-color: var(--ink); }
+
+.fb { background: var(--sheet); border-top: 1px solid var(--line); }
+.fbgrid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; }
+fieldset { border: 0; padding: 0; margin: 0; }
+legend, .lab { font-weight: 600; padding: 0; margin-bottom: 10px; display: block; }
+.choice { display: grid; gap: 8px; }
+.choice label { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; background: var(--paper); }
+.choice label:hover { background: var(--well); }
+.choice label:has(input:checked) { border-color: var(--go); background: var(--go-soft); }
+textarea { width: 100%; min-height: 140px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font: inherit; color: inherit; resize: vertical; }
+.notes h3 { font-size: 20px; margin-bottom: 4px; }
+.notes .empty { color: var(--soft); padding: 16px 0; border-top: 1px solid var(--line); margin-top: 12px; }
+.note { padding: 14px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; }
+.note b { display: block; } .note small { color: var(--soft); font-size: 14px; }
+.note p { white-space: pre-wrap; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 24px; }
+.status { color: var(--soft); font-size: 15px; }
+.warnbox { margin-top: 16px; padding: 10px 12px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); font-size: 15px; }
+.warnbox[hidden] { display: none; }
+footer { padding: 32px 0 64px; color: var(--soft); font-size: 15px; }
+
+@media (max-width: 900px) {
+  .top, .finding, .moves, .dir, .fbgrid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  .dir:nth-of-type(even) .shot { order: 0; }
+  .bar nav a:not(.cta) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .shot img, .btn { transition: none; } .shot:hover img { transform: none; } }
+</style>
+</head>
+<body>
+<header class="bar"><div class="wrap">
+  <b>Harness Manager designs</b>
+  <nav aria-label="On this page">
+    <a href="#round3">Round 3</a><a href="#round2">Round 2</a><a href="#findings">Findings</a><a href="#structure">Structure</a><a href="#directions">The three designs</a><a href="#compare">Compare</a><a class="cta" href="#feedback">Your feedback</a>
+  </nav>
+</div></header>
+
+<main>
+<div class="wrap top">
+  <div>
+    <h1>Three ways Harness Manager could look and work</h1>
+    <p class="lede">Each one is a working mock-up of five screens with the same sample data, so you can compare the ideas and not the content.</p>
+  </div>
+  <div class="how">
+    <h2>How to review</h2>
+    <ol>
+      <li><b>Open a design</b> and click around: the navigation, buttons and keyboard work.</li>
+      <li>Use the <b>Feedback</b> button at the bottom right of any screen to rate it and write comments. They save as you type.</li>
+      <li>Come back here, pick a direction under <b>Your feedback</b>, and copy everything into the chat.</li>
+    </ol>
+  </div>
+</div>
+
+<section id="round3" class="r2 r3"><div class="wrap">
+  <h2>Round three: Daybook, complete</h2>
+  <p>You chose Daybook. Every part of today's app now has a designed place in it. Open any picture to try that screen; the Feedback button works on all of them.</p>
+  <div class="grid">
+    <figure><a href="daybook/index.html#settings"><img src="daybook/shots/settings.png?r=3" alt="Daybook: Settings" loading="lazy"><figcaption><b>Settings</b><span>Nine groups of the app's real settings; each row has its control and saves as you change it.</span></figcaption></a></figure>
+    <figure><a href="daybook/index.html#settings?tab=archive"><img src="daybook/shots/settings-archive.png?r=3" alt="Daybook: Session archive" loading="lazy"><figcaption><b>Session archive</b><span>Archive by age or size, where copies go, and the warning before Claude Code deletes old sessions.</span></figcaption></a></figure>
+    <figure><a href="daybook/index.html#computers"><img src="daybook/shots/computers.png?r=3" alt="Daybook: Computers and sync" loading="lazy"><figcaption><b>Computers and sync</b><span>This computer and the paired ones, pairing, the shared folder or your own hub, and what travels.</span></figcaption></a></figure>
+    <figure><a href="daybook/index.html#library"><img src="daybook/shots/library.png?r=3" alt="Daybook: Library" loading="lazy"><figcaption><b>Library</b><span>MCP servers, skills, system prompts, apps, and API keys and routing, each on its own tab.</span></figcaption></a></figure>
+    <figure><a href="daybook/index.html#home-palette"><img src="daybook/shots/home-palette.png?r=3" alt="Daybook: Command palette" loading="lazy"><figcaption><b>Command palette</b><span>Ctrl K or the search box: start, log in, go to a page or find a session.</span></figcaption></a></figure>
+    <figure><a href="daybook/index.html#accounts-add"><img src="daybook/shots/accounts-add.png?r=3" alt="Daybook: Add account" loading="lazy"><figcaption><b>Add account</b><span>Pick the tool and the kind of account, name it, then log in. Rename, edit and remove are in each row's menu.</span></figcaption></a></figure>
+    <figure><a href="daybook/index.html#work-archived"><img src="daybook/shots/work-archived.png?r=3" alt="Daybook: Archived sessions and Restore" loading="lazy"><figcaption><b>Archived sessions and Restore</b><span>Sessions gain grouping, range, computer and tag filters; an archived session restores from its panel.</span></figcaption></a></figure>
+    <figure><a href="daybook/index.html#work-resume"><img src="daybook/shots/work-resume.png?r=3" alt="Daybook: Resume as another account" loading="lazy"><figcaption><b>Resume as another account</b><span>Resume here, or carry a session to another account of the same tool.</span></figcaption></a></figure>
+    <figure><a href="daybook/index.html#usage-30d"><img src="daybook/shots/usage-30d.png?r=3" alt="Daybook: 30-day usage" loading="lazy"><figcaption><b>30-day usage</b><span>Only the seven sample days are real figures; the other days are hatched and marked as sample data.</span></figcaption></a></figure>
+  </div>
+  <div class="screens"><a class="btn primary" href="daybook/index.html">Open Daybook from the start</a><a class="btn" href="daybook/index.html#home-tour">Tour of a page</a><a class="btn" href="daybook/index.html#home-limits">Tray limits popup</a></div>
+</div></section>
+
+<section id="round2" class="r2"><div class="wrap">
+  <h2>Round two: your five comments, built</h2>
+  <p>Daybook and Basecamp were revised. Signal Room is unchanged. The same Feedback button works on every new screen.</p>
+
+  <div class="ask">
+    <div>
+      <h3>1. Starting from a session, pinning from a session</h3>
+      <p class="said">"The start usually is from session, as sessions would allow the user to pin a project."</p>
+      <p>Both homes now lead with sessions: the one waiting for you, what is running, and "Pick up where you left off". Every session has Pin project or Unpin, and it works: try it on "Fix the flaky build" and web-console joins the pinned projects.</p>
+      <div class="screens"><a class="btn primary" href="daybook/index.html">Daybook, Today</a><a class="btn" href="daybook/index.html#work">Daybook, Sessions</a><a class="btn" href="basecamp/index.html">Basecamp, Base</a></div>
+    </div>
+    <a href="daybook/index.html"><img src="daybook/shots/home.png?r=2" alt="Daybook's Today screen leading with the waiting question, running sessions and recent sessions, each with a pin button" loading="lazy"></a>
+  </div>
+
+  <div class="ask">
+    <div>
+      <h3>2. Basecamp's home with six open projects</h3>
+      <p class="said">"How would it look if we have 4 to 6 open projects?"</p>
+      <p>A "Demo data" switch above the map changes between three and six projects. At six, the stations sit in a ring around the two computers; the tiles get smaller and the labels do not. Unpinned projects with live work show as dashed plots marked "not pinned".</p>
+      <div class="screens"><a class="btn primary" href="basecamp/index.html#home?demo=6">Open with six projects</a><a class="btn" href="basecamp/index.html">Open with three</a></div>
+    </div>
+    <a href="basecamp/index.html#home?demo=6"><img src="basecamp/shots/home-6.png?r=2" alt="Basecamp's map with six project stations around WORKSTATION and LAPTOP" loading="lazy"></a>
+  </div>
+
+  <div class="ask">
+    <div>
+      <h3>3. Basecamp's Settings, with the app's real settings</h3>
+      <p class="said">"Show me how we would be changing settings."</p>
+      <p>Nine groups taken from the code: Appearance, Window and terminal, Updates, Limits, Connections, Log, Maintenance, Backups and Session archive. Each row is a name, one line of explanation and its control, and the controls respond. The backup list and the archive folder shown are sample values.</p>
+      <div class="screens"><a class="btn primary" href="basecamp/index.html#settings">Open Settings</a><a class="btn" href="basecamp/index.html#settings?tab=archive">Session archive</a></div>
+    </div>
+    <a href="basecamp/index.html#settings"><img src="basecamp/shots/settings.png?r=2" alt="Basecamp's Settings screen with a section list and rows of switches and choices" loading="lazy"></a>
+  </div>
+
+  <div class="ask">
+    <div>
+      <h3>4 and 5. Daybook gets the roster and the limit blocks</h3>
+      <p class="said">"I like the roster in Basecamp" and "the account limits progress blocks grid".</p>
+      <p>Accounts is now a roster grouped by tool, with each limit drawn as ten blocks and its "% left". Running low is striped, used up is outlined, not read is hatched, so the states do not rest on colour. A compact roster sits in Today's New session panel: pick an account and the Start button follows.</p>
+      <div class="screens"><a class="btn primary" href="daybook/index.html#accounts">Daybook, Accounts</a><a class="btn" href="daybook/index.html">Roster on Today</a></div>
+    </div>
+    <a href="daybook/index.html#accounts"><img src="daybook/shots/accounts.png?r=2" alt="Daybook's Accounts screen as a roster with block meters for each limit" loading="lazy"></a>
+  </div>
+</div></section>
+
+<section id="findings"><div class="wrap">
+  <h2>What the review found</h2>
+  <p class="sub">Claude and Codex (gpt-6.2-astra) each reviewed every screen and the code, then agreed on this. The ranking of jobs is a judgement from how the product works, not from usage data.</p>
+  <div class="finding">
+    <div>
+      <p class="position">The desktop launcher for developers who use several AI coding accounts: it shows where there is room to start and where existing work needs you.</p>
+      <p>The home screen should answer one question, "what can I start, and what needs me?". The app already knows both answers; today they are spread over four regions that repeat each other.</p>
+    </div>
+    <ol class="jobs">
+      <li><b>Start work under the right account</b><span>Pick a tool, see which account has room, open a terminal in the project.</span></li>
+      <li><b>Unblock work that is running</b><span>See which session waits for an answer, on which computer, and answer it.</span></li>
+      <li><b>Pick up where I left off</b><span>Find a project or conversation, see its last steps, resume it.</span></li>
+      <li><b>Understand consumption</b><span>When capacity returns, and which project, account or model used it.</span></li>
+      <li><b>Keep the setup consistent</b><span>Accounts, MCP servers, skills, prompts, routes, sync and recovery.</span></li>
+    </ol>
+  </div>
+
+  <div class="scroll" style="margin-top:48px"><table>
+    <thead><tr><th>Problem today</th><th>What it costs</th><th>What all three designs do</th></tr></thead>
+    <tbody>
+      <tr><td>The Overview repeats the account decision</td><td>The same account appears in the status line, as runner-up, under Needs attention and in the runway, while an alert's explanation is cut off.</td><td>Home keeps one recommendation with its reason. The full comparison lives under Accounts.</td></tr>
+      <tr><td>Usage has no address</td><td>Totals are on the Overview, the breakdown is folded under Accounts, project totals are in Projects, the request log opens from another card.</td><td>Usage is one destination. A total anywhere opens it with the same period.</td></tr>
+      <tr><td>Opening a project changes where you seem to be</td><td>The project screen highlights Sessions, links back to Projects and shows the same totals three times.</td><td>Sessions and projects are one place. A project stays selected while you move inside it.</td></tr>
+      <tr><td>Search means different things in different places</td><td>The top field filters four lists and otherwise searches sessions; Ctrl K searches everything.</td><td>One global search and command entry. List filters sit on the list they filter.</td></tr>
+      <tr><td>Setup groups unrelated things</td><td>Installing a tool, sharing a skill and repairing a provider all start in the same fold, and there are 12 destinations in the side rail.</td><td>Six destinations at most. Shared assets together, providers beside the accounts that use them.</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section id="structure"><div class="wrap">
+  <h2>From twelve destinations to six</h2>
+  <p class="sub">Each design names these differently, but all three are built on the same regrouping. Two things survive unchanged because they already work well: the session inspector, and answering a waiting question inside the app.</p>
+  <div class="moves">
+    <div>
+      <h3>Today</h3>
+      <p class="old"><code>Overview</code><code>Sessions</code><code>Projects</code><code>Accounts</code><code>Computers</code><code>MCP servers</code><code>Skills</code><code>System prompts</code><code>API keys &amp; routing</code><code>Apps</code><code>CLI reference</code><code>Settings</code></p>
+      <p class="old" style="margin-top:12px">Plus tabs inside accounts and sessions, eight groups in Settings, and Usage reachable only through a redirect.</p>
+    </div>
+    <div>
+      <h3>Proposed</h3>
+      <ul class="navlist">
+        <li><b>Home</b><span>Next launch, waiting work, running sessions, a usage summary.</span></li>
+        <li><b>Work</b><span>Sessions and projects together, with archived sessions still searchable.</span></li>
+        <li><b>Accounts</b><span>Limits, resets, sign-in and launch. Providers and routes as a second view.</span></li>
+        <li><b>Usage</b><span>One period and scope across trends, breakdowns, requests and export.</span></li>
+        <li><b>Library</b><span>MCP servers, skills and system prompts, with which tools receive each.</span></li>
+        <li><b>Settings</b><span>Computers and sync, apps and updates, backups and archive, appearance, logs.</span></li>
+      </ul>
+    </div>
+  </div>
+</div></section>
+
+<section id="directions"><div class="wrap">
+  <h2>The three designs</h2>
+  <p class="sub">They differ in how the app is organised, not only in colour. Every one opens at its home screen; the buttons jump straight to a screen.</p>
+
+  <article class="dir" data-v="daybook">
+    <a class="shot" href="daybook/index.html"><img src="daybook/shots/home.png" alt="Daybook: the Today screen" loading="lazy"></a>
+    <div>
+      <h3>Daybook</h3>
+      <span class="tag">Calm, light, project-first</span>
+      <p class="idea">Organised around your projects. Today tells you in a sentence what is going on, puts the waiting question first, and offers to start in the project you used last.</p>
+      <dl>
+        <dt>Navigation</dt><dd>Today, Projects, Accounts, Usage, Library, Settings</dd>
+        <dt>Try this</dt><dd>On Today, pick another project: the launch panel changes to that folder and the account recommended for it.</dd>
+        <dt>Best for</dt><dd>Someone who thinks "which project am I working on?" first.</dd>
+        <dt>Main risk</dt><dd>An urgent session in another project could be buried, so the waiting row always spans all projects.</dd>
+      </dl>
+      <div class="screens"><a class="btn primary" href="daybook/index.html">Open Daybook</a><a class="btn" href="daybook/index.html#work">Sessions</a><a class="btn" href="daybook/index.html#session">A session</a><a class="btn" href="daybook/index.html#accounts">Accounts</a><a class="btn" href="daybook/index.html#usage">Usage</a></div>
+      <div class="thumbs"><a href="daybook/index.html#work"><img src="daybook/shots/work.png" alt="Daybook: projects and sessions" loading="lazy"></a><a href="daybook/index.html#session"><img src="daybook/shots/session.png" alt="Daybook: a session at its question" loading="lazy"></a><a href="daybook/index.html#accounts"><img src="daybook/shots/accounts.png" alt="Daybook: accounts" loading="lazy"></a><a href="daybook/index.html#usage"><img src="daybook/shots/usage.png" alt="Daybook: usage" loading="lazy"></a></div>
+    </div>
+  </article>
+
+  <article class="dir" data-v="basecamp">
+    <a class="shot" href="basecamp/index.html"><img src="basecamp/shots/home.png" alt="Basecamp: the Base map" loading="lazy"></a>
+    <div>
+      <h3>Basecamp</h3>
+      <span class="tag">Game-like, interactive</span>
+      <p class="idea">A base you play. Projects are stations on a map, accounts are units with energy bars, and sessions are the work happening at a station.</p>
+      <dl>
+        <dt>Navigation</dt><dd>Base, Projects, Roster, Logbook, Workshop, Settings</dd>
+        <dt>Try this</dt><dd>Select a unit in the roster, then a station on the map, and press Start session. Map / List switches to a plain list.</dd>
+        <dt>Best for</dt><dd>Seeing everything at once and enjoying it: where work is happening and who has energy left.</dd>
+        <dt>Main risk</dt><dd>With many projects or accounts a map is slower than a list, and an energy bar can look more certain than the reading is.</dd>
+      </dl>
+      <div class="screens"><a class="btn primary" href="basecamp/index.html">Open Basecamp</a><a class="btn" href="basecamp/index.html#work">Logbook</a><a class="btn" href="basecamp/index.html#session">A session</a><a class="btn" href="basecamp/index.html#accounts">Roster</a><a class="btn" href="basecamp/index.html#usage">Usage</a></div>
+      <div class="thumbs"><a href="basecamp/index.html#work"><img src="basecamp/shots/work.png" alt="Basecamp: the logbook" loading="lazy"></a><a href="basecamp/index.html#session"><img src="basecamp/shots/session.png" alt="Basecamp: a session at its question" loading="lazy"></a><a href="basecamp/index.html#accounts"><img src="basecamp/shots/accounts.png" alt="Basecamp: the roster" loading="lazy"></a><a href="basecamp/index.html#usage"><img src="basecamp/shots/usage.png" alt="Basecamp: usage" loading="lazy"></a></div>
+    </div>
+  </article>
+
+  <article class="dir" data-v="signalroom">
+    <a class="shot" href="signalroom/index.html"><img src="signalroom/shots/home.png" alt="Signal Room: the Live console" loading="lazy"></a>
+    <div>
+      <h3>Signal Room</h3>
+      <span class="tag">Dark, tactile, live</span>
+      <p class="idea">A control console. One ordered queue of what needs you, the selected item in full in the middle, and the accounts that can take the work on the right.</p>
+      <dl>
+        <dt>Navigation</dt><dd>Live, History, Capacity, Usage, Configuration, in a top bar</dd>
+        <dt>Try this</dt><dd>Press the up and down arrow keys on Live: the queue, the detail and the capacity move together. Answer the question with one of its buttons.</dd>
+        <dt>Best for</dt><dd>Supervising several sessions at once, mostly from the keyboard.</dd>
+        <dt>Main risk</dt><dd>It can feel permanently urgent, so only things you can act on reach the top of the queue.</dd>
+      </dl>
+      <div class="screens"><a class="btn primary" href="signalroom/index.html">Open Signal Room</a><a class="btn" href="signalroom/index.html#work">History</a><a class="btn" href="signalroom/index.html#session">A session</a><a class="btn" href="signalroom/index.html#accounts">Capacity</a><a class="btn" href="signalroom/index.html#usage">Usage</a></div>
+      <div class="thumbs"><a href="signalroom/index.html#work"><img src="signalroom/shots/work.png" alt="Signal Room: history" loading="lazy"></a><a href="signalroom/index.html#session"><img src="signalroom/shots/session.png" alt="Signal Room: a session at its question" loading="lazy"></a><a href="signalroom/index.html#accounts"><img src="signalroom/shots/accounts.png" alt="Signal Room: capacity" loading="lazy"></a><a href="signalroom/index.html#usage"><img src="signalroom/shots/usage.png" alt="Signal Room: usage" loading="lazy"></a></div>
+    </div>
+  </article>
+</div></section>
+
+<section id="compare"><div class="wrap">
+  <h2>Side by side</h2>
+  <p class="sub">A fair test for each: can you start in the right folder with an account that has room, find the session waiting on the other computer, and explain last week's usage, without a tour?</p>
+  <div class="scroll"><table>
+    <thead><tr><th></th><th>Daybook</th><th>Basecamp</th><th>Signal Room</th></tr></thead>
+    <tbody>
+      <tr><td>Organised around</td><td>Projects</td><td>A map of places and units</td><td>A queue of what needs you</td></tr>
+      <tr><td>Home shows first</td><td>A sentence, the waiting question, your last project</td><td>The base map with stations and the roster</td><td>The queue with the selected item in full</td></tr>
+      <tr><td>Starting a session</td><td>Pick a project, press Start</td><td>Pick a unit, pick a station</td><td>Start beside the account in the capacity pane</td></tr>
+      <tr><td>Look</td><td>Light, soft, rounded, one bright accent</td><td>Dark isometric, glowing teal energy</td><td>Dark graphite, raised and inset surfaces, ember orange</td></tr>
+      <tr><td>Feels</td><td>Friendly and quiet</td><td>Playful and spatial</td><td>Precise and fast</td></tr>
+      <tr><td>Effort to build</td><td>Lowest: closest to today's pages</td><td>Highest: the map and its list twin</td><td>Medium: new home, keyboard model</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section id="feedback" class="fb"><div class="wrap">
+  <h2>Your feedback</h2>
+  <p class="sub">Notes you write with the Feedback button on any screen collect here. Nothing is sent anywhere: copy the text into the chat, or download it.</p>
+  <div class="fbgrid">
+    <div>
+      <fieldset>
+        <legend>Which direction should we take forward?</legend>
+        <div class="choice" id="choice">
+          <label><input type="radio" name="pick" value="Daybook"> Daybook</label>
+          <label><input type="radio" name="pick" value="Basecamp"> Basecamp</label>
+          <label><input type="radio" name="pick" value="Signal Room"> Signal Room</label>
+          <label><input type="radio" name="pick" value="A mix (say which parts below)"> A mix of them</label>
+          <label><input type="radio" name="pick" value="None of these yet"> None of these yet</label>
+        </div>
+      </fieldset>
+      <label class="lab" for="overall" style="margin-top:24px">Overall comments</label>
+      <textarea id="overall" placeholder="What you liked, what to combine, what is missing. Saved as you type."></textarea>
+      <p class="warnbox" id="warn" hidden>This browser is not sharing saved notes between pages opened as files. Use "Copy all as text" on each design, or open the pages through the local address given in the chat.</p>
+    </div>
+    <div class="notes">
+      <h3>Notes from the screens</h3>
+      <div id="notes"></div>
+      <div class="actions">
+        <button class="btn primary" id="copy" type="button">Copy all as text</button>
+        <button class="btn" id="dl" type="button">Download as a file</button>
+        <button class="btn" id="clear" type="button">Clear everything</button>
+        <span class="status" id="status" role="status"></span>
+      </div>
+    </div>
+  </div>
+</div></section>
+</main>
+
+<footer><div class="wrap">Sample data only: account names, limits and figures are the same made-up set in all three designs. Nothing here is connected to your real accounts.</div></footer>
+
+<script src="shared/feedback.js" data-variation="index"></script>
+<script>
+(() => {
+  const F = window.HMFeedback, $ = (s) => document.querySelector(s);
+  const notes = $('#notes'), status = $('#status'), overall = $('#overall');
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const paint = () => {
+    const all = F.load(), rows = [];
+    for (const v of ['daybook', 'basecamp', 'signalroom']) for (const [id, s] of Object.entries(all[v] || {})) {
+      if (!s.rating && !(s.note || '').trim()) continue;
+      rows.push(`<div class="note"><div><b>${F.NAMES[v]}</b><small>${esc(s.title || id)}${s.rating ? `, rated ${s.rating} of 5` : ''}</small></div><p>${esc((s.note || '').trim()) || '<span style="color:var(--soft)">No comment.</span>'}</p></div>`);
+    }
+    notes.innerHTML = rows.join('') || '<p class="empty">No notes yet. Open a design and use the Feedback button at the bottom right of a screen.</p>';
+    const c = all._choice || {};
+    document.querySelectorAll('input[name=pick]').forEach((r) => { r.checked = r.value === c.choice; });
+    if (document.activeElement !== overall) overall.value = c.note || '';
+  };
+  const setChoice = (change) => { const all = F.load(); change(all._choice ||= {}); if (!F.save(all)) $('#warn').hidden = false; };
+  $('#choice').addEventListener('change', (e) => setChoice((c) => { c.choice = e.target.value; }));
+  overall.addEventListener('input', () => setChoice((c) => { c.note = overall.value; }));
+  $('#copy').addEventListener('click', async () => {
+    const t = F.toMarkdown();
+    if (!t) { status.textContent = 'Nothing written yet.'; return; }
+    try { await navigator.clipboard.writeText(t); status.textContent = 'Copied. Paste it into the chat.'; }
+    catch { status.textContent = 'Could not copy: use Download instead.'; }
+  });
+  $('#dl').addEventListener('click', () => {
+    const t = F.toMarkdown();
+    if (!t) { status.textContent = 'Nothing written yet.'; return; }
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([t], { type: 'text/markdown' })), download: 'harness-manager-design-feedback.md' });
+    a.click(); URL.revokeObjectURL(a.href); status.textContent = 'Downloaded.';
+  });
+  let armed = 0;
+  $('#clear').addEventListener('click', (e) => {
+    if (Date.now() - armed > 4000) { armed = Date.now(); e.target.textContent = 'Press again to clear'; setTimeout(() => { e.target.textContent = 'Clear everything'; }, 4000); return; }
+    localStorage.removeItem(F.KEY); armed = 0; e.target.textContent = 'Clear everything'; status.textContent = 'Cleared.'; paint();
+  });
+  window.addEventListener('storage', paint); window.addEventListener('focus', paint);
+  try { localStorage.setItem('hm-probe', '1'); localStorage.removeItem('hm-probe'); } catch { $('#warn').hidden = false; }
+  paint();
+})();
+</script>
+</body>
+</html>

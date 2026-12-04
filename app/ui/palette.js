@@ -1,13 +1,13 @@
-// The command palette (Ctrl K, or "Run a command" in the top bar), as docs/project-review-2026-11/mockups/b-palette.html
-// draws it: one box that runs an action, goes to a page or finds a session, from any page. It is a dialog of the one
+// The command palette (Ctrl K, or the Ctrl K key in the top bar's search), as the Daybook design draws it
+// (design/variations/daybook, #home-palette): one box that runs an action, goes to a page or finds a session, from any page. It is a dialog of the one
 // dialog controller (core.js), so the page behind is inert, a click outside or Esc closes it and the focus returns to
 // where it was. An action here is a button that exists on some page, pressed: fire() sends its data-act through the
 // same delegated click. Accounts, projects and the settings rows are read once when it opens; only the session
 // search asks the backend, after a pause in typing.
 
 import { S, call, go, action, openDialog, closeDialog, dialogOpen, loadState, shownTools } from './core.js';
-import { esc, when, toolIcon, ic } from './lib.js';
-import { PAGE } from './parts.js';
+import { esc, when, toolIcon, ic, icon } from './lib.js';
+import { PAGE, LIBRARY } from './parts.js';
 import { accountViews, metricsOf, TOOL } from './accounts.js';
 import { recommendedFor } from './home.js';
 import { settingRows } from './settings.js';
@@ -21,15 +21,18 @@ let P = null;
 // read when it opens and kept for the next time, so it opens complete while they are read again
 let projects = [], settings = [];
 
-// ---------- icons: the tool's own for a tool or an account, the sidebar's for a page, a few signs for the rest ----------
-const sign = (d) => `<svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true">${d}</svg>`;
-const SIGN = { search: sign('<circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/>'), plus: sign('<path d="M8 3v10M3 8h10"/>'), refresh: sign('<path d="M13 8a5 5 0 11-1.5-3.5M13 3v2.5h-2.5"/>') };
-const navIcon = (id) => (document.querySelector(`[data-testid=nav-${id}] svg`) || {}).outerHTML || '';
+// ---------- icons: the tool's own for a tool or an account, the rail's for a destination, the design's set (lib.js icon) for the rest ----------
+const SIGN = { search: icon('search'), plus: icon('plus'), refresh: icon('refresh') };
+const NAV = { home: 'today', sessions: 'chat', accounts: 'accounts', usage: 'usage', library: 'library', settings: 'settings', projects: 'folder', computers: 'monitor', setup: 'library', cli: 'terminal' };
+const navIcon = (id) => icon(NAV[id] || id);
 
 // ---------- what it lists ----------
-const PAGES = [['home', 'Use next, needs attention, running now'], ['sessions', "Every tool's sessions"], ['projects', 'Tokens and cost by project'], ['accounts', 'Limits and usage by account'],
-  ['computers', 'Pairing, the hub and sync'], ['mcp', 'Setup'], ['skills', 'Setup'], ['prompts', 'Setup'], ['routing', 'Setup · providers, routes, the router'], ['apps', 'Setup · the tools and their versions'],
-  ['cli', 'The hrm commands'], ['settings', 'Theme, limits, updates, backups']];
+// the six destinations of the rail, in its order: the "Go to" list with nothing typed
+const PAGES = [['home', 'What waits for you, what runs now, where you left off'], ['sessions', "Every tool's sessions"], ['accounts', 'Limits and the state of each account'], ['usage', 'Tokens and cost by day, account and model'],
+  ['library', 'MCP servers, skills, system prompts, apps and routing'], ['settings', 'Theme, limits, updates, backups']];
+// the pages inside them and beside them, found by typing: Library's tabs, Projects, Computers, the CLI reference
+const TAB_DESC = { mcp: 'shared with every tool', skills: 'shared with every tool', prompts: "each tool's instructions file", apps: 'the tools and their versions', routes: 'providers, routes, the router' };
+const MORE = [['projects', 'Tokens and cost by project'], ['computers', 'Pairing, the hub and sync'], ['cli', 'The hrm commands']];
 
 /** Every row the palette can show, in the order of use: { g (its group), icon, title, name (what a title-start match
  * is measured on; the title when absent), desc, top (listed with nothing typed), and act + data (a button's data-act
@@ -52,7 +55,7 @@ function build() {
   if (first) act(navIcon('projects'), 'Start in a folder…', '', 'start-in-folder', { name: first.id }, true);
   if (recent) inProject(recent, true);
   for (const a of can) if (!recs.has(a)) act(toolIcon(a.tool, 18), 'Start ' + a.name, label(a.tool), 'start', { name: a.id });
-  for (const a of accts) if (a.needsLogin) act(toolIcon(a.tool, 18), 'Log in ' + a.name, `${label(a.tool)} · ${a.p.identity.needs_login ? 'login expired' : 'not logged in'}`, 'login', { name: a.id });
+  for (const a of accts) if (a.needsLogin) act(toolIcon(a.tool, 18), 'Log in ' + a.name, `${label(a.tool)}, ${a.p.identity.needs_login ? 'login expired' : 'not logged in'}`, 'login', { name: a.id });
   act(SIGN.plus, 'New session', 'pick the folder and the account', 'session-new');
   for (const p of withRoot) if (p !== recent) inProject(p, false);
   act(SIGN.plus, 'Add account', 'a subscription, an API key or a routed account', 'add-account');
@@ -60,19 +63,22 @@ function build() {
   if (syncOn(pcs)) act(navIcon('computers'), 'Sync now', 'with your other computers', 'computers-now');
   act(navIcon('settings'), 'Back up now', 'Settings › Backups', 'backup-now');
   act(SIGN.refresh, 'Refresh limits', 'read usage and limits now', 'refresh-now');
-  act(navIcon('settings'), 'Check for updates', 'Harness Manager · Settings › Updates', 'self-check');
-  act(navIcon('setup'), 'Check for tool updates', 'Apps', 'apps-check');
-  act(navIcon('setup'), st.router && st.router.running ? 'Stop router' : 'Start router', 'API keys & routing', st.router && st.router.running ? 'router-stop' : 'router-start');
+  act(navIcon('settings'), 'Check for updates', 'Harness Manager, Settings › Updates', 'self-check');
+  act(icon('box'), 'Check for tool updates', 'Library › Apps', 'apps-check');
+  act(icon('key'), st.router && st.router.running ? 'Stop router' : 'Start router', 'Library › API keys & routing', st.router && st.router.running ? 'router-stop' : 'router-start');
   act(navIcon('settings'), 'Find tools again', 'Settings › Maintenance', 'detect');
-  act(navIcon('settings'), 'Archive now', 'old sessions · Settings › Backups', 'archive-now');
+  act(navIcon('settings'), 'Archive now', 'old sessions, Settings › Session archive', 'archive-now');
   act(navIcon('settings'), 'Open log', 'Settings › Log', 'log-open');
   act(ic.info, 'Tour of this page', '', 'tour-start');
 
-  // ---- Go to: the pages (the list with nothing typed), then each account, project, settings section and settings row
+  // ---- Go to: the destinations (the list with nothing typed), the pages inside them, then each account, project, settings section and settings row
   const live = st.profiles.reduce((n, p) => n + p.running.length, 0) + ((pcs || {}).peers || []).reduce((n, p) => n + (p.running || []).length, 0);
-  for (const [id, desc] of PAGES) to(navIcon(document.querySelector(`.nav-item[data-nav=${id}]`) ? id : 'setup'), PAGE[id], id === 'sessions' && live ? `${live} running now` : desc, id, {}, { top: true });
-  for (const a of accts) to(toolIcon(a.tool, 18), 'Accounts › ' + a.name, `${label(a.tool)} · Start, limits, sessions`, 'account', { name: a.id }, { name: a.name });
-  for (const p of projects) to(navIcon('projects'), 'Projects › ' + p.name, [apart.get(p.key).hint, 'its sessions'].filter(Boolean).join(' · '), 'sessions', { project: p.key }, { name: p.name });
+  for (const [id, desc] of PAGES) to(navIcon(id), PAGE[id], id === 'sessions' && live ? `${live} running now` : desc, id, {}, { top: true });
+  for (const [tab, v, ic2] of LIBRARY) to(icon(ic2), 'Library › ' + PAGE[v], TAB_DESC[tab], 'library', { tab }, { name: PAGE[v] });
+  // (Projects is a view of Sessions: the list of every project with its numbers)
+  for (const [id, desc] of MORE) to(navIcon(id), PAGE[id], desc, id === 'projects' ? 'sessions' : id, id === 'projects' ? { list: 'projects' } : {});
+  for (const a of accts) to(toolIcon(a.tool, 18), 'Accounts › ' + a.name, `${label(a.tool)}: Start, limits, sessions`, 'account', { name: a.id }, { name: a.name });
+  for (const p of projects) to(navIcon('projects'), 'Projects › ' + p.name, [apart.get(p.key).hint, 'its sessions'].filter(Boolean).join(', '), 'sessions', { project: p.key }, { name: p.name });
   for (const s of settings) to(navIcon('settings'), 'Settings › ' + s.title, '', 'settings', { tab: s.id }, { name: s.title });
   for (const s of settings) for (const r of s.rows) to(navIcon('settings'), 'Settings › ' + r.label, r.help, 'settings', { tab: s.id }, { name: r.label });
   return items;
@@ -82,7 +88,7 @@ function build() {
 function sessionItem(s) {
   const pcs = S.cache.computers, remote = !!(pcs && pcs.this && s.device && s.device !== pcs.this.id);
   const running = s.open ? 'running now' : s.open_elsewhere ? 'running on ' + (s.device_name || 'another computer') : '';
-  return { g: 'Sessions', icon: toolIcon(s.harness, 18), title: s.title || 'Untitled session', desc: [running, s.project_name, when(s.last_active_at)].filter(Boolean).join(' · '),
+  return { g: 'Sessions', icon: toolIcon(s.harness, 18), title: s.title || 'Untitled session', desc: [running, s.project_name, when(s.last_active_at)].filter(Boolean).join(', '),
     act: 'open-session', data: { profile: s.profile, id: s.id, ...(remote && !s.archived ? { device: s.device } : {}) } };
 }
 
@@ -121,9 +127,12 @@ function draw() {
   lists.forEach((l, i) => { const more = Math.min(free, l.length - n[i]); n[i] += more; free -= more; });
   const total = lists[0].length + lists[1].length + found.length;
   P.rows = lists.flatMap((l, i) => l.slice(0, n[i]));
-  P.i = Math.max(0, P.rows.findIndex((it) => same(it) === was)); // the chosen row stays chosen when rows arrive around it
+  // the chosen row stays chosen when rows arrive around it; when they push it off the list (the last page, when a
+  // project's action joins), the choice keeps its place instead of jumping to the first row
+  const kept = was ? P.rows.findIndex((it) => same(it) === was) : 0;
+  P.i = kept >= 0 ? kept : Math.max(0, Math.min(P.i, P.rows.length - 1));
   let i = 0;
-  const row = (it) => { const k = i++; return `<div class="pal-r ${k === P.i ? 'on' : ''}" role="option" id="pal-r${k}" aria-selected="${k === P.i}" data-i="${k}" data-testid="pal-row"><span class="pal-ic">${it.icon}</span><div class="trunc"><b>${marked(it.title, ws)}</b>${it.desc ? `<span class="sub"> · ${marked(it.desc, ws)}</span>` : ''}</div><kbd class="kbd">${hint(k)}</kbd></div>`; };
+  const row = (it) => { const k = i++; return `<div class="pal-r ${k === P.i ? 'on' : ''}" role="option" id="pal-r${k}" aria-selected="${k === P.i}" data-i="${k}" data-testid="pal-row"><span class="pal-ic">${it.icon}</span><div class="trunc"><b>${marked(it.title, ws)}</b>${it.desc ? ` <span class="sub">${marked(it.desc, ws)}</span>` : ''}</div><kbd class="kbd">${hint(k)}</kbd></div>`; };
   document.getElementById('pal-list').innerHTML = ['Actions', 'Go to', 'Sessions'].map((g, gi) => (n[gi] ? `<div role="group" aria-labelledby="pal-g${gi}"><div class="pal-g" id="pal-g${gi}">${g}</div>${lists[gi].slice(0, n[gi]).map(row).join('')}</div>` : '')).join('')
     || '<div class="pal-none" data-testid="pal-none">Nothing matches.</div>';
   document.getElementById('pal-count').textContent = `${P.rows.length < total ? P.rows.length + ' of ' : ''}${total} ${total === 1 ? 'result' : 'results'}`;
@@ -226,5 +235,5 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   if (P) closeDialog(); else open();
 });
-// the hint beside "Run a command" names the key of this system
+// the key in the top bar's search names the key of this system
 for (const k of document.querySelectorAll('[data-act=palette] kbd')) k.textContent = MOD === '⌘' ? '⌘ K' : 'Ctrl K';

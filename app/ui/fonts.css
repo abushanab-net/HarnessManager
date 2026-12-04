@@ -1,4 +1,6 @@
-/* the Harness brand: Inter for words, JetBrains Mono for numbers (both SIL Open Font License, latin, variable weight) */
+/* the Harness brand (Daybook): Onest for words and names, JetBrains Mono for paths, commands, ids and figures in a
+   column (both SIL Open Font License, latin, variable weight). Inter stays bundled: it is the VektraGrid brand's text. */
+@font-face{font-family:"Onest";font-style:normal;font-weight:400 800;font-display:swap;src:url(fonts/Onest-latin.woff2) format("woff2")}
 @font-face{font-family:"Inter";font-style:normal;font-weight:400 700;font-display:swap;src:url(fonts/Inter-latin.woff2) format("woff2")}
 @font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:400 700;font-display:swap;src:url(fonts/JetBrainsMono-latin.woff2) format("woff2")}
 /* the VektraGrid brand's display face: EB Garamond (SIL Open Font License, latin, variable weight), upright */

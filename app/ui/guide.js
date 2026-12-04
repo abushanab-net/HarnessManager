@@ -5,57 +5,79 @@ import { S, action, keyStore, rectOf, windowSize } from './core.js';
 import { esc } from './lib.js';
 
 // [selector of the part to highlight (null: the middle of the window), title, explanation]
-const TOURS = {
+export const TOURS = {
   home: [
     [null, 'Welcome to Harness Manager', 'It keeps every account of Claude Code, Codex, OpenCode, Antigravity, Pi and Oh My Pi on this computer in one place. The ? at the top shows this tour of a page.'],
-    ['aside.rail nav', 'Every page', 'Accounts to add and start accounts (with their usage), Projects and Sessions to read past work, Computers to sync your other computers, and under Setup the MCP servers, skills and system prompts shared between accounts and the routing to other providers. A badge appears only for something to act on or watch.'],
-    ['[data-testid=palette-open]', 'Run a command', 'Ctrl K (⌘ K on a Mac) opens one list from any page: type a few letters to start an account, go to a page or a setting, or find a session, then press Enter. The search box beside it filters the page you are on; / moves to it.'],
-    ['.page-head .actions', 'Key numbers', 'Tokens, cost and the share read from cache for the range beside them: today, 7 days, 30 days or all time; the change against the period before is on hover. Cost is what the tokens would cost at API list prices.'],
-    ['[data-testid=use-next]', 'Use next', 'The account to start on now, of any tool or of the one you pick: the most room, or with "5h first" the 5-hour window that resets soonest. Start opens a terminal on it; Start in folder… picks where.'],
-    ['[data-testid=attention]', 'Needs attention', 'One entry per account: a limit used up or on pace to run out before its reset, a login to renew; then a provider the router paused and a tool with an update. Each has the one button that deals with it.'],
-    ['[data-testid=running-now]', 'Running now', 'Every session open, on which computer; Follow opens it as it writes.'],
-    ['[data-testid=horizon]', 'Accounts runway', 'One row per account: what is left of each limit, a lane from now to +7 d with a tick at the reset (striped where it is on pace to run out first), one verdict, and Start or Log in. Measured numbers are plain; estimates carry ≈; — means not read.'],
+    ['aside.rail nav', 'Every page', 'Today for what waits for you and what runs, Sessions to read past work, Accounts to add and start accounts, Usage for the tokens they spent, and Library for the MCP servers, skills and system prompts shared between accounts, the tools themselves and the routing to other providers. A count at the corner of an item appears only for something to act on or watch.'],
+    ['[data-testid=computer-switch]', 'This computer', 'Its name opens your other computers, with which are online, Sync now, pairing, and the Computers page.'],
+    ['[data-testid=palette-open]', 'Run a command', 'Ctrl K (⌘ K on a Mac) opens one list from any page: type a few letters to start an account, go to a page or a setting, or find a session, then press Enter. The search box it sits in filters the page you are on; / moves to it.'],
+    ['.page-head .actions', 'The totals', 'How many sessions wait for you and how many run now; then the tokens, their cost and the share read from cache for the range beside them: today, 7 days, 30 days or all time. The change against the period before is on hover, and the number leads to Usage. Cost is what the tokens would cost at API list prices.'],
+    ['[data-testid=waiting]', 'Waiting for you', 'A session that stopped for a permission or a question comes first, with its request and its answers as buttons: Approve once or Deny, or one press on an option. Read the session first opens it at the request.'],
+    ['[data-testid=shelf]', 'Pinned projects', 'The projects you return to: the name opens its sessions, New starts a session in its folder, and the cross unpins it. Pin project on any session below puts its project here.'],
+    ['[data-testid=attention]', 'Needs attention', 'One entry per account: a limit used up or on pace to run out before its reset, a login to renew; then a provider the router paused, a Claude account whose own cleanup would delete history nothing has saved, and a tool with an update. Each has the one button that deals with it.'],
+    ['[data-testid=running-now]', 'Running now', 'Every session open, on which computer and for how long; Follow opens it as it writes.'],
+    ['[data-testid=pick-up]', 'Pick up where you left off', 'The latest sessions that ended. Resume continues one in a terminal here; one from another computer says which, and Resume here brings it over.'],
+    ['[data-testid=use-next]', 'New session', 'The folder to start in, then every account with its state in words and what is left of its week and its 5-hour window. One is recommended, of any tool or of the one you pick: the most room, or with "5h first" the 5-hour window that resets soonest; the box under the list says why. Pick another and Start is for that one; Start in folder… has the other ways to start.'],
     ['[data-testid=activity]', 'Activity, 53 weeks', 'A year clock of daily tokens: 53 weeks around, Monday inside, the busiest day in the centre.'],
     ['[data-testid=latest-replies]', 'Latest replies', 'Newest first, with the account, model, tokens and the time to the first reply; the request log has every call with its cost.'],
   ],
   accounts: [
     ['[data-testid=add-account]', 'Add an account', 'Each account gets its own folder and login. Sign in once; Harness Manager keeps the accounts apart.'],
-    ['[data-testid=accounts-table]', 'Your accounts, by tool', 'One card per tool, one row per account. "main" is the tool\'s own login on this computer. The ring is what is left of the week.'],
-    ['[data-testid=accounts-table] .lims', 'Limits', 'The limits of the plan in one line: 5-hour, weekly and per model, each with what is left. Point at one for its reset.'],
+    ['[data-testid=tool-filter]', 'One tool or all', 'Shows the accounts of one tool, with how many each has. The search above narrows the list by name or email.'],
+    ['[data-testid=accounts-table]', 'Your accounts, by tool', 'A band per tool, a row per account. "main" is the tool\'s own login on this computer. Click a row for its details beside the list; its name opens its page.'],
+    ['[data-testid=accounts-table] .lims', 'Limits', 'What is left of the week, of a model\'s own limit and of the 5-hour window, each in its own column. Ten cells: solid has room, striped is under half, outlined is used up, hatched was not read. Point at one for its reset.'],
+    ['[data-testid=accounts-table] .state', 'What to expect', 'The state in a word, then one sentence: it lasts until its reset, it is on pace to run out and when, it is used up and when it is back, or it needs a login. Estimates carry ≈.'],
     ['[data-testid=accounts-table] .acts .btn', 'Start', 'Opens a terminal running the tool as this account. Log in stands in its place when the account is logged out or its login has expired.'],
     ['[data-testid=accounts-table] [data-act=account-menu]', 'More', 'Start in a folder, refresh the limits, rename or edit the account, open its folder, log in again, or remove it.'],
-    ['[data-testid=usage-panel]', 'Tokens per day and by model', 'Folded until you open it: every account\'s tokens for each day of the range, and the range by model, at API list prices. Subscriptions are not billed per token.'],
+    ['[data-testid=legend]', 'The marks', 'What each pattern of a meter means. Tokens and their cost per account are on Usage.'],
   ],
   account: [
     ['.page-tabs', 'Overview, Sessions, Projects, Settings', 'Plan, limits and usage; this account\'s sessions and projects; and its email, key or endpoint.'],
+    ['[data-testid=limits-card]', 'Limits', 'Every limit of the plan as a meter of what is left, with when it resets and, at the pace of now, whether it lasts.'],
     ['[data-act=start-in-folder]', 'Start in a folder', 'Opens the account in the project folder you pick.'],
     ['.page-head [data-act=account-menu]', 'More', 'Refresh the limits, rename the account, open its folder, log in again, or remove it.'],
   ],
+  usage: [
+    ['.page-head .seg', 'The period', 'The last 7, 14 or 30 days. Export CSV saves one line per account for the period.'],
+    ['[data-testid=usage-totals]', 'Totals', 'Every token of the period (input, output and cache), what the same use would cost at API list prices, and the share of prompts read from cache. Subscriptions are not billed per token.'],
+    ['[data-testid=usage-ledger]', 'Day by day', 'A column per day, today in the accent. Point at one for the accounts of that day.'],
+    ['[data-testid=by-project]', 'By project', 'Where the tokens went, biggest first. A project opens its sessions.'],
+    ['[data-testid=by-account]', 'By account', 'Each account\'s share, its tokens and ≈ cost, and its days as a line. An account opens its page.'],
+    ['[data-testid=models-panel]', 'By model', 'The models that answered, by their share of the tokens.'],
+  ],
   projects: [
     ['[data-testid=project-tiles]', 'Every project at a glance', 'Tokens, cost at API list prices, how many run now, and the busiest one. A project is a folder your tools ran in.'],
-    ['[data-testid=project-cards]', 'One row per project', 'Its share of the tokens, the cost or the sessions, then its numbers. Click a row for its sessions; start a new one, pin it to the sidebar, rename or merge it from the row\'s buttons.'],
+    ['[data-testid=project-cards]', 'One row per project', 'Its share of the tokens, the cost or the sessions, then its numbers. Click a row for its sessions; start a new one, pin it to your shelf, rename or merge it from the row\'s buttons. Sessions, in the line above, goes back to the list of sessions.'],
   ],
   sessions: [
+    ['[data-testid=tool-seg]', 'Every tool, or one', 'The list for all your tools, or for one of them.'],
+    ['[data-testid=shelf]', 'Pinned projects', 'All sessions, then the projects you pinned, each with what waits or runs in it: a name narrows the list to that project, New starts a session in its folder, and the cross unpins it. All projects is the list of every project with its tokens and cost.'],
     ['[data-testid=filters]', 'One line of filters', 'Group the list, choose the range, and narrow it with the Project and Tag pickers: what runs now, every project, the ones you pinned, and your tags. A filter in force shows as a chip; its ✕ takes it off.'],
     ['[data-act=tag-edit]', 'Tags', 'Your own labels on a session or a project, shared across tools and accounts. Group by Tag, or click a tag to see what carries it.'],
     ['[data-testid=find]', 'Find a session', 'The search above narrows this list by title, folder, account and tool as you type.'],
-    ['[data-testid=group]', 'Grouped by project', 'Sessions of the same repository sit together, whichever account or tool ran them. Open one to read it.'],
+    ['[data-testid=group]', 'Grouped by project', 'Sessions of the same repository sit together, whichever account or tool ran them. Pin project keeps a project on the shelf, New session here starts one in its folder, and ⋯ opens, renames, merges or tags it.'],
+    ['[data-testid=pane]', 'The session you chose', 'Click a row, or move with the arrow keys, and its state, its one action, its project, account and computer, its last reply and any failed step show here. Enter or a double click opens the whole session; Esc closes this panel.'],
   ],
   session: [
     ['[data-tour=modes]', 'Changes and Failed', 'List only the steps that edited files, or only the failed commands.'],
     ['[data-testid=chat]', 'Conversation', 'Your prompts on the right, the answers on the left, and every tool call (folded) where it happened: click one for its output or diff. An open session follows as its tool writes.'],
-    ['[data-testid=resume]', 'Resume', 'Continues this session in a terminal, with the same account.'],
-    ['[data-testid=export-md]', 'Export', 'Save the session as a Markdown file.'],
+    ['[data-testid=session-ask]', 'What it waits for', 'A request for a permission or a question stays here, under the conversation, with its answers as buttons; the box under it sends a line to a session that runs in Harness Manager\'s own terminal.'],
+    ['[data-testid=session-actions]', 'What you can do with it', 'Follow a running session, or resume one that ended: in a terminal with the same account, here from another computer, or as another account of the same tool. Export saves it as a Markdown file, and ⋯ has the rest.'],
+    ['[data-testid=session-pin]', 'Its project', 'Pin project keeps the project on your shelf, on Today and on Sessions.'],
   ],
   routing: [
+    ['[data-testid=lib-tabs]', 'Library', 'What you set up once and share with every tool, a tab each. The line under "Library" reports the open tab, and its actions are at the right.'],
     ['[data-testid=provider-add]', 'Providers', 'Add OpenRouter, Ollama or another provider with its key. Keys stay in {store}, never in the account list.'],
     ['[data-testid=route-add]', 'Routes', 'A route lists providers: failover tries them in order, aggregate offers all their models. Add an account of kind Routed to use one.'],
     ['[data-testid=router-state]', 'The router', 'Runs on this computer only (127.0.0.1) and starts by itself when a routed account starts.'],
   ],
   mcp: [
+    ['[data-testid=lib-tabs]', 'Library', 'What you set up once and share with every tool, a tab each: MCP servers, skills, system prompts, the apps themselves, and API keys with routing.'],
     ['[data-testid=mcp-add]', 'Add an MCP server', 'Then tick the tools that should have it: it is written into every account of those tools. Servers you added by hand in a tool are never overwritten.'],
+    ['[data-testid=mcp-line]', 'Left alone', 'An entry written by hand in a tool\'s file is left alone and counted here. Edit and save the server to take it over.'],
   ],
   skills: [
+    ['[data-testid=skill-line]', 'Installed and Discover', 'Installed lists your skills with a column a tool; Discover finds more in the repositories you add. The folder beside them is the store, where every skill is kept once.'],
     ['[data-testid=skill-install]', 'Install a skill', 'From a folder or a GitHub link, then tick the tools that should have it. The tick in a tool\'s column header links every skill shown in one go. Skills are linked, so one update reaches every tool.'],
   ],
   prompts: [
@@ -64,15 +86,25 @@ const TOURS = {
   ],
   settings: [
     // (steps that are on the page whichever section is chosen; Text size shows on Appearance)
-    ['[data-testid=set-nav]', 'One section at a time', 'Pick a section, or type in Search settings to find a row in any of them.'],
+    ['[data-testid=set-nav]', 'One section at a time', 'Pick a section (the number is how many settings it holds), or type in Search settings to find a row in any of them. Computers and sync, Apps and the CLI reference are reached from the end of the list.'],
+    ['[data-testid=set-tab-archive]', 'Session archive', 'Its own section, apart from Backups: it moves old transcripts out of the tools\' folders, so it stays off until you pick an age. It also warns when Claude Code would delete sessions nothing has copied.'],
     ['#set-panes .b-tip', 'What each setting means', 'Point at ⓘ next to a setting for what it does and what its default means.'],
     ['[data-testid=st-textsize]', 'Text size', 'Compact, Comfortable or Large: the whole window follows, on every page.'],
   ],
+  apps: [
+    ['[data-testid=apps-installed]', 'Your tools', 'Each tool with where it is installed, its version and the newest one. Update runs the tool\'s own installer in a terminal; Show decides whether the tool appears on Accounts and in the other Library tabs.'],
+    ['[data-testid=apps-check]', 'Check for updates', 'Asks each vendor for its newest version now. Settings › Updates can do it at every launch.'],
+  ],
+  cli: [
+    ['[data-testid=crumb]', 'From Settings', 'The CLI reference is reached from Settings and from the command palette (Ctrl K).'],
+    ['.b-cli-start', 'Start here', 'Four commands to begin with. Every command takes --json for scripts.'],
+  ],
   computers: [
-    ['[data-testid=computer-cards]', 'Your computers', 'A card per computer: how it is reached, when it was last seen and what runs there. Its ⋯ renames this computer, and syncs with or forgets another.'],
-    ['[data-testid=computers]', 'How your computers sync', 'Pick a shared folder your other computers also sync, or join a hub you host with a code. Each computer writes its own history there and reads the others\', so the Overview, Sessions and Projects add them all up. Logins never go in either, and API keys only sealed, with Sync API keys on; the hub only ever holds sealed data.'],
+    ['[data-testid=computer-cards]', 'Your computers', 'A row per computer, this one first: its system and version, when it was last seen, how it is reached and what runs there. Its ⋯ has the details, renames this computer, and syncs with or forgets another.'],
+    ['[data-testid=phones]', 'Phones', 'The phones paired with this computer, and what each may do: read summaries, read transcripts, answer and control. A switch saves at once; Revoke… takes the access away.'],
+    ['[data-testid=computers]', 'How your computers sync', 'Pick a shared folder your other computers also sync, or join a hub you host with a code. Each computer writes its own history there and reads the others\', so Today, Sessions and Usage add them all up. Logins never go in either, and API keys only sealed, with Sync API keys on; the hub only ever holds sealed data.'],
     ['[data-key=setting-direct]', 'Direct connection', 'With this on, your computers find each other on this network or at an address you give and talk directly: what runs there within ten seconds, their history the moment it is written. The folder keeps working underneath.'],
-    ['[data-testid=pair-head]', 'Pair a computer', 'Once per pair of computers: one shows a six-digit code, the other types it. Each card then says how that computer is reached, and Forget in its ⋯ drops it again.'],
+    ['[data-testid=pair-head]', 'Pair a computer', 'Once per pair of computers: one shows a six-digit code, the other types it. Each row then says how that computer is reached, and Forget in its ⋯ drops it again.'],
   ],
 };
 
@@ -144,7 +176,7 @@ document.addEventListener('rendered', (e) => {
 action('tour-next', () => { if (!tour) return; if (tour.i < tour.steps.length - 1) { tour.i++; show(); } else end(); });
 action('tour-back', () => { if (tour && tour.i > 0) { tour.i--; show(); } });
 action('tour-skip', () => end());
-action('tour-start', () => { end(); if (!startTour(S.route.view)) end(); });
+action('tour-start', () => { end(); if (!startTour(S.route.page)) end(); });
 
 document.addEventListener('keydown', (e) => {
   if (!tour) return;

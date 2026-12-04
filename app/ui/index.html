@@ -19,44 +19,35 @@
   <pattern id="starve-stripe" patternUnits="userSpaceOnUse" width="10" height="10" patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="10"/></pattern>
 </defs></svg>
 <div class="frame">
-  <!-- the shell as the 1.10 drawings draw it (docs/project-review-2026-11/mockups/a.js). A badge appears only for
-       something to act on or watch, with its unit: "N live", "▲ N" accounts that need attention, "N updates". -->
+  <!-- the Daybook shell (design/variations/daybook): a narrow rail of six destinations, each an icon over its name,
+       and a top bar on the canvas. A badge is a small count at an item's corner, there only for something to act on
+       or watch; its unit is read out, and said in full on hover. -->
   <aside class="rail" data-region="rail" aria-label="Main navigation">
-    <div class="brand-box" id="brand"><div class="brand-logo" id="brand-mark"></div><div class="brand-text"><b>Harness Manager</b><span id="brand-sub" data-testid="brand-sub">Loading…</span></div></div>
+    <div class="brand-box" id="brand" title="Harness Manager"><span class="brand-logo" id="brand-mark"></span><span class="b-sr">Harness Manager</span></div>
     <nav class="nav" id="nav-main" aria-label="Primary pages">
-      <a class="nav-item" data-nav="home" href="#home" data-testid="nav-home"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg><span class="nav-label">Overview</span></a>
-      <a class="nav-item" data-nav="sessions" href="#sessions" data-testid="nav-sessions"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4l4 4-4 4M9 12h4"/></svg><span class="nav-label">Sessions</span><span class="pill ok badge" id="n-live" data-act="go-live" role="link" title="The sessions running now" hidden data-testid="nav-live"></span></a>
-      <a class="nav-item" data-nav="projects" href="#projects" data-testid="nav-projects"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5a1 1 0 011-1h3l1.5 1.5H13a1 1 0 011 1V12a1 1 0 01-1 1H3a1 1 0 01-1-1z"/></svg><span class="nav-label">Projects</span></a>
-      <button class="nav-fold-chip" data-act="nav-fold" data-fold="nav-pins" aria-label="Show or hide the pinned projects" hidden data-testid="fold-pins">Pinned</button>
-      <div id="nav-pins" class="nav-sublist" data-testid="nav-pins"></div>
-      <a class="nav-item" data-nav="accounts" href="#accounts" data-testid="nav-accounts"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c.6-2.4 2.6-3.5 5-3.5s4.4 1.1 5 3.5"/></svg><span class="nav-label">Accounts</span><span class="pill warn badge" id="n-attention" hidden data-testid="nav-attention"></span></a>
-      <a class="nav-item" data-nav="computers" href="#computers" data-testid="nav-computers"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1"/><path d="M6 13.5h4M8 11v2.5"/></svg><span class="nav-label">Computers</span></a>
-      <a class="nav-item fold-head" href="#" data-act="nav-fold" data-fold="nav-setup" role="button" aria-label="Show or hide the setup pages" data-testid="nav-setup"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3"/></svg><span class="nav-label">Setup</span><span class="pill badge" id="apps-count" data-act="go-apps" role="link" hidden data-testid="nav-updates"></span></a>
-      <div id="nav-setup" class="nav-sublist">
-        <a class="nav-subitem" data-nav="mcp" href="#mcp" data-testid="nav-mcp">MCP servers</a>
-        <a class="nav-subitem" data-nav="skills" href="#skills" data-testid="nav-skills">Skills</a>
-        <a class="nav-subitem" data-nav="prompts" href="#prompts" data-testid="nav-prompts">System prompts</a>
-        <a class="nav-subitem" data-nav="routing" href="#routing" data-testid="nav-routing">API keys &amp; routing</a>
-        <a class="nav-subitem" data-nav="apps" href="#apps" data-testid="nav-apps">Apps</a>
-      </div>
+      <a class="nav-item" data-nav="home" href="#home" data-testid="nav-home"><svg class="ic nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg><span class="nav-label">Today</span><span class="badge" id="n-waiting" hidden data-testid="nav-waiting"></span></a>
+      <a class="nav-item" data-nav="sessions" href="#sessions" data-testid="nav-sessions"><svg class="ic nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4 3v-3h-.5A1.5 1.5 0 0 1 4 15.5z"/></svg><span class="nav-label">Sessions</span><span class="badge ok" id="n-live" data-act="go-live" role="link" hidden data-testid="nav-live"></span></a>
+      <a class="nav-item" data-nav="accounts" href="#accounts" data-testid="nav-accounts"><svg class="ic nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="3.2"/><path d="M3 19c.6-3 3-4.6 6-4.6s5.4 1.6 6 4.6M16 6.2a3 3 0 0 1 0 5.6M17.8 14.8c1.8.6 2.9 2 3.2 4.2"/></svg><span class="nav-label">Accounts</span><span class="badge warn" id="n-attention" hidden data-testid="nav-attention"></span></a>
+      <a class="nav-item" data-nav="usage" href="#usage" data-testid="nav-usage"><svg class="ic nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-8M10.5 20V5M16 20v-6M21 20H3"/></svg><span class="nav-label">Usage</span></a>
+      <a class="nav-item" data-nav="library" href="#library" data-testid="nav-library"><svg class="ic nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h11a1 1 0 0 1 1 1V20H7.5A2.5 2.5 0 0 1 5 17.5v-13a1 1 0 0 1 1-1zM5 17.5A2.5 2.5 0 0 1 7.5 15H18M9 7.5h5"/></svg><span class="nav-label">Library</span><span class="badge" id="apps-count" data-act="go-apps" role="link" hidden data-testid="nav-updates"></span></a>
     </nav>
-    <nav class="nav bottom" aria-label="Reference and settings">
-      <a class="nav-item" data-nav="cli" href="#cli" data-testid="nav-cli"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 7l2 1.5L5 10M8.5 10.5H11"/></svg><span class="nav-label">CLI reference</span></a>
-      <a class="nav-item" data-nav="settings" href="#settings" data-testid="nav-settings"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"/><circle cx="10.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg><span class="nav-label">Settings</span><span class="pill ok badge" id="settings-upd" title="A newer Harness Manager is available: Settings › Updates installs it" hidden data-testid="settings-upd">1 update</span></a>
+    <nav class="nav bottom" aria-label="Settings">
+      <a class="nav-item" data-nav="settings" href="#settings" data-testid="nav-settings"><svg class="ic nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span class="nav-label">Settings</span><span class="badge ok" id="settings-upd" title="A newer Harness Manager is available: Settings › Updates installs it" hidden data-testid="settings-upd">1<span class="b-sr"> update</span></span></a>
       <div class="ver-row mono" id="nav-version" title="The version of Harness Manager running" data-testid="nav-version"></div>
     </nav>
   </aside>
   <div class="workspace">
     <header class="topbar" data-region="topbar">
-      <label class="search-box"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/></svg><input id="find" type="search" aria-label="Search sessions" placeholder="Search sessions" autocomplete="off" data-testid="find"><kbd class="kbd" title="Press / to move here">/</kbd></label>
-      <!-- the search box filters the page it is on (or searches the sessions); the command palette (palette.js) is this button and Ctrl K -->
-      <button class="btn sm quiet cmd-btn" data-act="palette" aria-keyshortcuts="Control+K" title="Run an action, go to a page or find a session, from any page" aria-label="Run a command" data-testid="palette-open"><span class="cmd-label">Run a command</span><kbd class="kbd">Ctrl K</kbd></button>
+      <!-- this computer's name: it opens the menu of your computers (computers.js), with Computers and sync… at its foot -->
+      <button class="btn pc-switch" id="computer" data-act="computer-menu" aria-haspopup="menu" title="This computer. Open for your other computers, sync and pairing." data-testid="computer-switch"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></svg><span class="trunc" id="brand-sub" data-testid="brand-sub">Loading…</span><span id="pcs" class="pc-dots" hidden data-testid="computers-chip"></span><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
+      <a id="live-strip" class="pill ok" href="#sessions?live=1" hidden data-testid="live-strip"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5z"/></svg><span class="live-n"></span></a>
+      <!-- the search box filters the page it is on (or searches the sessions); the command palette (palette.js) is the key beside it and Ctrl K -->
+      <label class="search-box"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/></svg><input id="find" type="search" aria-label="Search sessions" placeholder="Search sessions" autocomplete="off" data-testid="find"><kbd class="kbd" title="Press / to move here">/</kbd><button type="button" class="cmd-btn" data-act="palette" aria-keyshortcuts="Control+K" title="Run an action, go to a page or find a session, from any page" aria-label="Run a command" data-testid="palette-open"><span class="cmd-label b-sr">Run a command</span><kbd class="kbd">Ctrl K</kbd></button></label>
       <div class="topbar-right">
-        <a id="live-strip" class="status-chip" href="#sessions?live=1" hidden data-testid="live-strip"><i class="live-dot"></i><span class="live-n"></span></a>
-        <a id="pcs" class="status-chip" href="#computers" hidden title="Your computers: lit when heard from within three minutes" data-testid="computers-chip"></a>
         <span id="fresh" class="freshness-label" data-testid="fresh"></span>
-        <button class="icon-btn" data-act="tour-start" title="Tour of this page" aria-label="Tour of this page" data-testid="tour-start">?</button>
-        <button class="icon-btn" data-act="refresh-now" title="Refresh limits" aria-label="Refresh limits"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.5M13 3v2.5h-2.5"/></svg></button>
+        <button class="icon-btn" data-act="refresh-now" title="Refresh limits" aria-label="Refresh limits" data-testid="refresh-now"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.2-5.1M19 4v4h-4"/></svg></button>
+        <button class="icon-btn" data-act="tour-start" title="Tour of this page" aria-label="Tour of this page" data-testid="tour-start"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.6a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.2 1-1.2 1.9M12 16.6v.3"/></svg></button>
+        <button class="btn primary" data-act="session-new" title="Start a session: pick the folder and the account" aria-label="New session" data-testid="new-session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="new-label">New session</span></button>
       </div>
     </header>
     <div id="notice" data-region="notice"></div>

@@ -300,13 +300,16 @@ fn transcripts(ctx: &Ctx) -> Result<Vec<(String, Vec<u8>)>> {
     for j in rows {
         let m: Value = serde_json::from_str(&j).unwrap_or(Value::Null);
         let (h, p, id, path) = (m["harness"].as_str().unwrap_or(""), m["profile"].as_str().unwrap_or(""), m["id"].as_str().unwrap_or(""), Path::new(m["source_path"].as_str().unwrap_or("")));
-        if id.is_empty() || id.contains(['/', '\\']) || !path.is_file() { continue; }
+        // a left-out account's conversations stay in the tool's folder
+        if id.is_empty() || id.contains(['/', '\\']) || !path.is_file() || ctx.settings.archive_exclude.iter().any(|x| x == p) { continue; }
         let name = format!("transcripts/{h}/{p}/{id}.jsonl.zst");
         // one session id can be in two files (a copy in another project folder, a fork): the newest goes in, since a
         // zip refuses a name twice and the whole backup failed on it
         if !seen.insert(name.clone()) { continue; }
-        let Ok(text) = crate::harness::parse::read_text(path) else { continue };
-        out.push((name, zstd::encode_all(text.as_bytes(), 3)?));
+        // the bytes as they are, so a restore puts back exactly this file
+        let Ok(plain) = crate::harness::parse::read_plain(path) else { continue };
+        // sealed with the ring key when the owner asked for it, as the archive's copies are
+        out.push((name, crate::archive::seal_copy(ctx, zstd::encode_all(&plain[..], 3)?)?));
     }
     Ok(out)
 }

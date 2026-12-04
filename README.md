@@ -81,9 +81,9 @@ The **hrm on the PATH** row in Settings shows whether a new terminal finds this 
 1. **Start Harness Manager.** It adds a main account for each tool it finds installed.
 2. **Accounts → Add account:** name it, pick the tool and sign in. Claude accounts sign in inside the app.
 3. **Start** opens a terminal as that account. **Start in folder…** picks a project first.
-4. **Overview** says which account to use next, which accounts need attention, what runs now, and draws
-   every account's limits on one lane from now to seven days ahead.
-5. **MCP servers**, **Skills** and **System prompts:** add something once and tick the tools it should reach.
+4. **Today** leads with the sessions that wait for you, then what runs now and where you left off. Its New
+   session panel says which account to use next, with what is left of every account's limits.
+5. **Library** (MCP servers, Skills, System prompts): add something once and tick the tools it should reach.
 
 `Ctrl K` opens the command palette: start an account, run an action, or go to a page, an account, a
 session or a setting. `/` puts the cursor in the search box, which searches sessions or filters the page
@@ -97,15 +97,15 @@ you are on. The **?** button replays the page's tour.
   Windows). Accounts can be renamed and are grouped by tool.
 - **Limits:** Claude limits come from the numbers Claude Code saves, and can optionally be read live with
   the saved login while it is valid. Codex limits come from its session logs. Antigravity's come from `agy -p /usage`, which
-  reports only the account signed in now; the other Antigravity accounts keep their last reading. The Overview
-  draws when every limit frees up, and an API-key account can have a daily spending cap.
+  reports only the account signed in now; the other Antigravity accounts keep their last reading. Accounts
+  says in words when every limit is back, and an API-key account can have a daily spending cap.
 - **Resets and credits:** see what Codex and Claude Code report in Limits, and open the tool or its Usage page to manage them.
-- **Usage, on Accounts:** each account's tokens per day, its tokens and cost for the last 7, 14 or 30 days
-  beside its limits, the split by model, and a CSV export; the Overview adds a year of activity and the latest
-  replies, with the request log behind a button. Each account's own logs are read once and counted once.
-- **Projects:** every folder your tools ran in, as one list: sessions, tokens and cost at API list prices,
-  each project's share, and what runs there now. Pin a project to the sidebar; open one to see only its
-  sessions.
+- **Usage, a page of its own:** the tokens and cost of the last 7, 14 or 30 days, day by day and by project,
+  account and model, with a CSV export; Today adds a year of activity and the latest replies, with the
+  request log behind a button. Each account's own logs are read once and counted once.
+- **Projects, inside Sessions:** every folder your tools ran in, as one list (All projects): sessions, tokens
+  and cost at API list prices, each project's share, and what runs there now. Pin a project to the shelf on
+  Today and Sessions; open one to see only its sessions.
 - **Sessions:** every tool's sessions in one place, with one filter line, the running ones on top, and groups by
   project, date, account, tool or tag. Tag sessions and projects with your own labels. A reading view shows the
   steps, failed commands, answers and changed files, and follows a running session live. Resume reopens a
@@ -114,9 +114,9 @@ you are on. The **?** button replays the page's tour.
 - **Needs you:** a Claude Code session started from Harness Manager says whether it is working, waiting for you
   or done, through a hook it is started with (`hrm settings session_hooks false` turns it off). The hook comes
   from a file in Harness Manager's own folder: no account's files change, and sessions started elsewhere are not
-  touched. A session that waits for a permission or an answer shows on the Overview, on its row, in the tray and
+  touched. A session that waits for a permission or an answer leads Today, and shows on its row, in the tray and
   in a message, and Show brings its terminal to the front. A permission request or a question can be answered on
-  the Overview (approve once, deny, or one of the question's options) while the terminal prompt stays answerable;
+  Today (approve once, deny, or one of the question's options) while the terminal prompt stays answerable;
   after `request_seconds` (5 minutes) only the terminal answers it. A Claude subscription account can also start with
   Claude Code's own Remote Control.
 - **MCP servers, skills and prompts, kept once:** each MCP server is written into every tool you tick.
@@ -152,28 +152,40 @@ you are on. The **?** button replays the page's tour.
   rules sync uses, so nothing is counted twice and restoring again adds nothing. When the source names this
   computer, "Restore and continue as <name>" takes over that identity (its id, a new incarnation, so the other
   computers see a continuation); otherwise the restored computer stays a past computer in the lists. **The
-  archive** moves the transcripts of sessions older than an age you choose (30 days by default; Never keeps
-  everything where it is) out of the tools' folders into `archive\<this computer>` in the sync folder and into
-  a folder of your choice, compressed, each copy checked before the original is deleted, once a day while the
-  app runs and with Archive now. The session stays in the list with an "archived" pill and its numbers, and
-  reads from the archive; it cannot be resumed from there. Usage is never touched. **Welcome back:** when a
+  archive** is off until you choose an age (Never by default, since it deletes the tools' files); then it moves
+  the transcripts of sessions older than that out of the tools' folders into `archive\<this computer>` in the
+  sync folder and into a folder of your choice, compressed, each copy checked byte for byte before the original
+  is deleted, once a day while the app runs and with Archive now. The session stays in the list with an
+  "archived" pill and its numbers, and reads from the archive. **Restore** (or `hrm archive restore <account>
+  <id> [--resume]`) puts it back where its tool keeps it, a file already there is never overwritten, and
+  resumes it. A backup made with transcripts brings back the sessions a tool has deleted since (Claude Code
+  deletes transcripts after `cleanupPeriodDays`): they are listed as archived and restore the same way.
+  Settings › Session archive and Today's Needs attention warn about a Claude account whose sessions nothing copies before Claude Code deletes them, Preview
+  (`hrm archive preview`) shows what an age would move and free, and "Leave out accounts" keeps an account's
+  sessions out of the archive and backups. Optional rules archive very large sessions early and delete
+  archived sessions after a while (this computer's own copies only). Archive copies and backups are not
+  encrypted unless "Encrypt the copies" is on: then copies, their sidecars and the transcripts in backups are
+  sealed with the ring key the hub uses, and open only on a computer that holds it (keep the recovery key).
+  Usage is never touched.
+  The checks to run with the real tools are in [docs/session-recovery-checks.md](docs/session-recovery-checks.md). **Welcome back:** when a
   sync folder is chosen and it holds history, the app offers to restore it and continue as the computer of
   that name, to restore it as a new computer, or to start fresh.
-- **Computers:** the Computers page connects your computers in up to three ways. **A shared folder**
+- **Computers:** the Computers page (opened from this computer's name in the top bar, or from Settings)
+  connects your computers in up to three ways. **A shared folder**
   (OneDrive, Google Drive, SMB, a NAS): each computer publishes its usage, sessions, limit readings and tags
   there as an append-only journal, which the others merge into their own database. Every request keeps its id
-  and the cost it was valued at, so nothing is counted twice and nothing is re-priced. The page shows a card
+  and the cost it was valued at, so nothing is counted twice and nothing is re-priced. The page shows a row
   per computer with how it is reached and when it was last heard from; Sync now runs a round at once. With sync
-  on, the Overview adds every computer up and gets an "All computers · This computer" switch, Sessions gain a
-  Computer filter (a session open elsewhere says "running on <name>"), and a chip in the top bar shows which
-  computers were heard from recently. With sync off, nothing changes.
+  on, Today adds every computer up and gets an "All computers · This computer" switch, Sessions gain a
+  Computer filter (a session open elsewhere says "running on <name>"), and the computer switcher in the top
+  bar shows which computers were heard from recently. With sync off, nothing changes.
 
   **Direct connection:** turn on Connect directly and two computers talk to each other straight over the
   network, so what runs on each and new history arrive within seconds instead of a folder round. Pair them once
   with a six-digit code (Pair a computer… shows it on one computer and takes it on the other, with an address
   for a computer on another network); each then holds the other's certificate, and every connection is mutual
   TLS that only paired computers can open. They find each other by mDNS on the same network; across a VPN give
-  the computer's card an address, a stable name or IP. Journal chunks are signed by the computer they come
+  the computer an address (⋯ › Details on its row), a stable name or IP. Journal chunks are signed by the computer they come
   from, and a computer reachable only through another paired computer is relayed. Forget removes a computer
   and its certificate (what was merged from it stays).
 
@@ -211,7 +223,7 @@ you are on. The **?** button replays the page's tour.
   imports the export, Pi and Oh My Pi get the log under their sessions folder; Antigravity is read-only) and
   the original on the other computer is never written. Only the conversation comes across: files changed since,
   attachments and running shells do not, so pull the branch first.
-- **Desktop comforts:** closes to the tray, with every account's limit rings a click on the tray icon away;
+- **Desktop comforts:** closes to the tray, with every account's limit meters a click on the tray icon away;
   launches at sign-in (Windows); dark, light or as the system is; three text sizes (Settings › Appearance);
   a diagnostic log; and a guided tour of each page.
 

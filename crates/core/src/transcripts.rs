@@ -75,6 +75,8 @@ pub(crate) fn place(src: &Path, dest: &Path, replace: bool) -> Result<()> {
     let tmp = dest.with_extension("hrm-tmp");
     std::fs::copy(src, &tmp).with_context(|| format!("copy the transcript to {}", dest.display()))?;
     std::fs::rename(&tmp, dest).with_context(|| format!("copy the transcript to {}", dest.display()))?;
+    // every caller indexes the copy before it returns: the watcher need not read it again after that
+    crate::watch::quiet(dest);
     Ok(())
 }
 

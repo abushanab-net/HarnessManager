@@ -66,13 +66,13 @@ impl PiLike {
                 Some((_, _, meta)) if !parse_now() => {
                     out.push(stale(meta, mtime));
                     let (id, name) = (self.id, p.name.clone());
-                    refresh_session_later(ctx, key, f, mtime, len, move |f| std::fs::read_to_string(f).ok().map(|t| parse_session(&t, id, &name, f, false).meta));
+                    refresh_session_later(ctx, key, f, mtime, len, move |f| crate::harness::parse::read_text(f).ok().map(|t| parse_session(&t, id, &name, f, false).meta));
                 }
                 _ => todo.push((f, mtime, len)),
             }
         }
         each_file_parallel_sig(&todo, |f, mtime, len| {
-            let text = std::fs::read_to_string(f).ok()?;
+            let text = crate::harness::parse::read_text(f).ok()?;
             Some((mtime, len, parse_session(&text, self.id, &p.name, f, false).meta))
         }, |r| {
             let Some((mtime, len, meta)) = r.filter(|(_, _, m)| !m.id.is_empty()) else { return Ok(()) };
@@ -186,7 +186,7 @@ impl Harness for PiLike {
             if let Some((_, m, l, _)) = ctx.db.cursor(&key)? {
                 if m == mtime && l == len as i64 { return Ok(None); }
             }
-            Ok(Some((usage_rows(&std::fs::read_to_string(f)?, self.id, &p.name), key, mtime, len)))
+            Ok(Some((usage_rows(&crate::harness::parse::read_text(f)?, self.id, &p.name), key, mtime, len)))
         }, |r| {
             match r {
                 Ok(Some((rows, key, mtime, len))) => {
@@ -213,7 +213,7 @@ impl Harness for PiLike {
 
     fn transcript(&self, _ctx: &Ctx, p: &Profile, s: &SessionMeta) -> Result<Transcript> {
         let path = PathBuf::from(&s.source_path);
-        Ok(parse_session(&std::fs::read_to_string(&path)?, self.id, &p.name, &path, true))
+        Ok(parse_session(&crate::harness::parse::read_text(&path)?, self.id, &p.name, &path, true))
     }
 
     fn resume_args(&self, id: &str) -> Vec<String> { vec![self.resume_flag.into(), id.into()] }

@@ -1,0 +1,1810 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harness Manager: Basecamp</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Figtree:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Hallmark · shape: app screen · theme: custom (basecamp) · v2.0.0 */
+:root{
+  --font-display:"Chakra Petch","Barlow Semi Condensed","Segoe UI",sans-serif;
+  --font-body:"Figtree","Segoe UI",system-ui,sans-serif;
+  --font-mono:"JetBrains Mono","Cascadia Mono",Consolas,monospace;
+
+  --bg:#0b0e10;
+  --floor:#0e1215;
+  --floor-hi:#151b1f;
+  --panel:#151a1e;
+  --panel-2:#1b2126;
+  --panel-3:#232b31;
+  --line:#262e35;
+  --line-2:#37424a;
+  --line-3:#4c5962;
+  --text:#e8edeb;
+  --text-2:#acb7b5;
+  --text-3:#86928f;
+
+  --energy:#35e3b8;
+  --energy-hi:#6cf0cf;
+  --energy-2:#1fa587;
+  --energy-deep:#0f2f2a;
+  --energy-line:#1c5c50;
+  --energy-ink:#03241c;
+  --energy-text:#a8e6d6;
+
+  --warn:#f6b445;
+  --warn-hi:#ffc968;
+  --warn-deep:#33260b;
+  --warn-line:#6e5217;
+  --warn-ink:#2a1b00;
+  --warn-text:#f1d9a6;
+
+  --bad:#ff7a6c;
+  --bad-deep:#3a1512;
+  --bad-line:#7c2f28;
+
+  --iso-top:#4d5961;
+  --iso-top-2:#5d6a73;
+  --iso-left:#313a41;
+  --iso-left-2:#3a444c;
+  --iso-right:#20272c;
+  --iso-right-2:#283036;
+  --iso-edge:#73808a;
+  --iso-shadow:#020304;
+  --grid:#232b31;
+  --grid-2:#2e3840;
+
+  --chip:#e9eeec;
+  --chip-line:#b9c3c0;
+  --cell:#262e34;
+  --hatch:#4a565e;
+  --focus:#b9fff0;
+  --mask:#ffffff;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--text);font:400 14px/1.45 var(--font-body);overflow-y:hidden;
+  -webkit-font-smoothing:antialiased;caret-color:var(--energy);scrollbar-color:var(--line-2) transparent}
+::selection{background:var(--energy);color:var(--energy-ink)}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:5px;border:2px solid var(--panel)}
+::-webkit-scrollbar-thumb:hover{background:var(--line-3)}
+::-webkit-scrollbar-track{background:transparent}
+:focus{outline:none}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+h1,h2,h3,p{margin:0}
+button{font:inherit;color:inherit}
+img{display:block}
+.num{font-variant-numeric:tabular-nums}
+.mono{font-family:var(--font-mono);font-size:12px}
+.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+/* shell */
+.app{display:grid;grid-template-columns:176px minmax(0,1fr);height:100%}
+.rail{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px 10px;gap:4px;min-width:0}
+.brand{display:flex;align-items:center;gap:10px;padding:2px 6px 14px}
+.brand-mark{width:28px;height:28px;flex:none;color:var(--energy)}
+.brand-name{font:600 15px/1.1 var(--font-display)}
+.brand-sub{font-size:11.5px;color:var(--text-3)}
+.nav{display:flex;flex-direction:column;gap:3px}
+.nav a{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:10px;align-items:center;height:40px;padding:0 8px;border-radius:5px;
+  color:var(--text-2);text-decoration:none;border:1px solid transparent;transition:background-color .12s,color .12s}
+.nav a .ic{width:18px;height:18px;grid-row:1 / span 2}
+.nav-label{font:600 14.5px/1.15 var(--font-display);color:var(--text);align-self:end}
+.nav-sub{font-size:11px;line-height:1.2;color:var(--text-3);align-self:start;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav a:hover{background:var(--panel-2)}
+.nav a:active{background:var(--panel-3)}
+.nav a[aria-current="page"]{background:var(--energy-deep);border-color:var(--energy-line);color:var(--energy)}
+.nav a[aria-current="page"] .nav-sub{color:var(--energy-text)}
+.rail-foot{margin-top:auto;padding:8px;font-size:11.5px;color:var(--text-3)}
+
+.main{display:grid;grid-template-rows:52px minmax(0,1fr);min-width:0;min-height:0}
+.top{display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--panel);min-width:0}
+.top-title{display:flex;align-items:baseline;gap:10px;min-width:0;margin-right:auto}
+.top-title h1{font:600 21px/1 var(--font-display);white-space:nowrap}
+.search{display:flex;align-items:center;gap:8px;height:34px;width:230px;padding:0 10px;border:1px solid var(--line-2);border-radius:5px;background:var(--bg);color:var(--text-3)}
+.search:focus-within{outline:2px solid var(--focus);outline-offset:2px}
+.search input{flex:1;min-width:0;background:none;border:0;color:var(--text);font:inherit;font-size:13px}
+.search input::placeholder{color:var(--text-3)}
+.search input:focus-visible{outline:none}
+kbd{font:500 11px var(--font-mono);color:var(--text-2);border:1px solid var(--line-2);border-radius:3px;padding:1px 5px;white-space:nowrap}
+.pill{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:5px;border:1px solid var(--line-2);background:var(--panel-2);
+  font-weight:600;font-size:12.5px;cursor:pointer;white-space:nowrap;text-decoration:none;color:var(--text);transition:background-color .12s,border-color .12s}
+.pill:hover{background:var(--panel-3);border-color:var(--line-3)}
+.pill:active{transform:translateY(1px)}
+.pill.is-run .ic{color:var(--energy)}
+.pill.is-ask{background:var(--warn-deep);border-color:var(--warn-line);color:var(--warn-hi)}
+.pill.is-ask:hover{border-color:var(--warn)}
+.scope{display:flex;align-items:center;gap:12px;font-size:12.5px;color:var(--text-2);white-space:nowrap}
+.scope span{display:inline-flex;align-items:center;gap:6px}
+.scope b{color:var(--text);font-weight:600}
+.clock{font:500 13px var(--font-display);color:var(--text-2);white-space:nowrap}
+
+.screens{min-height:0;min-width:0;position:relative}
+.screen{position:absolute;inset:0;display:none;min-height:0}
+.screen.is-on{display:grid}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:34px;padding:0 14px;border-radius:5px;border:1px solid var(--line-2);
+  background:var(--panel-2);color:var(--text);font:600 13px var(--font-body);cursor:pointer;white-space:nowrap;text-decoration:none;
+  transition:background-color .12s,border-color .12s,transform .08s,color .12s}
+.btn:hover{background:var(--panel-3);border-color:var(--line-3)}
+.btn:active{transform:translateY(1px)}
+.btn:disabled,.btn[aria-disabled="true"]{opacity:.45;cursor:not-allowed;transform:none}
+.btn-sm{height:32px;padding:0 12px;font-size:12.5px}
+.btn-go{background:var(--energy);border-color:var(--energy);color:var(--energy-ink)}
+.btn-go:hover{background:var(--energy-hi);border-color:var(--energy-hi)}
+.btn-go:disabled:hover{background:var(--energy);border-color:var(--energy)}
+.btn-ask{background:var(--warn);border-color:var(--warn);color:var(--warn-ink)}
+.btn-ask:hover{background:var(--warn-hi);border-color:var(--warn-hi)}
+.btn-quiet{background:transparent}
+.linkish{background:none;border:0;padding:0;color:var(--text);font-weight:600;cursor:pointer;text-align:left;text-decoration:underline;text-decoration-color:var(--line-3);text-underline-offset:3px;border-radius:2px}
+.linkish:hover{text-decoration-color:var(--energy);color:var(--energy-hi)}
+.linkish:active{color:var(--energy)}
+.seg{display:inline-flex;padding:2px;border:1px solid var(--line-2);border-radius:6px;background:var(--bg);gap:2px}
+.seg button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border:0;border-radius:4px;background:transparent;color:var(--text-2);font-weight:600;font-size:12.5px;cursor:pointer;transition:background-color .12s,color .12s}
+.seg button:hover{background:var(--panel-2);color:var(--text)}
+.seg button:active{background:var(--panel-3)}
+.seg button[aria-pressed="true"],.seg a[aria-current="page"]{background:var(--panel-3);color:var(--energy)}
+.seg a{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 14px;border-radius:4px;color:var(--text-2);font:600 14px var(--font-display);text-decoration:none;transition:background-color .12s,color .12s}
+.seg a:hover{background:var(--panel-2);color:var(--text)}
+.tag{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:3px;border:1px solid var(--line-2);font-size:11px;font-weight:600;color:var(--text-2);white-space:nowrap}
+.tag .ic{width:11px;height:11px}
+.tag-rec{border-color:var(--energy-line);color:var(--energy);background:var(--energy-deep)}
+.tag-remote{border-color:var(--line-3);color:var(--text)}
+
+/* state words: icon + word, colour never alone */
+.st{display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:12.5px;white-space:nowrap}
+.st .ic{width:14px;height:14px}
+.st-running,.st-room{color:var(--energy)}
+.st-waiting,.st-low{color:var(--warn)}
+.st-out,.st-expired,.st-failed{color:var(--bad)}
+.st-ended,.st-payg,.st-nolimit{color:var(--text-2)}
+
+/* tool token */
+.tok{position:relative;display:grid;place-items:center;align-items:center;justify-content:center;width:30px;height:30px;flex:none;border-radius:6px;background:var(--chip);box-shadow:inset 0 0 0 1px var(--chip-line)}
+.tok img{width:18px;height:18px}
+.tok-sm{width:20px;height:20px;border-radius:4px}
+.tok-sm img{width:13px;height:13px}
+.tok .tok-lock{position:absolute;right:-5px;bottom:-5px;width:16px;height:16px;border-radius:50%;background:var(--panel);color:var(--bad);display:grid;place-items:center}
+.tok .tok-lock .ic{width:11px;height:11px}
+
+/* energy bars */
+.cells{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:2px;height:9px;--fill:var(--energy)}
+.cells i{display:block;border-radius:1.5px;background:linear-gradient(90deg,var(--fill) var(--f,0%),var(--cell) var(--f,0%))}
+.cells[data-tone="warn"]{--fill:var(--warn)}
+.cells[data-tone="bad"] i{box-shadow:inset 0 0 0 1px var(--bad-line);background:var(--bad-deep)}
+.cells.is-unread i{background:repeating-linear-gradient(135deg,var(--hatch) 0 1.5px,transparent 1.5px 4.5px);box-shadow:inset 0 0 0 1px var(--line-2)}
+.rail-line{height:3px;border-radius:2px;background:var(--line-3);position:relative}
+.rail-line::before,.rail-line::after{content:"";position:absolute;top:-3px;width:1px;height:9px;background:var(--line-3)}
+.rail-line::before{left:0}.rail-line::after{right:0}
+.pct{font:600 12.5px/1 var(--font-display);font-variant-numeric:tabular-nums;white-space:nowrap}
+.pct[data-tone="warn"]{color:var(--warn)}
+.pct[data-tone="bad"]{color:var(--bad)}
+.pct small{font:500 11px var(--font-body);color:var(--text-3);margin-left:3px}
+
+/* HOME */
+.home{grid-template-columns:minmax(0,1fr) 296px;grid-template-rows:minmax(0,1fr) 44px}
+.stage-col{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;min-width:0}
+
+.launch-area{position:relative;z-index:5;display:grid;gap:6px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line);min-width:0}
+.l-row{display:flex;align-items:center;gap:8px;min-width:0}
+.l-label{flex:none;width:98px;font:500 12px/1.25 var(--font-body);color:var(--text-2);margin:0}
+.resumes{display:flex;gap:8px;flex:1;min-width:0}
+.resume{display:grid;grid-template-columns:20px minmax(0,1fr);gap:8px;align-items:center;flex:1 1 0;min-width:0;height:38px;padding:0 10px 0 8px;border:1px solid var(--line-2);border-radius:5px;background:var(--bg);text-align:left;cursor:pointer;
+  transition:background-color .12s,border-color .12s}
+.resume:hover{background:var(--panel-2);border-color:var(--line-3)}
+.resume:active{background:var(--panel-3)}
+.resume-text{display:grid;min-width:0}
+.resume-t{font-weight:600;font-size:13px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.resume-s{font-size:11.5px;line-height:1.25;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.resume-s b{color:var(--energy);font-weight:600}
+@media (max-width:1359px){.resume:nth-child(n+3){display:none}}
+.menu-wrap{position:relative;flex:none}
+.menu-wrap>.btn{height:38px}
+.menu{position:absolute;right:0;top:calc(100% + 6px);width:292px;padding:6px;border:1px solid var(--line-3);border-radius:6px;background:var(--panel-2);box-shadow:0 14px 34px -8px var(--iso-shadow);display:grid;gap:2px}
+.menu[hidden]{display:none}
+.menu-h{font-size:12px;color:var(--text-2);padding:4px 8px 6px}
+.menu-item{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;height:34px;padding:0 8px;border:0;border-radius:4px;background:transparent;text-align:left;cursor:pointer;font-size:13px;font-weight:600;transition:background-color .12s}
+.menu-item:hover{background:var(--panel-3)}
+.menu-item:active{background:var(--line)}
+.menu-item .ic{color:var(--text-2)}
+.menu-item small{font-size:11.5px;font-weight:500;color:var(--text-2)}
+.menu-sep{height:1px;background:var(--line-2);margin:4px 0}
+.launch{display:grid;grid-template-columns:98px minmax(0,1fr) auto;column-gap:8px;row-gap:3px;align-items:center;min-width:0}
+.launch-slots{display:flex;align-items:center;gap:6px;min-width:0}
+.slot{display:flex;flex:none;align-items:center;gap:8px;min-width:0;height:40px;padding:0 9px 0 6px;border:1px solid var(--line-2);border-radius:5px;background:var(--bg)}
+.slot-text{display:grid;min-width:0}
+.slot-val{font:600 14.5px/1.2 var(--font-display);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slot-sub{font-size:11.5px;line-height:1.2;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slot-sub.mono{font-size:11px}
+.slot.is-empty{border-style:dashed;color:var(--text-3)}
+.slot.is-bad{border-color:var(--bad-line);background:var(--bad-deep)}
+.slot.is-bad .slot-sub{color:var(--bad)}
+.slot-station{flex:1 1 0;min-width:150px}
+.slot .where-ic{width:28px;height:28px;border-color:transparent;background:var(--panel-2)}
+.slot-join{color:var(--text-3);flex:none}
+.launch-why{grid-column:2 / span 2;display:flex;align-items:center;gap:6px;font-size:12.5px;line-height:17px;color:var(--text-2);min-width:0;white-space:nowrap;overflow:hidden}
+.launch-why>span{overflow:hidden;text-overflow:ellipsis}
+@media (max-width:1439px){.slot-comp{display:none}}
+.launch-why b{color:var(--text);font-weight:600}
+.launch-why.is-ok{color:var(--energy-text)}
+.launch-why.is-bad{color:var(--bad)}
+.launch-act{grid-row:1;grid-column:3;display:flex;gap:8px;align-items:center}
+.launch-act .btn{height:40px;padding:0 18px;font:600 15px var(--font-display)}
+
+.stage{position:relative;min-height:0;overflow:hidden;background:radial-gradient(ellipse 70% 75% at 50% 48%,var(--floor-hi),var(--floor) 75%)}
+.stage-tools{position:absolute;left:14px;top:12px;z-index:3;display:flex;align-items:center;gap:12px}
+.stage-demo{position:absolute;right:14px;top:8px;z-index:3;display:grid;justify-items:end;gap:2px}
+.demo-label{font-size:11.5px;line-height:14px;color:var(--text-2)}
+.stage-demo .seg{border-style:dashed;border-color:var(--line-3)}
+.stage-demo .seg button{padding:0 8px;font-size:12px}
+.legend{position:absolute;left:14px;bottom:10px;z-index:2;display:grid;gap:3px;font-size:11.5px;line-height:14px;color:var(--text-2);pointer-events:none}
+.legend span{display:flex;align-items:center;gap:7px}
+.legend i{display:block;width:18px;height:3px;border-radius:2px;background:var(--line-3)}
+.legend i.l-run{background:var(--energy)}
+.legend i.l-ask{background:var(--warn)}
+.legend i.l-tmp{height:0;background:none;border-top:2px dashed var(--iso-edge);border-radius:0}
+#map{position:absolute;inset:0;width:100%;height:100%;overflow:visible;display:block}
+.stage[data-view="list"] #map,.stage[data-view="list"] .legend{display:none}
+.stage[data-view="map"] .stlist{display:none}
+
+/* map paint */
+.m-stop{stop-color:var(--mask)}
+.g-line{stroke:var(--grid);stroke-width:1;fill:none}
+.g-line.major{stroke:var(--grid-2)}
+.f-t{fill:var(--iso-top);stroke:var(--iso-edge);stroke-width:.6;stroke-linejoin:round}
+.f-l{fill:var(--iso-left)}
+.f-r{fill:var(--iso-right)}
+.deck.f-t,.blk.f-t{fill:var(--iso-top-2)}
+.deck.f-l,.blk.f-l{fill:var(--iso-left-2)}
+.deck.f-r,.blk.f-r{fill:var(--iso-right-2)}
+.pad.f-t{fill:var(--iso-left);stroke-dasharray:4 3}
+.tmp.f-t{fill:var(--iso-left);stroke-dasharray:4 3}
+.tmp.f-l{fill:var(--iso-right-2)}
+.tmp.f-r{fill:var(--iso-right)}
+.station.is-temp .card-bg{stroke-dasharray:4 3}
+.pinbtn{cursor:pointer}
+.pin-bg{fill:var(--panel-2);stroke:var(--line-3);stroke-width:1}
+.pinbtn:hover .pin-bg{fill:var(--panel-3);stroke:var(--energy)}
+.pinbtn:active .pin-bg{fill:var(--panel)}
+.pinbtn:focus-visible{outline:none}
+.pinbtn:focus-visible .pin-bg{stroke:var(--focus);stroke-width:2}
+.pin-t{font:600 12px var(--font-body);fill:var(--text)}
+.pin-i{fill:none;stroke:var(--text-2);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.st-shadow{fill:var(--iso-shadow);opacity:.6}
+.st-glow{fill:none;stroke:var(--energy);stroke-width:5;opacity:0}
+.st-ring{fill:none;stroke:var(--energy);stroke-width:1.5;stroke-linejoin:round;opacity:0}
+.strip{stroke:var(--iso-edge);stroke-width:1.5;stroke-linecap:round;opacity:.5}
+.station{cursor:pointer}
+.station[data-live="run"] .st-glow{opacity:.75}
+.station[data-live="run"] .strip{stroke:var(--energy);opacity:1}
+.station[data-live="run"] .deck.f-t{stroke:var(--energy-2)}
+.station[data-live="ask"] .st-glow{opacity:.7;stroke:var(--warn)}
+.station[data-live="ask"] .strip{stroke:var(--warn);opacity:1}
+.station[aria-pressed="true"] .st-ring{opacity:1}
+.station[aria-pressed="true"] .st-glow{opacity:1;stroke:var(--energy)}
+.station[aria-pressed="true"] .deck.f-t,.station[aria-pressed="true"] .pad.f-t{fill:var(--energy-line);stroke:var(--energy)}
+.station:hover .st-ring{opacity:.55}
+.station.is-drop .st-ring{opacity:1;stroke-width:2.5}
+.station:focus-visible{outline:none}
+.station:focus-visible .card-bg{stroke:var(--focus);stroke-width:2}
+.station:focus-visible .st-ring{opacity:1;stroke:var(--focus)}
+.card-bg{fill:var(--panel);stroke:var(--line-3);stroke-width:1}
+.station[aria-pressed="true"] .card-bg{stroke:var(--energy)}
+.station:hover .card-bg{fill:var(--panel-2)}
+.card-lead{stroke:var(--line-3);stroke-width:1}
+.card-end{fill:var(--line-3)}
+.station[aria-pressed="true"] .card-lead{stroke:var(--energy)}
+.station[aria-pressed="true"] .card-end{fill:var(--energy)}
+.c-name{font:600 15px var(--font-display);fill:var(--text)}
+.c-sub{font:500 11.5px var(--font-body);fill:var(--text-2)}
+.c-glyph{fill:var(--text-3)}
+.c-glyph.run{fill:var(--energy)}
+.c-glyph.ask{fill:var(--warn)}
+.c-sel{fill:none;stroke:var(--energy);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:0}
+.station[aria-pressed="true"] .c-sel{opacity:1}
+.needs{cursor:pointer}
+.needs-bg{fill:var(--warn-deep);stroke:var(--warn);stroke-width:1}
+.needs:hover .needs-bg{fill:var(--warn-line)}
+.needs:active .needs-bg{fill:var(--warn-deep)}
+.needs:focus-visible{outline:none}
+.needs:focus-visible .needs-bg{stroke:var(--focus);stroke-width:2}
+.needs-t{font:600 12px var(--font-body);fill:var(--warn-hi)}
+.needs-dot{fill:var(--warn)}
+.needs-ping{fill:none;stroke:var(--warn);stroke-width:1.5;transform-box:fill-box;transform-origin:center;animation:ping 1.9s ease-out infinite}
+.needs.is-done .needs-bg{fill:var(--panel);stroke:var(--line-3)}
+.needs.is-done .needs-t{fill:var(--text-2)}
+.needs.is-done .needs-ping{display:none}
+.needs.is-done .needs-dot{fill:var(--text-3)}
+@keyframes ping{0%{transform:scale(.7);opacity:.95}75%,100%{transform:scale(2.6);opacity:0}}
+.c-base{fill:none;stroke:var(--line-3);opacity:.75;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+.c-glow,.c-line{fill:none;stroke:var(--energy);stroke-linecap:round;stroke-linejoin:round;opacity:0}
+.c-glow{stroke-width:6}
+.c-line{stroke-width:1.6}
+.conduit[data-on="run"] .c-glow{opacity:.55}
+.conduit[data-on="run"] .c-line{opacity:1}
+.conduit[data-on="ask"] .c-glow{opacity:.45;stroke:var(--warn)}
+.conduit[data-on="ask"] .c-line{opacity:1;stroke:var(--warn);stroke-dasharray:5 4}
+.c-pulse{fill:var(--energy-hi)}
+.core-top{fill:var(--energy);stroke:var(--energy-hi);stroke-width:.8}
+.core-glow{fill:var(--energy);opacity:.55}
+.core-strip{stroke:var(--energy);stroke-width:1.5;stroke-linecap:round}
+.info-bg{fill:var(--panel);stroke:var(--line-2);stroke-width:1}
+.ant{stroke:var(--iso-edge);stroke-width:1.2}
+.ant-tip{fill:var(--energy)}
+.tk-shadow{fill:var(--iso-shadow);opacity:.5}
+.tk-stem{stroke:var(--chip-line);stroke-width:1.2}
+.tk-chip{fill:var(--chip);stroke:var(--energy-2);stroke-width:1.6}
+.tk[data-s="ask"] .tk-chip{stroke:var(--warn)}
+.tk.is-new{animation:tkin .4s ease-out}
+@keyframes tkin{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+.burst{fill:none;stroke:var(--energy-hi);stroke-width:2;transform-box:fill-box;transform-origin:center;animation:burst .8s ease-out forwards;pointer-events:none}
+@keyframes burst{from{transform:scale(1);opacity:.95}to{transform:scale(1.45);opacity:0}}
+#flyer{pointer-events:none}
+#flyer .tk-chip{stroke:var(--energy-hi);filter:drop-shadow(0 0 6px var(--energy))}
+
+/* station list (the map's keyboard twin) */
+.stlist{position:absolute;inset:0;overflow:auto;padding:64px 16px 16px}
+.row-acts{display:flex;gap:6px;justify-content:flex-end;align-items:center}
+.tag-temp{border-style:dashed;border-color:var(--line-3)}
+.tbl{width:100%;border-collapse:collapse}
+.tbl th{font-weight:600;font-size:12px;color:var(--text-3);text-align:left;padding:0 10px 7px;border-bottom:1px solid var(--line-2);white-space:nowrap}
+.tbl td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+.tbl td.r,.tbl th.r{text-align:right}
+.tbl tr.is-sel td{background:var(--energy-deep)}
+.tbl tr.is-sel .path{color:var(--energy-text)}
+.stname{font:600 15px var(--font-display);display:flex;align-items:center;gap:8px}
+.path{font-family:var(--font-mono);font-size:11.5px;color:var(--text-3)}
+.sub-h{font:600 15px var(--font-display);margin:18px 10px 6px}
+
+/* drawer */
+.drawer{border-top:1px solid var(--line);background:var(--panel);display:grid;grid-template-rows:auto minmax(0,1fr);height:130px}
+@media (min-height:780px){.drawer{height:172px}}
+.drawer-head{display:flex;align-items:center;gap:10px;padding:6px 16px 2px;min-width:0}
+.drawer-head h2{font:600 16px/1.2 var(--font-display);white-space:nowrap}
+.drawer-head .path{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.drawer-head .btn{flex:none}
+.srows{overflow:auto;padding:0 16px 6px}
+.srow{display:grid;grid-template-columns:104px minmax(0,1fr) auto;align-items:center;gap:10px;min-height:44px;border-top:1px solid var(--line)}
+.srow:first-child{border-top:0}
+.srow-main{display:grid;min-width:0}
+.srow-title{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;justify-self:start;max-width:100%}
+.srow-meta{font-size:12px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow-meta .q{color:var(--warn-text);font-weight:600}
+.srow.is-new{animation:rowin .5s ease-out}
+@keyframes rowin{from{background-color:var(--energy-deep)}to{background-color:transparent}}
+.empty{color:var(--text-3);font-size:13px;padding:10px 0}
+
+/* base roster */
+.side{grid-row:1;grid-column:2;border-left:1px solid var(--line);background:var(--panel);display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0}
+.side-head{display:flex;align-items:baseline;gap:8px;padding:8px 14px 4px}
+.side-head h2{font:600 16px/1.2 var(--font-display)}
+.side-head p{font-size:12px;color:var(--text-3)}
+.side-head a{margin-left:auto;font-size:12px}
+.units{overflow:auto;padding:0 8px 4px;display:grid;gap:1px;align-content:start}
+.unit{position:relative}
+.unit-pick{display:grid;grid-template-columns:30px minmax(0,1fr);gap:9px;width:100%;padding:3px 8px 4px;border:1px solid transparent;border-radius:6px;background:transparent;text-align:left;cursor:pointer;
+  transition:background-color .12s,border-color .12s}
+.unit-pick:hover{background:var(--panel-2)}
+.unit-pick:active{background:var(--panel-3)}
+.unit-pick[aria-pressed="true"]{background:var(--energy-deep);border-color:var(--energy)}
+.unit-pick[aria-pressed="true"] .unit-line{color:var(--energy-text)}
+.unit-pick[aria-pressed="true"] .cells{--cell:var(--energy-line)}
+.unit[data-cant] .tok img{filter:grayscale(1);opacity:.55}
+.unit[data-cant] .unit-pick[aria-pressed="true"]{background:var(--bad-deep);border-color:var(--bad-line)}
+.unit-body{display:grid;gap:2px;min-width:0}
+@media (min-height:780px){.units{gap:3px}.unit-pick{padding:6px 8px 8px}.unit-body{gap:3px}}
+.unit-top{display:flex;align-items:center;gap:6px;min-width:0}
+.unit-name{font:600 14.5px/1.2 var(--font-display);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.unit-line{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.3;color:var(--text-2);white-space:nowrap;min-width:0}
+.unit-line .st{font-size:12px}
+.unit-line .rest{overflow:hidden;text-overflow:ellipsis}
+.bar-row{display:grid;grid-template-columns:34px minmax(0,1fr) 68px;align-items:center;gap:7px;font-size:11.5px;line-height:1.15;color:var(--text-2)}
+.bar-row .pct{text-align:right}
+.bar-row .wide{grid-column:2 / span 2;display:flex;align-items:center;gap:8px}
+.bar-row .wide .cells,.bar-row .wide .rail-line{flex:1}
+.bar-row .wide b{font:600 12px var(--font-display);color:var(--text);white-space:nowrap}
+.unit-fix{position:absolute;right:8px;top:4px}
+.unit-fix.btn{height:26px;padding:0 9px;font-size:12px}
+
+/* usage strip */
+.strip-usage{grid-column:1 / -1;display:flex;align-items:center;gap:18px;padding:0 88px 0 16px;border-top:1px solid var(--line);background:var(--panel);font-size:12.5px;color:var(--text-2);min-width:0;white-space:nowrap}
+.strip-usage b{font:600 15px var(--font-display);color:var(--text);margin-right:5px}
+.strip-usage .lead{display:inline-flex;align-items:center;gap:7px;color:var(--text);font-weight:600}
+.spark{display:flex;align-items:center;gap:8px}
+.spark svg{width:120px;height:24px;overflow:visible}
+.spark polyline{fill:none;stroke:var(--energy);stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round;filter:drop-shadow(0 0 3px var(--energy))}
+.spark circle{fill:var(--energy-hi)}
+.spark line{stroke:var(--line-2);stroke-width:1}
+
+/* generic page */
+.page{grid-template-rows:auto minmax(0,1fr);min-width:0}
+.page-bar{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--line);min-width:0;flex-wrap:nowrap}
+.page-bar .grow{margin-left:auto}
+.page-note{font-size:12.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.chips{display:flex;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:5px;border:1px solid var(--line-2);background:transparent;color:var(--text-2);font-weight:600;font-size:12.5px;cursor:pointer;white-space:nowrap;transition:background-color .12s,color .12s,border-color .12s}
+.chip:hover{background:var(--panel-2);color:var(--text)}
+.chip:active{background:var(--panel-3)}
+.chip[aria-pressed="true"]{background:var(--energy-deep);border-color:var(--energy-line);color:var(--energy)}
+.chip .n{font:600 12px var(--font-display);opacity:.8}
+
+/* LOGBOOK sessions */
+.log{display:grid;grid-template-columns:minmax(0,1fr) 356px;min-height:0}
+.log-list{overflow:auto;padding:6px 20px 24px}
+.lgroup-h{display:flex;align-items:center;gap:10px;padding:14px 4px 6px}
+.lgroup-h h2{font:600 16px/1.2 var(--font-display)}
+.lgroup-h .cnt{margin-left:auto;font-size:12px;color:var(--text-3)}
+.iso-glyph{width:22px;height:22px;flex:none}
+.iso-glyph .a{fill:var(--iso-top-2)}.iso-glyph .b{fill:var(--iso-left)}.iso-glyph .c{fill:var(--iso-right)}
+.iso-glyph.g-live .a{fill:var(--energy)}.iso-glyph.g-live .b{fill:var(--energy-2)}.iso-glyph.g-live .c{fill:var(--energy-line)}
+.iso-glyph.g-ask .a{fill:var(--warn)}.iso-glyph.g-ask .b{fill:var(--warn-line)}.iso-glyph.g-ask .c{fill:var(--warn-deep)}
+.lrows{border:1px solid var(--line);border-radius:6px;background:var(--panel);overflow:hidden}
+.lrow{display:grid;grid-template-columns:100px minmax(0,1fr) auto;align-items:center;gap:12px;width:100%;min-height:52px;padding:6px 12px;border:0;border-top:1px solid var(--line);
+  background:transparent;text-align:left;cursor:pointer;font-size:13px;transition:background-color .12s}
+.lrow:first-child{border-top:0}
+.lrow:hover{background:var(--panel-2)}
+.lrow:active{background:var(--panel-3)}
+.lrow[aria-selected="true"]{background:var(--energy-deep);box-shadow:inset 0 0 0 1px var(--energy-line)}
+.lrow[aria-selected="true"] .dim{color:var(--energy-text)}
+.lrow:focus-visible{outline-offset:-2px}
+.lrow .mainc{display:grid;gap:3px;min-width:0}
+.lrow .t{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrow .who{display:flex;align-items:center;gap:7px;white-space:nowrap;overflow:hidden;font-size:12.5px;color:var(--text-2)}
+.lrow .who .tag{margin-left:4px}
+.lrow .dim{color:var(--text-3);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrow .when{text-align:right}
+.insp{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:16px 18px 24px;display:grid;gap:14px;align-content:start}
+.insp h2{font:600 18px/1.25 var(--font-display)}
+.insp-acts{display:flex;gap:8px;flex-wrap:wrap}
+.facts{display:grid;grid-template-columns:84px minmax(0,1fr);gap:6px 10px;font-size:13px;margin:0}
+.facts dt{color:var(--text-3)}
+.facts dd{margin:0;display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap}
+.block h3{font:600 13.5px var(--font-display);color:var(--text-2);margin-bottom:5px}
+.block p{font-size:13.5px}
+.note{font-size:12.5px;color:var(--text-2);display:flex;gap:8px;align-items:flex-start}
+.note .ic{margin-top:2px;color:var(--text-3)}
+.fail{border:1px solid var(--bad-line);background:var(--bad-deep);border-radius:5px;padding:9px 11px;display:grid;gap:4px}
+.fail code{font:500 12px/1.45 var(--font-mono);overflow-wrap:anywhere}
+.fail .err{color:var(--bad)}
+.quote{border:1px solid var(--warn-line);background:var(--warn-deep);border-radius:5px;padding:9px 11px;color:var(--warn-text);font-weight:600}
+
+/* SESSION */
+.sess{grid-template-columns:minmax(0,1fr) 304px}
+.sess-main{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;min-width:0}
+.sess-head{padding:14px 22px 12px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;align-items:center}
+.sess-head h2{font:600 21px/1.2 var(--font-display)}
+.sess-meta{display:flex;align-items:center;gap:14px;font-size:12.5px;color:var(--text-2);flex-wrap:wrap}
+.sess-meta span{display:inline-flex;align-items:center;gap:6px}
+.sess-acts{grid-row:2;grid-column:2;display:flex;gap:8px}
+.sess-back{grid-row:1;grid-column:2;justify-self:end}
+.thread{overflow:auto;padding:18px 22px;display:flex;flex-direction:column;gap:14px}
+.thread>:first-child{margin-top:auto}
+.msg{display:grid;grid-template-columns:76px minmax(0,1fr);gap:12px;max-width:760px}
+.msg .by{font:600 13px var(--font-display);color:var(--text-3);padding-top:1px}
+.msg.you .by{color:var(--text)}
+.msg p{font-size:14px}
+.msg.you p{background:var(--panel-2);border:1px solid var(--line);border-radius:6px;padding:9px 12px}
+.step{display:flex;gap:9px;align-items:baseline;font-size:12.5px;color:var(--text-2)}
+.step code{font:500 12px var(--font-mono);color:var(--text)}
+.step .ic{align-self:center;color:var(--text-3)}
+.ask{border-top:1px solid var(--warn-line);background:var(--warn-deep);padding:14px 22px 16px;display:grid;gap:10px}
+.ask-top{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--warn-text)}
+.ask h3{font:600 19px/1.25 var(--font-display);color:var(--text)}
+.ask-opts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.ask-opts .btn{height:38px;font-size:13.5px;border-color:var(--warn-line);background:var(--bg)}
+.ask-opts .btn:hover{border-color:var(--warn);background:var(--panel-2)}
+.ask-opts .btn.is-pick{background:var(--warn);color:var(--warn-ink);border-color:var(--warn)}
+.ask-opts .or{font-size:12.5px;color:var(--warn-text);margin:0 4px}
+.ask.is-done{background:var(--energy-deep);border-top-color:var(--energy-line)}
+.ask.is-done .ask-top{color:var(--energy-text)}
+.sess-side{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:16px 16px 90px;display:grid;gap:18px;align-content:start}
+.sess-side h3{font:600 14px var(--font-display);color:var(--text-2);margin-bottom:8px}
+.where{display:grid;gap:10px}
+.where-row{display:grid;grid-template-columns:30px minmax(0,1fr);gap:10px;align-items:center}
+.where-row .v{font:600 14.5px/1.2 var(--font-display)}
+.where-row .s{font-size:12px;color:var(--text-3);overflow-wrap:anywhere}
+.where-ic{width:30px;height:30px;border-radius:6px;border:1px solid var(--line-2);display:grid;place-items:center;color:var(--text-2)}
+.mini-list{display:grid;gap:8px;font-size:13px}
+.mini-list div{display:grid;gap:1px}
+.mini-list small{font-size:12px;color:var(--text-3)}
+
+/* ROSTER */
+.ros-list{overflow:auto;padding:4px 20px 90px}
+.rgroup-h{display:flex;align-items:center;gap:9px;padding:14px 4px 6px}
+.rgroup-h h2{font:600 16px/1.2 var(--font-display)}
+.rgroup-h span{font-size:12px;color:var(--text-3)}
+.rrows{border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+.rrow{display:grid;grid-template-columns:214px minmax(0,1fr) 262px 96px;gap:18px;align-items:center;padding:9px 14px;min-height:58px;border-top:1px solid var(--line)}
+.rrow:first-child{border-top:0}
+.rrow[data-cant] .tok img{filter:grayscale(1);opacity:.55}
+.r-unit{display:flex;align-items:center;gap:11px;min-width:0}
+.r-name{display:flex;align-items:center;gap:6px;font:600 15px/1.2 var(--font-display);min-width:0}
+.r-plan{font-size:12px;color:var(--text-3)}
+.r-bars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;min-width:0}
+.r-bar{display:grid;gap:5px;min-width:0}
+.r-bar-top{display:flex;justify-content:space-between;align-items:baseline;font-size:12px;color:var(--text-2)}
+.r-bar .cells{height:11px}
+.r-wide{grid-column:1 / -1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;font-size:12.5px;color:var(--text-2)}
+.r-wide b{font:600 14px var(--font-display);color:var(--text)}
+.r-verdict{display:grid;gap:2px;min-width:0}
+.r-verdict p{font-size:12.5px;color:var(--text-2)}
+.rrow .btn{width:100%}
+.ros-legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--text-2);padding:14px 4px 0}
+.ros-legend>span{display:inline-flex;align-items:center;gap:7px}
+.ros-legend .cells{width:44px;grid-template-columns:repeat(4,1fr)}
+.ros-legend .rail-line{width:44px}
+
+/* USAGE */
+.use{overflow:auto;padding:16px 20px 28px;display:grid;gap:16px;align-content:start}
+.use-top{display:grid;grid-template-columns:268px minmax(0,1fr);gap:16px}
+.panel{border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:14px 16px;min-width:0}
+.panel h2{font:600 16px/1.2 var(--font-display)}
+.panel .sub{font-size:12.5px;color:var(--text-3);margin-top:2px}
+.ledger{margin:12px 0 0;display:grid}
+.ledger div{display:grid;gap:1px;padding:9px 0;border-top:1px solid var(--line)}
+.ledger dt{font-size:12.5px;color:var(--text-2)}
+.ledger dd{margin:0;font:600 24px/1.15 var(--font-display);font-variant-numeric:tabular-nums}
+.ledger dd small{font:500 12.5px var(--font-body);color:var(--text-3);margin-left:6px}
+.ledger dd.is-unread{font-size:16px;color:var(--text-2);display:flex;align-items:center;gap:8px}
+.ledger dd.is-unread .cells{width:60px;grid-template-columns:repeat(5,1fr)}
+.chart{position:relative;height:214px;margin-top:14px;display:grid;grid-template-columns:34px minmax(0,1fr)}
+.chart-y{position:relative;font:500 11px var(--font-mono);color:var(--text-3)}
+.chart-y span{position:absolute;right:8px;transform:translateY(50%)}
+.chart-plot{position:relative;display:flex;align-items:stretch;gap:0;border-bottom:1px solid var(--line-2);margin-bottom:24px}
+.chart-plot .gl{position:absolute;left:0;right:0;height:1px;background:var(--line)}
+.col{position:relative;flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;min-width:0;z-index:1}
+.col .v{font:600 13px var(--font-display);font-variant-numeric:tabular-nums;margin-bottom:5px;color:var(--text-2)}
+.col .b{width:min(46px,60%);background:var(--energy-line);border-top:2px solid var(--energy);border-radius:2px 2px 0 0}
+.col .d{position:absolute;bottom:-22px;font-size:12px;color:var(--text-2);white-space:nowrap}
+.col.is-dim .b{background:var(--panel-3);border-top-color:var(--line-3)}
+.col.is-dim .v{color:var(--text-3)}
+.col.is-hot .v{color:var(--energy)}
+.col.is-hot .d{color:var(--text);font-weight:600}
+.unread-blk{flex:1.3;position:relative;margin-right:10px;border:1px dashed var(--line-3);border-bottom:0;border-radius:3px 3px 0 0;display:grid;place-items:center;text-align:center;font-size:12px;color:var(--text-2);padding:8px;
+  background:repeating-linear-gradient(135deg,var(--panel-2) 0 3px,transparent 3px 9px)}
+.use-bd{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.bd{display:grid;gap:9px;margin-top:12px}
+.bd-row{display:grid;grid-template-columns:minmax(0,1fr) 44px 64px;gap:4px 10px;align-items:baseline;font-size:13px}
+.bd-row .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.bd-row .nm.mono{font-weight:500}
+.bd-row .p{text-align:right;font:600 14px var(--font-display);font-variant-numeric:tabular-nums}
+.bd-row .tk2{text-align:right;font:500 11.5px var(--font-mono);color:var(--text-3)}
+.bd-row .track{grid-column:1 / -1;height:4px;border-radius:2px;background:var(--cell);overflow:hidden}
+.bd-row .track i{display:block;height:100%;width:100%;background:var(--line-3);transform-origin:left;border-radius:2px}
+.bd-row:first-child .track i{background:var(--energy)}
+
+/* placeholders */
+.ph{overflow:auto;padding:22px 24px 90px;display:grid;gap:14px;align-content:start;max-width:860px}
+.ph h2{font:600 19px/1.2 var(--font-display)}
+.ph>p{color:var(--text-2);max-width:62ch}
+.ph-rows{border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+.ph-row{display:grid;grid-template-columns:22px 190px minmax(0,1fr) auto;gap:14px;align-items:center;padding:11px 14px;border-top:1px solid var(--line);font-size:13.5px}
+.ph-row:first-child{border-top:0}
+.ph-row .ic{color:var(--text-2);width:18px;height:18px}
+.ph-row b{font:600 15px var(--font-display)}
+.ph-row span{color:var(--text-2)}
+
+/* SETTINGS */
+.set{display:grid;grid-template-columns:212px minmax(0,1fr);min-height:0}
+.set-nav{border-right:1px solid var(--line);background:var(--panel);padding:14px 10px;display:grid;gap:10px;align-content:start;overflow:auto}
+.set-find{width:auto}
+.set-links{display:grid;gap:2px}
+.set-links a{display:flex;align-items:center;justify-content:space-between;gap:8px;height:34px;padding:0 10px;border-radius:5px;border:1px solid transparent;color:var(--text-2);font:600 14px var(--font-display);text-decoration:none;
+  transition:background-color .12s,color .12s}
+.set-links a:hover{background:var(--panel-2);color:var(--text)}
+.set-links a:active{background:var(--panel-3)}
+.set-links a[aria-current="true"]{background:var(--energy-deep);border-color:var(--energy-line);color:var(--energy)}
+.set-links a .n{font:500 11.5px var(--font-body);color:var(--text-3)}
+.set-links a[aria-current="true"] .n{color:var(--energy-text)}
+.set-links a[hidden]{display:none}
+.set-foot{display:grid;gap:8px;justify-items:start;padding:10px 10px 0;border-top:1px solid var(--line);font-size:12px;color:var(--text-2)}
+.set-body{position:relative;overflow:auto;padding:2px 24px 96px}
+.set-group{max-width:880px;padding-top:16px}
+.set-group[hidden]{display:none}
+.set-group h2{font:600 17px/1.2 var(--font-display);margin:0 4px 8px;display:flex;align-items:baseline;gap:10px}
+.set-group h2 small{font:500 12px var(--font-body);color:var(--text-3)}
+.set-rows{border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+.set-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 20px;align-items:center;padding:9px 14px;min-height:56px;border-top:1px solid var(--line)}
+.set-row:first-child{border-top:0}
+.set-row[hidden]{display:none}
+.set-what b{display:flex;align-items:center;gap:7px;font:600 14.5px/1.25 var(--font-display)}
+.set-what p{font-size:12.5px;color:var(--text-2);margin-top:2px;max-width:58ch}
+.set-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:452px}
+.set-row.is-warn{background:var(--warn-deep)}
+.set-row.is-warn b{color:var(--warn-hi)}
+.set-row.is-warn p{color:var(--warn-text);max-width:none}
+.set-row.is-warn .set-what{grid-column:1 / -1}
+.set-list{grid-column:1 / -1;display:grid;margin:0 -14px -9px;border-top:1px solid var(--line);background:var(--floor)}
+.set-item{display:flex;align-items:center;gap:8px;padding:6px 14px 6px 28px;border-top:1px solid var(--line);font-size:13px}
+.set-item:first-child{border-top:0}
+.set-item .grow{margin-right:auto;min-width:0}
+.set-item b{font-weight:600}
+.set-item small{display:block;font-size:12px;color:var(--text-2)}
+.sw{position:relative;display:inline-flex;align-items:center;gap:8px;height:32px;cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text-2)}
+.sw input{position:absolute;opacity:0;width:38px;height:22px;margin:0;cursor:pointer}
+.sw i{display:block;position:relative;width:38px;height:22px;flex:none;border-radius:11px;background:var(--cell);border:1px solid var(--line-3);transition:background-color .12s,border-color .12s}
+.sw i::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:var(--text-2);transition:transform .12s,background-color .12s}
+.sw:hover i{border-color:var(--text-2)}
+.sw:active i{background:var(--panel-3)}
+.sw input:checked+i{background:var(--energy-deep);border-color:var(--energy)}
+.sw input:checked+i::after{transform:translateX(16px);background:var(--energy)}
+.sw input:checked~.sw-word{color:var(--energy)}
+.sw input:focus-visible+i{outline:2px solid var(--focus);outline-offset:2px}
+.sw input:disabled+i{opacity:.45}
+.sw-word{min-width:22px}
+.sw-what{color:var(--text)}
+.field{height:34px;padding:0 10px;border:1px solid var(--line-2);border-radius:5px;background:var(--bg);color:var(--text);font:500 12.5px var(--font-mono);transition:border-color .12s}
+.field:hover{border-color:var(--line-3)}
+.field:disabled{opacity:.45}
+.field::placeholder{color:var(--text-3)}
+.field.f-num{width:84px}
+.field.f-path{width:268px}
+select.field{font-family:var(--font-body);font-weight:600;cursor:pointer;padding:0 6px}
+.ctl-word{font-size:12.5px;color:var(--text-2)}
+.pathv{font:500 12px var(--font-mono);color:var(--text);max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pathv.is-none{font-family:var(--font-body);color:var(--text-2)}
+.chk{display:inline-flex;align-items:center;gap:7px;height:32px;font-size:12.5px;cursor:pointer;color:var(--text)}
+.chk input{width:16px;height:16px;margin:0;accent-color:var(--energy);cursor:pointer}
+.chk:hover{color:var(--energy-hi)}
+.btn-danger{color:var(--bad);border-color:var(--bad-line)}
+.btn-danger:hover{background:var(--bad-deep);border-color:var(--bad)}
+
+.toast{position:fixed;left:196px;bottom:56px;z-index:20;max-width:460px;padding:10px 14px;border-radius:6px;border:1px solid var(--energy-line);background:var(--energy-deep);color:var(--text);font-size:13px;
+  box-shadow:0 10px 30px -8px var(--iso-shadow);opacity:0;transform:translateY(6px);transition:opacity .18s,transform .18s;pointer-events:none}
+.toast.is-on{opacity:1;transform:none}
+
+@media (max-width:1180px){
+  .app{grid-template-columns:60px minmax(0,1fr)}
+  .rail{padding:12px 8px;align-items:center}
+  .brand{padding:2px 0 12px}
+  .brand-text,.nav-label,.nav-sub,.rail-foot{display:none}
+  .nav a{grid-template-columns:20px;justify-content:center;width:42px;padding:0}
+  .nav a .ic{grid-row:auto}
+  .search{width:170px}
+  .search kbd{display:none}
+  .scope .hide-n{display:none}
+  .toast{left:76px}
+  .rrow{grid-template-columns:196px minmax(0,1fr) 230px 92px;gap:14px}
+  .log{grid-template-columns:minmax(0,1fr) 320px}
+  .set{grid-template-columns:190px minmax(0,1fr)}
+  .set-ctl{max-width:420px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:0s !important}
+  .needs-ping{animation:none;opacity:.6;transform:scale(1.6)}
+  .tk.is-new,.srow.is-new{animation:none}
+  .burst{animation:none;opacity:0}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-base" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></symbol>
+  <symbol id="i-roster" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5.2a3 3 0 010 5.6M18 14.5c1.8.9 3 2.9 3 5.5"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3z"/><path d="M5 17a3 3 0 013-3h11M9 8h6"/></symbol>
+  <symbol id="i-kit" viewBox="0 0 24 24"><path d="M4 9h16v10H4zM9 9V6h6v3M4 13h16M10.5 13v2h3v-2"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
+  <symbol id="i-run" viewBox="0 0 24 24"><path d="M7 5l11 7-11 7z"/></symbol>
+  <symbol id="i-ask" viewBox="0 0 24 24"><path d="M5 5h14v10h-8l-4 4v-4H5z"/><path d="M10.5 8.8a1.6 1.6 0 113 .6c0 1-1.5 1.1-1.5 2.1"/></symbol>
+  <symbol id="i-done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.2l2.4 2.4 4.6-5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><path d="M7 7h10v10H7z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4.5M12 17.2v.1"/></symbol>
+  <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M5 6h14v9H5zM3 18h18"/></symbol>
+  <symbol id="i-desktop" viewBox="0 0 24 24"><path d="M4 5h16v11H4zM9 20h6M12 16v4"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M14.5 9.4c-.5-.8-1.4-1.2-2.5-1.2-1.5 0-2.5.7-2.5 1.9s1 1.6 2.5 1.9 2.5.7 2.5 1.9-1 1.9-2.5 1.9c-1.1 0-2-.4-2.5-1.2M12 6.6v1.6M12 15.8v1.6"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M12 5l8 4-8 4-8-4zM4 13.5l8 4 8-4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 7h12M8 12h12M8 17h12M4 7h.1M4 12h.1M4 17h.1"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM7.5 10l2.5 2-2.5 2M12.5 14.5h4"/></symbol>
+  <symbol id="i-loop" viewBox="0 0 24 24"><path d="M4 12c0-2 1.5-3.5 3.5-3.5 4 0 5 7 9 7 2 0 3.5-1.5 3.5-3.5s-1.500-3.500-3.500-3.500c-4 0-5 7-9 7C5.500 15.500 4 14 4 12z"/></symbol>
+  <symbol id="i-fork" viewBox="0 0 24 24"><circle cx="7" cy="6" r="2"/><circle cx="17" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 8v2a3 3 0 003 3h4a3 3 0 003-3V8M12 13v3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V5M4 20h16M8 16v-4M12 16V8M16 16v-6"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="rail">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 3l10 5.500v11L14 25 4 19.500v-11z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M14 9l5 2.700v5.300L14 19.800 9 17v-5.300z" fill="currentColor"/></svg>
+      <div class="brand-text"><div class="brand-name">Harness Manager</div><div class="brand-sub">Basecamp</div></div>
+    </div>
+    <nav class="nav" aria-label="Main">
+      <a href="#home" data-nav="base" title="Base: the map of your projects, accounts and running work"><svg class="ic" aria-hidden="true"><use href="#i-base"/></svg><span class="nav-label">Base</span><span class="nav-sub">map of your work</span></a>
+      <a href="#projects" data-nav="projects" title="Projects: your project folders and pins"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span class="nav-label">Projects</span><span class="nav-sub">folders and pins</span></a>
+      <a href="#accounts" data-nav="roster" title="Roster: your accounts and their limits"><svg class="ic" aria-hidden="true"><use href="#i-roster"/></svg><span class="nav-label">Roster</span><span class="nav-sub">accounts and limits</span></a>
+      <a href="#work" data-nav="logbook" title="Logbook: sessions and usage"><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg><span class="nav-label">Logbook</span><span class="nav-sub">sessions and usage</span></a>
+      <a href="#workshop" data-nav="workshop" title="Workshop: MCP servers, skills, prompts and apps"><svg class="ic" aria-hidden="true"><use href="#i-kit"/></svg><span class="nav-label">Workshop</span><span class="nav-sub">MCP, skills, prompts, apps</span></a>
+      <a href="#settings" data-nav="settings" title="Settings: appearance, window, limits, backups and the session archive"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg><span class="nav-label">Settings</span><span class="nav-sub">look, backups, archive</span></a>
+    </nav>
+    <div class="rail-foot">Version 1.15.0</div>
+  </aside>
+
+  <div class="main">
+    <header class="top">
+      <div class="top-title"><h1 id="top-h">Base</h1></div>
+      <label class="search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span class="sr">Search</span><input type="search" placeholder="Search everything"><kbd>Ctrl K</kbd></label>
+      <a class="pill is-run" href="#work" id="pill-run"></a>
+      <a class="pill is-ask" href="#session" id="pill-ask"></a>
+      <div class="scope" aria-label="Computers">
+        <span><svg class="ic" aria-hidden="true"><use href="#i-desktop"/></svg><b>WORKSTATION</b><span class="hide-n">this computer</span></span>
+        <span><svg class="ic" aria-hidden="true"><use href="#i-laptop"/></svg><b>LAPTOP</b>online</span>
+      </div>
+      <div class="clock num">Wed 2 Dec, 14:20</div>
+    </header>
+
+    <div class="screens">
+
+      <!-- BASE -->
+      <section class="screen home" data-screen="home" data-screen-title="Base">
+        <div class="stage-col">
+          <div class="launch-area">
+            <div class="l-row">
+              <h2 class="l-label" id="resume-l">Pick up where you left off</h2>
+              <div class="resumes" id="resumes" role="group" aria-labelledby="resume-l"></div>
+              <div class="menu-wrap">
+                <button class="btn" type="button" id="new-btn" aria-expanded="false" aria-controls="new-menu"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>New session</button>
+                <div class="menu" id="new-menu" role="group" aria-label="Start a new session in" hidden></div>
+              </div>
+            </div>
+            <div class="launch" id="launch" aria-live="polite"></div>
+          </div>
+          <div class="stage" id="stage" data-view="map">
+            <div class="stage-tools">
+              <div class="seg" role="group" aria-label="Show stations as">
+                <button type="button" data-view="map" aria-pressed="true"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg>Map</button>
+                <button type="button" data-view="list" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg>List</button>
+              </div>
+            </div>
+            <div class="stage-demo">
+              <span class="demo-label" id="demo-l">Demo data, not in the app</span>
+              <div class="seg" role="group" aria-labelledby="demo-l">
+                <button type="button" data-demo="3" aria-pressed="true">3 projects</button>
+                <button type="button" data-demo="6" aria-pressed="false">6 projects</button>
+              </div>
+            </div>
+            <svg id="map" viewBox="0 0 800 430" preserveAspectRatio="xMidYMid meet" role="group" aria-label="Map of project stations"></svg>
+            <div class="legend" aria-hidden="true">
+              <span><i class="l-run"></i>Glowing: work running</span>
+              <span><i class="l-ask"></i>Amber: waiting for you</span>
+              <span><i></i>Dim: nothing running</span>
+              <span><i class="l-tmp"></i>Dashed: not pinned</span>
+            </div>
+            <div class="stlist" id="stlist"></div>
+          </div>
+          <div class="drawer" id="drawer"></div>
+        </div>
+        <aside class="side" aria-label="Roster of accounts">
+          <div class="side-head"><h2>Roster</h2><p>8 accounts</p><a class="linkish" href="#accounts">Manage</a></div>
+          <div class="units" id="units"></div>
+        </aside>
+        <div class="strip-usage">
+          <span class="lead"><svg class="ic" aria-hidden="true"><use href="#i-chart"/></svg>Today, all computers</span>
+          <span><b class="num">48.2M</b>tokens</span>
+          <span><b class="num">≈ $61.40</b>at list prices</span>
+          <span><b class="num">94%</b>read from cache</span>
+          <span class="spark">Last 7 days<svg viewBox="0 0 120 24" aria-hidden="true" id="spark"></svg></span>
+          <button class="btn btn-sm" type="button" id="open-usage">Open usage report</button>
+        </div>
+      </section>
+
+      <!-- LOGBOOK: SESSIONS -->
+      <section class="screen page" data-screen="work" data-screen-title="Logbook">
+        <div class="page-bar">
+          <div class="seg" role="group" aria-label="Logbook view"><a href="#work" aria-current="page">Sessions</a><a href="#usage">Usage</a></div>
+          <div class="chips" id="state-chips" role="group" aria-label="Filter by state"></div>
+          <div class="chips grow" id="tool-chips" role="group" aria-label="Filter by tool"></div>
+        </div>
+        <div class="log">
+          <div class="log-list" id="log-list"></div>
+          <aside class="insp" id="insp" aria-live="polite" aria-label="Session inspector"></aside>
+        </div>
+      </section>
+
+      <!-- SESSION -->
+      <section class="screen sess" data-screen="session" data-screen-title="Session">
+        <div class="sess-main">
+          <div class="sess-head">
+            <h2>Invoice export: totals off by one cent</h2>
+            <a class="btn btn-sm btn-quiet sess-back" href="#work">Back to sessions</a>
+            <div class="sess-acts">
+              <button class="btn" type="button" data-toast="Resuming here makes a copy of this session on WORKSTATION (a fork). The LAPTOP session keeps running.">Resume here</button>
+              <button class="btn btn-go" type="button" data-toast="Following the terminal on LAPTOP.">Follow on LAPTOP</button>
+            </div>
+            <div class="sess-meta">
+              <span class="st st-waiting" id="sess-state"><svg class="ic" aria-hidden="true"><use href="#i-ask"/></svg>Needs you, waiting 4 min</span>
+              <span id="sess-proj"></span>
+              <span><span class="tok tok-sm"><img src="../shared/icons/claude.svg" alt="Claude Code"></span>claude-main</span>
+              <span class="tag tag-remote"><svg class="ic" aria-hidden="true"><use href="#i-laptop"/></svg>on LAPTOP</span>
+            </div>
+          </div>
+          <div class="thread" id="thread" tabindex="0" aria-label="Transcript">
+            <div class="msg you"><span class="by">You</span><p>The invoice export totals are off by one cent on some invoices. Find out why and fix it.</p></div>
+            <div class="msg"><span class="by">Claude</span><p>I'll reproduce it with the export tests first, then look at how the tax line is rounded.</p></div>
+            <div class="msg"><span class="by"></span><div class="step"><svg class="ic" aria-hidden="true"><use href="#i-term"/></svg>Ran <code>pytest tests/export/test_totals.py</code>, which failed on <code>test_tax_line_rounding</code></div></div>
+            <div class="msg"><span class="by"></span><div class="step"><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg>Read <code>billing/export/tax.py</code> and <code>billing/export/totals.py</code></div></div>
+            <div class="msg"><span class="by">Claude</span><p>Found it. The tax line is rounded on each row before the rows are added up, while the invoice total is rounded once at the end. When a row lands exactly on half a cent, the two disagree by one cent.</p></div>
+            <div class="msg"><span class="by">Claude</span><p>The fix is to round the tax line once, the same way the total is rounded. The code does not say which rounding rule the accountants expect, so I need your call before I change it.</p></div>
+          </div>
+          <div class="ask" id="ask">
+            <div class="ask-top" id="ask-top"><svg class="ic" aria-hidden="true"><use href="#i-ask"/></svg>Claude stopped here and is waiting for your answer on LAPTOP</div>
+            <h3>Round the tax line half-even or half-up?</h3>
+            <div class="ask-opts" id="ask-opts">
+              <button class="btn" type="button">Half-even (banker's)</button>
+              <button class="btn" type="button">Half-up</button>
+              <button class="btn" type="button">Show me both results</button>
+              <span class="or">or</span>
+              <button class="btn btn-quiet" type="button" data-toast="Opens the terminal on LAPTOP so you can type a different answer."><svg class="ic" aria-hidden="true"><use href="#i-term"/></svg>Answer in the terminal</button>
+            </div>
+          </div>
+        </div>
+        <aside class="sess-side" aria-label="Where this session is">
+          <div>
+            <h3>Where this is happening</h3>
+            <div class="where">
+              <div class="where-row"><span class="where-ic"><svg class="ic" aria-hidden="true"><use href="#i-base"/></svg></span><div><div class="v">billing-api</div><div class="s mono">D:\Projects\billing-api</div></div></div>
+              <div class="where-row"><span class="where-ic"><svg class="ic" aria-hidden="true"><use href="#i-laptop"/></svg></span><div><div class="v">LAPTOP</div><div class="s">Online. Answers you give here are sent to it.</div></div></div>
+            </div>
+          </div>
+          <div>
+            <h3>Account</h3>
+            <div id="sess-unit"></div>
+          </div>
+          <div>
+            <h3>Also at this station</h3>
+            <div class="mini-list">
+              <div><button class="linkish" type="button" data-open="s5">Add retry to the webhook sender</button><small>Ended yesterday 18:02, 14 messages, claude-main</small></div>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- ROSTER -->
+      <section class="screen page" data-screen="accounts" data-screen-title="Roster">
+        <div class="page-bar">
+          <div class="chips" id="ros-chips" role="group" aria-label="Filter by tool"></div>
+          <span class="page-note">Bars show what is left, never what is used.</span>
+          <button class="btn btn-go grow" type="button" data-toast="Add account: choose the tool, then sign in or paste an API key."><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Add account</button>
+        </div>
+        <div class="ros-list" id="ros-list"></div>
+      </section>
+
+      <!-- LOGBOOK: USAGE -->
+      <section class="screen page" data-screen="usage" data-screen-title="Logbook">
+        <div class="page-bar">
+          <div class="seg" role="group" aria-label="Logbook view"><a href="#work">Sessions</a><a href="#usage" aria-current="page">Usage</a></div>
+          <div class="seg" role="group" aria-label="Period" id="period">
+            <button type="button" data-p="today" aria-pressed="false">Today</button>
+            <button type="button" data-p="7d" aria-pressed="true">7 d</button>
+            <button type="button" data-p="30d" aria-pressed="false">30 d</button>
+          </div>
+          <span class="page-note">All computers. Costs are at API list prices; subscriptions are not billed per token.</span>
+        </div>
+        <div class="use" id="use"></div>
+      </section>
+
+      <!-- PLACEHOLDERS -->
+      <section class="screen page" data-screen="projects" data-screen-title="Projects">
+        <div class="page-bar"><span class="page-note">A project gets a station when you pin it from one of its sessions. Unpinned ones show only while a session is running or waiting.</span></div>
+        <div class="ph" id="ph-projects"></div>
+      </section>
+      <section class="screen page" data-screen="workshop" data-screen-title="Workshop">
+        <div class="page-bar"><span class="page-note">Things you set up once and share with every tool.</span></div>
+        <div class="ph">
+          <h2>What lives in the Workshop</h2>
+          <p>This screen is not built in the mock-up. It will hold the shared gear your accounts carry into every session, and show which tools receive each item.</p>
+          <div class="ph-rows">
+            <div class="ph-row"><svg class="ic" aria-hidden="true"><use href="#i-kit"/></svg><b>MCP servers</b><span>Add a server once and choose which tools get it.</span><span class="tag">Shared</span></div>
+            <div class="ph-row"><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg><b>Skills</b><span>Installed skills, with a place to discover more.</span><span class="tag">Shared</span></div>
+            <div class="ph-row"><svg class="ic" aria-hidden="true"><use href="#i-term"/></svg><b>System prompts</b><span>The standing instructions each tool starts with.</span><span class="tag">Shared</span></div>
+            <div class="ph-row"><svg class="ic" aria-hidden="true"><use href="#i-base"/></svg><b>Apps</b><span>The coding tools installed on this computer, and their updates.</span><span class="tag">This computer</span></div>
+          </div>
+        </div>
+      </section>
+      <section class="screen page" data-screen="settings" data-screen-title="Settings">
+        <div class="page-bar"><span class="page-note">Saved as you change them. Keys and logins never enter these files or backups.</span></div>
+        <div class="set">
+          <nav class="set-nav" aria-label="Settings sections">
+            <label class="search set-find"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span class="sr">Search settings</span><input type="search" id="set-find" placeholder="Search settings" autocomplete="off"></label>
+            <div class="set-links" id="set-links"></div>
+            <div class="set-foot"><span>Computers and sync have a page of their own.</span><button class="btn btn-sm" type="button" data-toast="Computers is a page of its own in the app: pairing, who is online, the sync folder and Sync API keys. It is not built in this mock-up.">Open Computers</button></div>
+          </nav>
+          <div class="set-body" id="set-body"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const ic = (n) => `<svg class="ic" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- seeded data ---------- */
+const TOOLS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity' };
+const ACCOUNTS = [
+  { id: 'claude-main', tool: 'claude', main: true, plan: 'Max 5x', bars: [['Week', 78], ['Fable', 80], ['5 h', 100]], state: 'room', word: 'Has room', short: 'resets Mon 00:13',
+    verdict: 'Lasts until its reset, Mon 00:13', rec: true, why: '<b>Recommended for Claude Code:</b> 78% of the week left, lasts until its reset Mon 00:13.' },
+  { id: 'work-max', tool: 'claude', plan: 'Max 20x', bars: [['Week', 41], ['Fable', 35], ['5 h', 64]], state: 'low', word: 'Running low', short: 'out Thu 19:28',
+    verdict: 'On pace to run out Thu 19:28, 22 h before its reset', why: '<b>Running low:</b> 41% of the week left, on pace to run out Thu 19:28, 22 h before its reset. claude-main has more room.' },
+  { id: 'client-acme', tool: 'claude', plan: null, state: 'expired', word: 'Login expired', short: 'limits not read',
+    verdict: 'Limits not read. Log in to read them.', cant: 'its login expired, so its limits were not read', alt: 'claude-main' },
+  { id: 'team-ci', tool: 'claude', plan: 'API key', state: 'payg', word: 'Pay per use', short: '≈ $4.20 today',
+    verdict: 'No plan limit. ≈ $4.20 today at list prices', why: '<b>Pay per use on an API key:</b> no plan limit, ≈ $4.20 spent today.' },
+  { id: 'codex-main', tool: 'codex', main: true, plan: 'ChatGPT Pro', bars: [['Week', 0], null, ['5 h', 90]], state: 'out', word: 'Used up', short: 'back 23:15',
+    verdict: 'Week used up, back 23:15', cant: 'its week is used up, back 23:15', alt: 'codex-personal' },
+  { id: 'codex-personal', tool: 'codex', plan: 'Plus', bars: [['Week', 88], null, ['5 h', 100]], state: 'room', word: 'Has room', short: 'until Mon 22:13',
+    verdict: 'Lasts until Mon 22:13', why: '<b>Has room:</b> 88% of the week left, lasts until Mon 22:13.' },
+  { id: 'opencode-main', tool: 'opencode', main: true, plan: null, state: 'nolimit', word: 'No plan limit', short: 'usage only',
+    verdict: 'No plan limits. Usage only', why: '<b>No plan limits:</b> this account only records usage.' },
+  { id: 'agy-main', tool: 'agy', main: true, plan: 'Google AI Pro', bars: [['Week', 100], null, ['5 h', 100]], state: 'room', word: 'Has room', short: 'until next Tue',
+    verdict: 'Lasts until next Tue', why: '<b>Has room:</b> 100% of the week left, lasts until next Tue.' },
+];
+const acc = (id) => ACCOUNTS.find((a) => a.id === id);
+const STATE_IC = { room: 'done', low: 'alert', out: 'stop', expired: 'lock', payg: 'coin', nolimit: 'loop' };
+
+const ui = { unit: 'claude-main', station: 'billing-api', view: 'map', period: '7d', sel: 's2', fState: 'all', fTool: 'all', rosTool: 'all', answered: null, busy: false, done: null, demo: 3 };
+
+/* sessions: demo6 marks the three that only the six-project demo adds; rank orders the ended ones, newest first */
+const ALL_SESSIONS = [
+  { id: 's1', title: 'Invoice export: totals off by one cent', project: 'billing-api', account: 'claude-main', computer: 'LAPTOP', state: 'waiting', when: 'waiting 4 min',
+    question: 'Round the tax line half-even or half-up?' },
+  { id: 's2', title: 'Longhorn backup target for staging', project: 'platform-gitops', account: 'work-max', computer: 'WORKSTATION', state: 'running', when: 'running 1 h 12 m',
+    last: 'The staging backup target now points at the longhorn-backups bucket.',
+    failed: { cmd: 'argocd app sync longhorn-staging', err: 'rpc error: code = Unavailable desc = connection closed' } },
+  { id: 's3', title: 'Bump ArgoCD and fix the sync waves', project: 'platform-gitops', account: 'work-max', computer: 'WORKSTATION', state: 'running', when: 'running 24 m',
+    last: 'Bumping the chart now, then reordering the sync waves so the CRDs apply first.' },
+  { id: 's4', title: 'Fix the flaky build', project: 'web-console', account: 'codex-personal', computer: 'WORKSTATION', state: 'running', when: 'running 6 m',
+    last: 'Re-running the build to see which step is flaky.' },
+  { id: 's8', title: 'Offline queue for the receipts screen', project: 'mobile-app', account: 'claude-main', computer: 'WORKSTATION', state: 'running', when: 'running 38 m', demo6: true },
+  { id: 's10', title: 'Backfill the orders table', project: 'data-pipeline', account: 'team-ci', computer: 'LAPTOP', state: 'waiting', when: 'waiting 12 min',
+    question: 'Backfill in one transaction or in daily batches?', demo6: true },
+  { id: 's9', title: 'Rewrite the install guide', project: 'docs-site', account: 'agy-main', computer: 'WORKSTATION', state: 'ended', when: 'today 11:40', msgs: 9, rank: 0, demo6: true },
+  { id: 's5', title: 'Add retry to the webhook sender', project: 'billing-api', account: 'claude-main', computer: 'WORKSTATION', state: 'ended', when: 'yesterday 18:02', msgs: 14, rank: 1,
+    last: 'The webhook sender now retries with backoff, and the tests pass.' },
+  { id: 's6', title: 'Explain the release script', project: 'none', account: 'agy-main', computer: 'WORKSTATION', state: 'ended', when: 'Monday', msgs: 2, rank: 2,
+    last: 'The release script tags the build, then publishes it.' },
+  { id: 's7', title: 'Migrate the settings page to tabs', project: 'web-console', account: 'codex-main', computer: 'LAPTOP', state: 'ended', when: 'Sunday', msgs: 31, rank: 3,
+    last: 'The settings page is split into tabs, and the old links still work.' },
+];
+let SESSIONS = [];
+const syncSessions = () => { SESSIONS = ALL_SESSIONS.filter((s) => ui.demo === 6 || !s.demo6); };
+const sess = (id) => ALL_SESSIONS.find((s) => s.id === id);
+/* the invoice question is the one that can be answered in the mock-up */
+const eff = (s) => (s.id === 's1' && s.state === 'waiting' && ui.answered ? 'running' : s.state);
+
+/* projects: a project is a station on the map when it is pinned, or while one of its sessions is running or waiting */
+const PROJECTS = [
+  { id: 'platform-gitops', name: 'platform-gitops', path: 'D:\\Projects\\platform-gitops', pinned: true },
+  { id: 'billing-api', name: 'billing-api', path: 'D:\\Projects\\billing-api', pinned: true },
+  { id: 'web-console', name: 'web-console', path: 'D:\\Projects\\web-console', pinned: false },
+  { id: 'mobile-app', name: 'mobile-app', path: 'D:\\Projects\\mobile-app', pinned: true, demo6: true },
+  { id: 'docs-site', name: 'docs-site', path: 'D:\\Projects\\docs-site', pinned: true, demo6: true },
+  { id: 'data-pipeline', name: 'data-pipeline', path: 'D:\\Projects\\data-pipeline', pinned: false, demo6: true },
+  { id: 'none', name: 'No folder', path: 'Sessions started without a project folder', pinned: false, pad: true },
+];
+const projects = () => PROJECTS.filter((p) => ui.demo === 6 || !p.demo6);
+const station = (id) => PROJECTS.find((s) => s.id === id);
+const counts = (id) => {
+  const l = SESSIONS.filter((s) => s.project === id), n = (f) => l.filter(f).length;
+  return { run: n((s) => eff(s) === 'running'), ask: n((s) => eff(s) === 'waiting'), end: n((s) => s.state === 'ended'),
+    local: n((s) => eff(s) === 'running' && s.computer === 'WORKSTATION') };
+};
+const isLive = (id) => { const c = counts(id); return c.run + c.ask > 0; };
+const onMap = () => projects().filter((p) => p.pad || p.pinned || isLive(p.id));
+const subText = (id) => {
+  const c = counts(id), p = [];
+  if (c.run) p.push(c.run + ' running');
+  if (c.ask) p.push(c.ask + ' waiting');
+  return p.length ? p.join(', ') : 'Nothing running';
+};
+
+/* what a station is built of, as fractions of its footprint: blocks [x0,y0,x1,y1,height], token slots [x,y] */
+const SHAPES = {
+  'billing-api': { blocks: [[0.15, 0.12, 0.6, 0.4, 40], [0.7, 0.12, 0.88, 0.3, 29]], slots: [[0.72, 0.72], [0.42, 0.8], [0.2, 0.58]] },
+  'platform-gitops': { blocks: [[0.12, 0.12, 0.35, 0.35, 44], [0.42, 0.12, 0.65, 0.35, 35], [0.12, 0.45, 0.32, 0.65, 27]], slots: [[0.75, 0.58], [0.5, 0.8], [0.78, 0.85]] },
+  'web-console': { blocks: [[0.17, 0.17, 0.73, 0.28, 34], [0.17, 0.43, 0.4, 0.67, 25]], slots: [[0.73, 0.63], [0.47, 0.83], [0.8, 0.87]] },
+  'mobile-app': { blocks: [[0.15, 0.15, 0.4, 0.4, 38], [0.5, 0.15, 0.85, 0.3, 24]], slots: [[0.7, 0.62], [0.45, 0.82], [0.8, 0.86]] },
+  'docs-site': { blocks: [[0.15, 0.15, 0.6, 0.3, 22], [0.15, 0.42, 0.36, 0.64, 32]], slots: [[0.7, 0.62], [0.45, 0.82], [0.8, 0.86]] },
+  'data-pipeline': { blocks: [[0.15, 0.15, 0.36, 0.36, 42], [0.44, 0.15, 0.65, 0.36, 42]], slots: [[0.7, 0.62], [0.45, 0.82], [0.8, 0.86]] },
+  none: { blocks: [], slots: [[0.5, 0.5], [0.25, 0.75]] },
+};
+/* where things stand on the grid, per demo: fp = footprint [x0,y0,x1,y1], c = the conduit from the core.
+   cols and rows say how many tiles the stage must hold, so the tile size follows the window and the text never shrinks */
+const LAYOUTS = {
+  3: { cols: 42, rows: 21.5, oy: 0.55,
+    plots: {
+      'billing-api': { fp: [-0.5, -7.5, 3.5, -3.5], c: [[0.5, -1.5], [0.5, -3.5]] },
+      'platform-gitops': { fp: [-7, 3, -3, 7], c: [[-1.5, 0], [-5, 0], [-5, 3]] },
+      'web-console': { fp: [9, 0, 12, 3], c: [[1.5, 1], [9, 1]] },
+      none: { fp: [2.5, 7.5, 4.5, 9.5], c: [[0.5, 1.5], [0.5, 8.5], [2.5, 8.5]], card: 'side' },
+    },
+    outpost: { fp: [4.5, -10.5, 6.5, -8.5], label: 'above', links: { 'billing-api': [[5.5, -8.5], [5.5, -5.5], [3.5, -5.5]] } } },
+  6: { cols: 53, rows: 27, oy: 0.545,
+    plots: {
+      'platform-gitops': { fp: [-10.5, -2.5, -7.5, 0.5], c: [[-1.5, -1], [-7.5, -1]] },
+      'web-console': { fp: [-2.5, -10.5, 0.5, -7.5], c: [[-1, -1.5], [-1, -7.5]] },
+      'mobile-app': { fp: [-12, 9, -9, 12], c: [[-1.5, 1], [-5.5, 1], [-5.5, 10.5], [-9, 10.5]] },
+      'docs-site': { fp: [9, -12, 12, -9], c: [[1, -1.5], [1, -5.5], [10.5, -5.5], [10.5, -9]] },
+      'billing-api': { fp: [-1.5, 10.5, 1.5, 13.5], c: [[-0.5, 1.5], [-0.5, 10.5]] },
+      'data-pipeline': { fp: [10.5, -1.5, 13.5, 1.5], c: [[1.5, -0.5], [10.5, -0.5]] },
+      none: { fp: [18, -1.5, 20, 0.5], c: [[1.5, -0.5], [18, -0.5]], card: 'above' },
+    },
+    outpost: { fp: [5.5, 5.5, 7.5, 7.5], label: 'below', links: { 'billing-api': [[5.5, 7], [1, 7], [1, 10.5]], 'data-pipeline': [[7, 5.5], [7, 1], [10.5, 1]] } } },
+};
+
+/* ---------- shared bits ---------- */
+const tok = (tool, cls = '', lock = false) => `<span class="tok ${cls}"><img src="../shared/icons/${tool}.svg" alt="${TOOLS[tool]}">${lock ? `<span class="tok-lock">${ic('lock')}</span>` : ''}</span>`;
+const tone = (p) => (p === 0 ? 'bad' : p < 50 ? 'warn' : 'energy');
+const cells = (p, n = 10) => {
+  let h = `<span class="cells" data-tone="${tone(p)}" role="img" aria-label="${p}% left">`;
+  for (let i = 0; i < n; i++) h += `<i style="--f:${Math.max(0, Math.min(100, (p - i * (100 / n)) * n))}%"></i>`;
+  return h + '</span>';
+};
+const unreadCells = (n = 10) => `<span class="cells is-unread" role="img" aria-label="not read">${'<i></i>'.repeat(n)}</span>`;
+const stWord = (s, extra = '') => {
+  const m = { running: ['run', 'Running'], waiting: ['ask', 'Needs you'], ended: ['stop', 'Ended'] }[s];
+  return `<span class="st st-${s}">${ic(m[0])}${m[1]}${extra}</span>`;
+};
+let toastT;
+const toast = (msg) => { const t = $('#toast'); t.textContent = msg; t.classList.add('is-on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('is-on'), 3600); };
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-toast]'); if (b) toast(b.dataset.toast);
+  const o = e.target.closest('[data-open]'); if (o) openSession(o.dataset.open);
+  const p = e.target.closest('[data-pin]'); if (p) togglePin(p.dataset.pin, p);
+  const r = e.target.closest('[data-resume]');
+  if (r) { const id = r.dataset.resume, inLog = !!r.closest('#insp'); resume(id); $(inLog ? `.lrow[data-s="${id}"]` : `#drawer [data-open="${id}"]`)?.focus(); }
+  if (!e.target.closest('.menu-wrap')) closeMenu();
+});
+function openSession(id) {
+  const s = sess(id);
+  if (s && s.id === 's1' && eff(s) === 'waiting') { location.hash = '#session'; return; }
+  ui.sel = id; ui.fState = 'all'; ui.fTool = 'all'; location.hash = '#work'; renderLog();
+}
+
+/* ---------- pin, resume, demo: the changes that reach every screen ---------- */
+function refreshAll(newTok) {
+  buildMap(newTok); renderResume(); renderLaunch(); renderDrawer(); renderStList(); renderPills(); renderLog(); renderProjects(); renderSessHead();
+}
+/* a project is pinned from one of its sessions; unpinned, its station stays only while a session is live */
+function togglePin(id, from) {
+  const p = station(id); if (!p || p.pad) return;
+  const host = from && from.closest('#drawer,#stlist,#log-list,#insp,#sess-proj,#ph-projects,#map');
+  p.pinned = !p.pinned;
+  refreshAll();
+  toast(p.pinned ? `${p.name} is pinned. Its station stays on the Base map.`
+    : isLive(id) ? `${p.name} is unpinned. Its station stays, marked not pinned, while a session is running or waiting.`
+    : `${p.name} is unpinned, so its station left the map. Its sessions stay in the Logbook.`);
+  if (host) (host.id === 'map' ? ($(`.pinbtn[data-pin="${id}"]`) || $('#st-' + id)) : $(`#${host.id} [data-pin="${id}"]`))?.focus();
+}
+function resume(id) {
+  const s = sess(id); if (!s || s.state !== 'ended') return;
+  const a0 = acc(s.account), a = a0.cant ? acc(a0.alt) : a0, fork = s.computer === 'LAPTOP';
+  Object.assign(s, { account: a.id, state: 'running', when: 'running, just resumed', computer: 'WORKSTATION' });
+  ui.station = s.project; ui.sel = s.id; ui.done = null;
+  refreshAll(s.id);
+  toast(`Resumed “${s.title}” as ${a.id}${a !== a0 ? `, because ${a0.id} cannot start: ${a0.cant}` : ''}.${fork ? ' It ran on LAPTOP, so this is a copy on WORKSTATION (a fork).' : ''} Its terminal is open.`);
+}
+function setDemo(n, fromRoute) {
+  ui.demo = n; ui.done = null; syncSessions();
+  if (!projects().includes(station(ui.station))) ui.station = 'billing-api';
+  if (!SESSIONS.includes(sess(ui.sel))) ui.sel = 's2';
+  $$('[data-demo]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.demo === n)));
+  if (!fromRoute) history.replaceState(null, '', n === 6 ? '#home?demo=6' : '#home');
+  refreshAll();
+}
+
+/* ---------- isometric map ---------- */
+/* the map is drawn at the stage's own pixel size: T (the tile) follows the window, labels stay at their true size */
+let T = 22, K = 1, OX = 400, OY = 235, VW = 800, VH = 430, LAY = LAYOUTS[3];
+const GEO = {};
+const P = (x, y, z = 0) => [OX + (x - y) * T, OY + (x + y) * T / 2 - z * K];
+const pp = (a) => a.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+const box = (x0, y0, x1, y1, z0, z1, c = '') =>
+  `<polygon class="f-l ${c}" points="${pp([P(x0, y1, z1), P(x1, y1, z1), P(x1, y1, z0), P(x0, y1, z0)])}"/>` +
+  `<polygon class="f-r ${c}" points="${pp([P(x1, y0, z1), P(x1, y1, z1), P(x1, y1, z0), P(x1, y0, z0)])}"/>` +
+  `<polygon class="f-t ${c}" points="${pp([P(x0, y0, z1), P(x1, y0, z1), P(x1, y1, z1), P(x0, y1, z1)])}"/>`;
+const foot = (x0, y0, x1, y1, g = 0) => pp([P(x0 - g, y0 - g), P(x1 + g, y0 - g), P(x1 + g, y1 + g), P(x0 - g, y1 + g)]);
+const line = (a, b, c) => `<line class="${c}" x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}"/>`;
+const f1 = (n) => n.toFixed(1);
+
+function fit() {
+  const st = $('#stage'), w = st.clientWidth, h = st.clientHeight;
+  if (w > 200 && h > 150) { VW = w; VH = h; }
+  LAY = LAYOUTS[ui.demo];
+  T = Math.max(12, Math.min(26, VW / LAY.cols, VH / LAY.rows)); K = T / 22; OX = VW / 2; OY = VH * LAY.oy;
+  $('#map').setAttribute('viewBox', `0 0 ${VW} ${VH}`);
+}
+/* an unpinned project gets a temporary station: a low dashed platform with no buildings */
+function geoFor(p, spec) {
+  const [x0, y0, x1, y1] = spec.fp, n = x1 - x0, sh = SHAPES[p.id], temp = !p.pad && !p.pinned;
+  return { fp: spec.fp, conduit: spec.c, card: spec.card, temp, slab: p.pad ? 6 : temp ? 5 : 8, deck: p.pad ? 0 : temp ? 12 : 18,
+    blocks: p.pad || temp ? [] : sh.blocks.map(([a, b, c, d, h]) => [x0 + a * n, y0 + b * n, x0 + c * n, y0 + d * n, h]),
+    slots: sh.slots.map(([a, b]) => [x0 + a * n, y0 + b * n]) };
+}
+function tokenSVG(g, i, tool, s, isNew) {
+  const [gx, gy] = g.slots[i % g.slots.length], p = P(gx, gy, g.deck || g.slab);
+  return `<g class="tk${isNew ? ' is-new' : ''}" data-s="${s}"><ellipse class="tk-shadow" cx="${f1(p[0])}" cy="${f1(p[1])}" rx="8" ry="4"/>` +
+    `<line class="tk-stem" x1="${f1(p[0])}" y1="${f1(p[1])}" x2="${f1(p[0])}" y2="${f1(p[1] - 12)}"/>` +
+    `<rect class="tk-chip" x="${f1(p[0] - 10)}" y="${f1(p[1] - 31)}" width="20" height="20" rx="4"/>` +
+    `<image href="../shared/icons/${tool}.svg" x="${f1(p[0] - 7)}" y="${f1(p[1] - 28)}" width="14" height="14"/></g>`;
+}
+const GLYPH = { run: 'M0 0l8 4.5-8 4.5z', ask: 'M4 0l4 4.5-4 4.5-4-4.5z', idle: 'M.5 1h7v7h-7zM2 2.5v4h4v-4z' };
+function stationSVG(p, g, newTok) {
+  const [x0, y0, x1, y1] = g.fp, zs = g.slab, zd = g.deck, inset = 0.35, temp = g.temp, c = counts(p.id);
+  const cx = P((x0 + x1) / 2, (y0 + y1) / 2)[0];
+  const sub = subText(p.id), subT = !temp ? sub : (sub + ', not pinned').length > 24 ? `${c.run + c.ask} live, not pinned` : sub + ', not pinned';
+  let h = `<g class="station${temp ? ' is-temp' : ''}" id="st-${p.id}" data-st="${p.id}" data-live="${c.ask ? 'ask' : c.run ? 'run' : ''}" tabindex="0" role="button" aria-pressed="${ui.station === p.id}" aria-label="${p.name}, ${sub}${temp ? ', not pinned' : ''}. Select this station">`;
+  h += `<polygon class="st-shadow" filter="url(#f-shadow)" transform="translate(${f1(14 * K)} ${f1(11 * K)})" points="${foot(x0, y0, x1, y1)}"/>`;
+  h += `<polygon class="st-glow" filter="url(#f-glow)" points="${foot(x0, y0, x1, y1, 0.1)}"/>`;
+  h += `<polygon class="st-ring" points="${foot(x0, y0, x1, y1, 0.5)}"/>`;
+  h += box(x0, y0, x1, y1, 0, zs, zd && !temp ? 'slab' : 'pad');
+  h += line(P(x0 + 0.5, y1, zs / 2), P(x1 - 0.5, y1, zs / 2), 'strip') + line(P(x1, y0 + 0.5, zs / 2), P(x1, y1 - 0.5, zs / 2), 'strip');
+  let top = P(x0, y0, zs)[1];
+  if (zd) {
+    h += box(x0 + inset, y0 + inset, x1 - inset, y1 - inset, zs, zd, temp ? 'deck tmp' : 'deck');
+    top = P(x0 + inset, y0 + inset, zd)[1];
+    for (const b of [...g.blocks].sort((a, b2) => (a[0] + a[1]) - (b2[0] + b2[1]))) {
+      h += box(b[0], b[1], b[2], b[3], zd, b[4], 'blk');
+      h += line(P(b[0] + 0.15, b[3], (zd + b[4]) / 2 + 3), P(b[2] - 0.15, b[3], (zd + b[4]) / 2 + 3), 'strip');
+      top = Math.min(top, P(b[0], b[1], b[4])[1]);
+    }
+  }
+  const liveS = SESSIONS.filter((x) => x.project === p.id && x.state !== 'ended').reverse();
+  h += '<g class="toks">' + liveS.map((x, i) => tokenSVG(g, i, acc(x.account).tool, eff(x) === 'waiting' ? 'ask' : 'run', newTok === x.id)).join('') + '</g>';
+  // the floating label card; under it, a row for what needs you and for pinning a temporary station
+  const waits = SESSIONS.filter((x) => x.project === p.id && x.state === 'waiting');
+  const under = !p.pad && (temp || waits.length > 0);
+  let w = 150, hh = 44, x, y;
+  if (p.pad) {
+    const pc = P((x0 + x1) / 2, (y0 + y1) / 2, zs); w = 126; hh = 42;
+    if (g.card === 'side') { x = pc[0] + (x1 - x0) * T + 14; y = pc[1] - hh / 2; } else { x = pc[0] - 40; y = pc[1] - (y1 - y0) * T / 2 - 10 - hh; }
+  } else { x = cx - w / 2; y = top - 8 - (under ? 27 : 0) - hh; }
+  x = Math.max(8, Math.min(VW - w - 8, x)); y = Math.max(6, y);
+  const stackB = y + hh + (under ? 27 : 0);
+  if (!p.pad) h += `<line class="card-lead" x1="${f1(cx)}" y1="${f1(stackB)}" x2="${f1(cx)}" y2="${f1(top - 6)}"/><rect class="card-end" x="${f1(cx - 2.5)}" y="${f1(top - 8.5)}" width="5" height="5" transform="rotate(45 ${f1(cx)} ${f1(top - 6)})"/>`;
+  else if (g.card === 'side') h += `<line class="card-lead" x1="${f1(x)}" y1="${f1(y + hh / 2)}" x2="${f1(x - 12)}" y2="${f1(y + hh / 2)}"/>`;
+  h += `<rect class="card-bg" x="${f1(x)}" y="${f1(y)}" width="${w}" height="${hh}" rx="4"/>`;
+  h += `<text class="c-name" x="${f1(x + 11)}" y="${f1(y + 19)}">${p.name}</text>`;
+  h += `<path class="c-sel" transform="translate(${f1(x + w - 19)} ${f1(y + 9)})" d="M0 4.5l3.2 3.2L10 .5"/>`;
+  const k = c.ask && !c.run ? 'ask' : c.run ? 'run' : 'idle';
+  h += `<path class="c-glyph ${k}" fill-rule="evenodd" transform="translate(${f1(x + 11)} ${f1(y + hh - 17)})" d="${GLYPH[k]}"/>`;
+  h += `<text class="c-sub" x="${f1(x + 25)}" y="${f1(y + hh - 9)}">${subT}</text>`;
+  h += '</g>';
+  if (under) {
+    const uy = y + hh + 3, pinW = !temp ? 0 : waits.length ? 50 : w, nw = w - pinW - (pinW ? 4 : 0);
+    if (waits.length) {
+      const open = waits.filter((s) => eff(s) === 'waiting'), done = !open.length, sid = (open[0] || waits[0]).id;
+      const word = done ? (nw < 120 ? 'Answered' : 'Answered, running') : nw < 120 ? 'Needs you' : `Needs you: ${open.length} ${open.length === 1 ? 'question' : 'questions'}`;
+      h += `<g class="needs${done ? ' is-done' : ''}" data-sid="${sid}" tabindex="0" role="button" aria-label="${done ? `${p.name}: question answered. Open the session` : `${p.name} needs you: open the question, ${esc(open[0].question)}`}">` +
+        `<rect class="needs-bg" x="${f1(x)}" y="${f1(uy)}" width="${nw}" height="24" rx="4"/>` +
+        `<circle class="needs-ping" cx="${f1(x + 15)}" cy="${f1(uy + 12)}" r="4"/><circle class="needs-dot" cx="${f1(x + 15)}" cy="${f1(uy + 12)}" r="3.5"/>` +
+        `<text class="needs-t" x="${f1(x + 28)}" y="${f1(uy + 16)}">${word}</text></g>`;
+    }
+    if (temp) {
+      const px = x + w - pinW;
+      h += `<g class="pinbtn" data-pin="${p.id}" tabindex="0" role="button" aria-label="Pin ${p.name}: keep its station on the map">` +
+        `<rect class="pin-bg" x="${f1(px)}" y="${f1(uy)}" width="${pinW}" height="24" rx="4"/>` +
+        `<path class="pin-i" transform="translate(${f1(px + 7)} ${f1(uy + 4)}) scale(.667)" d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>` +
+        `<text class="pin-t" x="${f1(px + 26)}" y="${f1(uy + 16)}">${pinW > 60 ? 'Pin project' : 'Pin'}</text></g>`;
+    }
+  }
+  return h;
+}
+function conduitSVG(id, ptsG, on) {
+  const d = pp(ptsG.map((g) => P(g[0], g[1])));
+  const pulse = on === 'run' && !reduced ? `<circle class="c-pulse" r="2.4"><animateMotion dur="${id.startsWith('out-') ? 2.2 : 3.4}s" repeatCount="indefinite" path="M${d.split(' ').join(' L')}"/></circle>` : '';
+  return `<g class="conduit" data-c="${id}" data-on="${on}"><polyline class="c-base" points="${d}"/><polyline class="c-glow" filter="url(#f-glow)" points="${d}"/><polyline class="c-line" points="${d}"/>${pulse}</g>`;
+}
+function coreSVG() {
+  const t = P(-0.7, -0.7, 50), cx = P(0, 0)[0], cap = pp([P(-0.7, -0.7, 50), P(0.7, -0.7, 50), P(0.7, 0.7, 50), P(-0.7, 0.7, 50)]);
+  return `<g class="core"><polygon class="st-shadow" filter="url(#f-shadow)" transform="translate(${f1(14 * K)} ${f1(11 * K)})" points="${foot(-1.5, -1.5, 1.5, 1.5)}"/>` +
+    `<polygon class="core-glow" filter="url(#f-glow)" points="${foot(-1.5, -1.5, 1.5, 1.5, 0.1)}"/>` +
+    box(-1.5, -1.5, 1.5, 1.5, 0, 8, 'slab') + box(-1.1, -1.1, 1.1, 1.1, 8, 14, 'deck') + box(-0.7, -0.7, 0.7, 0.7, 14, 50, 'blk') +
+    line(P(-0.5, 0.7, 26), P(0.5, 0.7, 26), 'core-strip') + line(P(-0.5, 0.7, 38), P(0.5, 0.7, 38), 'core-strip') +
+    line(P(0.7, -0.5, 26), P(0.7, 0.5, 26), 'core-strip') + line(P(0.7, -0.5, 38), P(0.7, 0.5, 38), 'core-strip') +
+    `<polygon class="core-glow" filter="url(#f-glow)" points="${cap}"/><polygon class="core-top" points="${cap}"/>` +
+    `<rect class="info-bg" x="${f1(cx - 66)}" y="${f1(t[1] - 54)}" width="132" height="40" rx="4"/>` +
+    `<text class="c-name" x="${f1(cx - 56)}" y="${f1(t[1] - 36)}">WORKSTATION</text><text class="c-sub" x="${f1(cx - 56)}" y="${f1(t[1] - 21)}">this computer</text></g>`;
+}
+/* the other computer, at the edge of the map; its lines reach the stations where it runs a session */
+function outpostSVG() {
+  const o = LAY.outpost, [x0, y0, x1, y1] = o.fp, c = P((x0 + x1) / 2, (y0 + y1) / 2, 20), cx = c[0];
+  const n = SESSIONS.filter((s) => s.computer === 'LAPTOP' && s.state !== 'ended').length;
+  const lx = Math.max(8, Math.min(VW - 120, cx - 56)), ly = o.label === 'below' ? P(x1, y1)[1] + 12 : c[1] - 66;
+  return `<g class="outpost"><polygon class="st-shadow" filter="url(#f-shadow)" transform="translate(${f1(10 * K)} ${f1(8 * K)})" points="${foot(x0, y0, x1, y1)}"/>` +
+    box(x0, y0, x1, y1, 0, 6, 'slab') + box(x0 + 0.4, y0 + 0.4, x1 - 0.4, y1 - 0.4, 6, 20, 'blk') +
+    `<line class="ant" x1="${f1(cx)}" y1="${f1(c[1])}" x2="${f1(cx)}" y2="${f1(c[1] - 15)}"/><circle class="ant-tip" cx="${f1(cx)}" cy="${f1(c[1] - 16)}" r="2.2"/>` +
+    `<rect class="info-bg" x="${f1(lx)}" y="${f1(ly)}" width="112" height="40" rx="4"/>` +
+    `<text class="c-name" x="${f1(lx + 10)}" y="${f1(ly + 18)}">LAPTOP</text><text class="c-sub" x="${f1(lx + 10)}" y="${f1(ly + 33)}">online, ${n ? n + (n === 1 ? ' session' : ' sessions') : 'no sessions'}</text></g>`;
+}
+function buildMap(newTok) {
+  fit();
+  const map = $('#map'), af = document.activeElement;
+  const back = af && map.contains(af) ? (af.id ? '#' + af.id : af.dataset.pin ? `.pinbtn[data-pin="${af.dataset.pin}"],#st-${af.dataset.pin}` : af.dataset.sid ? `.needs[data-sid="${af.dataset.sid}"]` : '') : '';
+  for (const k of Object.keys(GEO)) delete GEO[k];
+  const shown = onMap().filter((p) => LAY.plots[p.id]);
+  for (const p of shown) GEO[p.id] = geoFor(p, LAY.plots[p.id]);
+  let h = `<defs>
+    <filter id="f-glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="4"/></filter>
+    <filter id="f-shadow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="7"/></filter>
+    <radialGradient id="g-fade" cx="50%" cy="50%" r="50%"><stop class="m-stop" offset="0" stop-opacity="1"/><stop class="m-stop" offset=".62" stop-opacity=".8"/><stop class="m-stop" offset="1" stop-opacity="0"/></radialGradient>
+    <mask id="m-fade" maskUnits="userSpaceOnUse" x="${-VW / 2}" y="${-VH / 2}" width="${VW * 2}" height="${VH * 2}"><ellipse cx="${VW / 2}" cy="${VH / 2}" rx="${VW * 0.8}" ry="${VH * 0.84}" fill="url(#g-fade)"/></mask>
+  </defs><g mask="url(#m-fade)">`;
+  for (let i = -44; i <= 44; i++) {
+    const m = i % 4 === 0 ? ' major' : '';
+    h += line(P(i, -44), P(i, 44), 'g-line' + m) + line(P(-44, i), P(44, i), 'g-line' + m);
+  }
+  h += '</g><g id="conduits">';
+  for (const p of shown) h += conduitSVG(p.id, GEO[p.id].conduit, counts(p.id).local ? 'run' : '');
+  for (const [pid, pts] of Object.entries(LAY.outpost.links)) {
+    if (!GEO[pid]) continue;
+    const far = SESSIONS.filter((s) => s.project === pid && s.computer === 'LAPTOP');
+    h += conduitSVG('out-' + pid, pts, far.some((s) => eff(s) === 'waiting') ? 'ask' : far.some((s) => eff(s) === 'running') ? 'run' : '');
+  }
+  h += '</g>';
+  // back to front, so nearer things cover farther ones
+  const mid = (fp) => (fp[0] + fp[2] + fp[1] + fp[3]) / 2;
+  const things = [...shown.map((p) => [mid(GEO[p.id].fp), () => stationSVG(p, GEO[p.id], newTok)]), [0.01, coreSVG], [mid(LAY.outpost.fp), outpostSVG]];
+  things.sort((a, b) => a[0] - b[0]);
+  for (const t of things) h += t[1]();
+  h += '<g id="fx"></g><g id="flyer"></g>';
+  map.innerHTML = h;
+  if (back) $(back, map)?.focus();
+}
+function selectStation(id) {
+  ui.station = id; ui.done = null;
+  $$('.station').forEach((g) => g.setAttribute('aria-pressed', String(g.dataset.st === id)));
+  renderLaunch(); renderDrawer(); renderStList();
+}
+function selectUnit(id) {
+  ui.unit = id; ui.done = null;
+  $$('.unit-pick').forEach((b) => b.setAttribute('aria-pressed', String(b.closest('.unit').dataset.acc === id)));
+  renderLaunch();
+}
+
+/* the one authored moment: the unit's token travels the conduit to its station */
+function flyToken(a, st, then) {
+  const g = GEO[st.id], slotI = SESSIONS.filter((x) => x.project === st.id && x.state !== 'ended').length;
+  const [gx, gy] = g.slots[slotI % g.slots.length], e0 = P(gx, gy, g.deck || g.slab), end = [e0[0], e0[1] - 21];
+  const path = [P(0, 0, 62), ...g.conduit.map((q) => P(q[0], q[1], 10)), end];
+  if (reduced) { then(); return; }
+  const seg = [], fly = $('#flyer'); let total = 0;
+  for (let i = 1; i < path.length; i++) { const l = Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]); seg.push(l); total += l; }
+  fly.innerHTML = `<rect class="tk-chip" x="-10" y="-10" width="20" height="20" rx="4"/><image href="../shared/icons/${a.tool}.svg" x="-7" y="-7" width="14" height="14"/>`;
+  const dur = Math.min(1300, 520 + total * 2.6), t0 = performance.now();
+  const step = (now) => {
+    let t = Math.min(1, (now - t0) / dur); t = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    let d = t * total, i = 0; while (i < seg.length - 1 && d > seg[i]) { d -= seg[i]; i++; }
+    const f = seg[i] ? d / seg[i] : 1, x = path[i][0] + (path[i + 1][0] - path[i][0]) * f, y = path[i][1] + (path[i + 1][1] - path[i][1]) * f;
+    $('#flyer').setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
+    if (t < 1) requestAnimationFrame(step);
+    else { $('#flyer').innerHTML = ''; then(); }
+  };
+  requestAnimationFrame(step);
+}
+function launch() {
+  const a = acc(ui.unit), st = station(ui.station);
+  if (!a || !st || a.cant || ui.busy) return;
+  ui.busy = true; renderLaunch(true);
+  // a folder with no station yet (not pinned, nothing running) gets its temporary station as the session starts
+  if (ui.view === 'list' || !GEO[st.id]) { finish(); return; }
+  flyToken(a, st, finish);
+  function finish() {
+    const s = { id: 'n' + (ALL_SESSIONS.length + 1), title: 'New session', project: st.id, account: a.id, computer: 'WORKSTATION', state: 'running', when: 'running, just started',
+      last: 'The terminal is open and waiting for your first message.', isNew: true, demo6: !!st.demo6 };
+    ALL_SESSIONS.unshift(s); syncSessions();
+    ui.busy = false; ui.done = s.id;
+    refreshAll(s.id); renderLaunch(true);
+    const g = GEO[st.id];
+    if (g && !reduced && ui.view === 'map') {
+      $('#fx').innerHTML = `<polygon class="burst" points="${foot(g.fp[0], g.fp[1], g.fp[2], g.fp[3], 0.3)}"/>`;
+      setTimeout(() => { const fx = $('#fx'); if (fx) fx.innerHTML = ''; }, 900);
+    }
+  }
+}
+
+/* ---------- start from a session: the last ended ones, and a new one in a folder ---------- */
+function renderResume() {
+  const rec = SESSIONS.filter((s) => s.state === 'ended').sort((a, b) => a.rank - b.rank).slice(0, 3);
+  $('#resumes').innerHTML = rec.map((s) => { const a = acc(s.account), p = station(s.project);
+    return `<button class="resume" type="button" data-resume="${s.id}" title="Resume “${esc(s.title)}”: ${a.id}, ${s.msgs} messages, ended ${s.when}">${tok(a.tool, 'tok-sm')}<span class="resume-text"><span class="resume-t">${esc(s.title)}</span>` +
+      `<span class="resume-s"><b>Resume</b> ${p.pad ? 'with no folder' : 'in ' + p.name}, ended ${s.when}</span></span></button>`; }).join('') || '<p class="empty" style="padding:0">No ended sessions to pick up.</p>';
+  $('#new-menu').innerHTML = `<p class="menu-h">Start a new session in</p>` +
+    projects().filter((p) => !p.pad).map((p) => `<button class="menu-item" type="button" data-folder="${p.id}">${ic('folder')}<span>${p.name}</span><small>${p.pinned ? 'Pinned' : 'Not pinned'}</small></button>`).join('') +
+    `<div class="menu-sep"></div><button class="menu-item" type="button" data-folder="none">${ic('term')}<span>No folder</span><small></small></button>` +
+    `<button class="menu-item" type="button" data-folder="choose">${ic('plus')}<span>Another folder</span><small>Opens the chooser</small></button>`;
+}
+function closeMenu(focus) {
+  const m = $('#new-menu'); if (m.hidden) return;
+  m.hidden = true; $('#new-btn').setAttribute('aria-expanded', 'false'); if (focus) $('#new-btn').focus();
+}
+function wireLaunch() {
+  const btn = $('#new-btn'), m = $('#new-menu');
+  btn.onclick = () => { if (!m.hidden) { closeMenu(); return; } m.hidden = false; btn.setAttribute('aria-expanded', 'true'); $('.menu-item', m)?.focus(); };
+  $('.menu-wrap').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { closeMenu(true); return; }
+    const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0; if (!d || m.hidden) return;
+    e.preventDefault(); const items = $$('.menu-item', m); items[(items.indexOf(document.activeElement) + d + items.length) % items.length].focus();
+  });
+  m.addEventListener('click', (e) => {
+    const it = e.target.closest('[data-folder]'); if (!it) return;
+    const id = it.dataset.folder;
+    if (id === 'choose') { closeMenu(true); toast('Opens the folder chooser. A session in a new folder gets a temporary station; pin its project from the session to keep it.'); return; }
+    closeMenu(); selectStation(id); $('#go')?.focus();
+  });
+  $$('[data-demo]').forEach((b) => { b.onclick = () => { setDemo(+b.dataset.demo); b.focus(); }; });
+}
+
+/* ---------- launch preview ---------- */
+function renderLaunch(keepFocus) {
+  const el = $('#launch'), a = acc(ui.unit), st = station(ui.station);
+  const hadFocus = keepFocus || el.contains(document.activeElement);
+  let slots = '', why = '', act = '';
+  if (a) {
+    slots += `<div class="slot${a.cant ? ' is-bad' : ''}">${tok(a.tool, '', !!a.cant)}<div class="slot-text"><span class="slot-val">${a.id}</span><span class="slot-sub">${TOOLS[a.tool]}${a.plan ? ', ' + a.plan : ''}</span></div></div>`;
+  } else slots += `<div class="slot is-empty"><div class="slot-text"><span class="slot-val">No unit</span><span class="slot-sub">Pick an account in the roster</span></div></div>`;
+  slots += `<span class="slot-join">${ic('chev')}</span>`;
+  slots += `<div class="slot slot-station"><span class="where-ic">${ic(st.pad ? 'term' : 'base')}</span><div class="slot-text"><span class="slot-val">${st.name}</span><span class="slot-sub ${st.pad ? '' : 'mono'}" title="${esc(st.path)}">${st.pad ? 'Starts without a project folder' : esc(st.path)}</span></div></div>`;
+  slots += `<span class="slot-join slot-comp">${ic('chev')}</span>`;
+  slots += `<div class="slot slot-comp"><span class="where-ic">${ic('desktop')}</span><div class="slot-text"><span class="slot-val">WORKSTATION</span><span class="slot-sub">this computer</span></div></div>`;
+  let whyCls = '';
+  if (a && a.cant) {
+    const alt = acc(a.alt);
+    why = `${a.id} cannot start a session: ${a.cant}.`; whyCls = ' is-bad';
+    act = (a.state === 'expired' ? `<button class="btn" type="button" data-toast="Opens the Claude Code login for client-acme.">Log in</button>` : '') +
+      `<button class="btn btn-go" type="button" data-use="${alt.id}">Use ${alt.id}</button>`;
+  } else if (ui.busy) {
+    why = `Sending ${a.id} to ${st.name}.`;
+    act = `<button class="btn btn-go" type="button" disabled>Starting</button>`;
+  } else if (ui.done) {
+    why = `${ic('check')} Session started: ${TOOLS[a.tool]} is running as ${a.id} at ${st.name}, and its terminal is open on WORKSTATION.`; whyCls = ' is-ok';
+    act = `<button class="btn btn-go" type="button" id="go">${ic('run')}Start another</button>`;
+  } else {
+    why = a.why + (!st.pad && !st.pinned && !isLive(st.id) ? ` ${st.name} is not pinned: it gets a temporary station while this runs.` : '');
+    act = `<button class="btn btn-go" type="button" id="go">${ic('run')}Start session</button>`;
+  }
+  el.innerHTML = `<span class="l-label">Or pick a unit, then a station</span><div class="launch-slots">${slots}</div><div class="launch-act">${act}</div><p class="launch-why${whyCls}"><span>${why}</span></p>`;
+  const go = $('#go', el); if (go) go.onclick = launch;
+  const use = $('[data-use]', el); if (use) use.onclick = () => { selectUnit(use.dataset.use); $('#go')?.focus(); };
+  if (hadFocus) $('.launch-act .btn-go', el)?.focus();
+}
+
+/* ---------- roster on Base ---------- */
+function unitBars(a) {
+  if (a.bars) return a.bars.filter(Boolean).filter((b) => b[0] !== 'Fable').map(([l, p]) =>
+    `<span class="bar-row"><span>${l}</span>${cells(p)}<span class="pct num" data-tone="${tone(p)}">${p}%<small>left</small></span></span>`).join('');
+  if (a.state === 'expired') return `<span class="bar-row"><span>Limits</span><span class="wide">${unreadCells()}<b>not read</b></span></span>`;
+  if (a.state === 'payg') return `<span class="bar-row"><span>Spend</span><span class="wide"><span class="rail-line"></span><b class="num">≈ $4.20 today</b></span></span>`;
+  return `<span class="bar-row"><span>Limits</span><span class="wide"><span class="rail-line"></span><b>no plan limit</b></span></span>`;
+}
+function renderUnits() {
+  $('#units').innerHTML = ACCOUNTS.map((a) => `
+    <div class="unit" data-acc="${a.id}" ${a.cant ? 'data-cant' : ''}>
+      <button class="unit-pick" type="button" draggable="true" aria-pressed="${ui.unit === a.id}" aria-label="${a.id}, ${TOOLS[a.tool]}, ${a.word}, ${a.short}. ${a.cant ? 'Cannot start a session' : 'Select this unit'}">
+        ${tok(a.tool, '', !!a.cant)}
+        <span class="unit-body">
+          <span class="unit-top"><span class="unit-name">${a.id}</span>${a.rec ? '<span class="tag tag-rec">Recommended</span>' : ''}</span>
+          <span class="unit-line"><span class="st st-${a.state}">${ic(STATE_IC[a.state])}${a.word}</span><span class="rest">${a.short}</span></span>
+          ${unitBars(a)}
+        </span>
+      </button>
+      ${a.state === 'expired' ? '<button class="btn unit-fix" type="button" data-toast="Opens the Claude Code login for client-acme.">Log in</button>' : ''}
+    </div>`).join('');
+  $$('.unit-pick').forEach((b) => {
+    const id = b.closest('.unit').dataset.acc;
+    b.onclick = () => selectUnit(id);
+    b.ondragstart = (e) => { e.dataTransfer.setData('text/plain', id); e.dataTransfer.effectAllowed = 'copy'; selectUnit(id); };
+  });
+}
+
+/* ---------- drawer + list ---------- */
+/* pinned or not is said in words, and every place that shows a session offers the pin of its project */
+const pinTag = (p) => (p.pad ? '' : p.pinned ? `<span class="tag">${ic('pin')}Pinned</span>` : `<span class="tag tag-temp">Not pinned</span>`);
+const pinBtn = (p) => (p.pad ? '' : `<button class="btn btn-sm btn-quiet" type="button" data-pin="${p.id}" aria-label="${p.pinned ? 'Unpin' : 'Pin'} ${p.name}">${ic('pin')}${p.pinned ? 'Unpin' : 'Pin project'}</button>`);
+function sessionRow(s, withStation) {
+  const a = acc(s.account), where = `${s.account} on ${s.computer}`, e = eff(s), p = station(s.project), at = withStation ? p.name + ', ' : '';
+  const meta = e === 'waiting'
+    ? `<span class="q">Asks: ${esc(s.question)}</span> ${at}${where}, ${s.when}`
+    : `${at}${where}, ${e === 'ended' ? 'ended ' + s.when + ', ' + s.msgs + ' messages' : (s.state === 'waiting' ? 'answered, running again' : s.when)}`;
+  const btn = e === 'waiting' ? (s.id === 's1' ? `<a class="btn btn-sm btn-ask" href="#session">Answer</a>` : `<button class="btn btn-sm btn-ask" type="button" data-open="${s.id}">Answer</button>`)
+    : e === 'running' ? `<button class="btn btn-sm" type="button" data-toast="Following “${esc(s.title)}” in its terminal on ${s.computer}.">Follow</button>`
+    : `<button class="btn btn-sm" type="button" data-resume="${s.id}">Resume</button>`;
+  return `<div class="srow${s.isNew && ui.done === s.id ? ' is-new' : ''}">${stWord(e)}<span class="srow-main"><button class="linkish srow-title" type="button" data-open="${s.id}">${esc(s.title)}</button><span class="srow-meta">${meta}</span></span><span class="row-acts">${withStation ? pinBtn(p) : ''}${btn}</span></div>`;
+}
+function renderDrawer() {
+  const st = station(ui.station), list = SESSIONS.filter((s) => s.project === st.id), off = !st.pad && !st.pinned && !isLive(st.id);
+  $('#drawer').innerHTML = `<div class="drawer-head"><h2>${st.name}</h2>${off ? '<span class="tag tag-temp">Not pinned, off the map</span>' : pinTag(st)}<span class="path">${esc(st.path)}</span>
+    ${pinBtn(st)}<button class="btn btn-sm" type="button" id="dr-log">Open in Logbook</button></div>
+    <div class="srows">${list.length ? list.map((s) => sessionRow(s)).join('') : '<p class="empty">No sessions here yet. Pick a unit and start one.</p>'}</div>`;
+  $('#dr-log').onclick = () => { ui.sel = list[0] ? list[0].id : ui.sel; ui.fState = 'all'; ui.fTool = 'all'; renderLog(); location.hash = '#work'; };
+}
+function renderStList() {
+  const live = SESSIONS.filter((s) => s.state !== 'ended');
+  $('#stlist').innerHTML = `<table class="tbl"><thead><tr><th>Station</th><th class="r">Running</th><th class="r">Waiting</th><th class="r">Ended</th><th></th></tr></thead><tbody>` +
+    onMap().map((s) => { const c = counts(s.id), sel = ui.station === s.id, w = SESSIONS.find((x) => x.project === s.id && eff(x) === 'waiting');
+      return `<tr class="${sel ? 'is-sel' : ''}"><td><div class="stname">${s.name}${pinTag(s)}</div><div class="path">${esc(s.path)}</div></td>
+        <td class="r num">${c.run}</td><td class="r num">${w ? (w.id === 's1' ? `<a class="btn btn-sm btn-ask" href="#session">${c.ask} question</a>` : `<button class="btn btn-sm btn-ask" type="button" data-open="${w.id}">${c.ask} question</button>`) : 0}</td><td class="r num">${c.end}</td>
+        <td class="r"><span class="row-acts">${pinBtn(s)}<button class="btn btn-sm" type="button" data-pick="${s.id}" aria-pressed="${sel}">${sel ? ic('check') + 'Selected' : 'Select station'}</button></span></td></tr>`; }).join('') +
+    `</tbody></table><h2 class="sub-h">Running now, on all computers</h2><div style="padding:0 10px">${live.map((s) => sessionRow(s, true)).join('')}</div>`;
+  $$('[data-pick]', $('#stlist')).forEach((b) => { b.onclick = () => { selectStation(b.dataset.pick); $(`[data-pick="${b.dataset.pick}"]`)?.focus(); }; });
+}
+function renderPills() {
+  const run = SESSIONS.filter((s) => eff(s) === 'running').length, ask = SESSIONS.filter((s) => eff(s) === 'waiting');
+  $('#pill-run').innerHTML = `${ic('run')}<span class="num">${run}</span> running`;
+  const p = $('#pill-ask');
+  if (!ask.length) { p.className = 'pill'; p.innerHTML = `${ic('check')}Nothing needs you`; p.setAttribute('href', '#work'); }
+  else { p.className = 'pill is-ask'; p.innerHTML = `${ic('ask')}<span class="num">${ask.length}</span> ${ask.length === 1 ? 'needs' : 'need'} you`; p.setAttribute('href', ask.some((s) => s.id === 's1') ? '#session' : '#work'); }
+}
+
+/* ---------- logbook: sessions ---------- */
+const glyph = (k) => `<svg class="iso-glyph ${k}" viewBox="0 0 22 22" aria-hidden="true"><polygon class="a" points="11,3 20,7.5 11,12 2,7.5"/><polygon class="b" points="2,7.5 11,12 11,19 2,14.5"/><polygon class="c" points="20,7.5 11,12 11,19 20,14.5"/></svg>`;
+function renderLog() {
+  const n = (f) => SESSIONS.filter((s) => f === 'all' || eff(s) === f).length;
+  $('#state-chips').innerHTML = [['all', 'All'], ['running', 'Running'], ['waiting', 'Needs you'], ['ended', 'Ended']].map(([k, l]) =>
+    `<button class="chip" type="button" data-f="${k}" aria-pressed="${ui.fState === k}">${l}<span class="n num">${n(k)}</span></button>`).join('');
+  $('#tool-chips').innerHTML = `<button class="chip" type="button" data-t="all" aria-pressed="${ui.fTool === 'all'}">All tools</button>` + Object.keys(TOOLS).map((t) =>
+    `<button class="chip" type="button" data-t="${t}" aria-pressed="${ui.fTool === t}" title="${TOOLS[t]}">${tok(t, 'tok-sm')}${TOOLS[t]}</button>`).join('');
+  $$('#state-chips .chip').forEach((b) => { b.onclick = () => { ui.fState = b.dataset.f; renderLog(); $(`#state-chips [data-f="${ui.fState}"]`).focus(); }; });
+  $$('#tool-chips .chip').forEach((b) => { b.onclick = () => { ui.fTool = b.dataset.t; renderLog(); $(`#tool-chips [data-t="${ui.fTool}"]`).focus(); }; });
+  const show = SESSIONS.filter((s) => (ui.fState === 'all' || eff(s) === ui.fState) && (ui.fTool === 'all' || acc(s.account).tool === ui.fTool));
+  let h = '';
+  for (const st of projects()) {
+    const l = show.filter((s) => s.project === st.id); if (!l.length) continue;
+    const c = counts(st.id), k = c.ask ? 'g-ask' : c.run ? 'g-live' : '';
+    h += `<div class="lgroup-h">${glyph(k)}<h2>${st.name}</h2>${pinTag(st)}<span class="path">${st.pad ? '' : esc(st.path)}</span><span class="cnt">${subText(st.id)}</span>${pinBtn(st)}</div><div class="lrows" role="listbox" aria-label="${st.name} sessions">`;
+    h += l.map((s) => { const a = acc(s.account), e = eff(s);
+      return `<button class="lrow" type="button" role="option" data-s="${s.id}" aria-selected="${ui.sel === s.id}">${stWord(e)}<span class="mainc"><span class="t">${esc(s.title)}</span>
+        <span class="who">${tok(a.tool, 'tok-sm')}${a.id}${s.computer === 'LAPTOP' ? `<span class="tag tag-remote">${ic('laptop')}on LAPTOP</span>` : '<span class="dim">on WORKSTATION</span>'}</span></span>
+        <span class="dim when num">${e === 'ended' ? 'ended ' + s.when : s.state === 'waiting' && e === 'running' ? 'running again' : s.when}</span></button>`; }).join('') + '</div>';
+  }
+  $('#log-list').innerHTML = h || '<p class="empty" style="padding:24px 4px">No sessions match these filters.</p>';
+  const rows = $$('.lrow');
+  rows.forEach((b, i) => {
+    b.onclick = () => { ui.sel = b.dataset.s; rows.forEach((r) => r.setAttribute('aria-selected', String(r === b))); renderInsp(); };
+    b.ondblclick = () => { if (b.dataset.s === 's1' && eff(sess('s1')) === 'waiting') location.hash = '#session'; };
+    b.onkeydown = (e) => { const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0; if (!d) return; e.preventDefault(); const nx = rows[i + d]; if (nx) { nx.focus(); nx.click(); } };
+  });
+  renderInsp();
+}
+function renderInsp() {
+  const s = (SESSIONS.includes(sess(ui.sel)) && sess(ui.sel)) || SESSIONS[0], a = acc(s.account), st = station(s.project);
+  const e = eff(s), again = s.state === 'waiting' && e === 'running', remote = s.computer === 'LAPTOP';
+  let acts = '', notes = '';
+  if (e === 'waiting') acts = (s.id === 's1' ? `<a class="btn btn-ask" href="#session">Answer the question</a>`
+    : `<button class="btn btn-ask" type="button" data-toast="Opens “${esc(s.title)}” at its question, as the invoice session does. Only that one transcript is built in this mock-up.">Answer the question</button>`) +
+    `<button class="btn" type="button" data-toast="Following the terminal on ${s.computer}.">Follow</button>`;
+  else if (e === 'running') acts = `<button class="btn btn-go" type="button" data-toast="Following “${esc(s.title)}” in its terminal on ${s.computer}.">Follow</button>${s.id === 's1' ? '<a class="btn" href="#session">Open transcript</a>' : `<button class="btn" type="button" data-toast="Opens the full transcript.">Open transcript</button>`}`;
+  else if (a.cant) {
+    acts = `<button class="btn btn-go" type="button" data-resume="${s.id}">Resume as ${a.alt}</button><button class="btn" type="button" disabled>Resume as ${a.id}</button>`;
+    notes += `<p class="note">${ic('alert')}<span>${a.id} cannot resume it: ${a.cant}.</span></p>`;
+  } else acts = `<button class="btn btn-go" type="button" data-resume="${s.id}">Resume</button><button class="btn" type="button" data-toast="Opens the full transcript.">Open transcript</button>`;
+  if (remote && e === 'ended') notes += `<p class="note">${ic('fork')}<span>This ran on LAPTOP. Resuming here makes a copy on WORKSTATION (a fork); the original stays on LAPTOP.</span></p>`;
+  if (remote && e !== 'ended') notes += `<p class="note">${ic('laptop')}<span>Running on LAPTOP. Follow opens its terminal from here.</span></p>`;
+  $('#insp').innerHTML = `<div style="display:grid;gap:8px">${stWord(e, e === 'ended' ? '' : ', ' + (again ? 'running again' : s.when.replace(/^(running|waiting),? /, '')))}<h2>${esc(s.title)}</h2></div>
+    <div class="insp-acts">${acts}</div>${notes}
+    <dl class="facts"><dt>Station</dt><dd>${st.name}${pinTag(st)}${st.pad ? '' : `<span class="path">${esc(st.path)}</span>`}${pinBtn(st)}</dd>
+      <dt>Account</dt><dd>${tok(a.tool, 'tok-sm')}${a.id}<span class="st st-${a.state}">${ic(STATE_IC[a.state])}${a.word}</span></dd>
+      <dt>Computer</dt><dd>${ic(remote ? 'laptop' : 'desktop')}${s.computer}${remote ? ', online' : ', this computer'}</dd>
+      <dt>${e === 'ended' ? 'Ended' : 'Activity'}</dt><dd>${e === 'ended' ? s.when + ', ' + s.msgs + ' messages' : (again ? 'running again after your answer' : s.when)}</dd></dl>
+    ${e === 'waiting' ? `<div class="block"><h3>Waiting on this question</h3><p class="quote">${esc(s.question)}</p></div>` : ''}
+    ${s.last ? `<div class="block"><h3>Last reply</h3><p>${esc(s.last)}</p></div>` : ''}
+    ${again ? `<div class="block"><h3>Your answer</h3><p>${esc(ui.answered)}</p></div>` : ''}
+    ${s.failed ? `<div class="block"><h3>Failed step, 1 command</h3><div class="fail"><code>${esc(s.failed.cmd)}</code><code class="err">${esc(s.failed.err)}</code></div></div>` : `<div class="block"><h3>Failed steps</h3><p style="color:var(--text-3);font-size:13px">None in this session.</p></div>`}`;
+}
+
+/* ---------- session: answer ---------- */
+function renderSessHead() {
+  const p = station('billing-api');
+  $('#sess-proj').innerHTML = `at <b>${p.name}</b>${pinTag(p)}${pinBtn(p)}`;
+}
+function initSession() {
+  const a = acc('claude-main');
+  $('#sess-unit').innerHTML = `<div class="where-row" style="margin-bottom:10px">${tok(a.tool)}<div><div class="v">${a.id}</div><div class="s">${TOOLS[a.tool]}, ${a.plan}. ${a.verdict}</div></div></div>
+    <div style="display:grid;gap:5px">${a.bars.map(([l, p]) => `<span class="bar-row"><span>${l}</span>${cells(p)}<span class="pct num">${p}%<small>left</small></span></span>`).join('')}</div>`;
+  $$('#ask-opts .btn:not(.btn-quiet)').forEach((b) => { b.onclick = () => {
+    if (ui.answered) return;
+    ui.answered = b.textContent.trim(); b.classList.add('is-pick');
+    $$('#ask-opts .btn').forEach((x) => { if (x !== b) x.disabled = true; });
+    $('#ask').classList.add('is-done');
+    $('#ask-top').innerHTML = `${ic('check')}Answer sent to LAPTOP. Claude is working again.`;
+    $('#sess-state').className = 'st st-running'; $('#sess-state').innerHTML = `${ic('run')}Running again`;
+    $('#thread').insertAdjacentHTML('beforeend', `<div class="msg you"><span class="by">You</span><p>${esc(ui.answered)}</p></div>`);
+    $('#thread').scrollTop = 1e6;
+    refreshAll();
+  }; });
+}
+
+/* ---------- roster screen ---------- */
+function renderRoster() {
+  const tools = Object.keys(TOOLS);
+  $('#ros-chips').innerHTML = `<button class="chip" type="button" data-t="all" aria-pressed="${ui.rosTool === 'all'}">All<span class="n num">${ACCOUNTS.length}</span></button>` + tools.map((t) =>
+    `<button class="chip" type="button" data-t="${t}" aria-pressed="${ui.rosTool === t}">${tok(t, 'tok-sm')}${TOOLS[t]}<span class="n num">${ACCOUNTS.filter((a) => a.tool === t).length}</span></button>`).join('');
+  $$('#ros-chips .chip').forEach((b) => { b.onclick = () => { ui.rosTool = b.dataset.t; renderRoster(); $(`#ros-chips [data-t="${ui.rosTool}"]`).focus(); }; });
+  const bar = (b) => b ? `<div class="r-bar"><div class="r-bar-top"><span>${b[0]}</span><span class="pct num" data-tone="${tone(b[1])}">${b[1]}%<small>left</small></span></div>${cells(b[1])}</div>` : '<div></div>';
+  let h = '';
+  for (const t of tools) {
+    if (ui.rosTool !== 'all' && ui.rosTool !== t) continue;
+    const l = ACCOUNTS.filter((a) => a.tool === t);
+    h += `<div class="rgroup-h">${tok(t, 'tok-sm')}<h2>${TOOLS[t]}</h2><span>${l.length} ${l.length === 1 ? 'account' : 'accounts'}</span></div><div class="rrows">`;
+    h += l.map((a) => {
+      let bars;
+      if (a.bars) bars = a.bars.map(bar).join('');
+      else if (a.state === 'expired') bars = `<div class="r-wide">${unreadCells(30).replace('class="cells', 'style="grid-template-columns:repeat(30,1fr);height:11px" class="cells')}<span><b>Not read</b> since the login expired</span></div>`;
+      else if (a.state === 'payg') bars = `<div class="r-wide"><span class="rail-line"></span><span><b class="num">≈ $4.20 today</b> pay per use, no plan limit</span></div>`;
+      else bars = `<div class="r-wide"><span class="rail-line"></span><span><b>No plan limits</b> nothing to run out of</span></div>`;
+      const btn = a.state === 'expired' ? `<button class="btn btn-ask" type="button" data-toast="Opens the Claude Code login for client-acme.">Log in</button>`
+        : a.cant ? `<button class="btn" type="button" disabled title="Used up, back 23:15">Start</button>`
+        : `<button class="btn${a.rec ? ' btn-go' : ''}" type="button" data-start="${a.id}">Start</button>`;
+      return `<div class="rrow" ${a.cant ? 'data-cant' : ''}><div class="r-unit">${tok(a.tool, '', !!a.cant)}<div style="min-width:0"><div class="r-name">${a.id}${a.main ? '<span class="tag">main</span>' : ''}</div><div class="r-plan">${a.plan || (a.state === 'expired' ? 'Plan not read' : 'No plan')}${a.rec ? ', recommended' : ''}</div></div></div>
+        <div class="r-bars">${bars}</div>
+        <div class="r-verdict"><span class="st st-${a.state}">${ic(STATE_IC[a.state])}${a.word}</span><p>${a.verdict}</p></div>${btn}</div>`;
+    }).join('') + '</div>';
+  }
+  h += `<div class="ros-legend"><span>${cells(75, 4)}has room</span><span>${cells(38, 4)}running low</span><span>${cells(0, 4)}0% left, used up</span><span>${unreadCells(4)}not read</span><span><span class="rail-line"></span>no plan limit</span></div>`;
+  $('#ros-list').innerHTML = h;
+  $$('[data-start]').forEach((b) => { b.onclick = () => { selectUnit(b.dataset.start); location.hash = '#home'; toast(`${b.dataset.start} is selected. Pick a station, then press Start session.`); }; });
+}
+
+/* ---------- usage ---------- */
+const DAYS = [['Thu', 31.0], ['Fri', 44.6], ['Sat', 9.2], ['Sun', 12.8], ['Mon', 52.3], ['Tue', 39.9], ['Wed', 48.2]];
+const BD = {
+  'By project': [['platform-gitops', 46], ['billing-api', 31], ['web-console', 19], ['No folder', 4]],
+  'By account': [['work-max', 44], ['claude-main', 27], ['codex-personal', 14], ['team-ci', 8], ['Others', 7]],
+  'By model': [['claude-opus-5-5', 52], ['claude-sonnet-5-5', 21], ['gpt-6.2-astra', 19], ['Others', 8]],
+};
+function renderUsage() {
+  const p = ui.period;
+  $$('#period button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.p === p)));
+  const head = { today: ['Today, Wednesday 2 December', 'End-of-day report so far, as of 14:20'], '7d': ['Last 7 days', 'Thursday 26 November to Wednesday 2 December'], '30d': ['Last 30 days', 'Only the last 7 days have been read'] }[p];
+  const unread = `<dd class="is-unread">${unreadCells(5)}not read</dd>`;
+  const ledger = p === 'today'
+    ? `<div><dt>Tokens</dt><dd>48.2M</dd></div><div><dt>Cost at list prices</dt><dd>≈ $61.40</dd></div><div><dt>Read from cache</dt><dd>94%</dd></div>`
+    : p === '7d'
+      ? `<div><dt>Tokens</dt><dd>238.0M</dd></div><div><dt>Cost at list prices</dt><dd>≈ $302.10</dd></div><div><dt>Busiest day</dt><dd>52.3M<small>Monday</small></dd></div>`
+      : `<div><dt>Tokens</dt>${unread}</div><div><dt>Cost at list prices</dt>${unread}</div><div><dt>Read so far, last 7 days</dt><dd>238.0M<small>≈ $302.10</small></dd></div>`;
+  const max = 60;
+  const cols = DAYS.map(([d, v], i) => {
+    const hot = i === 6, dim = p === 'today' && !hot;
+    return `<div class="col${hot ? ' is-hot' : ''}${dim ? ' is-dim' : ''}"><span class="v">${v.toFixed(1)}M</span><span class="b" style="height:${(v / max * 100 * 0.84).toFixed(1)}%"></span><span class="d">${d}${hot ? ', today' : ''}</span></div>`;
+  }).join('');
+  const share = p === '7d' ? 'Share of the last 7 days' : p === 'today' ? '7-day share; a per-day split is not read' : '7-day share; earlier days are not read';
+  $('#use').innerHTML = `<div class="use-top">
+      <div class="panel"><h2>${head[0]}</h2><p class="sub">${head[1]}</p><dl class="ledger num">${ledger}</dl></div>
+      <div class="panel"><h2>Tokens by day</h2><p class="sub">Millions of tokens, all computers${p === 'today' ? '. Today is highlighted.' : ''}</p>
+        <div class="chart"><div class="chart-y"><span style="bottom:calc(24px + (100% - 24px) * .84)">60M</span><span style="bottom:calc(24px + (100% - 24px) * .56)">40M</span><span style="bottom:calc(24px + (100% - 24px) * .28)">20M</span><span style="bottom:24px">0</span></div>
+        <div class="chart-plot"><i class="gl" style="bottom:84%"></i><i class="gl" style="bottom:56%"></i><i class="gl" style="bottom:28%"></i>
+        ${p === '30d' ? '<div class="unread-blk">23 earlier days<br>not read</div>' : ''}${cols}</div></div></div>
+    </div>
+    <div class="use-bd">${Object.entries(BD).map(([t, rows]) => `<div class="panel"><h2>${t}</h2><p class="sub">${share}</p><div class="bd">${rows.map(([n, v]) =>
+      `<div class="bd-row"><span class="nm${t === 'By model' && n !== 'Others' ? ' mono' : ''}">${n}</span><span class="p">${v}%</span><span class="tk2">${(v * 2.38).toFixed(1)}M</span><span class="track"><i style="transform:scaleX(${v / 52})"></i></span></div>`).join('')}</div></div>`).join('')}</div>`;
+}
+$$('#period button').forEach((b) => { b.onclick = () => { ui.period = b.dataset.p; renderUsage(); }; });
+$('#open-usage').onclick = () => { ui.period = 'today'; renderUsage(); location.hash = '#usage'; };
+
+/* ---------- projects placeholder ---------- */
+function renderProjects() {
+  $('#ph-projects').innerHTML = `<h2>Your project folders</h2><p>The full Projects screen (folders, tags and pins) is not built in the mock-up. A folder appears here once a session has run in it; pin it to keep its station on the Base map.</p>
+    <div class="ph-rows">${projects().map((s) => `<div class="ph-row">${ic(s.pad ? 'term' : 'folder')}<b>${s.name}</b><span class="${s.pad ? '' : 'mono'}">${esc(s.path)}</span>
+      <span class="row-acts">${pinTag(s)}${pinBtn(s)}<button class="btn btn-sm" type="button" data-show="${s.id}">Show on Base</button></span></div>`).join('')}</div>`;
+  $$('[data-show]').forEach((b) => { b.onclick = () => { selectStation(b.dataset.show); location.hash = '#home'; }; });
+}
+
+/* ---------- map events ---------- */
+function wireMap() {
+  const map = $('#map');
+  const act = (e, key) => {
+    const p = e.target.closest('.pinbtn'); if (p) { if (key) togglePin(p.dataset.pin, p); return true; } // a click is taken by the page's own pin handler
+    const n = e.target.closest('.needs'); if (n) { openSession(n.dataset.sid); return true; }
+    const g = e.target.closest('.station'); if (g) { selectStation(g.dataset.st); return true; }
+  };
+  map.addEventListener('click', (e) => act(e, false));
+  map.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { if (act(e, true)) e.preventDefault(); } });
+  map.addEventListener('dragover', (e) => { const g = e.target.closest('.station'); $$('.station.is-drop').forEach((x) => x !== g && x.classList.remove('is-drop')); if (g) { e.preventDefault(); g.classList.add('is-drop'); } });
+  map.addEventListener('dragleave', (e) => { if (!e.relatedTarget || !map.contains(e.relatedTarget)) $$('.station.is-drop').forEach((x) => x.classList.remove('is-drop')); });
+  map.addEventListener('drop', (e) => { const g = e.target.closest('.station'); $$('.station.is-drop').forEach((x) => x.classList.remove('is-drop')); if (!g) return; e.preventDefault(); const id = e.dataTransfer.getData('text/plain'); if (acc(id)) selectUnit(id); selectStation(g.dataset.st); $('#go')?.focus(); });
+  $$('.stage-tools .seg button').forEach((b) => { b.onclick = () => { ui.view = b.dataset.view; $('#stage').dataset.view = ui.view; $$('.stage-tools .seg button').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); }; });
+  // the stage changes size with the window: redraw at the new size, so labels keep their true size
+  let raf = 0;
+  new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { const st = $('#stage'); if (st.clientWidth > 200 && (st.clientWidth !== VW || st.clientHeight !== VH) && !ui.busy) buildMap(); }); }).observe($('#stage'));
+}
+
+/* ---------- settings: the app's real settings (app/ui/settings.js), saved as they change ---------- */
+const SET = { brand: 'hm', theme: 'system', quota_display: 'left', moving_routes: true, text_size: 'comfortable',
+  close_to_tray: true, session_hooks: true, request_seconds: 300, own_terminal: false, autostart: false, terminal: 'wt', on_path: true,
+  check_updates_at_launch: false, refresh_minutes: 5, live_quota: false, router_port: 15731, registry_path: '', log_enabled: true, log_level: 'warn',
+  backup_hours: 24, backup_keep: 10, backup_in_sync_folder: true, backup_transcripts: false,
+  archive_days: 0, archive_exclude: [], archive_big_mb: 0, archive_keep_days: 0, archive_seal: false, archive_in_sync_folder: true, archive_dir: '' };
+/* sample rows, so the list of backups has something to show */
+const BACKUPS = [{ label: 'Automatic', at: '2 Dec 2026, 02:14', kb: 412 }, { label: 'Automatic', at: '1 Dec 2026, 02:14', kb: 409 }, { label: 'Manual', at: '28 Nov 2026, 17:40', kb: 402 }];
+const kbText = (n) => (n >= 1024 ? (n / 1024).toFixed(1) + ' MB' : n + ' KB');
+const sRow = (key, title, text, ctl) => `<div class="set-row" data-key="setting-${key}"><div class="set-what"><b>${title}</b><p>${text}</p></div><div class="set-ctl">${ctl}</div></div>`;
+const sBlock = (key, title, text, ctl, more = '') => `<div class="set-row" data-key="block-${key}"><div class="set-what"><b>${title}</b><p>${text}</p></div><div class="set-ctl">${ctl}</div>${more}</div>`;
+const sSw = (key, label, word = '') => `<label class="sw">${word ? `<span class="sw-what">${word}</span>` : ''}<input type="checkbox" role="switch" data-set="${key}" ${SET[key] ? 'checked' : ''} aria-label="${label}"><i></i><span class="sw-word">${SET[key] ? 'On' : 'Off'}</span></label>`;
+const sSeg = (key, label, opts) => `<div class="seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-set="${key}" data-v="${v}" aria-pressed="${String(SET[key]) === String(v)}">${l}</button>`).join('')}</div>`;
+const sBtn = (label, act, cls = '', extra = '') => `<button class="btn btn-sm ${cls}" type="button" data-sact="${act}" ${extra}>${label}</button>`;
+/* Claude Code deletes transcripts after 30 days: said for the accounts nothing here copies in time (archive.rs, cleanup_risks) */
+function cleanupWhy() {
+  const age = SET.archive_days, root = !!SET.archive_dir;
+  if ((SET.backup_transcripts && SET.backup_hours > 0) || (age > 0 && age < 30 && root)) return '';
+  return age === 0 ? 'the archive is off and backups do not include transcripts' : !root ? 'the archive has no location' : `the archive waits ${age} days, and Claude Code deletes after 30`;
+}
+function setGroups() {
+  const s = SET, why = cleanupWhy(), claude = ACCOUNTS.filter((a) => a.tool === 'claude').map((a) => a.id);
+  const kept = ACCOUNTS.filter((a) => a.tool === 'claude' || a.tool === 'codex');
+  return [
+    ['appearance', 'Appearance',
+      sRow('brand', 'Theme', 'The look of this window. Harness is the default.', sSeg('brand', 'Theme', [['hm', 'Harness'], ['vg', 'VektraGrid']])) +
+      sRow('theme', 'Light and dark', 'Follow the system, or keep one.', sSeg('theme', 'Light and dark', [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']])) +
+      sRow('quota', 'Limits shown as', 'How much is left, or how much has gone. Applies to every ring and bar.', sSeg('quota_display', 'Limits shown as', [['left', 'Left'], ['used', 'Used']])) +
+      sRow('motion', 'Moving routes', 'Pulses along the live routes. Off, or the system\'s reduced motion, keeps them still.', sSw('moving_routes', 'Animate the routes')) +
+      sRow('textsize', 'Text size', 'Applies to every page. Comfortable keeps body text at 13 px.', sSeg('text_size', 'Text size', [['compact', 'Compact'], ['comfortable', 'Comfortable'], ['large', 'Large']]))],
+    ['window', 'Window and terminal',
+      sRow('tray', 'Close to the tray', 'The window hides and the app keeps refreshing. Quit from the tray menu.', sSw('close_to_tray', 'Keep running in the tray')) +
+      sRow('needs', 'Session states', 'Show when a session started here is working, needs you or is done.', sSw('session_hooks', 'Show session states')) +
+      sRow('request', 'Answer in the app', 'How long a permission request or a question waits for an answer here. After that only the terminal answers it.', sSeg('request_seconds', 'Answer in the app', [[0, 'Off'], [60, '1 min'], [300, '5 min'], [900, '15 min']])) +
+      sRow('ownterm', 'Own terminal', 'Reply to and stop a session from its page. Applies from the next start.', sSw('own_terminal', 'Use Harness Manager\'s own terminal')) +
+      sRow('auto', 'Launch at sign-in', 'Starts hidden in the tray when you sign in to Windows.', sSw('autostart', 'Start with Windows')) +
+      sRow('term', 'Terminal', 'Where Start and Resume open a console.', sSeg('terminal', 'Terminal', [['wt', 'Windows Terminal'], ['console', 'Console']])) +
+      sRow('cli-path', 'hrm on the PATH', s.on_path ? 'New terminals find this copy of hrm.' : 'New terminals do not find this copy of hrm.', s.on_path ? sBtn('Remove', 'path', '', 'aria-label="Remove hrm from the PATH"') : sBtn('Add', 'path', '', 'aria-label="Add hrm to the PATH"'))],
+    ['updates', 'Updates',
+      sRow('self', 'Harness Manager', 'Version 1.15.0. Looked for at launch and every hour; signed updates only.', sBtn('Check for updates', 'self-check')) +
+      sRow('upd', 'New versions of your tools', 'Ask vendors for new versions of Claude Code, Codex, OpenCode and Antigravity when the app starts.', sSw('check_updates_at_launch', 'Check at launch'))],
+    ['limits', 'Limits',
+      sRow('refresh', 'Refresh', 'How often usage and cached limits are read in the background.', sSeg('refresh_minutes', 'Refresh', [[1, '1 min'], [5, '5 min'], [15, '15 min']])) +
+      sRow('live', 'Live Claude limits', 'Ask Anthropic for current limits with the login Claude Code saved. Off, limits are as fresh as the account\'s last run.', sSw('live_quota', 'Ask Anthropic for current limits'))],
+    ['connections', 'Connections',
+      sRow('port', 'Router port', 'The local router that routed accounts talk to. It listens on 127.0.0.1 only.', `<input class="field f-num num" id="st-port" type="number" min="1" max="65535" value="${s.router_port}" aria-label="Port">${sBtn('Change', 'port')}`) +
+      sRow('reg', 'Account list', 'Where profiles.json lives. A path in a synced folder shares the accounts; keys and logins stay here.', `<input class="field f-path" id="st-reg" value="${esc(s.registry_path)}" placeholder="%APPDATA%\\HarnessManager\\profiles.json" aria-label="profiles.json path">${sBtn('Move…', 'reg')}`)],
+    ['log', 'Log',
+      sRow('log', 'Keep a log', 'Record diagnostic events; nothing leaves this computer.', sSw('log_enabled', 'Keep a log')) +
+      sRow('loglevel', 'Level', 'How much it records.', sSeg('log_level', 'Level', [['error', 'Errors'], ['warn', 'Warnings'], ['info', 'Everything']])) +
+      sRow('logfile', 'Log file', 'HarnessManager.log in the data folder; no keys or logins.', sBtn('Open log', 'log-open'))],
+    ['maintenance', 'Maintenance',
+      sRow('find', 'Find tools again', 'Add the main profiles of tools found on this computer.', sBtn('Find tools', 'detect')) +
+      sRow('import', 'Old launcher', 'Import accounts and keys from <span class="mono">claude-accounts.json</span>.', sBtn('Import…', 'import-ps')) +
+      sRow('relink', 'Link copies to the main profile', 'Replace independent copies with links to the main profile, so one change reaches every account.', sBtn('Link copies…', 'relink'))],
+    ['backups', 'Backups',
+      sRow('data', 'Data folder', 'The account list, settings, the usage database, backups and the log.', `<span class="pathv" title="%APPDATA%\\HarnessManager">%APPDATA%\\HarnessManager</span>${sBtn('Open', 'open-folder')}`) +
+      sRow('bk', 'Automatic backups', 'The account list, settings, usage and limits. Keys and logins never enter backups.',
+        `${sSeg('backup_hours', 'Back up every', [[0, 'Off'], [6, '6 h'], [12, '12 h'], [24, '24 h'], [168, 'Week']])}<label class="chk">Keep <select class="field" data-set="backup_keep" aria-label="Backups kept">${[3, 5, 10, 20, 50].map((v) => `<option value="${v}" ${s.backup_keep === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`) +
+      sRow('bkfolder', 'Also in the sync folder', 'Copy every backup there, once a sync folder is chosen on the Computers page.', sSw('backup_in_sync_folder', 'Copy backups there')) +
+      sRow('bktr', 'Include transcripts', 'A restore then brings the conversations back too. Transcripts in backups are not encrypted unless you encrypt the copies.', sSw('backup_transcripts', 'Include transcripts')) +
+      sBlock('backups', 'Backups', `${BACKUPS.length} kept, ${kbText(BACKUPS.reduce((a, x) => a + x.kb, 0))}`, sBtn('Import…', 'backup-import') + sBtn('Export…', 'backup-export') + sBtn('Back up now', 'backup-now'),
+        `<div class="set-list">${BACKUPS.map((x) => `<div class="set-item"><div class="grow"><b>${x.label}</b><small class="num">${x.at}, ${kbText(x.kb)}</small></div>${sBtn('Rename', 'backup-rename', '', `aria-label="Rename the backup of ${x.at}"`)}${sBtn('Restore…', 'backup-restore', '', `aria-label="Restore the backup of ${x.at}"`)}${sBtn('Delete…', 'backup-delete', 'btn-danger', `aria-label="Delete the backup of ${x.at}"`)}</div>`).join('')}</div>`) +
+      sBlock('folder-backups', 'In the sync folder', 'No shared backups: no sync folder is chosen yet.', '') +
+      sBlock('restore', 'Restore', 'Merge a backup or the sync folder\'s history into this computer.', sBtn('Restore…', 'restore-pick'))],
+    ['archive', 'Session archive',
+      sRow('arch', 'Archive sessions older than', 'Old transcripts move into the archive, compressed. The session stays in the list and can be restored; usage is never touched.',
+        `${sSeg('archive_days', 'Archive sessions older than', [[0, 'Never'], [30, '30 days'], [90, '90 days'], [365, '1 year']])}<input class="field f-num num" id="st-archive-custom" type="number" min="0" max="36500" value="${s.archive_days}" aria-label="Custom days"><span class="ctl-word">days</span>${sBtn('Save', 'archive-custom')}`) +
+      (why ? `<div class="set-row is-warn" data-key="note-cleanup"><div class="set-what"><b>${ic('alert')}Warning: Claude Code deletes old sessions</b><p>${claude.slice(0, -1).join(', ')} and ${claude[claude.length - 1]} keep 30 days: ${why}. Claude Code deletes older transcripts each time it starts. Archive at a shorter age, or include transcripts in automatic backups, so a copy is made first.</p></div></div>` : '') +
+      sRow('archexcl', 'Leave out accounts', 'Sessions of a ticked account are never archived and never put into a backup.',
+        kept.map((a) => `<label class="chk"><input type="checkbox" data-excl="${a.id}" ${s.archive_exclude.includes(a.id) ? 'checked' : ''}>${a.id}</label>`).join('')) +
+      sRow('archbig', 'Also archive big sessions', 'A bigger session is archived once it has been idle for a day, whatever its age.', sSeg('archive_big_mb', 'Also archive big sessions', [[0, 'Off'], [50, '50 MB'], [200, '200 MB'], [1000, '1 GB']])) +
+      sRow('archkeep', 'Keep archived sessions', 'After this, archived sessions are deleted for good.', sSeg('archive_keep_days', 'Keep archived sessions', [[0, 'Forever'], [90, '90 days'], [365, '1 year'], [1095, '3 years']])) +
+      sRow('archseal', 'Encrypt the copies', 'Seal archive copies and backup transcripts with the ring key. Without the recovery key, sealed copies cannot be opened.', sSw('archive_seal', 'Encrypt')) +
+      sRow('archloc', 'Archive location', 'The sync folder, a folder of your choice, or both. With neither, nothing is archived.',
+        `${sSw('archive_in_sync_folder', 'Sync folder', 'Sync folder (none chosen yet)')}<span class="pathv${s.archive_dir ? '' : ' is-none'}" title="${esc(s.archive_dir)}">${esc(s.archive_dir || 'No folder chosen')}</span>${sBtn(s.archive_dir ? 'Change…' : 'Choose…', 'archive-dir-pick')}${s.archive_dir ? sBtn('None', 'archive-dir-clear') : ''}`) +
+      sBlock('archive', 'Archive', 'Nothing archived yet.', sBtn('Preview', 'archive-preview') + sBtn('Archive now', 'archive-now'))],
+  ];
+}
+function renderSettings(focus) {
+  const body = $('#set-body'), top = body.scrollTop, groups = setGroups(), n = (rows) => (rows.match(/data-key="setting-/g) || []).length;
+  body.innerHTML = groups.map(([id, title, rows]) => `<section class="set-group" id="sec-${id}" aria-labelledby="sech-${id}"><h2 id="sech-${id}">${title}<small>${n(rows)} settings</small></h2><div class="set-rows">${rows}</div></section>`).join('') +
+    '<p class="empty" id="set-none" hidden>No setting matches.</p>';
+  $('#set-links').innerHTML = groups.map(([id, title, rows]) => `<a href="#settings?tab=${id}" data-tab="${id}">${title}<span class="n num">${n(rows)}</span></a>`).join('');
+  findSettings(); body.scrollTop = top; spySettings();
+  if (focus) $(focus, body)?.focus();
+}
+function findSettings() {
+  const q = $('#set-find').value.trim().toLowerCase(); let any = false;
+  $$('.set-group').forEach((g) => {
+    let hit = 0;
+    $$('.set-row', g).forEach((r) => { const ok = !q || $('.set-what', r).textContent.toLowerCase().includes(q); r.hidden = !ok; if (ok) hit++; });
+    g.hidden = !hit; any = any || !!hit;
+    $(`#set-links [data-tab="${g.id.slice(4)}"]`).hidden = !hit;
+  });
+  $('#set-none').hidden = any;
+}
+function spySettings() {
+  const body = $('#set-body'), secs = $$('.set-group:not([hidden])', body); if (!secs.length || !body.clientHeight) return;
+  let cur = secs[0];
+  for (const s of secs) if (s.offsetTop <= body.scrollTop + 60) cur = s;
+  if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2 && body.scrollTop > 0) cur = secs[secs.length - 1];
+  $$('#set-links a').forEach((a) => { if (a.dataset.tab === cur.id.slice(4)) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
+}
+function setTab(id) {
+  const el = id && $('#sec-' + id); if (!el) return;
+  $('#set-body').scrollTop = el.offsetTop - 2; spySettings();
+  $$('#set-links a').forEach((a) => { if (a.dataset.tab === id) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
+}
+function wireSettings() {
+  const body = $('#set-body');
+  const save = (msg, focus) => { renderSettings(focus); toast(msg || 'Saved'); };
+  body.addEventListener('scroll', spySettings, { passive: true });
+  $('#set-find').addEventListener('input', () => { findSettings(); spySettings(); });
+  $('#set-links').addEventListener('click', (e) => { const a = e.target.closest('[data-tab]'); if (a) setTab(a.dataset.tab); });
+  body.addEventListener('change', (e) => {
+    const el = e.target;
+    if (el.dataset.excl) { SET.archive_exclude = el.checked ? [...SET.archive_exclude, el.dataset.excl] : SET.archive_exclude.filter((x) => x !== el.dataset.excl);
+      save(el.checked ? `Saved. ${el.dataset.excl} stays out of the archive and backups.` : 'Saved', `[data-excl="${el.dataset.excl}"]`); return; }
+    const key = el.dataset.set; if (!key) return;
+    if (el.tagName === 'SELECT') { SET[key] = +el.value; save('Saved', `select[data-set="${key}"]`); return; }
+    if (el.type !== 'checkbox') return;
+    SET[key] = el.checked;
+    save(key === 'autostart' ? (el.checked ? 'Harness Manager starts in the tray when you sign in' : 'It no longer starts at sign-in')
+      : key === 'archive_seal' && el.checked ? 'Copies will be encrypted. The recovery key is shown once: keep it, sealed copies open with it only.' : 'Saved', `input[data-set="${key}"]`);
+  });
+  body.addEventListener('click', (e) => {
+    const pick = e.target.closest('button[data-set]');
+    if (pick) { const v = pick.dataset.v; SET[pick.dataset.set] = /^\d+$/.test(v) ? +v : v; save('Saved', `button[data-set="${pick.dataset.set}"][data-v="${v}"]`); return; }
+    const b = e.target.closest('[data-sact]'); if (!b) return;
+    const act = b.dataset.sact, back = `[data-sact="${act}"]`;
+    const say = { 'self-check': 'Harness Manager 1.15.0 is the newest version', 'log-open': 'Opens HarnessManager.log.', detect: 'No new tools found', 'open-folder': 'Opens the data folder.',
+      'import-ps': 'Asks first: import the accounts and keys from claude-accounts.json on this computer? Keys can be read only on the computer that saved them.',
+      relink: 'Asks first: existing copies move to .hrm-backup, and the main profile is linked in their place.',
+      'backup-export': 'Asks where to save the zip. Keep it somewhere safe; it holds no keys or logins.',
+      'backup-import': 'Asks for a backup zip, then asks before putting it back. The state now is kept as a backup first.',
+      'backup-rename': 'Asks for a new label for this backup.',
+      'backup-delete': 'Asks first: delete this backup? It cannot be undone.',
+      'backup-restore': 'Asks first. The account list, settings and what Harness Manager wrote into each tool go back to this backup; the state now is kept as a backup named Before restore. Keys and logins are not touched.',
+      'restore-pick': 'Opens Restore: choose a backup or the sync folder\'s history to merge into this computer.' }[act];
+    if (say) { toast(say); return; }
+    if (act === 'path') { SET.on_path = !SET.on_path; save(SET.on_path ? 'Added: new terminals find hrm' : 'Removed: new terminals no longer find hrm', back); }
+    else if (act === 'port') { const v = +$('#st-port').value; if (!(v >= 1 && v <= 65535)) { toast('A port is 1 to 65535'); return; } SET.router_port = Math.floor(v); save('Saved. Routed accounts use the new port the next time they start.', back); }
+    else if (act === 'reg') { SET.registry_path = $('#st-reg').value.trim(); save(SET.registry_path ? 'Saved. The account list lives at that path; keys and logins stay on this computer.' : 'Saved. The account list stays in this computer\'s Harness Manager folder.', back); }
+    else if (act === 'backup-now') { BACKUPS.unshift({ label: 'Manual', at: '2 Dec 2026, 14:20', kb: 412 }); save('Backed up', back); }
+    else if (act === 'archive-custom') { const v = +$('#st-archive-custom').value; if (v >= 0) { SET.archive_days = Math.floor(v); save('Saved', back); } }
+    else if (act === 'archive-dir-pick') { SET.archive_dir = 'D:\\Archive\\sessions'; save('Saved. The folder chooser opens here; the mock-up picks D:\\Archive\\sessions.', back); }
+    else if (act === 'archive-dir-clear') { SET.archive_dir = ''; save('Saved', '[data-sact="archive-dir-pick"]'); }
+    else if (act === 'archive-preview') { const d = SET.archive_days || 30; toast(`Nothing older than ${d} days to move.` + (!SET.archive_days ? ' The archive is off: pick an age to start it.' : !SET.archive_dir ? ' Choose a location first.' : '')); }
+    else if (act === 'archive-now') toast(!SET.archive_days ? 'Nothing archived: archiving is off' : !SET.archive_dir ? 'Nothing archived: no archive location: turn on the sync folder or choose a folder' : '0 sessions moved to the archive');
+  });
+}
+
+/* ---------- router ---------- */
+const NAV = { home: 'base', projects: 'projects', accounts: 'roster', work: 'logbook', usage: 'logbook', session: 'logbook', workshop: 'workshop', settings: 'settings' };
+/* #home?demo=6 opens the six-project demo, #settings?tab=backups a section of Settings */
+function route() {
+  const [name, q] = location.hash.replace('#', '').split('?'), h = NAV[name] ? name : 'home', prm = new URLSearchParams(q || '');
+  $$('.screen').forEach((s) => s.classList.toggle('is-on', s.dataset.screen === h));
+  $$('.nav a').forEach((a) => { if (a.dataset.nav === NAV[h]) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  const sc = $(`.screen[data-screen="${h}"]`);
+  $('#top-h').textContent = sc.dataset.screenTitle;
+  document.title = sc.dataset.screenTitle + ', Harness Manager';
+  if (prm.has('demo')) { const d = prm.get('demo') === '6' ? 6 : 3; if (d !== ui.demo) setDemo(d, true); }
+  if (h === 'settings') { spySettings(); setTab(prm.get('tab')); }
+}
+
+/* spark line for the strip */
+{
+  const max = 60, pts = DAYS.map(([, v], i) => [4 + i * 18.6, 22 - v / max * 20]);
+  $('#spark').innerHTML = `<line x1="0" y1="23" x2="120" y2="23"/><polyline points="${pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ')}"/><circle cx="${pts[6][0].toFixed(1)}" cy="${pts[6][1].toFixed(1)}" r="2.500"/>`;
+}
+
+syncSessions(); renderUnits(); initSession(); renderRoster(); renderUsage(); renderSettings(); wireMap(); wireLaunch(); wireSettings();
+route(); refreshAll();
+addEventListener('hashchange', route);
+})();
+</script>
+<script src="../shared/feedback.js" data-variation="basecamp"></script>
+</body>
+</html>

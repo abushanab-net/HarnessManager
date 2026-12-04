@@ -3,7 +3,7 @@
 // Resume as: one of this computer's sessions continued with another account of the same tool.
 
 import { S, call, toast, notice, attempt, changed, acctName, openDialog, closeDialog, dlgHead, action, pickFolder } from './core.js';
-import { esc, when, ic } from './lib.js';
+import { esc, when, icon } from './lib.js';
 
 const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi' };
 
@@ -17,12 +17,12 @@ async function resumeHereDialog(s) {
   let dir = root;
   openDialog(`${dlgHead(s.title || 'Untitled session')}
     <div class="dlg-text a-dlg" data-testid="resume-here-dialog">
-      <div class="muted">${esc(s.project_name || s.project_key || 'no project')} · ${esc(acctName(s.profile))} · ${esc(TOOL[s.harness] || s.harness)}</div>
-      <dl class="facts-grid"><dt>Last ran on</dt><dd><b>${esc(from)}</b> · ${esc(when(s.last_active_at))}</dd><dt>Opens in</dt><dd><span class="mono" id="rh-dir" data-testid="resume-here-root">${esc(root || 'not cloned here: choose a folder')}</span> <button class="btn sm" id="rh-pick" data-testid="resume-here-pick">Change…</button></dd></dl>
+      <div class="a-sub">${esc(s.project_name || s.project_key || 'no project')}, ${esc(acctName(s.profile))}, ${esc(TOOL[s.harness] || s.harness)}</div>
+      <dl class="a-dfacts"><dt>Last ran on</dt><dd>${icon('laptop', true)}<b>${esc(from)}</b><span class="muted">${esc(when(s.last_active_at))}</span></dd><dt>Opens in</dt><dd><span class="mono" id="rh-dir" data-testid="resume-here-root">${esc(root || 'not cloned here: choose a folder')}</span><button class="btn sm" id="rh-pick" data-testid="resume-here-pick">Change…</button></dd></dl>
       <span>Opens as a new session that continues from the ${esc(from)} transcript; the ${esc(from)} copy stays as it is.</span>
       <span class="a-hint">Only the conversation comes across: files changed since, attachments and running shells do not. Pull the branch first.</span>
     </div>
-    <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="rh-ok" data-testid="resume-here-ok" ${root ? '' : 'disabled'}>${ic.play} Resume here</button></span></div>`, { label: 'Resume here' });
+    <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="rh-ok" data-testid="resume-here-ok" ${root ? '' : 'disabled'}>${icon('play', true)}Resume here</button></span></div>`, { label: 'Resume here' });
   document.getElementById('rh-pick').onclick = async () => {
     const p = await pickFolder();
     if (!p) return;
