@@ -697,13 +697,21 @@ try {
     await $('[data-testid=row-claude-main]');
     await $('[data-testid=row-codex-main]');
     await hasText('[data-testid=row-codex-main]', 'ChatGPT');
-    // every account with plan limits has a ring in the tray popup, read or not: what the tray's window draws
+    // every account has a line in the tray popup, read or not: what the tray's window draws
     const tray = await exec("return Promise.all([import('./accounts.js'), import('./core.js')]).then(([a, c]) => a.trayHtml(a.accountViews(c.S.state, {}, Date.now(), null)));");
-    assert.ok(tray.includes('nav-limit-claude-main') && tray.includes('nav-limit-codex-main'), 'a ring for each account');
-    // the week: its number in the ring and over its bar; the bar's title says the whole of it
-    await hasText('[data-testid=row-codex-main] .a-ring', '79%');
-    await hasText('[data-testid=row-codex-main] .lims', 'Wk');
-    assert.ok((await exec("return document.querySelector('[data-testid=row-codex-main] .lim').title")).startsWith('Week: 79% left (21% used), resets '), 'the week bar says what is left, what is used and when it resets');
+    assert.ok(tray.includes('nav-limit-claude-main') && tray.includes('nav-limit-codex-main'), 'a line for each account');
+    // the week: a block meter in its column, with the number in words; the meter's title says the whole of it
+    await hasText('[data-testid=row-codex-main] .lim[data-win=week]', '79% left');
+    await hasText('[data-testid=row-codex-main] .lims', 'Week');
+    assert.ok((await exec("return document.querySelector('[data-testid=row-codex-main] .lim').title")).startsWith('Week: 79% left (21% used), resets '), 'the week meter says what is left, what is used and when it resets');
+    // the state in words with its icon, and what to expect under it; the account with no login says so, and offers Log in
+    assert.deepEqual(await exec("const t = document.querySelector('[data-testid=tag-codex-main]'); return [t.textContent.trim(), !!t.querySelector('svg')]"), ['Has room', true], 'the state is a word with an icon');
+    assert.ok((await text('[data-testid=expect-codex-main]')).startsWith('Lasts until its reset, '), 'what to expect: ' + (await text('[data-testid=expect-codex-main]')));
+    assert.equal(await text('[data-testid=tag-claude-main]'), 'Not logged in');
+    assert.equal(await text('[data-testid=expect-claude-main]'), 'Log in to read its plan and limits');
+    assert.ok(await exec("return !!document.querySelector('[data-testid=row-claude-main] .blocks.unread') && !!document.querySelector('[data-testid=login-claude-main] svg')"), 'limits not read are hatched cells, and Log in carries the key');
+    // the legend names every mark of a meter
+    assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=legend] > span')].map((s) => s.textContent.trim())"), ['Has room', 'Running low, striped', '0% left, used up', 'Not read', 'No plan limit', 'Pay per use'], 'the legend');
     await shot('01-accounts');
   });
 
@@ -1472,8 +1480,8 @@ try {
     await $('[data-testid=accounts-table]');
     const d = await exec(`return {
         groups: [...document.querySelectorAll('[data-testid=accounts-table] .tool-group-header h2')].map((t) => t.textContent),
-        chips: [...document.querySelectorAll('.a-filters [data-act=acct-tool]')].map((a) => a.textContent.trim().replace(/ \\d+$/, '')),
-        icons: [...document.querySelectorAll('.a-filters [data-act=acct-tool] img.ticon, .tool-group-header img.ticon')].map((i) => i.getAttribute('src')),
+        chips: [...document.querySelectorAll('[data-testid=tool-filter] [data-act=acct-tool]')].map((a) => a.textContent.trim().replace(/ \\d+$/, '')),
+        icons: [...document.querySelectorAll('[data-testid=tool-filter] [data-act=acct-tool] img.ticon, .tool-group-header img.ticon')].map((i) => i.getAttribute('src')),
       };`);
     assert.deepEqual(d.groups, ['Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi'], 'accounts grouped by tool, one card each');
     assert.deepEqual(d.chips, ['All', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi'], 'a chip for each tool, with its count');
@@ -1506,13 +1514,13 @@ try {
   await test('every page has the sections of its design page, in order', async () => {
     const want = {
       '#home': ['Needs attention', 'Running now', 'Pick up where you left off', 'New session', 'Activity, 53 weeks', 'Latest replies'],
-      '#accounts': ['Accounts', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Tokens per day, by account'],
+      '#accounts': ['Accounts', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity'],
       '#account?name=claude-main': ['claude-main', 'Limits', 'Login and folder', 'Tokens per day · 30 days', 'By model · 30 days', 'Recent sessions'],
       '#sessions?list=projects': ['Projects', 'Where the tokens and the cost went'],
       '#sessions': ['Sessions', 'platform-gitops'],
       '#session?profile=claude-main&id=s-main-1': ['Longhorn backup target for staging', 'Conversation'],
       '#computers': ['Computers', 'How your computers sync'],
-      '#usage': ['Usage', 'Tokens per day, by account'],
+      '#usage': ['Usage', 'Tokens per day', 'By project', 'By account', 'By model'],
       '#library?tab=routes': ['API keys & routing', 'Local router', 'Routes', 'Providers', 'Recent requests through the router'],
       '#library?tab=mcp': ['MCP servers', 'Write to each tool'], '#library?tab=skills': ['Skills', 'Installed'], '#library?tab=prompts': ['System prompts', 'The file now'],
       '#library?tab=apps': ['Apps', 'Installed', 'Harness Manager'],
@@ -1548,56 +1556,90 @@ try {
     assert.deepEqual(counts, [5, 7, 2, 2, 3, 3, 3, 10], 'settings per section: Appearance has Text size too, Window and terminal has Session states, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups has Leave out accounts, big sessions, keep and encrypt');
   });
 
-  await test('usage lives on Accounts and on its own page: the chart, each row\'s tokens and cost, the range; Usage in the rail shows the same charts, open', async () => {
+  await test('usage is a page of its own: the period, the totals, a column per day, and the tokens by project, by account and by model; Accounts keeps each tool\'s totals and draws no chart', async () => {
+    // Accounts draws no chart now: a tool's band keeps the period's tokens and ≈ cost
     await nav('#accounts');
-    // the two charts are one panel under the groups, folded until asked for
-    const fold = '[data-testid=usage-panel] [data-act=acct-fold]';
-    const open = async () => (await exec('return document.querySelector(arguments[0]).getAttribute("aria-expanded")', [fold])) === 'true';
-    await $(fold);
-    if (await open()) await click(fold); // (left open by an earlier run of this window)
-    await waitFor(async () => !(await open()) && !(await exec("return !!document.querySelector('[data-testid=usage-ledger], [data-testid=models-panel]')")), 'the charts folded');
-    assert.ok(await exec("const p = document.querySelector('[data-testid=usage-panel]').getBoundingClientRect(), g = document.querySelector('[data-testid=accounts-table]').getBoundingClientRect(); return p.top >= g.bottom"), 'under the groups');
-    await click(fold);
-    await $('[data-testid=usage-panel] [data-testid=usage-ledger]');
-    await hasText('[data-testid=usage-panel] [data-testid=models-panel]', 'claude-opus-5-5');
-    // open is remembered: on another page and back, the charts are still there
-    await nav('#home');
-    await nav('#accounts');
-    await $('[data-testid=usage-panel] [data-testid=usage-ledger]');
-    // the Claude session priced from the catalogue (an estimate, so it carries ≈); Codex's gpt-6 too
-    await waitFor(async () => /≈ \$\d+\.\d\d/.test(await text('[data-testid=cost-claude-main]')), 'a cost on the Claude row');
+    await $('[data-testid=accounts-table]');
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=usage-panel], [data-testid=usage-ledger], [data-testid=models-panel], [data-act=acct-fold][data-h=charts]')")), 'no chart on Accounts, and nothing to fold one');
     await hasText('[data-testid=group-codex] .tool-group-header', 'tokens');
-    await click('[data-testid=u-days-30]');
-    await hasText('[data-testid=row-claude-main] .spark', '30 days');
-    await hasText('[data-testid=group-codex] .tool-group-header', 'in 30 days');
-    await click('[data-testid=u-days-7]');
-    await hasText('[data-testid=row-claude-main] .spark', '7 days');
-    await exec("document.querySelector('[data-testid=usage-panel]').scrollIntoView({ block: 'end' })");
-    await shot('09-usage');
-    // folded again, and that is remembered too
-    await click(fold);
-    await waitFor(async () => !(await open()), 'folded again');
-    await nav('#home');
-    await nav('#accounts');
-    await $(fold);
-    assert.ok(!(await open()), 'the fold is remembered');
-    // Usage, from the rail: a page of its own with the same two charts, open (no fold), the range and the export in its head
+    await hasText('[data-testid=group-codex] .tool-group-header', 'in 7 days');
+    // Usage, from the rail: a page of its own
     await click('[data-testid=nav-usage]');
     await waitFor(() => exec("return location.hash === '#usage'"), 'Usage has its own address');
     await drawn('usage');
     await hasText('[data-testid=page-title]', 'Usage');
     assert.equal(await exec("return document.querySelector('aside.rail a.active').dataset.testid"), 'nav-usage', 'its item is lit');
     await $('[data-testid=usage-panel] [data-testid=usage-ledger]');
-    await hasText('[data-testid=usage-panel] [data-testid=models-panel]', 'claude-opus-5-5');
-    assert.ok(!(await exec("return !!document.querySelector('[data-testid=usage-panel] [data-act=acct-fold]')")), 'the charts are the page: nothing to fold');
-    assert.ok(/tokens in 7 days/.test(await text('[data-testid=page-status]')), 'the status counts the range: ' + (await text('[data-testid=page-status]')));
-    await click('[data-testid=u-days-30]');
-    await hasText('[data-testid=usage-panel] .panel-title', '30 days');
-    await hasText('[data-testid=page-status]', 'in 30 days');
+    assert.ok(/used tokens in the last 7 days/.test(await text('[data-testid=page-status]')), 'the status counts the period: ' + (await text('[data-testid=page-status]')));
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.page-head .seg button')].map((b) => b.textContent.trim() + (b.getAttribute('aria-pressed') === 'true' ? '*' : ''))"), ['7 d*', '14 d', '30 d'], 'the period: the ranges the app reads');
     assert.ok(await exec("return !!document.querySelector('.page-head [data-testid=u-csv]')"), 'Export CSV in the head');
+    // the totals: every token of the period, its ≈ cost at list prices, the share read from cache, the busiest day
+    const facts = () => exec(`const t = (id) => document.querySelector('[data-testid=' + id + ']'), rows = (id) => [...t(id).querySelectorAll('.u-brow')];
+      const num = (s) => { const m = /([\\d.]+)([kMB]?)/.exec(s); return m ? +m[1] * ({ k: 1e3, M: 1e6, B: 1e9 }[m[2]] || 1) : NaN; };
+      const titles = [...t('usage-ledger').querySelectorAll('g[data-day] title')].map((x) => x.textContent);
+      return {
+        tokens: t('u-tokens').textContent, cost: t('u-cost').querySelector('b').textContent, cache: t('u-cache').textContent, busiest: t('u-busiest').textContent, note: t('usage-totals').querySelector('.aside').textContent,
+        total: num(t('u-tokens').querySelector('b').textContent),
+        days: titles.length, now: [...t('usage-ledger').querySelectorAll('g[data-day]')].map((g) => g.classList.contains('now')).lastIndexOf(true), sum: titles.reduce((s, x) => s + +(/: ([\\d,]+) tokens/.exec(x) || [0, '0'])[1].replace(/,/g, ''), 0),
+        names: [...t('usage-ledger').querySelectorAll('.u-days span')].map((s) => s.textContent).filter(Boolean).length, label: t('usage-ledger').querySelector('svg').getAttribute('aria-label'),
+        heads: ['by-project', 'by-account', 'models-panel'].map((id) => t(id).querySelector('h2').textContent + ' | ' + t(id).querySelector('header span').textContent),
+        shares: ['by-project', 'by-account', 'models-panel'].map((id) => rows(id).map((r) => r.querySelector('.p').textContent)),
+        first: ['by-project', 'by-account', 'models-panel'].map((id) => rows(id).map((r) => r.querySelector('.u-bar').classList.contains('acc')).join()),
+        project: rows('by-project').map((r) => r.querySelector('.k').textContent), account: rows('by-account').map((r) => r.querySelector('.k').textContent), model: rows('models-panel').map((r) => r.querySelector('.k').textContent),
+        link: [t('by-account').querySelector('.k a').getAttribute('href'), t('by-project').querySelector('.k a').getAttribute('href')],
+        wide: document.getElementById('sheet').scrollWidth - document.getElementById('sheet').clientWidth,
+      };`);
+    const d = await facts();
+    assert.ok(/^[\d.]+[kMB]?tokens, .+ to .+$/.test(d.tokens), 'the tokens of the period, with its days: ' + d.tokens);
+    assert.ok(/^≈ \$\d+\.\d\d$/.test(d.cost), 'the cost is an estimate at list prices, so it carries ≈: ' + d.cost);
+    assert.ok(/^\d+%read from cache$/.test(d.cache) && /busiest day, \w+/.test(d.busiest), 'the cache share and the busiest day: ' + d.cache + ' / ' + d.busiest);
+    assert.ok(d.note.includes('Subscriptions are not billed per token'), 'what the dollar figure is');
+    // a column per day, today marked, every day named; the days add up to the total (the chart counts what the totals count)
+    assert.deepEqual([d.days, d.now, d.names], [7, 6, 7], 'seven days, the last one today, each with its name');
+    assert.ok(Math.abs(d.sum - d.total) <= d.total * 0.06 + 1, `the days add up to the total: ${d.sum} of ${d.total}`);
+    assert.ok(d.label.startsWith('Tokens per day, 7 days. The busiest: '), 'the chart says itself to a screen reader: ' + d.label);
+    // where the tokens went: three breakdowns, each row with its share as a number (the bar is not the only sign), the biggest first
+    assert.deepEqual(d.heads, ['By project | share of tokens', 'By account | share of tokens', 'By model | share of tokens']);
+    for (const [i, name] of ['project', 'account', 'model'].entries()) {
+      const pct = d.shares[i].map((s) => (s === '<1%' ? 0.5 : parseFloat(s)));
+      assert.ok(pct.length >= 1 && d.shares[i].every((s) => /^(<1|\d+)%$/.test(s)), `by ${name}: every row says its share: ${d.shares[i]}`);
+      assert.deepEqual(pct, [...pct].sort((x, y) => y - x), `by ${name}: the biggest first`);
+      assert.ok(Math.abs(pct.reduce((s, v) => s + v, 0) - 100) <= pct.length + 1, `by ${name}: the shares are the whole: ${d.shares[i]}`);
+      assert.ok(d.first[i].startsWith('true') && !d.first[i].slice(4).includes('true'), `by ${name}: the biggest row's bar is the accent one`);
+    }
+    assert.ok(d.project.includes('platform-gitops'), 'the projects of the period: ' + d.project);
+    assert.ok(d.account.includes('claude-main') && d.account.includes('codex-main'), 'the accounts that ran: ' + d.account);
+    assert.ok(d.model.includes('claude-opus-5-5'), 'the models that answered: ' + d.model);
+    assert.deepEqual(d.link, ['#account?name=' + d.account[0], d.link[1]], 'an account opens its page');
+    assert.ok(d.link[1].startsWith('#sessions?project='), 'a project opens its sessions: ' + d.link[1]);
+    // an account's tokens and its ≈ cost, priced from the catalogue, with its days as a line: what its row on Accounts carried
+    await waitFor(async () => /≈ \$\d+\.\d\d/.test(await text('[data-testid=cost-claude-main]')), 'a cost on the Claude account');
+    assert.ok(await exec("return !!document.querySelector('[data-testid=by-account] .u-brow .spark svg')"), 'its days as a line');
+    assert.ok(d.wide <= 0, 'no sideways scroll: ' + d.wide);
+    await shot('09-usage');
+    // another period: read again, thirty columns, and the status says so; Accounts' totals follow
+    await click('[data-testid=u-days-30]');
+    await waitFor(async () => (await exec("return document.querySelectorAll('[data-testid=usage-ledger] g[data-day]').length")) === 30, 'thirty days');
+    await hasText('[data-testid=page-status]', 'in the last 30 days');
+    const m = await facts();
+    assert.ok(Math.abs(m.sum - m.total) <= m.total * 0.06 + 1, `30 days add up too: ${m.sum} of ${m.total}`);
+    await shot('09c-usage-30d');
+    await nav('#accounts');
+    await hasText('[data-testid=group-codex] .tool-group-header', 'in 30 days');
+    await nav('#usage');
+    await drawn('usage');
     await click('[data-testid=u-days-7]');
-    await hasText('[data-testid=usage-panel] .panel-title', '7 days');
+    await waitFor(async () => (await exec("return document.querySelectorAll('[data-testid=usage-ledger] g[data-day]').length")) === 7, 'seven days again');
+    // dark, and the window at 1100 by 720: nothing runs off the side
+    await exec("document.documentElement.dataset.theme = 'dark'");
     await shot('09b-usage-page');
+    await exec("document.documentElement.dataset.theme = 'light'");
+    try {
+      await page.setViewportSize({ width: 1100, height: 720 });
+      await sleep(300);
+      assert.ok((await facts()).wide <= 0, 'no sideways scroll at 1100');
+      await shot('09d-usage-1100');
+    } finally { await page.setViewportSize({ width: 1280, height: 800 }); }
   });
 
   await test('routing: add a provider and a route, start and stop the router', async () => {
@@ -1658,65 +1700,117 @@ try {
       const box = row.getBoundingClientRect(), kids = [...row.children].filter((k) => k.getClientRects().length);
       out.heights.push(Math.round(box.height / z));
       for (const el of row.querySelectorAll('*')) {
-        if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
-        const r = document.createRange(); r.selectNodeContents(el);
-        if (new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size > 1) out.wrapped.push(row.dataset.name + ': ' + el.textContent.trim());
+        if (el.matches('.state .v')) continue; // what to expect is a sentence: it may take two lines
+        // (the lines of its own text: an icon beside the words, as in a state's tag, is not a second line)
+        const texts = [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim());
+        if (!texts.length) continue;
+        const tops = texts.flatMap((n) => { const r = document.createRange(); r.selectNodeContents(n); return [...r.getClientRects()].map((x) => Math.round(x.top)); });
+        if (new Set(tops).size > 1) out.wrapped.push(row.dataset.name + ': ' + el.textContent.trim());
       }
       kids.forEach((k, i) => { const r = k.getBoundingClientRect(), next = kids[i + 1] ? kids[i + 1].getBoundingClientRect().left : box.right; if (r.right > next + 0.5 || k.scrollHeight > box.height) out.overlap.push(row.dataset.name + ': column ' + (i + 1)); });
     }
     return out;`);
 
-  await test('accounts: every row is 56 px with nothing wrapped; at most three limits in one line, a long name cut with its whole name in the title, the rest behind +N', async () => {
+  await test('accounts: a row is 50 px at least and only its sentence may take two lines; three limits in their columns as block meters, a long name cut with its whole name in the title, the rest behind +N', async () => {
     await reopenAccounts();
     const d = await rowFacts();
     assert.ok(d.heights.length >= 6, 'the rows were measured: ' + d.heights.length);
-    assert.deepEqual([...new Set(d.heights)], [56], 'every row is 56 px');
-    assert.deepEqual(d.wrapped, [], 'no text in a row wraps');
+    assert.ok(d.heights.every((h) => h >= 50 && h <= 74), 'every row is 50 px at least, and no taller than a sentence of two lines makes it: ' + d.heights);
+    assert.deepEqual(d.wrapped, [], 'no text in a row wraps but what to expect');
     assert.deepEqual(d.overlap, [], 'no column runs into the next');
-    // an account with five windows, one of them with a long name, and one logged in whose login has expired
+    // the columns are named once, over the rows, and each row's cells start where the names do
+    const cols = await exec(`const x = (e) => Math.round(e.getBoundingClientRect().left), head = [...document.querySelector('[data-testid=acct-cols]').children];
+      return { names: head.map((h) => h.textContent.replace(/\\s+/g, ' ').trim()), same: [...document.querySelectorAll('.acct-row')].every((r) => [...r.children].slice(0, 3).every((c, i) => Math.abs(x(c) - x(head[i])) <= 1)) };`); // (the fourth name is for a screen reader only: the buttons need none on screen)
+    assert.deepEqual(cols.names, ['Account', 'Limits, % left: week, model, 5 h', 'What to expect', 'Action'], 'the columns, named once');
+    assert.ok(cols.same, 'every row keeps the columns of the head');
+    // an account with five windows, one of them with a long name and one used up, and a long plan name
     const soon = Date.now() + 3 * 3600e3;
     await withState(`const p = st.profiles.find((x) => x.name === 'work-max'), t = (id, label, used) => ({ id, label, used, resets_at: ${soon} });
       p.quota = { fetched_at: Date.now(), tiers: [t('session', '5-hour session', 36), t('week', 'Week', 59), t('week:claude and gpt models', 'Week · Claude and GPT models', 65), t('week:sonnet', 'Week · Sonnet', 100), t('week:opus', 'Week · Opus', 12)] };
       p.identity.plan = 'Enterprise premium seat with a very long plan name';`, async () => {
       await reopenAccounts();
       const row = '[data-testid=row-work-max]';
-      const w = await exec(`const row = document.querySelector(arguments[0]), lims = [...row.querySelectorAll('.lim')], cut = (e) => e.scrollWidth > e.clientWidth, plan = row.querySelector('.pill.plan');
-        return { labels: lims.map((l) => l.querySelector('.t span').textContent), cut: lims.map((l) => cut(l.querySelector('.t span'))), titles: lims.map((l) => l.title.split(',')[0]),
+      const w = await exec(`const row = document.querySelector(arguments[0]), lims = [...row.querySelectorAll('.lim[data-win]')], cut = (e) => e.scrollWidth > e.clientWidth, plan = row.querySelector('[data-testid=plan-work-max]');
+        return { labels: lims.map((l) => l.querySelector('.m-l').textContent), cut: lims.map((l) => cut(l.querySelector('.m-l'))), titles: lims.map((l) => l.title.split(',')[0]), wins: lims.map((l) => l.dataset.win),
+          says: lims.map((l) => l.querySelector('.m-v').textContent), states: lims.map((l) => l.querySelector('.meter').dataset.state), cells: lims.map((l) => l.querySelectorAll('.blocks i').length), aria: lims.map((l) => l.querySelector('.meter').getAttribute('aria-label')),
+          left: lims.map((l) => Math.round(l.getBoundingClientRect().left)), week: lims[0].title,
           more: row.querySelector('.lim-more').textContent, moreTitle: row.querySelector('.lim-more').title, plan: [cut(plan), plan.title],
-          fits: row.querySelector('.lims').getBoundingClientRect().right <= row.querySelector('.wk-reset').getBoundingClientRect().left };`, [row]);
-      assert.deepEqual(w.labels, ['Wk', 'Claude and GPT models', '5h'], 'three limits, by their short names: week, model, 5-hour');
+          tag: row.querySelector('[data-testid=tag-work-max]').textContent.trim(), expect: row.querySelector('[data-testid=expect-work-max]').textContent, group: document.querySelector('[data-testid=group-claude] .tool-group-header .sum').textContent,
+          fits: row.querySelector('.lims').getBoundingClientRect().right <= row.querySelector('.state').getBoundingClientRect().left };`, [row]);
+      assert.deepEqual(w.labels, ['Week', 'Claude and GPT models', '5 h'], 'three limits, by their names: week, model, 5-hour');
+      assert.deepEqual(w.wins, ['week', 'model', '5h'], 'each in its own column: the week, a model, the 5-hour window');
       assert.deepEqual(w.cut, [false, true, false], 'the long name is cut with an ellipsis');
-      assert.deepEqual(w.titles, ['Week: 41% left (59% used)', 'Week · Claude and GPT models: 35% left (65% used)', '5-hour session: 64% left (36% used)'], 'each bar says the whole of it in its title');
+      assert.deepEqual(w.titles, ['Week: 41% left (59% used)', 'Week · Claude and GPT models: 35% left (65% used)', '5-hour session: 64% left (36% used)'], 'each meter says the whole of it in its title');
+      // a meter: ten cells, the number in words, and its state as a pattern of its own that a screen reader hears too
+      assert.deepEqual(w.says, ['41% left', '35% left', '64% left'], 'what is left, in words');
+      assert.deepEqual(w.cells, [10, 10, 10], 'ten cells each');
+      assert.deepEqual(w.states, ['low', 'low', 'room'], 'under half left is "running low": striped cells, not only another colour');
+      assert.deepEqual(w.aria, ['Week, 41% left, running low', 'Claude and GPT models, 35% left, running low', '5 h, 64% left'], 'and the meter says its state to a screen reader');
+      assert.ok(/resets .+ \(in (3 h|2 h 59 m)\)$/.test(w.week), 'the reset, with the time left, is in the meter\'s title: ' + w.week);
       assert.equal(w.more, '+2', 'the other two go behind +2');
       assert.ok(w.moreTitle.includes('Week · Sonnet: 0% left (100% used)') && w.moreTitle.includes('Week · Opus: 88% left'), 'and are named in its title: ' + w.moreTitle);
-      assert.deepEqual(w.plan, [true, 'Enterprise premium seat with a very long plan name'], 'a long plan name is cut too, whole in its title');
+      assert.deepEqual([w.plan[0], w.plan[1].startsWith('Enterprise premium seat with a very long plan name')], [true, true], 'a long plan name is cut too, whole in its title');
       assert.ok(w.fits, 'the limits stay inside their column');
+      // a model's own limit used up does not stop the account: the word says which model, the sentence when it is back
+      assert.equal(w.tag, 'Sonnet used up', 'the state names the model that is used up');
+      assert.ok(/^Sonnet is back today \d\d:\d\d; the other models have room$/.test(w.expect), 'and when it is back: ' + w.expect);
+      assert.ok(/Next reset in (3 h|2 h 59 m)/.test(w.group), 'the tool\'s band says its next reset: ' + w.group);
+      // every limit is in the same column on every row: the weeks line up, and so do the 5-hour windows
+      const lined = await exec(`const xs = (k) => [...new Set([...document.querySelectorAll('.acct-row .lim[data-win="' + k + '"]')].map((l) => Math.round(l.getBoundingClientRect().left)))]; return [xs('week').length, xs('5h').length];`);
+      assert.deepEqual(lined, [1, 1], 'weeks under weeks, 5-hour windows under 5-hour windows');
       const e = await rowFacts();
-      assert.deepEqual([[...new Set(e.heights)], e.wrapped, e.overlap], [[56], [], []], 'the rows keep their height, and nothing wraps or overlaps');
+      assert.deepEqual([e.heights.every((h) => h >= 50 && h <= 74), e.wrapped, e.overlap], [true, [], []], 'the rows keep their height, and nothing wraps or overlaps: ' + JSON.stringify(e));
       await shot('04b-accounts-long-labels');
-      // the week's reset: the time left and the date in every row; at 1280 as two texts in the sparkline's place
-      const resetOf = () => exec(`const c = document.querySelector('[data-testid=reset-work-max]'), shown = (e) => !!e && getComputedStyle(e).display !== 'none';
-        return { soon: c.classList.contains('soon'), left: c.querySelector('b').textContent, date: c.querySelector('.t span').textContent, title: c.title, track: shown(c.querySelector('.wk-track')), mark: c.querySelectorAll('.wk-track .at').length,
-          spark: shown(c.closest('.acct-row').querySelector('.spark')), axis: shown(document.querySelector('.wk-axis')), days: document.querySelectorAll('.wk-axis text').length,
-          none: [...document.querySelectorAll('.wk-reset.none')].map((n) => n.textContent + '|' + n.title) };`);
-      const at = new Date(soon), date = `${at.toLocaleDateString('en-US', { weekday: 'short' })} ${at.getDate()} ${at.toLocaleDateString('en-US', { month: 'short' })}`;
-      // (the Daybook rail is narrow, so the page is the wide one from 1244 px up: the narrow page is measured at 1200)
-      await page.setViewportSize({ width: 1200, height: 800 });
-      const narrow = await resetOf(), nf = await rowFacts();
-      assert.ok(/^(3 h|2 h 59 m)$/.test(narrow.left) && narrow.date === date && narrow.soon, 'the time left and the date, in the accent under a day: ' + JSON.stringify(narrow));
-      assert.ok(narrow.title.startsWith(`Week resets ${date} at `), 'the clock time is in its title: ' + narrow.title);
-      assert.deepEqual([narrow.track, narrow.axis, narrow.spark], [false, false, false], 'at 1200: no track, no day names, no sparkline');
-      assert.deepEqual([[...new Set(nf.heights)], nf.wrapped, nf.overlap], [[56], [], []], 'at 1200: the rows keep their height, and nothing wraps or overlaps');
-      assert.ok(narrow.none.length && narrow.none.every((n) => n.split('|')[1]), 'an account with no open week says why on hover: ' + narrow.none);
-      await page.setViewportSize({ width: 1700, height: 800 });
+      // every row says what to expect, in words; a narrower and a wider window keep the columns apart
+      const expects = await exec("return [...document.querySelectorAll('.acct-row')].map((r) => [r.querySelector('.state .pill').textContent.trim(), r.querySelector('.state .v').textContent.trim(), !!r.querySelector('.state .pill svg')])");
+      assert.ok(expects.length >= 6 && expects.every(([tag, says, ico]) => tag && says && ico), 'a state word with its icon and a sentence on every row: ' + JSON.stringify(expects));
+      // (the Daybook rail is narrow, so the page is the wide one from about 1190 px up: the narrow page is measured at 1100)
+      await page.setViewportSize({ width: 1100, height: 720 });
       try {
-        const wide = await resetOf(), f = await rowFacts();
-        assert.deepEqual([wide.track, wide.mark, wide.axis, wide.spark], [true, 1, true, true], 'in a wide window: the seven days with a mark at the reset, their names above, and the sparkline');
-        assert.ok(wide.days >= 6 && wide.days <= 8, 'a name for every day with room: ' + wide.days);
-        assert.deepEqual([[...new Set(f.heights)], f.wrapped, f.overlap], [[56], [], []], 'wide: the rows keep their height, and nothing wraps or overlaps');
+        const nf = await rowFacts();
+        assert.deepEqual([nf.heights.every((h) => h >= 50 && h <= 74), nf.wrapped, nf.overlap], [true, [], []], 'at 1100: the rows keep their height, and nothing wraps or overlaps: ' + JSON.stringify(nf));
+        assert.ok(await exec("const s = document.getElementById('sheet'); return s.scrollWidth <= s.clientWidth && document.documentElement.scrollWidth <= innerWidth"), 'at 1100 by 720: no sideways scroll');
+        await shot('04e-accounts-1100');
+        await exec("document.documentElement.dataset.theme = 'dark'");
+        await shot('04f-accounts-1100-dark');
+        await exec("document.documentElement.dataset.theme = 'light'");
+        await page.setViewportSize({ width: 1700, height: 800 });
+        const f = await rowFacts();
+        assert.deepEqual([f.heights.every((h) => h >= 50 && h <= 74), f.wrapped, f.overlap], [true, [], []], 'wide: the rows keep their height, and nothing wraps or overlaps');
         await shot('04c-accounts-week-reset');
       } finally { await page.setViewportSize({ width: 1280, height: 800 }); }
     });
+    // the marks of a meter that has nothing to count: used up is outlined cells and says so, not read is hatched, pay per use is a dashed rail
+    await withState(`const p = st.profiles.find((x) => x.name === 'codex-main'); p.quota = { fetched_at: Date.now(), tiers: [{ id: 'week', label: 'Week', used: 100, resets_at: Date.now() + 5 * 3600e3 }] };`, async () => {
+      await reopenAccounts();
+      const o = await exec(`const r = document.querySelector('[data-testid=row-codex-main]'), m = r.querySelector('.lim .meter'), b = document.querySelector('[data-testid=start-codex-main]');
+        return { state: m.dataset.state, aria: m.getAttribute('aria-label'), on: m.querySelectorAll('.blocks i.on').length, out: m.querySelector('.blocks').classList.contains('out'), says: m.querySelector('.m-v').textContent,
+          tag: r.querySelector('.state .pill').textContent.trim(), expect: r.querySelector('.state .v').textContent, off: r.classList.contains('is-off'), start: [b.disabled, b.title], status: document.querySelector('[data-testid=page-status]').textContent,
+          paid: [...document.querySelectorAll('.acct-row .a-wide .rail-line.paid')].map((x) => x.closest('.acct-row').querySelector('.state .pill').textContent.trim()), unread: [...document.querySelectorAll('.acct-row .a-wide .blocks.unread')].map((x) => x.closest('.acct-row').querySelector('.state .pill').textContent.trim()) };`);
+      assert.deepEqual([o.state, o.out, o.on, o.says, o.aria], ['out', true, 0, '0% left', 'Week, 0% left, used up'], 'used up: ten outlined cells, none filled, and the words');
+      assert.deepEqual([o.tag, o.off], ['Used up', true], 'the state says Used up, and the row steps back');
+      assert.ok(/^Back today \d\d:\d\d$/.test(o.expect), 'what to expect: when it is back: ' + o.expect);
+      assert.ok(o.start[0] && o.start[1].startsWith('Week used up. Back today ') && o.start[1].includes('Start in a folder… still starts it'), 'Start is disabled with the reason and the way around it: ' + o.start);
+      assert.ok(/1 used up/.test(o.status), 'the status sentence counts it: ' + o.status);
+      assert.ok(o.paid.length >= 1 && o.paid.every((t) => t === 'Pay per use'), 'pay per use: a dashed rail and the words: ' + o.paid);
+      assert.ok(o.unread.length >= 1 && o.unread.every((t) => /Not logged in|Login expired|Not read/.test(t)), 'not read: hatched cells and the words: ' + o.unread);
+      // the way around a limit that only looks used up: Start in a folder… is in the row's menu
+      await click('[data-testid=menu-codex-main]');
+      await $('[data-testid=am-folder]');
+      await page.keyboard.press('Escape');
+    });
+    // on pace to run out before its reset (the forecast is limits_extra's): the sentence says when, and how long before the reset (an estimate, so ≈)
+    await exec(`const t = window.__TAURI__; window.__core2 = t.core;
+      t.core = { ...t.core, invoke: (cmd, a, o) => window.__core2.invoke(cmd, a, o).then((r) => { const now = Date.now();
+        if (a && a.op === 'state') r.profiles.find((x) => x.name === 'codex-main').quota = { fetched_at: now, tiers: [{ id: 'week', label: 'Week', used: 80, resets_at: now + 5 * 86400e3 }] };
+        if (a && a.op === 'limits_extra') r.forecast = { ...(r.forecast || {}), 'codex-main|week': { runs_out: now + 86400e3, at_reset: 100 } };
+        return r; }) };`);
+    try {
+      await reopenAccounts();
+      const o = await exec("const r = document.querySelector('[data-testid=row-codex-main]'); return [r.querySelector('.state .pill').textContent.trim(), r.querySelector('.state .v').textContent, r.querySelector('.lim .meter').dataset.state]");
+      assert.deepEqual([o[0], o[2]], ['Running out', 'low'], 'the state says Running out, over a striped meter');
+      assert.ok(/^≈ On pace to run out .+, 4 d( 0 h)? before its reset$/.test(o[1]), 'on pace to run out, and how long before the reset: ' + o[1]);
+    } finally { await exec('window.__TAURI__.core = window.__core2'); }
     await reopenAccounts();
     // every control of the page is at least 28 px tall (a choice of a segmented control is 24 px inside its 30 px frame, as drawn)
     const low = await exec(`return [...document.querySelectorAll('#sheet button, #sheet a[href], #sheet input, #sheet select')].filter((e) => !e.closest('.seg') && e.getBoundingClientRect().height < 28).map((e) => (e.dataset.testid || e.className) + ' ' + e.getBoundingClientRect().height)
@@ -1728,32 +1822,35 @@ try {
         await exec("document.documentElement.dataset.brand = 'vg'; document.documentElement.dataset.theme = arguments[0]", [theme]);
         await sleep(300);
         const v = await rowFacts();
-        assert.deepEqual([[...new Set(v.heights)], v.wrapped, v.overlap], [[56], [], []], 'VektraGrid ' + theme + ': 56 px rows, nothing wrapped');
+        assert.deepEqual([v.heights.every((h) => h >= 50 && h <= 74), v.wrapped, v.overlap], [true, [], []], 'VektraGrid ' + theme + ': the rows hold, nothing wrapped but the sentence');
         await shot('04d-accounts-vektragrid-' + theme);
       }
     } finally { await exec("document.documentElement.dataset.brand = 'hm'; document.documentElement.dataset.theme = 'light'"); }
   });
 
-  await test('accounts: one button per row for its state (Start, or Log in in the warning outline), and the ⋯ menu holds every other action, each of which works', async () => {
+  await test('accounts: one button per row for its state (Start, or Log in with its key, in the tonal form), and the ⋯ menu holds every other action, each of which works', async () => {
     hrm('add', 'side-route', '--route', 'cheap');
     await reopenAccounts();
     // the one button: Start for an account that can start, Log in for one that is logged out (the sandbox's claude-main has no login)
-    const acts = await exec(`return Object.fromEntries([...document.querySelectorAll('.acct-row')].map((r) => [r.dataset.name, [...r.querySelectorAll('.acts button')].map((b) => b.textContent.trim()).join(' ')]))`);
+    const acts = await exec(`return Object.fromEntries([...document.querySelectorAll('.acct-row')].map((r) => [r.dataset.name, [...r.querySelectorAll('.acts button')].map((b) => b.textContent.trim() || '⋯').join(' ')]))`);
     assert.equal(acts['claude-main'], 'Log in ⋯', 'a logged-out account: Log in');
     for (const n of ['work-max', 'team-ci', 'codex-main', 'codex-personal', 'side-route']) assert.equal(acts[n], 'Start ⋯', n + ': Start');
     await page.mouse.move(640, 5); // no hover colour on what is measured
     const look = await exec(`const cs = (s) => getComputedStyle(document.querySelector(s)), l = cs('[data-testid=login-claude-main]'), s = cs('[data-testid=start-work-max]');
-      return { login: [l.borderTopColor, l.color], start: [s.borderTopColor, s.color], size: [l.height, l.width, s.height, s.width], title: document.querySelector('[data-testid=login-claude-main]').title };`);
-    assert.deepEqual(look.login, ['rgba(185, 109, 0, 0.42)', 'rgb(122, 71, 0)'], 'Log in wears the warning outline: ' + look.login);
+      return { login: [l.backgroundColor, l.color], start: [s.backgroundColor, s.color], key: !!document.querySelector('[data-testid=login-claude-main] svg'), size: [l.height, s.height, l.width === s.width], title: document.querySelector('[data-testid=login-claude-main]').title };`);
+    assert.deepEqual(look.login, ['rgb(229, 225, 250)', 'rgb(58, 44, 163)'], 'Log in is the tonal button: ' + look.login);
+    assert.ok(look.key, 'with a key before its words');
     assert.notDeepEqual(look.login, look.start, 'so it does not read as Start');
-    assert.deepEqual(look.size, ['32px', '64px', '32px', '64px'], 'both 32 px tall and 64 wide');
+    assert.deepEqual(look.size, ['36px', '36px', true], 'both 36 px tall and as wide as each other');
     assert.ok(look.title.startsWith('Not logged in yet'), 'and its title says why: ' + look.title);
     // an account whose login has expired gets Log in too
     await withState("st.profiles.find((x) => x.name === 'codex-personal').identity.needs_login = true;", async () => {
       await reopenAccounts();
       await hasText('[data-testid=login-codex-personal]', 'Log in');
       assert.ok((await exec("return document.querySelector('[data-testid=login-codex-personal]').title")).startsWith('Its login has expired'), 'an expired login says so');
-      await hasText('[data-testid=row-codex-personal] .unread.trunc', '— Login expired');
+      await hasText('[data-testid=tag-codex-personal]', 'Login expired');
+      await hasText('[data-testid=expect-codex-personal]', 'Log in again to read its limits');
+      await hasText('[data-testid=row-codex-personal] .lims', 'Not read since the login expired');
       assert.ok(!(await exec("return !!document.querySelector('[data-testid=start-codex-personal]')")), 'and no Start beside it');
     });
     await reopenAccounts();
@@ -1824,13 +1921,13 @@ try {
     await waitFor(async () => !(await exec("return !!document.querySelector('[data-testid=row-side-route]')")), 'removed');
     assert.ok(!JSON.parse(hrm('list', '--json')).some((x) => x.name === 'side-route'), 'gone from the list of accounts');
     // a double click on the row itself (not on a button) still opens the account's page (a click selects it for the pane)
-    await dbl('[data-testid=row-team-ci] .who');
+    await dbl('[data-testid=row-team-ci] .badge');
     await waitFor(async () => (await exec('return location.hash')) === '#account?name=team-ci', 'the row opens its account');
   });
 
-  await test('account page: a logged-out account has Log in as its primary and Start disabled with the reason; a Limits card with nothing read holds the reason and the fix; the head\'s actions stay on one line', async () => {
+  await test('account page: a logged-out account has Log in as its one tonal action and Start disabled with the reason; a Limits card with nothing read holds the reason and the fix; the head\'s actions stay on one line', async () => {
     const head = () => exec(`const q = (s) => document.querySelector(s), acts = [...document.querySelectorAll('.page-head .actions > *')], start = q('[data-testid=detail-start]'), body = q('.page-body').getBoundingClientRect();
-      return { primary: [...document.querySelectorAll('.page-head .btn.primary')].map((b) => b.textContent.trim()), buttons: acts.map((b) => b.textContent.trim()), start: [start.disabled, start.title],
+      return { primary: [...document.querySelectorAll('.page-head .btn.tonal')].map((b) => b.textContent.trim()), solid: document.querySelectorAll('.page-head .btn.primary').length, state: q('[data-testid=detail-state]').textContent.trim(), buttons: acts.map((b) => b.textContent.trim() || b.getAttribute('aria-label')), start: [start.disabled, start.title],
         tops: [...new Set(acts.map((b) => Math.round(b.getBoundingClientRect().top)))].length, inside: acts.at(-1).getBoundingClientRect().right <= body.right - 13, name: Math.round(q('.page-head h1').getBoundingClientRect().height) };`);
     const limits = () => exec(`const c = document.querySelector('[data-testid=limits-card]'), cols = c.parentElement, fix = c.querySelector('[data-testid=limits-fix]'), w = cols.getBoundingClientRect().width;
       return { text: c.innerText.replace(/\\s+/g, ' ').trim(), fix: fix ? fix.textContent.trim() : null, bars: c.querySelectorAll('.account-limit').length, solo: cols.classList.contains('solo'),
@@ -1840,8 +1937,9 @@ try {
     await drawn('the account');
     await $('[data-testid=detail-login]');
     let h = await head();
-    assert.deepEqual(h.primary, ['Log in'], 'the one primary is the action that works: Log in');
-    assert.deepEqual(h.buttons, ['Start in a folder…', 'Start', 'Log in', '⋯'], 'Start stays, as a secondary');
+    assert.deepEqual([h.primary, h.solid], [['Log in'], 0], 'the one tonal button is the action that works: Log in (the window\'s one primary is New session)');
+    assert.deepEqual(h.buttons, ['Start in a folder…', 'Start', 'Log in', 'More actions'], 'Start stays, as a secondary');
+    assert.equal(h.state, 'Not logged in', 'its state, in the roster\'s word');
     assert.deepEqual(h.start, [true, 'Not logged in: log in first'], 'disabled, with the reason in its title');
     assert.deepEqual([h.tops, h.inside, h.name], [1, true, 30], 'the actions on one line, inside the page; the name on one line');
     let l = await limits();
@@ -1880,10 +1978,18 @@ try {
     await drawn('the account');
     await $('[data-testid=limits-card] .account-limit');
     h = await head();
-    assert.deepEqual([h.primary, h.buttons, h.start[0]], [['Start work-max'], ['Start in a folder…', 'Start work-max', '⋯'], false], 'Start <name> is the primary of an account that can start');
+    assert.deepEqual([h.primary, h.buttons, h.start[0]], [['Start work-max'], ['Start in a folder…', 'Start work-max', 'More actions'], false], 'Start <name> is the tonal action of an account that can start');
+    assert.ok(/^(Has room|Running low|Running out|\w+ used up)$/.test(h.state), 'its state, in the roster\'s word: ' + h.state);
+    // its limits are the roster's block meters: ten cells each, what is left in words, and when it resets
+    const lm = await exec("return [...document.querySelectorAll('[data-testid=limits-card] .account-limit')].map((e) => [e.querySelectorAll('.blocks i').length, /\\d+% left|Used up/.test(e.querySelector('.m-v').textContent), !!e.querySelector('.when').textContent.trim(), !!e.querySelector('.meter').getAttribute('aria-label')])");
+    assert.ok(lm.length >= 2 && lm.every((x) => x[0] === 10 && x[1] && x[2] && x[3]), 'each limit: ten cells, the number in words, its reset: ' + JSON.stringify(lm));
     assert.deepEqual([h.tops, h.inside], [1, true], 'on one line');
     l = await limits();
-    assert.ok(!l.solo && l.bars >= 2 && l.fix === null, 'its limits as bars, beside the login card');
+    assert.ok(!l.solo && l.bars >= 2 && l.fix === null, 'its limits as meters, beside the login card');
+    await shot('05f-account-limits');
+    await exec("document.documentElement.dataset.theme = 'dark'");
+    await shot('05g-account-limits-dark');
+    await exec("document.documentElement.dataset.theme = 'light'");
     // logged in, nothing read yet: Refresh limits fixes it
     await nav('#account?name=codex-personal');
     await drawn('the account');
@@ -1954,7 +2060,8 @@ try {
     return { hash: location.hash, pane: !!p, role: p && p.getAttribute('role'), label: p && p.getAttribute('aria-label'), width: p && Math.round(box(p).width / z), position: p && getComputedStyle(p).position,
       edges: p && [Math.round(box(sheet).right - box(p).right), Math.round(box(p).top - box(sheet).top), Math.round(box(sheet).bottom - box(p).bottom)],
       list: Math.round(box(body).width / z), sheet: Math.round(box(sheet).width / z), current: [...document.querySelectorAll('#sheet [data-sel][aria-current]')].map((r) => r.dataset.sel), focus: at ? at.dataset.sel : document.activeElement.id || document.activeElement.tagName,
-      primaries: [...document.querySelectorAll('#sheet .btn.primary')].filter((b) => box(b).width).map((b) => (b.closest('#pane') ? 'pane:' : 'page:') + b.textContent.trim()) };`);
+      primaries: [...document.querySelectorAll('#sheet .btn.primary')].filter((b) => box(b).width).map((b) => (b.closest('#pane') ? 'pane:' : 'page:') + b.textContent.trim()),
+      tonal: [...document.querySelectorAll('#sheet .btn.tonal')].filter((b) => box(b).width).map((b) => (b.closest('#pane') ? 'pane:' : 'page:') + b.textContent.trim()) };`);
   /** What the pane must measure on every page: no text under 12 px, no control under 28 px, nothing wider than the
    * pane, and nothing of it above its own top edge. */
   const paneRules = () => exec(`const p = document.getElementById('pane'), z = document.documentElement.currentCSSZoom || 1, small = [], low = [], above = [];
@@ -2297,15 +2404,15 @@ try {
     } finally { fs.rmSync(file, { force: true }); await nav('#home'); }
   });
 
-  await test('detail pane, accounts: a click selects the account and puts sel in the address; the pane has ONE primary per state (Start; Log in, with Start disabled and the reason), the row\'s whole menu, its tabs and Remove at the foot; Esc gives the 1.10 rows back; Enter and Open go to the account\'s page', async () => {
+  await test('detail pane, accounts: a click selects the account and puts sel in the address; the pane has ONE tonal action per state (Start; Log in, with Start disabled and the reason), the row\'s whole menu, its tabs and Remove at the foot; Esc gives the rows their actions back; Enter and Open go to the account\'s page', async () => {
     await exec("localStorage.removeItem('hm.pane.accounts')");
     await reopenAccounts();
     const rowOf = () => exec(`const r = document.querySelector('[data-testid=row-codex-main]'), z = document.documentElement.currentCSSZoom || 1;
-      return { cells: r.children.length, acts: [...r.querySelectorAll('.acts button')].map((b) => b.textContent.trim()), spark: !!r.querySelector('.spark'), height: Math.round(r.getBoundingClientRect().height / z),
-        head: [...document.querySelectorAll('.page-head .actions .btn')].map((b) => b.textContent.trim() + (b.classList.contains('primary') ? ' (primary)' : '')), cols: [...document.querySelectorAll('.acct-cols .label')].map((l) => l.textContent) };`);
+      return { cells: r.children.length, acts: [...r.querySelectorAll('.acts button')].map((b) => b.textContent.trim() || '⋯'), spark: !!r.querySelector('.spark'), height: Math.round(r.getBoundingClientRect().height / z) >= 50,
+        head: [...document.querySelectorAll('.page-head .actions .btn')].map((b) => b.textContent.trim() + (b.classList.contains('primary') ? ' (primary)' : b.classList.contains('tonal') ? ' (tonal)' : '')), cols: [...document.querySelectorAll('.acct-cols > *')].map((l) => l.textContent.replace(/\\s+/g, ' ').trim()) };`);
     const before = await rowOf();
-    assert.deepEqual([before.cells, before.acts, before.spark, before.height, before.cols], [8, ['Start', '⋯'], true, 56, []], 'the 1.10 row, with the week\'s reset: ' + JSON.stringify(before));
-    assert.equal(before.head.at(-1), 'Add account (primary)');
+    assert.deepEqual([before.cells, before.acts, before.spark, before.height, before.cols], [4, ['Start', '⋯'], false, true, ['Account', 'Limits, % left: week, model, 5 h', 'What to expect', 'Action']], 'the roster\'s row: the account, its limits, what to expect, its actions: ' + JSON.stringify(before));
+    assert.deepEqual(before.head, ['Start in a folder…', 'Add account (tonal)'], 'the head: Start in a folder…, and Add account in the tonal form (the one primary is New session in the top bar)');
     // the row's menu, to compare with the pane's
     await click('[data-testid=menu-codex-main]');
     await $('.menu.acct-menu');
@@ -2313,7 +2420,7 @@ try {
     await page.keyboard.press('Escape');
     let f;
     await withOps(async () => {
-      assert.deepEqual(await selectAsks('[data-testid=row-codex-main] .who'), ['detail:codex-main'], 'selecting a row reads the account for the pane, and not the list again');
+      assert.deepEqual(await selectAsks('[data-testid=row-codex-main] .badge'), ['detail:codex-main'], 'selecting a row reads the account for the pane, and not the list again');
       await $('#pane');
       await $('[data-testid=pane-recent] .pane-mini');
       f = await paneFacts();
@@ -2337,23 +2444,24 @@ try {
       await $('[data-testid=pane-limits]');
     });
     assert.deepEqual([f.hash, f.role, f.label, f.width, f.position, f.list], ['#accounts?sel=codex-main', 'complementary', 'codex-main', 380, 'static', f.sheet - 380], 'the selection in the address, the pane a region named by the account, beside the list');
-    assert.deepEqual([f.current, f.focus, f.primaries], [['codex-main'], 'codex-main', ['pane:Start']], 'the row current and focused; one primary on the screen, the pane\'s Start');
+    assert.deepEqual([f.current, f.focus, f.primaries, f.tonal], [['codex-main'], 'codex-main', [], ['page:Add account', 'pane:Start']], 'the row current and focused; no second primary on the screen, and the pane\'s one tonal action is Start');
     const open = await rowOf();
-    assert.deepEqual([open.cells, open.acts, open.spark, open.height, open.cols, open.head], [5, [], false, 44, ['Account', 'Limits left', '7 days', 'State'], ['Export CSV', 'Add account']],
-      'beside the pane: the drawn columns on 44 px rows, no action of its own, Add account a secondary');
+    assert.deepEqual([open.cells, open.acts, open.spark, open.height, open.cols, open.head], [3, [], false, true, ['Account', 'Limits, % left: week, model, 5 h', 'What to expect'], ['Add account (tonal)']],
+      'beside the pane: the three drawn columns, no action of its own (they are the pane\'s)');
     assert.ok((await text('[data-testid=state-codex-main]')).trim().length > 3, 'the state in words');
     const facts = await rowFacts();
-    assert.deepEqual([[...new Set(facts.heights)], facts.wrapped, facts.overlap], [[44], [], []], 'every row 44 px, nothing wrapped, no column into the next');
+    assert.deepEqual([facts.heights.every((h) => h >= 50 && h <= 74), facts.wrapped, facts.overlap], [true, [], []], 'every row holds beside the pane: nothing wrapped but its sentence, no column into the next: ' + JSON.stringify(facts));
     const p = await exec(`const q = (t) => document.querySelector('#pane [data-testid=' + t + ']'), tx = (t) => (q(t) ? q(t).innerText.replace(/\\s+/g, ' ').trim() : null);
       return { who: tx('pane-who'), limits: tx('pane-limits'), runway: q('pane-runway').textContent.replace(/\\s+/g, ' ').trim(), cli: tx('pane-cli'), folder: tx('pane-folder-path'), remove: [tx('pane-remove'), getComputedStyle(q('pane-remove')).color], why: tx('pane-why'), next: !!q('pane-next'),
         icon: !!document.querySelector('#pane .pane-top img[src*=codex]'), acts: [...document.querySelectorAll('#pane .pane-acts > *')].map((b) => b.textContent.trim()), tiles: [...document.querySelectorAll('#pane .pane-tile')].map((t) => t.innerText.replace(/\\s+/g, ' ').trim()),
-        subs: [...document.querySelectorAll('#pane .pane-sub > :first-child')].map((s) => s.textContent), pills: [...document.querySelectorAll('#pane .pane-top .pill')].map((x) => x.textContent) };`);
+        subs: [...document.querySelectorAll('#pane .pane-sub > :first-child')].map((s) => s.textContent), pills: [...document.querySelectorAll('#pane .pane-top :is(.pill, .a-main)')].map((x) => x.textContent.trim()) };`);
     assert.ok(p.icon && p.who.startsWith('alex@example.org · ChatGPT'), 'the tool\'s icon, the login and the plan: ' + p.who);
-    assert.ok(/^79% week Limits left resets in Week 79% /.test(p.limits), 'the ring with the limit windows, what is left and when each resets: ' + p.limits);
+    assert.ok(/^Week 79% left Resets .+, in \d/.test(p.limits), 'every limit window as a block meter: what is left and when it resets: ' + p.limits);
+    assert.deepEqual(await exec("const m = document.querySelector('#pane [data-testid=pane-limits] .meter'); return [m.querySelectorAll('.blocks i').length, m.dataset.state, m.getAttribute('aria-label')]"), [10, 'room', 'Week, 79% left'], 'ten cells, its state as a pattern and in words');
     assert.ok(p.runway.startsWith('Reset runway') && p.runway.includes('week window, now to +7 d') && p.runway.includes('resets ') && p.runway.includes('Now+2 d+4 d+6 d+7 d'), 'the runway lane, from now to +7 d with its reset: ' + p.runway);
-    assert.deepEqual(p.subs, ['Reset runway', 'Last 7 days', 'Recent sessions'], 'the sections, in the drawing\'s order');
+    assert.deepEqual(p.subs, ['Limits, % left', 'Reset runway', 'Last 7 days', 'Recent sessions'], 'the sections, in order');
     assert.ok(/ tokens$/.test(p.tiles[0]) && /^(≈ \$[\d.,]+|—) at API list prices$/.test(p.tiles[1]), 'the range\'s tokens and ≈ cost: ' + p.tiles);
-    assert.deepEqual([p.cli, p.acts], ['hrm run codex-main', ['Start', 'Start in folder…', '⋯']], 'the command line, and Start, Start in folder… and ⋯');
+    assert.deepEqual([p.cli, p.acts], ['hrm run codex-main', ['Start', 'Start in folder…', '']], 'the command line, and Start, Start in folder… and ⋯ (an icon, named More actions)');
     assert.ok(p.folder.endsWith('.codex'), 'its folder: ' + p.folder);
     assert.deepEqual(p.remove, ['Hide main profile…', 'rgb(161, 39, 31)'], 'at the foot, in the danger colour (a main profile is hidden, not removed)');
     assert.ok(p.pills.includes('main') && p.next === p.pills.includes('Use next') && (!p.next || p.why.startsWith('Why this one:')), 'main, and Use next with its reason when it is the recommendation: ' + p.pills + ' / ' + p.why);
@@ -2370,18 +2478,18 @@ try {
     }
     await exec("document.documentElement.dataset.brand = 'hm'; document.documentElement.dataset.theme = 'light'");
     // a logged-out account (the sandbox's claude-main): Log in is the primary, Start is disabled and says why
-    await click('[data-testid=row-claude-main] .who');
+    await click('[data-testid=row-claude-main] .badge');
     await waitFor(async () => (await paneFacts()).label === 'claude-main', 'claude-main in the pane');
     const out = await exec(`const q = (t) => document.querySelector('#pane [data-testid=' + t + ']'), s = q('pane-start');
       return { primary: q('pane-primary').textContent.trim(), act: q('pane-primary').dataset.act, start: [s.textContent.trim(), s.disabled, s.title], pill: q('pane-out').textContent, why: q('pane-why').textContent.trim(), cli: q('pane-cli').textContent, limits: q('pane-limits').innerText.replace(/\\s+/g, ' ').trim(), runway: !!q('pane-runway') };`);
     assert.deepEqual([out.primary, out.act, out.start, out.pill], ['Log in', 'login', ['Start', true, 'Not logged in: log in first'], 'Logged out'], 'Log in is the primary; Start is disabled with the reason in its title');
     assert.deepEqual([out.why, out.cli, out.runway], ['Not logged in. Plan and limits are read after the first login.', 'hrm login claude-main', false], 'the banner says why, the command line is the one that works');
-    assert.ok(out.limits.includes('5-hour — log in') && out.limits.includes('Week — log in'), 'unread limits are —, with the reason: ' + out.limits);
-    assert.deepEqual((await paneFacts()).primaries, ['pane:Log in'], 'one primary');
+    assert.ok(out.limits.includes('5-hour Not read Log in to read it') && out.limits.includes('Week Not read Log in to read it'), 'unread limits are hatched meters that say Not read, with the reason: ' + out.limits);
+    assert.deepEqual([(await paneFacts()).primaries, (await paneFacts()).tonal.filter((t) => t.startsWith('pane:'))], [[], ['pane:Log in']], 'one action in the pane');
     await page.keyboard.press('Escape');
     await gone('Esc closes the pane');
     assert.deepEqual([(await paneFacts()).hash, (await paneFacts()).current], ['#accounts?sel=claude-main', ['claude-main']], 'the selection stays in the address');
-    assert.deepEqual(await rowOf(), before, 'and the rows are the 1.10 rows again');
+    assert.deepEqual(await rowOf(), before, 'and the rows have their actions again');
     // Back clears the selection (the second selection replaced the first in the history)
     await exec('history.back()');
     await hashIs('#accounts', 'Back clears the selection');
@@ -2390,15 +2498,16 @@ try {
       await nav('#home');
       await nav('#accounts?sel=codex-main');
       await drawn('accounts');
-      await click('[data-testid=row-codex-main] .who');
+      await click('[data-testid=row-codex-main] .badge');
       await hasText('[data-testid=pane-why]', 'Week used up. Back ');
-      assert.equal((await text('[data-testid=state-codex-main]')).replace(/\s+/g, ' ').split(' back ')[0], 'Used up', 'and the row\'s state does');
+      assert.equal((await text('[data-testid=tag-codex-main]')).trim(), 'Used up', 'and the row\'s state does');
+      assert.ok(/^Back today \d\d:\d\d$/.test(await text('[data-testid=expect-codex-main]')), 'with when it is back');
       // three limit windows beside the pane: each on the row with its short name whole, each on its own line in the pane
-      const lims = await exec("return [...document.querySelectorAll('[data-testid=row-codex-main] .lim .t')].map((t) => [t.textContent, t.firstElementChild.scrollWidth > t.firstElementChild.clientWidth])");
-      assert.deepEqual(lims, [['Wk0%', false], ['Fable88%', false], ['5h100%', false]], 'the row\'s three limits, no name cut');
+      const lims = await exec("return [...document.querySelectorAll('[data-testid=row-codex-main] .lim[data-win]')].map((l) => [l.querySelector('.m-l').textContent + ' ' + l.querySelector('.m-v').textContent, l.querySelector('.m-l').scrollWidth > l.querySelector('.m-l').clientWidth])");
+      assert.deepEqual(lims, [['Week 0% left', false], ['Fable 88% left', false], ['5 h 100% left', false]], 'the row\'s three limits in their columns, no name cut');
       assert.ok(/Week 0% .* Week · Fable 88% .* 5-hour 100% /.test((await text('[data-testid=pane-limits]')).replace(/\s+/g, ' ')), 'the pane\'s three windows: ' + (await text('[data-testid=pane-limits]')).replace(/\s+/g, ' '));
       const facts = await rowFacts();
-      assert.deepEqual([[...new Set(facts.heights)], facts.wrapped, facts.overlap], [[44], [], []], 'and the rows still hold: 44 px, nothing wrapped, no column into the next');
+      assert.deepEqual([facts.heights.every((h) => h >= 50 && h <= 74), facts.wrapped, facts.overlap], [true, [], []], 'and the rows still hold: nothing wrapped but the sentence, no column into the next: ' + JSON.stringify(facts));
     }, `if (op === 'state') { const soon = Date.now() + 3600e3, q = r.profiles.find((x) => x.name === 'codex-main').quota, t = q.tiers.find((x) => x.id === 'week'); t.used = 100; t.resets_at = soon;
       q.tiers.unshift({ id: 'session', label: '5-hour session', used: 0, resets_at: soon }); q.tiers.push({ id: 'week:fable', label: 'Week · Fable', used: 12, resets_at: soon }); }`);
     await withOps(async () => {
@@ -2411,7 +2520,7 @@ try {
     }, "if (op === 'state') r.profiles.find((x) => x.name === 'codex-main').identity.needs_login = true;");
     // Enter on the selected row and the pane's Open go to the account's page
     await reopenAccounts();
-    await click('[data-testid=row-codex-main] .who');
+    await click('[data-testid=row-codex-main] .badge');
     await $('#pane');
     await page.keyboard.press('Enter');
     await hashIs('#account?name=codex-main', 'Enter on the selected row opens the account');
@@ -2470,16 +2579,21 @@ try {
     const missing = await exec("return import('./accounts.js').then((a) => ['TOOL', 'money', 'fmtDuration', 'fmtAbsoluteReset', 'showUsed', 'acctView', 'accountViews', 'eligible', 'w5of', 'wkof', 'metricsOf', 'renderRingSvg', 'winTrack', 'trayHtml', 'drawTray'].filter((n) => a[n] === undefined))");
     assert.deepEqual(missing, [], 'the names other modules import from accounts.js are still there');
     assert.ok(await exec("return Promise.all([import('./accounts.js'), import('./limits.js')]).then(([a, l]) => a.metricsOf === l.metricsOf && a.drawTray === l.drawTray)"), 'and they are the limits module\'s');
-    // a picture of the popup at its window's size (main.rs sizes it by the number of rings), for the eye: the tray window itself is outside this page's reach
-    const [tall, needs] = await exec(`return new Promise((done) => { const f = document.createElement('iframe'); f.id = 'popup-shot'; f.src = 'limits.html';
+    // a picture of the popup at its window's size (main.rs sizes it by the number of accounts), for the eye: the tray window itself is outside this page's reach
+    const [tall, needs, tray] = await exec(`return new Promise((done) => { const f = document.createElement('iframe'); f.id = 'popup-shot'; f.src = 'limits.html';
       f.style.cssText = 'position:fixed;left:0;top:0;width:372px;height:100%;border:0;z-index:99999;background:#000';
-      f.onload = () => setTimeout(() => done([69 + Math.ceil(Math.max(1, f.contentDocument.querySelectorAll('.tray-ring-card').length) / 2) * 70, f.contentDocument.querySelector('.tray-rings-grid').getBoundingClientRect().bottom + 12]), 800); document.body.append(f); })`);
+      f.onload = () => setTimeout(() => { const d = f.contentDocument, cards = [...d.querySelectorAll('.tray-ring-card')]; done([90 + Math.max(1, cards.length) * 46, d.querySelector('.tray-rings-grid').getBoundingClientRect().bottom + 12,
+        { n: cards.length, rows: [...new Set(cards.map((c) => Math.round(c.getBoundingClientRect().height)))], tops: new Set(cards.map((c) => Math.round(c.getBoundingClientRect().left))).size, meters: d.querySelectorAll('.tray-ring-card .meter.row').length, words: cards.filter((c) => !c.querySelector('.meter')).map((c) => c.querySelector('.sub').textContent), title: d.querySelector('.tray-title').textContent.trim(), wide: d.documentElement.scrollWidth - d.documentElement.clientWidth }]); }, 800); document.body.append(f); })`);
     await page.screenshot({ path: path.join(shots, 'tray-popup.png'), clip: { x: 0, y: 0, width: 372, height: tall } });
     await exec("document.querySelector('#popup-shot').remove()");
-    assert.ok(needs <= tall, 'the rings fit the height main.rs gives the tray window (69 + 70 a row of two): ' + needs + ' of ' + tall);
+    assert.ok(needs <= tall, 'the list fits the height main.rs gives the tray window (90 + 46 an account): ' + needs + ' of ' + tall + ' ' + JSON.stringify(tray));
+    // the Daybook popup: an account to a line, each 42 px, its week as a block meter, or the words that say why there is none
+    assert.deepEqual([tray.rows, tray.tops, tray.wide <= 0], [[42], 1, true], 'an account to a line, 42 px each, nothing wider than the window: ' + JSON.stringify(tray));
+    assert.ok(tray.meters >= 1 && tray.meters + tray.words.length === tray.n && tray.words.every((w) => /Sign in to read its limits|Pay per use|No plan limits|Limits not read|Daily cap/.test(w)), 'a meter, or the reason in words: ' + JSON.stringify(tray));
+    assert.ok(new RegExp('^Limits, ' + tray.n + ' accounts?$').test(tray.title), 'the title counts the accounts: ' + tray.title);
   });
 
-  await test('a click that only changes what is shown asks the backend nothing: a step unfolded in a session, an Accounts group folded, the charts opened, a tool chosen', async () => {
+  await test('a click that only changes what is shown asks the backend nothing: a step unfolded in a session, an Accounts group folded, a tool chosen', async () => {
     await nav('#session?profile=claude-main&id=s-main-1');
     await hasText('[data-testid=session-title]', 'Longhorn');
     await drawn('the session');
@@ -2501,12 +2615,8 @@ try {
       await waitFor(async () => !(await exec("return !!document.querySelector('[data-testid=row-codex-main]')")), 'Codex folded');
       assert.deepEqual(await asks(fold), [], 'nor does opening it again');
       await $('[data-testid=row-codex-main]');
-      const charts = '[data-testid=usage-panel] [data-act=acct-fold]', isOpen = () => exec("return document.querySelector(arguments[0]).getAttribute('aria-expanded')", [charts]);
-      const was = await isOpen();
-      assert.deepEqual(await asks(charts), [], 'nor the charts panel, opened');
-      await waitFor(async () => (await isOpen()) !== was, 'the charts panel toggled');
-      assert.deepEqual(await asks(charts), [], 'or folded');
-      await waitFor(async () => (await isOpen()) === was, 'and back');
+      // (the charts panel that folded under the list is Usage's page now: nothing of it is left here to fold)
+      assert.ok(!(await exec("return !!document.querySelector('[data-act=acct-fold][data-h=charts]')")), 'no charts panel on Accounts');
       assert.deepEqual(await asks('[data-testid=chip-codex]'), [], 'nor choosing a tool');
       await waitFor(async () => (await exec("return document.querySelectorAll('[data-testid=accounts-table] .tool-group-card').length")) === 1, 'only Codex');
       assert.deepEqual(await asks('[data-testid=chip-all]'), [], 'or every tool again');
@@ -2898,8 +3008,9 @@ description: Bulk skill ${i}
     await nav('#accounts');
     // the rings and bars turn to what is used, and the page says so in words
     await hasText('[data-testid=used-note]', '% used');
-    await hasText('[data-testid=row-codex-main] .a-ring', '21%');
-    await hasText('[data-testid=row-codex-main] .lim', '21%');
+    await hasText('[data-testid=row-codex-main] .lim[data-win=week]', '21% used');
+    // the cells still fill with what is left (79%: seven full cells and most of the eighth), and the meter says "left" to a screen reader
+    assert.deepEqual(await exec("const m = document.querySelector('[data-testid=row-codex-main] .lim[data-win=week] .meter'); return [m.querySelectorAll('.blocks i.on').length, m.getAttribute('aria-label')]"), [8, 'Week, 79% left'], 'the cells show what is left whatever the words count');
     await nav('#settings');
     await click('[data-testid=st-quota] button[data-v=left]');
     await waitFor(() => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).quota_display === 'left', 'back to left');
@@ -4642,7 +4753,7 @@ description: Bulk skill ${i}
     await nav('#accounts');
     await clearFind();
     await $('.acct-row [data-act=start]');
-    const [name, label] =await exec("const b = document.querySelector('.acct-row [data-act=start]'); return [b.dataset.name, b.closest('.acct-row').querySelector('.who b').textContent]");
+    const [name, label] =await exec("const b = document.querySelector('.acct-row [data-act=start]'); return [b.dataset.name, b.closest('.acct-row').querySelector('.a-name').textContent]");
     const launches = () => readLines(termLog).filter((t) => JSON.stringify(t.args) === JSON.stringify(['run', name])).length;
     const before = launches();
     await palOpen();

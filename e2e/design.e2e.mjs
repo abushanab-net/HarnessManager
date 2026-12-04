@@ -35,9 +35,12 @@ const PARTS = {
   // Today as the Daybook draws it: the greeting 29 px, the totals 22 px, two columns 16 apart with the panel 388 wide, the roster's rows radius 12
   '#home': [['.td-hello h1.title', 'fontSize', '29px'], ['.td-hello .status', 'fontSize', '15px'], ['.td-fig b', 'fontSize', '22px'], ['.td-grid', 'display', 'grid'], ['.td-grid', 'columnGap', '16px'], ['.td-launch', 'width', '388px'],
     ['.td-launch h2', 'fontSize', '18px'], ['.td-unit', 'borderTopLeftRadius', '12px'], ['.td-unit .u-name', 'fontSize', '13.5px'], ['.td-sec h2', 'fontSize', '16px'], ['.td-ask', 'borderTopLeftRadius', '22px']],
-  '#accounts': [['.a-filters .seg > *', 'height', '30px'], ['.tool-group-header', 'height', '36px'], ['.acct-row', 'height', '56px'], ['.acct-row', 'columnGap', '14px'], ['.a-ring', 'width', '44px'], ['.a-ring b', 'fontSize', '12.5px'],
-    ['.acct-row .lim', 'width', '72px'], ['.acct-row .acts .btn', 'height', '32px'], ['.acct-row .acts .btn.icon', 'width', '32px']],
-  '#account?name=claude-main': [['.account-columns', 'display', 'grid'], ['.page-head .btn.primary', 'height', '36px']],
+  // Accounts as the Daybook draws it: one panel, the columns named once (32 px), a 30 px band per tool, rows of 50 px at
+  // least with 20 between their columns, a 34 px mark, the name 14.5 / 700, the limits 18 apart, 36 px buttons, the legend
+  '#accounts': [['.a-tools > *', 'height', '30px'], ['.acct-cols', 'height', '32px'], ['.tool-group-header', 'minHeight', '30px'], ['.tool-group-header', 'borderTopLeftRadius', '10px'], ['.acct-row', 'minHeight', '50px'], ['.acct-row', 'columnGap', '20px'],
+    ['.acct-row .badge', 'width', '34px'], ['.acct-row .badge', 'borderTopLeftRadius', '12px'], ['.a-name', 'fontSize', '14.5px'], ['.a-name', 'fontWeight', '700'], ['.acct-row .meta', 'fontSize', '12.5px'], ['.acct-row .lims', 'columnGap', '18px'],
+    ['.acct-row .state .pill', 'height', '24px'], ['.acct-row .acts .btn', 'height', '36px'], ['.acct-row .acts .btn.icon', 'width', '36px'], ['.a-legend', 'display', 'flex'], ['.a-legend', 'fontSize', '12.5px']],
+  '#account?name=claude-main': [['.account-columns', 'display', 'grid'], ['.page-head .btn.tonal', 'height', '36px']],
   // Sessions as the Daybook draws it: the list and its inspector side by side, 16 apart, the inspector 332 wide; one filter line;
   // a 44 px band a group with its name at 15 px, rows 46 px; the inspector's title 17 px
   '#sessions': [['.a-work', 'display', 'grid'], ['.a-work', 'columnGap', '16px'], ['.a-insp', 'width', '332px'], ['.a-insp', 'borderTopLeftRadius', '22px'], ['.a-fbar', 'display', 'flex'], ['.a-fbar .seg > *', 'height', '28px'], ['.a-lh', 'minHeight', '32px'], ['.a-gh', 'minHeight', '44px'],
@@ -47,8 +50,8 @@ const PARTS = {
   // The session: the conversation with the request under it, and the rail 316 wide at its right, 16 apart
   '#session?profile=claude-main&id=s-main-1': [['.a-sess', 'display', 'grid'], ['.a-sess', 'columnGap', '16px'], ['.a-srail', 'width', '316px'], ['.a-srail', 'borderTopLeftRadius', '22px'], ['.a-conv', 'padding', '0px'], ['.a-chat', 'padding', '16px 22px'], ['.page-head .actions', 'flexWrap', 'nowrap'], ['.a-racts .btn.tonal', 'height', '36px']],
   '#library?tab=routes': [['.b-router-stats b', 'fontSize', '20px'], ['.b-router-stats', 'display', 'grid']],
-  // Usage: the two charts of Accounts, open, in one panel; the range in the head
-  '#usage': [['.a-usage', 'display', 'flex'], ['.a-charts', 'display', 'grid'], ['.page-head .seg', 'height', '36px']],
+  // Usage as the Daybook draws it: the totals at 27 / 800 over the days as columns, then three breakdowns 16 apart, a row's bar 10 px
+  '#usage': [['.u-panel', 'display', 'flex'], ['.u-totals b', 'fontSize', '27px'], ['.u-totals b', 'fontWeight', '800'], ['.u-totals span', 'fontSize', '12.5px'], ['.u-chart', 'display', 'grid'], ['.u-breaks', 'columnGap', '16px'], ['.u-brow .p', 'fontWeight', '700'], ['svg.u-bar', 'height', '10px'], ['.page-head .seg', 'height', '36px']],
   '#library?tab=apps': [['.b-apps', 'tableLayout', 'fixed'], ['.b-apps td', 'verticalAlign', 'middle']],
   // MCP servers and Skills: ONE line above the matrix, which stays put with the tools' header under it
   '#library?tab=mcp': [['.b-matrix', 'tableLayout', 'fixed'], ['.b-matrix td', 'padding', '10px 8px'], ['.b-matrix th', 'position', 'sticky'], ['.b-matrix th', 'top', '42px'], ['.b-one', 'position', 'sticky'], ['.b-one', 'minHeight', '42px']],
@@ -140,7 +143,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
     await page.mouse.move(640, 600);
     const d = await exec(`
       const cs = (e) => getComputedStyle(e), q = (s) => document.querySelector(s), root = cs(document.documentElement);
-      const body = cs(q('.page-body')), head = q('.page-head'), h1 = cs(q('.page-head h1.title')), st = cs(q('.page-head .status')), btn = q('.page-head .btn:not(.primary)'), pri = q('.page-head .btn.primary');
+      const body = cs(q('.page-body')), head = q('.page-head'), h1 = cs(q('.page-head h1.title')), st = cs(q('.page-head .status')), btn = q('.page-head .btn:not(.tonal)'), pri = q('[data-testid=new-session]'), ton = q('.page-head .btn.tonal');
       return {
         tokens: ['--fs-title', '--fs-section', '--fs-body', '--fs-small', '--fs-key'].map((t) => root.getPropertyValue(t).trim()),
         body: [cs(document.body).fontSize, cs(document.body).fontFamily.split(',')[0].replace(/"/g, '')],
@@ -148,8 +151,8 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
         head: [cs(head).minHeight, cs(head).alignItems, head === q('.page-body').firstElementChild],
         h1: [h1.fontSize, h1.fontWeight, h1.fontFamily.split(',')[0].replace(/"/g, ''), h1.lineHeight], status: [st.fontSize, st.color, st.lineHeight, st.whiteSpace],
         right: Math.abs(q('.page-head .actions').getBoundingClientRect().right - (q('.page-body').getBoundingClientRect().right - parseFloat(body.paddingRight))),
-        btn: [Math.round(btn.getBoundingClientRect().height), cs(btn).borderTopLeftRadius, cs(btn).fontSize, cs(btn).fontWeight], primary: [cs(pri).backgroundColor, document.querySelectorAll('.page-head .btn.primary').length],
-        panel: [cs(q('.panel-card')).borderTopLeftRadius, cs(q('.panel-card')).backgroundColor],
+        btn: [Math.round(btn.getBoundingClientRect().height), cs(btn).borderTopLeftRadius, cs(btn).fontSize, cs(btn).fontWeight], primary: [cs(pri).backgroundColor, document.querySelectorAll('.btn.primary').length, document.querySelectorAll('.page-head .btn.primary').length], tonal: [cs(ton).backgroundColor, cs(ton).color, ton.textContent.trim(), document.querySelectorAll('.page-head .btn.tonal').length],
+        panel: [cs(q('.a-table')).borderTopLeftRadius, cs(q('.a-table')).backgroundColor],
       };`);
     assert.deepEqual(d.tokens, ['26px', '16px', '14px', '12.5px', '24px'], 'the scale: title 26, section 16, body 14, small 12.5, key 24');
     assert.deepEqual(d.body, ['14px', 'Onest'], 'body 14 px Onest');
@@ -159,7 +162,8 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
     assert.deepEqual(d.status, ['14px', 'rgb(80, 75, 91)', '20px', 'nowrap'], 'the status sentence: 14 px, one line');
     assert.ok(d.right < 1, 'the actions sit at the right edge: ' + d.right);
     assert.deepEqual(d.btn, [36, '12px', '13.5px', '600'], 'a button: 36 px, radius 12, 13.5 / 600');
-    assert.deepEqual(d.primary, ['rgb(87, 70, 219)', 1], 'one primary button on the page, in the accent');
+    assert.deepEqual(d.primary, ['rgb(87, 70, 219)', 1, 0], 'one primary button in the window, in the accent: New session in the top bar, none in the page');
+    assert.deepEqual(d.tonal, ['rgb(229, 225, 250)', 'rgb(58, 44, 163)', 'Add account', 1], 'the page\'s own action is tonal: the soft accent with the accent ink');
     assert.deepEqual(d.panel, ['22px', 'rgb(240, 241, 247)'], 'panels: radius 22, the panel tone');
     // Add account is a dialog over the list
     await click('[data-testid=add-account]');
@@ -229,7 +233,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
         const got = await exec(`const e = document.querySelector(${JSON.stringify(sel)}); return e ? getComputedStyle(e)[${JSON.stringify(prop)}] : 'missing';`);
         if (got !== v) off.push(`${hash}: ${sel} ${prop} is ${got}, drawn ${v}`);
       }
-      const cards = await exec("const c = [...document.querySelectorAll('#sheet .panel-card, #sheet .a-grp')]; return [c.length, [...new Set(c.map((x) => getComputedStyle(x).borderTopLeftRadius))].join()]");
+      const cards = await exec("const c = [...document.querySelectorAll('#sheet .panel-card, #sheet .a-grp, #sheet .card')]; return [c.length, [...new Set(c.map((x) => getComputedStyle(x).borderTopLeftRadius))].join()]");
       if (!(cards[0] > 0 && cards[1] === '22px')) off.push(`${hash}: drawn in panels with 22 px corners: ${cards}`);
       // every main page in the light theme, for review (app.e2e.mjs takes the dark ones as 17-… and 18-dark-…)
       await shot('20-light-' + (own ? name.toLowerCase() + '-detail' : name.toLowerCase().replace(/[^a-z]+/g, '-')));
