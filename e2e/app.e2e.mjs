@@ -653,18 +653,19 @@ try {
 
   await test('rail: Library holds the old Setup pages as tabs, an old address lands on its tab, the pinned projects are kept unseen, the tray popup', async () => {
     await nav('#home');
-    const tabs = () => exec("const s = document.getElementById('subnav'); return s.hidden ? null : [...s.querySelectorAll('a')].map((a) => a.textContent.trim() + (a.getAttribute('aria-current') === 'page' ? '*' : '')).join('|')");
+    const tabs = () => exec("const s = document.querySelector('#sheet [data-testid=lib-tabs]'); return !s || !document.getElementById('subnav').hidden ? null : [...s.querySelectorAll('a')].map((a) => a.textContent.trim() + (a.getAttribute('aria-current') === 'page' ? '*' : '')).join('|')");
     assert.equal(await tabs(), null, 'no tabs on Today');
-    // Library from the rail: its first tab, the tabs between the top bar and the page
+    // Library from the rail: its first tab, the tabs under the page's one head ("Library")
     await click('[data-testid=nav-library]');
     await waitFor(async () => (await tabs()) === 'MCP servers*|Skills|System prompts|Apps|API keys & routing', 'Library opened on MCP servers, with its five tabs');
-    await hasText('[data-testid=page-title]', 'MCP servers');
+    await hasText('[data-testid=page-title]', 'Library');
+    assert.equal(await exec('return document.title'), 'MCP servers · Harness Manager', 'the window is named after the tab');
     assert.equal(await exec("return document.querySelector('aside.rail a.active').dataset.testid"), 'nav-library', 'Library is lit');
     // an old address (a saved link, a notice's button) lands on its tab, and the address says so
     await nav('#skills');
     await waitFor(async () => (await exec('return location.hash')) === '#library?tab=skills', 'the old address became the tab\'s');
-    await waitFor(async () => (await tabs()).includes('Skills*'), 'the Skills tab is the chosen one');
-    await hasText('[data-testid=page-title]', 'Skills');
+    await waitFor(async () => (await tabs() || '').includes('Skills*'), 'the Skills tab is the chosen one');
+    await hasText('[data-testid=page-title]', 'Library');
     await nav('#routing?x=1');
     await waitFor(async () => (await exec('return location.hash')) === '#library?tab=routes&x=1', 'and it keeps what followed the address');
     // the rail carries no rings, readouts or limits popup: the limits live in the tray icon's own window
@@ -675,7 +676,7 @@ try {
     await exec("document.querySelector('[data-testid=lib-tab-apps]').focus()");
     await page.keyboard.press('Enter');
     await waitFor(async () => (await exec('return location.hash')) === '#library?tab=apps', 'Enter on a tab opens it');
-    await waitFor(async () => (await tabs()).includes('Apps*'), 'Apps chosen');
+    await waitFor(async () => (await tabs() || '').includes('Apps*'), 'Apps chosen');
     // the pinned projects left the rail: their list is still kept (the projects test pins one), in a holder nobody sees
     assert.ok(await exec("const p = document.querySelector('[data-testid=nav-pins]'); return p.hidden && !p.closest('aside.rail') && !p.textContent.trim()"), 'no pins in the rail, and none yet in the holder');
   });
@@ -1511,6 +1512,36 @@ try {
 
   // Each page has the design page's sections, in its order: the titles of the design (rendered from the canvas)
   // must appear among the page's headings in that order; headings named by data (accounts, routes) may sit between.
+  await test('library: ONE head for its five tabs: "Library", the open tab\'s status sentence and its actions, and no second h1 under the tabs', async () => {
+    const want = { mcp: [/^(\d+ servers? shared with \d+ tools?; |No MCP server yet\.)/, ['mcp-import', 'mcp-add']], skills: [/^(\d+ skills? installed|No skill yet\.)/, ['skill-install']], prompts: [/ is the file .+ reads; \d+ saved versions?\.$|^No tool is shown/, ['prompt-new']],
+      apps: [/^\d+ of \d+ tools installed; /, ['apps-check']], routes: [/^The local router is (running|stopped)/, ['provider-add', 'route-add']] };
+    const heads = [];
+    for (const [tab, [status, acts]] of Object.entries(want)) {
+      await nav('#library?tab=' + tab);
+      await drawn('#library?tab=' + tab);
+      await $(`#sheet [data-testid=lib-tab-${tab}][aria-current=page]`);
+      // (Apps says "Reading…" until each tool's version is read)
+      await waitFor(async () => status.test((await text('[data-testid=page-status]')).trim()), `${tab}: the status sentence is the tab's own`);
+      const d = await exec(`const q = (s) => document.querySelector(s), head = q('#sheet .page-head'), nav = q('#sheet [data-testid=lib-tabs]'), kids = [...q('#sheet > .page-body').children];
+        return { h1: [...document.querySelectorAll('#sheet h1')].map((h) => h.textContent.trim()), order: [kids.indexOf(head), kids.indexOf(nav)], on: [...nav.querySelectorAll('[aria-current=page]')].map((a) => a.dataset.testid),
+          acts: [...head.querySelectorAll('.actions [data-testid]')].map((b) => b.dataset.testid), primary: document.querySelectorAll('#sheet .btn.primary, #sheet .btn-primary').length, tonal: head.querySelectorAll('.actions .btn.tonal').length,
+          head: [Math.round(head.getBoundingClientRect().top), Math.round(nav.getBoundingClientRect().top)], strip: q('#subnav').hidden, find: q('#find').placeholder }`);
+      assert.deepEqual(d.h1, ['Library'], `${tab}: one h1, and it says Library`);
+      assert.deepEqual(d.order, [0, 1], `${tab}: the head, then the tabs, then the tab's body`);
+      assert.deepEqual(d.on, ['lib-tab-' + tab], `${tab}: its tab is the chosen one`);
+      for (const a of acts) assert.ok(d.acts.includes(a), `${tab}: ${a} is in the head: ${d.acts}`);
+      assert.deepEqual([d.primary, d.tonal], [0, 1], `${tab}: its main action is tonal (New session is the window's one primary)`);
+      assert.ok(d.strip, `${tab}: nothing between the top bar and the page`);
+      assert.equal(d.find, { mcp: 'Filter MCP servers', skills: 'Filter skills' }[tab] || 'Search sessions', `${tab}: the search box says what it does here`);
+      heads.push(d.head.join());
+    }
+    assert.equal(new Set(heads).size, 1, 'the head and the tabs stay where they are from tab to tab: ' + heads);
+    // a tab is a link: choosing one changes the head's sentence and actions with it
+    await click('[data-testid=lib-tab-skills]');
+    await $('#sheet .page-head [data-testid=skill-install]');
+    assert.ok(!(await exec("return !!document.querySelector('#sheet .page-head [data-testid=apps-check]')")), 'the actions of the tab before are gone');
+  });
+
   await test('every page has the sections of its design page, in order', async () => {
     const want = {
       '#home': ['Needs attention', 'Running now', 'Pick up where you left off', 'New session', 'Activity, 53 weeks', 'Latest replies'],
@@ -1521,10 +1552,10 @@ try {
       '#session?profile=claude-main&id=s-main-1': ['Longhorn backup target for staging', 'Conversation'],
       '#computers': ['Computers', 'How your computers sync'],
       '#usage': ['Usage', 'Tokens per day', 'By project', 'By account', 'By model'],
-      '#library?tab=routes': ['API keys & routing', 'Local router', 'Routes', 'Providers', 'Recent requests through the router'],
-      '#library?tab=mcp': ['MCP servers', 'Write to each tool'], '#library?tab=skills': ['Skills', 'Installed'], '#library?tab=prompts': ['System prompts', 'The file now'],
-      '#library?tab=apps': ['Apps', 'Installed', 'Harness Manager'],
-      '#settings':['Settings', 'Appearance'], '#settings?tab=limits': ['Settings', 'Limits'], '#settings?tab=backups': ['Settings', 'Backups'],
+      '#library?tab=routes': ['Library', 'Local router', 'Routes', 'Providers', 'Recent requests through the router'],
+      '#library?tab=mcp': ['Library', 'Write to each tool'], '#library?tab=skills': ['Library', 'Installed'], '#library?tab=prompts': ['Library', 'The file now'],
+      '#library?tab=apps': ['Library', 'Installed', 'Harness Manager'],
+      '#settings':['Settings', 'Appearance'], '#settings?tab=limits': ['Settings', 'Limits'], '#settings?tab=backups': ['Settings', 'Backups'], '#settings?tab=archive': ['Settings', 'Session archive'],
       '#cli': ['CLI reference', 'Accounts', 'Run', 'Usage and limits', 'Sessions and projects', 'Shared setup', 'Routing and setup'],
     };
     // the replies panel as the design opens it (an earlier test left the full log open)
@@ -1544,16 +1575,19 @@ try {
     // Settings: the sections in the drawing's order, and as many rows in each as its head counts
     await nav('#settings');
     await $('[data-testid=sec-appearance]');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=set-nav] a')].map((a) => a.textContent.trim())"), ['Appearance', 'Window and terminal', 'Updates', 'Limits', 'Connections', 'Log', 'Maintenance', 'Backups', 'Computers and sync', 'CLI reference'], 'the sections, then the two pages reached from here');
-    const counts = [];
-    for (const id of ['appearance', 'window', 'updates', 'limits', 'connections', 'log', 'maintenance', 'backups']) {
+    assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=set-nav] a .t')].map((a) => a.textContent.trim())"), ['Appearance', 'Window and terminal', 'Updates', 'Limits', 'Connections', 'Log', 'Maintenance', 'Backups', 'Session archive', 'Computers and sync', 'Apps', 'CLI reference'], 'the sections (Session archive is its own, after Backups), then the three pages reached from here');
+    assert.ok(await exec("return [...document.querySelectorAll('[data-testid=set-nav] a')].every((a) => !!a.querySelector('svg'))"), 'each with its mark');
+    const counts = [], listed = await exec("return [...document.querySelectorAll('[data-testid=set-nav] a[data-act=set-tab] .n')].map((n) => +n.textContent)");
+    for (const id of ['appearance', 'window', 'updates', 'limits', 'connections', 'log', 'maintenance', 'backups', 'archive']) {
       await nav('#settings?tab=' + id);
       await $(`[data-testid=sec-${id}]`);
       const [rows, says] = await exec("return [document.querySelectorAll('.set-pane .srow[data-key^=setting-]').length, document.querySelector('.set-pane .pane-head .muted').textContent]");
       assert.equal(says, `${rows} settings`, `${id}: the head counts its rows`);
       counts.push(rows);
     }
-    assert.deepEqual(counts, [5, 7, 2, 2, 3, 3, 3, 10], 'settings per section: Appearance has Text size too, Window and terminal has Session states, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups has Leave out accounts, big sessions, keep and encrypt');
+    assert.deepEqual(counts, [5, 7, 2, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
+    assert.equal(counts.reduce((a, b) => a + b, 0), 35, 'as many settings as before the archive became a section of its own');
+    assert.deepEqual(listed, counts, 'the list of sections says how many settings each holds');
   });
 
   await test('usage is a page of its own: the period, the totals, a column per day, and the tokens by project, by account and by model; Accounts keeps each tool\'s totals and draws no chart', async () => {
@@ -2823,10 +2857,10 @@ description: Bulk skill ${i}
     // the store's folder, the source, the pager and the rows a page: one line at 1280, under the head
     const line = await exec(`const l = document.querySelector('[data-testid=skill-line]'), kids = [...l.children].filter((e) => e.getBoundingClientRect().width);
       return { mids: kids.map((e) => { const r = e.getBoundingClientRect(); return Math.round(r.top + r.height / 2); }), has: ['[data-testid=sk-tab-installed]', '.mono', '#sk-filter', '[data-testid=sk-next]', '[data-testid=sk-per]'].map((s) => !!l.querySelector(s)),
-        between: [...document.querySelectorAll('#sheet .page-body > *')].indexOf(l), pagers: document.querySelectorAll('[data-testid=sk-next]').length, wide: l.scrollWidth <= l.clientWidth };`);
+        between: [[...document.querySelectorAll('#sheet .page-body > *')].indexOf(l.closest('.panel-card')), [...l.parentElement.children].filter((e) => !e.matches('.b-sr')).indexOf(l)].join(), pagers: document.querySelectorAll('[data-testid=sk-next]').length, wide: l.scrollWidth <= l.clientWidth };`);
     assert.ok(Math.max(...line.mids) - Math.min(...line.mids) <= 1 && line.wide, 'one line: ' + JSON.stringify(line));
     assert.deepEqual(line.has, [true, true, true, true, true], 'Installed or Discover, the store\'s folder, the source, the pager, the rows a page');
-    assert.equal(line.between, 1, 'the line comes right after the head');
+    assert.equal(line.between, '2,0', 'the line is the first of the panel that comes right after the head and the tabs');
     assert.equal(line.pagers, 1, 'one pager');
     // scrolled to the end of the list: the line is at the top of the page, the tools' header right under it, nothing over it
     await exec("const s = document.getElementById('sheet'); s.scrollTop = s.scrollHeight");
@@ -2863,7 +2897,7 @@ description: Bulk skill ${i}
     write(path.join(home, '.codex', 'AGENTS.md'), 'hand-written instructions');
     await nav('#prompts');
     await click('[data-testid=prompt-tabs] [data-v=codex]');
-    await $('[data-testid=prompt-tabs] .active[data-v=codex]');
+    await $('[data-testid=prompt-tabs] .on[data-v=codex]');
     await click('[data-testid=prompt-new]');
     await type('#pr-body', 'Be brief and cite files.');
     await click('[data-testid=prompt-enable]');
@@ -2876,7 +2910,7 @@ description: Bulk skill ${i}
     const agents = () => fs.readFileSync(path.join(home, '.codex', 'AGENTS.md'), 'utf8');
     await nav('#prompts');
     await click('[data-testid=prompt-tabs] [data-v=codex]');
-    await $('[data-testid=prompt-tabs] .active[data-v=codex]');
+    await $('[data-testid=prompt-tabs] .on[data-v=codex]');
     assert.equal(await exec("return document.querySelector('[data-testid=agent-hint]').checked"), false, 'off until asked for');
     await click('[data-testid=agent-hint]');
     await waitFor(() => agents().includes('<!-- hrm:accounts:start -->'), 'the block is in AGENTS.md');
@@ -2904,7 +2938,7 @@ description: Bulk skill ${i}
         // what a pointer presses: a segmented choice counts as its frame; a tick box, a tag chip (20 px, in a line of text),
         // the tag button (drawn at 24, pressed over 30) and the shared "← Back" line are not measured here
         const low = [...sheet.querySelectorAll('button, select, summary, a[href], input:not([type=checkbox]):not([type=radio]), textarea')].filter(seen)
-          .filter((e) => !e.matches('a.a-tag, .a-tagbtn, .back-chip')).map((e) => [e, box(e.closest('.seg') || e).height]).filter(([, hgt]) => hgt < 28)
+          .filter((e) => !e.matches('a.a-tag, .a-tagbtn, .back-chip, .crumb a')).map((e) => [e, box(e.closest('.seg') || e).height]).filter(([, hgt]) => hgt < 28)
           .map(([e, hgt]) => (e.dataset.testid || e.dataset.act || e.className || e.tagName) + ' ' + hgt.toFixed(1));
         const primary = new Set([...sheet.querySelectorAll('.btn.primary, .btn-primary')].filter(seen).map((b) => b.closest('.a-split') || b));
         const acts = [...sheet.querySelectorAll('.page-head .actions button')].filter(seen);
@@ -3224,8 +3258,9 @@ description: Bulk skill ${i}
       direct: document.querySelector('[data-testid=st-direct]').disabled, pair: document.querySelector('[data-testid=pair-head]').disabled,
       transcripts: document.querySelector('[data-testid=st-transcripts]').checked, presence: document.querySelector('[data-testid=st-presence]').checked,
       pills: [...document.querySelectorAll('#sheet .pill')].map((p) => p.textContent.trim()),
-      cards: [...document.querySelectorAll('[data-testid=computer-cards] .pc h2')].map((b) => b.textContent.trim()),
-      facts: [...document.querySelectorAll('[data-testid=computer-cards] .pc dt')].map((b) => b.textContent.trim()), count: document.querySelector('[data-testid=computer-cards] .pc .count').innerText.replace(/\\s+/g, ' '),
+      cards: [...document.querySelectorAll('[data-testid=computer-cards] .pc .pc-n')].map((b) => b.textContent.trim()),
+      facts: [...document.querySelectorAll('[data-testid=computer-cards] .thead span')].map((b) => b.textContent.trim()).filter(Boolean), count: document.querySelector('[data-testid=computer-cards] .pc .pc-run').textContent.replace(/\\s+/g, ' ').trim(),
+      crumb: [...document.querySelectorAll('#sheet [data-testid=crumb] > :not(svg)')].map((e) => e.textContent + (e.getAttribute('href') ? ' ' + e.getAttribute('href') : '')),
       syncNow: !!document.querySelector('[data-testid^=now-], [data-testid=last-round]'), chip: document.getElementById('pcs').hidden, status: document.querySelector('[data-testid=page-status]').textContent,
       switches: [...document.querySelectorAll('[data-testid=computers] .srow .what .row > b')].map((b) => b.textContent) }`,
     [await exec("return import('./core.js').then((c) => c.S.cache.computers.this.name)")]);
@@ -3237,8 +3272,9 @@ description: Bulk skill ${i}
     assert.deepEqual(d.pills, ['This computer'], 'one pill: this computer, and no way in use');
     assert.ok(d.transcripts && d.presence, 'transcripts and presence default to on');
     assert.deepEqual(d.cards, [d.name], 'only this computer');
-    assert.deepEqual(d.facts, ['System', 'App version', 'Last seen', 'Connection'], 'the four facts of a card');
-    assert.match(d.count, /^\d+ sessions? running$/, 'and its one key number');
+    assert.deepEqual(d.facts, ['Computer', 'System', 'App version', 'Last seen', 'Connection', 'Running'], 'the columns of the table of computers');
+    assert.match(d.count, /^\d+ sessions? running$/, 'and the sessions running there, with its unit for a screen reader');
+    assert.deepEqual(d.crumb, ['Settings #settings', 'Computers and sync'], 'the breadcrumb says where the page is reached from');
     assert.deepEqual(d.switches, ['Carry transcripts', 'Share what runs here', 'Connect directly', 'Sync API keys'], 'four rows of switches');
     assert.equal(d.syncNow, false, 'no Sync now and no last round while sync is off');
     assert.equal(d.chip, true, 'no computers chip while sync is off');
@@ -3314,7 +3350,7 @@ description: Bulk skill ${i}
       await nav('#computers');
       await $('[data-testid=gap-pc-laptop]');
       const d = await exec(`const q = (id) => document.querySelector('[data-testid=gap-' + id + ']'), ink = (e) => getComputedStyle(e).color;
-        return { laptop: q('pc-laptop').textContent, warns: ink(q('pc-laptop')) !== ink(document.querySelector('[data-testid=computer-pc-laptop] dt')), tablet: !!q('pc-tablet'), lines: document.querySelectorAll('[data-testid=computer-cards] .pc-note').length,
+        return { laptop: q('pc-laptop').textContent, warns: ink(q('pc-laptop')) !== ink(document.querySelector('[data-testid=computer-pc-laptop] .pc-n')), tablet: !!q('pc-tablet'), lines: document.querySelectorAll('[data-testid=computer-cards] .pc-note').length,
           inCard: !!q('pc-laptop').closest('[data-testid=computer-pc-laptop]'), px: parseFloat(getComputedStyle(q('pc-laptop')).fontSize) }`);
       assert.equal(d.laptop, "Part of this computer's history is missing here.", 'said as a fact, with no numbers');
       assert.ok(d.warns && d.inCard, 'on that computer\'s own card, in the warning tone');
@@ -3361,7 +3397,7 @@ description: Bulk skill ${i}
     await nav('#computers');
     await $('[data-testid=computers] [data-testid=sync-folder]');
     // this computer's name: Rename… in its ⋯ opens a dialog; saved, shown on its card, and put back
-    const name = (await text('[data-testid=computer-cards] .pc h2')).trim();
+    const name = (await text('[data-testid=computer-cards] .pc .pc-n')).trim();
     for (const n of ['E2E-BOX', name]) {
       await click('[data-testid=computer-cards] .pc [data-act=pc-menu]');
       await click('.menu [data-testid=pc-rename]');
@@ -3370,7 +3406,7 @@ description: Bulk skill ${i}
       await click('[data-testid=st-devname-save]');
       await waitFor(() => saved().device_name === n, 'the name ' + n + ' saved');
       await waitFor(async () => !(await exec("return document.getElementById('dialog-root').innerHTML")), 'the dialog closed');
-      await hasText('[data-testid=computer-cards] .pc h2', n);
+      await hasText('[data-testid=computer-cards] .pc .pc-n', n);
     }
     // a switch saves at once, and again
     for (const on of [false, true]) {
@@ -3380,7 +3416,7 @@ description: Bulk skill ${i}
       await waitFor(() => exec("const e = document.querySelector('[data-testid=st-presence]'); return !!e && !e.dataset.old"), 'redrawn');
     }
     // the head's one primary button opens the pairing dialog; First-run choices… offers both ways to sync
-    assert.equal(await exec("return document.querySelectorAll('#sheet .page-head .btn.primary').length"), 1);
+    assert.deepEqual(await exec("return [document.querySelectorAll('#sheet .btn.primary').length, document.querySelectorAll('#sheet .page-head .btn.tonal').length]"), [0, 1]);
     await click('[data-testid=pair-head]');
     await $('[data-testid=pair-tabs]');
     await click('.dlg .dh [data-act=dialog-close]');
@@ -3393,7 +3429,7 @@ description: Bulk skill ${i}
     // Settings carries no Computers section and no jump to one; the old address opens the page
     await nav('#settings');
     await $('[data-testid=sec-appearance]');
-    const st = await exec("return { sec: !!document.querySelector('#sec-computers, #sheet [data-testid=computers]'), chips: [...document.querySelectorAll('[data-testid=set-nav] a')].map((b) => b.textContent.trim()) }");
+    const st = await exec("return { sec: !!document.querySelector('#sec-computers, #sheet [data-testid=computers]'), chips: [...document.querySelectorAll('[data-testid=set-nav] a .t')].map((b) => b.textContent.trim()) }");
     assert.ok(!st.sec && !st.chips.includes('Computers') && st.chips.includes('Backups'), JSON.stringify(st));
     await nav('#settings?tab=computers');
     await waitFor(async () => (await exec('return location.hash')) === '#computers', 'the old address opens the Computers page');
@@ -3535,7 +3571,7 @@ description: Bulk skill ${i}
           iphone: row('ph-iphone').querySelector('[data-testid=phone-line]').textContent, pixel: row('ph-pixel').querySelector('[data-testid=phone-line]').textContent,
           pixelGrants: ['summaries', 'transcripts', 'control'].map((k) => q('[data-testid=phone-ph-pixel-' + k + ']').checked),
           after: !!q('[data-testid=computer-cards] + [data-testid=phones] + [data-testid=computers]'), note: q('[data-testid=phones] .pc-note').textContent,
-          primary: document.querySelectorAll('#sheet .page-head .btn.primary').length, small: [...document.querySelectorAll('[data-testid=phones] *')].filter((e) => e.childElementCount === 0 && e.textContent.trim() && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.textContent) }`);
+          primary: document.querySelectorAll('#sheet .page-head .btn.tonal').length + document.querySelectorAll('#sheet .btn.primary').length, small: [...document.querySelectorAll('[data-testid=phones] *')].filter((e) => e.childElementCount === 0 && e.textContent.trim() && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.textContent) }`);
       assert.equal(d.count, '2', 'a revoked phone is not listed');
       assert.deepEqual(d.rows, ['iPhone 17', 'Pixel 9']);
       assert.match(d.iphone, /^iOS · direct · last seen now · paired (\d+ \w+|\w+ \d+)$/, d.iphone);
@@ -3543,7 +3579,7 @@ description: Bulk skill ${i}
       assert.deepEqual(d.pixelGrants, [true, false, false]);
       assert.ok(d.after, 'between the computer cards and How your computers sync');
       assert.match(d.note, /never a full peer/);
-      assert.equal(d.primary, 1, 'still one primary button in the head');
+      assert.equal(d.primary, 1, 'still one main action in the head, tonal (no primary on the page)');
       assert.deepEqual(d.small, [], 'nothing under 12 px');
       await shot('19u-phones-list-light');
       await exec("document.documentElement.dataset.theme = 'dark'");
@@ -3962,6 +3998,7 @@ description: Bulk skill ${i}
     await nav('#sessions?days=all');
     await $('[data-testid=session-laptop-s7]');
     await rowAction('laptop-s7', 'resume-here-laptop-s7');
+    await $('[data-testid=resume-here-dialog]'); // (the dialog opens once the clone's folder is read)
     // the dialog in its Daybook form: the facts in a well, Cancel beside the one filled button
     assert.ok(await exec("const d = document.querySelector('[data-testid=resume-here-dialog]'); return !!d.querySelector('.a-dfacts [data-testid=resume-here-root]') && document.querySelector('[data-testid=resume-here-ok]').classList.contains('primary') && !!document.querySelector('[data-testid=resume-here-ok] svg')"), 'Resume here: its facts, and Resume here with its icon as the dialog\'s action');
     await hasText('[data-testid=resume-here-root]', 'platform-gitops');
@@ -4121,12 +4158,17 @@ description: Bulk skill ${i}
   await test('backups and archive: the section, hrm archive now on an old session, Restore… from a backup, Welcome back', async () => {
     const { createHash } = await import('node:crypto');
     await nav('#settings?tab=backups');
-    await $('[data-testid=sec-backups] [data-testid=archive-now]');
-    const d = await exec(`return { title: document.querySelector('[data-testid=sec-backups] .pane-head h2').textContent.trim(),
-      folder: document.querySelector('[data-testid=st-bk-folder]').checked, transcripts: document.querySelector('[data-testid=st-bk-transcripts]').checked,
+    await $('[data-testid=sec-backups] [data-testid=restore-open]');
+    const bk = await exec(`return { title: document.querySelector('[data-testid=sec-backups] .pane-head h2').textContent.trim(), restore: document.querySelector('[data-testid=restore-open]').textContent,
+      folder: document.querySelector('[data-testid=st-bk-folder]').checked, transcripts: document.querySelector('[data-testid=st-bk-transcripts]').checked, archive: !!document.querySelector('[data-testid=archive-now], [data-testid=st-archive-days]') }`);
+    assert.deepEqual([bk.title, bk.restore, bk.archive], ['Backups', 'Restore from…', false], 'Backups ends with Restore from…, and holds nothing of the archive');
+    // the archive is a section of its own
+    await click('[data-testid=set-tab-archive]');
+    await $('[data-testid=sec-archive] [data-testid=archive-now]');
+    const d = await exec(`return { title: document.querySelector('[data-testid=sec-archive] .pane-head h2').textContent.trim(), folder: arguments[0], transcripts: arguments[1],
       days: document.querySelector('[data-testid=st-archive-days] button.on')?.textContent, sync: document.querySelector('[data-testid=st-archive-sync]').checked,
-      dir: document.querySelector('[data-testid=st-archive-dir]').textContent, restore: !!document.querySelector('[data-testid=restore-open]') }`);
-    assert.equal(d.title, 'Backups');
+      dir: document.querySelector('[data-testid=st-archive-dir]').textContent, restore: true }`, [bk.folder, bk.transcripts]);
+    assert.equal(d.title, 'Session archive');
     assert.ok(d.folder && !d.transcripts, 'backups go to the sync folder; transcripts stay out by default');
     assert.equal(d.days, 'Never', "the archive deletes the tools' files, so it waits for an age to be chosen");
     assert.ok(d.sync && d.dir.includes('No folder') && d.restore, JSON.stringify(d));
@@ -4135,7 +4177,7 @@ description: Bulk skill ${i}
     await hasText('#toast', 'The archive is off');
     // nothing copies Claude Code's sessions before it deletes them (30 days), so Settings says so
     await hasText('[data-testid=st-cleanup-risk]', 'the archive is off');
-    await exec("document.querySelector('[data-testid=sec-backups]').scrollIntoView()");
+    await exec("document.querySelector('[data-testid=sec-archive]').scrollIntoView()");
     await shot('44-settings-backups-archive');
     // an old session, three days old: a one-day age and hrm archive now move it into the chosen folder (and the sync folder)
     const oldAt = new Date(Date.now() - 3 * 86400000), old = oldAt.toISOString(), month = `${oldAt.getFullYear()}-${String(oldAt.getMonth() + 1).padStart(2, '0')}`;
@@ -4313,7 +4355,7 @@ description: Bulk skill ${i}
   await test('settings: choosing a section shows only it and sets the address, a link to a section opens it, and Back returns to the one before', async () => {
     await nav('#settings');
     await $('[data-testid=sec-appearance]');
-    const shown = () => exec("return { panes: [...document.querySelectorAll('#set-panes .set-pane')].map((p) => p.dataset.testid), on: [...document.querySelectorAll('[data-testid=set-nav] a.on')].map((a) => a.textContent.trim()), hash: location.hash }");
+    const shown = () => exec("return { panes: [...document.querySelectorAll('#set-panes .set-pane')].map((p) => p.dataset.testid), on: [...document.querySelectorAll('[data-testid=set-nav] a.on .t')].map((a) => a.textContent.trim()), hash: location.hash }");
     assert.deepEqual(await shown(), { panes: ['sec-appearance'], on: ['Appearance'], hash: '#settings' }, 'the first section, when the address names none');
     await click('[data-testid=set-tab-connections]');
     await $('[data-testid=sec-connections] #st-port');
@@ -4341,6 +4383,44 @@ description: Bulk skill ${i}
     await exec("return import('./core.js').then((c) => c.go('settings', { tab: 'updates' }))");
     await $('[data-testid=sec-updates] [data-key=setting-self]');
   });
+
+  await test('settings: #settings?tab=archive opens Session archive, a group of its own after Backups, with the warning about what Claude Code deletes', async () => {
+    // (the archive test above may have left the archive on, which ends the warning: off for this test, and put back after it)
+    const wasOn = (() => { try { return hrm('settings', 'archive_on').trim() === 'true' ? hrm('settings', 'archive_days').trim() : null; } catch { return null; } })();
+    if (wasOn) hrm('settings', 'archive_days', '0');
+    try { await archiveGroup(); } finally { if (wasOn) hrm('settings', 'archive_days', wasOn); }
+  });
+  async function archiveGroup() {
+    await nav('#home');
+    await nav('#settings?tab=archive');
+    await $('[data-testid=sec-archive] [data-testid=st-archive-days]');
+    const d = await exec(`const q = (s) => document.querySelector(s), pane = q('[data-testid=sec-archive]'), warn = pane.querySelector('[data-key=note-cleanup]'), tabs = [...document.querySelectorAll('[data-testid=set-nav] a[data-act=set-tab]')];
+      return { panes: [...document.querySelectorAll('#set-panes .set-pane')].map((p) => p.dataset.testid), on: [...document.querySelectorAll('[data-testid=set-nav] a[aria-current=true]')].map((a) => a.dataset.testid), after: tabs[tabs.findIndex((a) => a.dataset.v === 'archive') - 1].dataset.v,
+        head: pane.querySelector('.pane-head').innerText.replace(/\\s+/g, ' ').trim(), n: q('[data-testid=set-tab-archive] .n').textContent, rows: [...pane.querySelectorAll('.srow[data-key^=setting-] .what .row > b')].map((b) => b.textContent),
+        blocks: [...pane.querySelectorAll('.srow[data-key^=block-]')].map((r) => r.dataset.key), backups: !!pane.querySelector('[data-testid=backup-now], [data-testid=restore-open], [data-testid=st-bkhours]'),
+        warn: warn && { cls: warn.classList.contains('is-warn'), icon: !!warn.querySelector('.what b svg'), bg: getComputedStyle(warn).backgroundColor !== getComputedStyle(pane.querySelector('[data-key=setting-arch]')).backgroundColor, counted: warn.dataset.key.startsWith('setting-'), text: warn.querySelector('[data-testid=st-cleanup-risk]').textContent },
+        wide: document.getElementById('sheet').scrollWidth <= document.getElementById('sheet').clientWidth, lit: q('[data-testid=nav-settings]').getAttribute('aria-current') }`);
+    assert.deepEqual([d.panes, d.on, d.after, d.lit], [['sec-archive'], ['set-tab-archive'], 'backups', 'page'], 'the archive group alone, lit in the list right after Backups; Settings lit in the rail');
+    assert.equal(d.head, `Session archive ${d.rows.length} settings`);
+    assert.equal(+d.n, d.rows.length, 'the list counts its settings');
+    assert.deepEqual(d.rows.filter((r) => r !== 'Leave out accounts'), ['Archive sessions older than', 'Also archive big sessions', 'Keep archived sessions', 'Encrypt the copies', 'Archive location'], 'the archive\'s settings: ' + d.rows);
+    assert.deepEqual([d.blocks, d.backups], [['block-archive'], false], 'then the archive itself with Preview and Archive now; nothing of Backups');
+    // the fixture's Claude account keeps 30 days and nothing copies its sessions first: said here, as a warning that is not a setting
+    assert.ok(d.warn, 'the warning about Claude Code\'s own cleanup is in this group');
+    assert.deepEqual([d.warn.cls, d.warn.icon, d.warn.bg, d.warn.counted], [true, true, true, false], 'tinted and marked with an icon, so it does not rest on colour; not counted as a setting');
+    assert.match(d.warn.text, /keeps \d+ days/);
+    assert.ok(d.wide, 'nothing wider than the page');
+    await shot('14f-settings-archive-light');
+    await exec("document.documentElement.dataset.theme = 'dark'");
+    await shot('14f-settings-archive-dark');
+    await exec("document.documentElement.dataset.theme = 'light'");
+    // Back from a section chosen in the list returns here
+    await click('[data-testid=set-tab-backups]');
+    await $('[data-testid=sec-backups] [data-testid=backup-now]');
+    await exec('history.back()');
+    await $('[data-testid=sec-archive]');
+    assert.equal(await exec('return location.hash'), '#settings?tab=archive');
+  }
 
   await test('settings: Search settings finds rows in other sections by label and by help, says when nothing matches, survives a redraw, and gives the section back when cleared', async () => {
     await nav('#settings');
@@ -4393,25 +4473,27 @@ description: Bulk skill ${i}
     };
     await nav('#computers');
     await $('[data-testid=sync-folder].on');
-    await $('[data-testid=computer-cards] .pc:nth-child(2)');
+    await $('[data-testid=computer-cards] .pc ~ .pc');
     await page.mouse.move(640, 700);
     const lay = await exec(`const r = (s) => document.querySelector(s).getBoundingClientRect(), c = [...document.querySelectorAll('.pc')].map((e) => e.getBoundingClientRect());
-      return { n: c.length, row: c.slice(0, 3).every((x) => x.top === c[0].top), widths: [...new Set(c.map((x) => Math.round(x.width)))], first: [document.querySelector('.pc h2').textContent === arguments[0], document.querySelector('.pc .pill')?.textContent],
-        heads: [...document.querySelectorAll('.pc')].every((e) => e.querySelector('.pc-dot') && e.querySelector('[data-act=pc-menu]') && e.querySelectorAll('dt').length === 4 && e.querySelector('.count .key')),
-        ways: [r('[data-testid=sync-folder]').top === r('[data-testid=sync-hub]').top, Math.round(r('[data-testid=sync-folder]').width) === Math.round(r('[data-testid=sync-hub]').width)],
+      return { n: c.length, row: c.slice(0, 3).every((x) => x.top === c[0].top), widths: [...new Set(c.map((x) => Math.round(x.width)))], first: [document.querySelector('.pc .pc-n').textContent === arguments[0], document.querySelector('.pc .pill')?.textContent],
+        heads: [...document.querySelectorAll('.pc')].every((e) => e.querySelector('.pc-dot') && e.querySelector('[data-act=pc-menu]') && e.querySelector('[data-testid=transport]') && e.querySelector('.pc-run b') && e.children.length >= 7),
+        cols: [...document.querySelectorAll('.pctab .thead, .pc')].map((e) => getComputedStyle(e).gridTemplateColumns), lefts: [...new Set([...document.querySelectorAll('.pc')].map((e) => Math.round(e.getBoundingClientRect().left)))].length,
+        ways: [r('[data-testid=sync-folder]').bottom <= r('[data-testid=sync-hub]').top + 1, Math.round(r('[data-testid=sync-folder]').width) === Math.round(r('[data-testid=sync-hub]').width), !!document.querySelector('[data-testid=sync-folder] > svg') && !!document.querySelector('[data-testid=sync-hub] > svg'), !!document.querySelector('[data-testid=sync-folder].on .pill.ok svg')],
         order: r('[data-testid=computer-cards]').bottom <= r('[data-testid=computers]').top && r('.ways').bottom <= r('[data-key=setting-transcripts]').top,
-        ctl: [...document.querySelectorAll('[data-testid=computers] .srow .ctl')].map((e) => Math.round(e.getBoundingClientRect().left)), primary: [...document.querySelectorAll('#sheet .btn.primary')].map((b) => b.textContent),
+        ctl: [...document.querySelectorAll('[data-testid=computers] .srow .ctl .sw')].map((e) => Math.round(e.getBoundingClientRect().right)), primary: [...document.querySelectorAll('#sheet .btn.primary')].map((b) => b.textContent), tonal: [...document.querySelectorAll('#sheet .page-head .btn.tonal')].map((b) => b.textContent.trim()),
         low: [...document.querySelectorAll('#sheet button, #sheet .sw')].filter((e) => !e.closest('.b-tip') && e.getBoundingClientRect().height < 28).map((e) => e.textContent + ' ' + e.getBoundingClientRect().height),
         wide: document.getElementById('sheet').scrollWidth <= document.getElementById('sheet').clientWidth,
         sw: [...document.querySelectorAll('[data-testid=computers] .sw input')].map((i) => [i.getAttribute('aria-label'), i.getAttribute('role'), getComputedStyle(i.parentElement.querySelector('b'), '::after').content === (i.checked ? '"On"' : '"Off"')].join()) }`,
     [await exec("return import('./core.js').then((c) => c.S.cache.computers.this.name)")]);
     assert.deepEqual(lay.first, [true, 'This computer'], 'this computer first, marked');
-    assert.ok(lay.n >= 2 && lay.row && lay.widths.length === 1 && lay.heads, 'a card per computer, three to a row and equally wide, each with its dot, its ⋯, four facts and a key number: ' + JSON.stringify(lay));
-    assert.deepEqual(lay.ways, [true, true], 'the two ways side by side');
-    assert.ok(lay.order, 'the cards, then how the computers sync: the ways over the switches');
-    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 4, 'four switches in one column: ' + lay.ctl);
+    assert.ok(lay.n >= 2 && !lay.row && lay.widths.length === 1 && lay.lefts === 1 && lay.heads, 'a row per computer in one table, equally wide, each with its dot, its facts, the sessions running and its ⋯: ' + JSON.stringify(lay));
+    assert.equal(new Set(lay.cols).size, 1, 'the head line and every row share the same columns: ' + lay.cols);
+    assert.deepEqual(lay.ways, [true, true, true, true], 'the two ways a row each, the folder over the hub, each with its mark; the one in use says so with a tick');
+    assert.ok(lay.order, 'the computers, then how they sync: the ways over the switches');
+    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 4, 'four switches in one column, at the right: ' + lay.ctl);
     assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Connect directly,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
-    assert.deepEqual(lay.primary, ['Pair a computer…'], 'one primary button');
+    assert.deepEqual([lay.primary, lay.tonal], [[], ['Pair a computer…']], 'the page\'s main action is tonal: New session is the window\'s one primary');
     assert.deepEqual(lay.low, [], 'every control at least 28 px tall');
     assert.ok(lay.wide, 'nothing wider than the page');
     await shot('60-light-computers');
@@ -4427,7 +4509,7 @@ description: Bulk skill ${i}
     await click('[data-testid=computer-cards] .pc [data-act=pc-menu]');
     await click('.menu [data-testid=pc-details]');
     await dialog('Details of ');
-    const peer = await menu('[data-testid=computer-cards] .pc:nth-child(2) [data-act=pc-menu]');
+    const peer = await menu('[data-testid=computer-cards] .pc ~ .pc [data-act=pc-menu]');
     assert.ok(peer[0] === 'Sync now' && peer.at(-1) === 'Forget… (danger)', 'another computer: Sync now first, Forget… last and in the danger colour: ' + peer);
     await click('.menu [data-testid^=forget-]');
     await dialog('Forget ');
@@ -4493,7 +4575,8 @@ description: Bulk skill ${i}
       await page.focus(item);
       await page.keyboard.press('Enter');
       await waitFor(async () => (await exec('return location.hash')) === '#library?tab=apps', 'the Apps page opened (Library\'s tab)');
-      await hasText('[data-testid=page-title]', 'Apps');
+      await hasText('[data-testid=page-title]', 'Library');
+      await $('#sheet [data-testid=lib-tab-apps][aria-current=page]');
     } finally { await exec('window.__TAURI__.core = window.__core'); }
     const pressed = (css) => exec('return [...document.querySelectorAll(arguments[0])].map((b) => b.getAttribute("aria-pressed"))', [css]);
     await nav('#home');

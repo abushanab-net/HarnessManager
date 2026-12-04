@@ -2,7 +2,7 @@
 // and the one rule for an account that needs attention. Nothing here reads the backend or the app's state, so every
 // module (core.js too) can import it. Markup arguments are markup: esc() what you interpolate into them.
 
-import { esc } from './lib.js';
+import { esc, icon } from './lib.js';
 
 /** Every view's stable name: the head's title, the lit item in the sidebar and the window's title. A detail view
  * (an account, a session, an MCP server being edited) carries the name of the page it belongs to. */
@@ -30,6 +30,15 @@ const head = (lead, title, titleAttrs, status, statusCls, actions) => `<header c
  * state ("8 accounts on 4 tools; 2 need attention."), or the plain fact when there is nothing to report ("No session
  * is running."), never a slogan; `actions` are the page's buttons (`.btn`, one `.btn.primary` at most). Both are markup. */
 export const pageHead = (view, status, actions = '') => head('', esc(PAGE[view]), 'data-testid="page-title"', status, 'trunc', actions);
+
+/** The head of a Library tab (Daybook): ONE head for the five tabs, "Library" with the open tab's status sentence under
+ * it and that tab's actions at the right, then the tabs themselves. `view` is the page module that draws the tab ('mcp',
+ * 'skills', 'prompts', 'apps', 'routing'); a tab is a link (#library?tab=…), so Back and the keyboard work on it. */
+export const libHead = (view, status, actions = '') => `${head('', 'Library', 'data-testid="page-title"', status, 'trunc', actions)}<nav class="seg lib-tabs" aria-label="Library sections" data-testid="lib-tabs">${LIBRARY.map(([t, v, ic]) => `<a href="#library?tab=${t}" class="${v === view ? 'on' : ''}" ${v === view ? 'aria-current="page"' : ''} data-testid="lib-tab-${t}">${icon(ic, true)}${esc(PAGE[v])}</a>`).join('')}</nav>`;
+
+/** The head of a page reached from another (Computers, the CLI reference, from Settings): a breadcrumb line over the
+ * page's name. `crumb` is [href, label] of the page it is reached from; `here` what this page is called there. */
+export const crumbHead = (view, crumb, here, status, actions = '') => `<header class="page-head" data-testid="page-head"><div class="grow"><nav class="crumb" aria-label="Where this page is" data-testid="crumb"><a href="${esc(crumb[0])}">${esc(crumb[1])}</a>${icon('right', true)}<span>${esc(here)}</span></nav><h1 class="title" data-testid="page-title">${esc(PAGE[view])}</h1>${status ? `<div class="status trunc" data-testid="page-status">${status}</div>` : ''}</div>${actions ? `<div class="actions">${actions}</div>` : ''}</header>`;
 
 /** The head of a detail page: the "← Back" line, then the item's own name with its facts and actions.
  * `back` is [href, label] ("← label"); `title` is markup (an icon, a rename box); `titleAttrs` goes on the h1 (its

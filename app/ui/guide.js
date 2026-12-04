@@ -66,14 +66,18 @@ const TOURS = {
     ['[data-testid=session-pin]', 'Its project', 'Pin project keeps the project on your shelf, on Today and on Sessions.'],
   ],
   routing: [
+    ['[data-testid=lib-tabs]', 'Library', 'What you set up once and share with every tool, a tab each. The line under "Library" reports the open tab, and its actions are at the right.'],
     ['[data-testid=provider-add]', 'Providers', 'Add OpenRouter, Ollama or another provider with its key. Keys stay in {store}, never in the account list.'],
     ['[data-testid=route-add]', 'Routes', 'A route lists providers: failover tries them in order, aggregate offers all their models. Add an account of kind Routed to use one.'],
     ['[data-testid=router-state]', 'The router', 'Runs on this computer only (127.0.0.1) and starts by itself when a routed account starts.'],
   ],
   mcp: [
+    ['[data-testid=lib-tabs]', 'Library', 'What you set up once and share with every tool, a tab each: MCP servers, skills, system prompts, the apps themselves, and API keys with routing.'],
     ['[data-testid=mcp-add]', 'Add an MCP server', 'Then tick the tools that should have it: it is written into every account of those tools. Servers you added by hand in a tool are never overwritten.'],
+    ['[data-testid=mcp-line]', 'Left alone', 'An entry written by hand in a tool\'s file is left alone and counted here. Edit and save the server to take it over.'],
   ],
   skills: [
+    ['[data-testid=skill-line]', 'Installed and Discover', 'Installed lists your skills with a column a tool; Discover finds more in the repositories you add. The folder beside them is the store, where every skill is kept once.'],
     ['[data-testid=skill-install]', 'Install a skill', 'From a folder or a GitHub link, then tick the tools that should have it. The tick in a tool\'s column header links every skill shown in one go. Skills are linked, so one update reaches every tool.'],
   ],
   prompts: [
@@ -82,15 +86,25 @@ const TOURS = {
   ],
   settings: [
     // (steps that are on the page whichever section is chosen; Text size shows on Appearance)
-    ['[data-testid=set-nav]', 'One section at a time', 'Pick a section, or type in Search settings to find a row in any of them.'],
+    ['[data-testid=set-nav]', 'One section at a time', 'Pick a section (the number is how many settings it holds), or type in Search settings to find a row in any of them. Computers and sync, Apps and the CLI reference are reached from the end of the list.'],
+    ['[data-testid=set-tab-archive]', 'Session archive', 'Its own section, apart from Backups: it moves old transcripts out of the tools\' folders, so it stays off until you pick an age. It also warns when Claude Code would delete sessions nothing has copied.'],
     ['#set-panes .b-tip', 'What each setting means', 'Point at ⓘ next to a setting for what it does and what its default means.'],
     ['[data-testid=st-textsize]', 'Text size', 'Compact, Comfortable or Large: the whole window follows, on every page.'],
   ],
+  apps: [
+    ['[data-testid=apps-installed]', 'Your tools', 'Each tool with where it is installed, its version and the newest one. Update runs the tool\'s own installer in a terminal; Show decides whether the tool appears on Accounts and in the other Library tabs.'],
+    ['[data-testid=apps-check]', 'Check for updates', 'Asks each vendor for its newest version now. Settings › Updates can do it at every launch.'],
+  ],
+  cli: [
+    ['[data-testid=crumb]', 'From Settings', 'The CLI reference is reached from Settings and from the command palette (Ctrl K).'],
+    ['.b-cli-start', 'Start here', 'Four commands to begin with. Every command takes --json for scripts.'],
+  ],
   computers: [
-    ['[data-testid=computer-cards]', 'Your computers', 'A card per computer: how it is reached, when it was last seen and what runs there. Its ⋯ renames this computer, and syncs with or forgets another.'],
+    ['[data-testid=computer-cards]', 'Your computers', 'A row per computer, this one first: its system and version, when it was last seen, how it is reached and what runs there. Its ⋯ has the details, renames this computer, and syncs with or forgets another.'],
+    ['[data-testid=phones]', 'Phones', 'The phones paired with this computer, and what each may do: read summaries, read transcripts, answer and control. A switch saves at once; Revoke… takes the access away.'],
     ['[data-testid=computers]', 'How your computers sync', 'Pick a shared folder your other computers also sync, or join a hub you host with a code. Each computer writes its own history there and reads the others\', so the Overview, Sessions and Projects add them all up. Logins never go in either, and API keys only sealed, with Sync API keys on; the hub only ever holds sealed data.'],
     ['[data-key=setting-direct]', 'Direct connection', 'With this on, your computers find each other on this network or at an address you give and talk directly: what runs there within ten seconds, their history the moment it is written. The folder keeps working underneath.'],
-    ['[data-testid=pair-head]', 'Pair a computer', 'Once per pair of computers: one shows a six-digit code, the other types it. Each card then says how that computer is reached, and Forget in its ⋯ drops it again.'],
+    ['[data-testid=pair-head]', 'Pair a computer', 'Once per pair of computers: one shows a six-digit code, the other types it. Each row then says how that computer is reached, and Forget in its ⋯ drops it again.'],
   ],
 };
 

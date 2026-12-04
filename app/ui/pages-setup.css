@@ -9,13 +9,16 @@
 /* ONE line above the matrix: what the page says about its list, its filters, the pager and the rows a page. It stays at
    the top of the page while the rows scroll, and the tools' header stays under it, so a checkbox column always has
    its name. (42 px: its 30 px controls and 6 px of air each side, which the margin takes back from the page's gaps.) */
-.b-one { display: flex; align-items: center; gap: 12px; min-height: 42px; margin: -6px 0; position: sticky; top: 0; z-index: 4; background: var(--bg-canvas); min-width: 0; }
+.b-one { display: flex; align-items: center; gap: 12px; min-height: 42px; margin: 0 -12px; padding: 0 12px; position: sticky; top: 0; z-index: 4; background: var(--bg-panel); min-width: 0; }
+.b-one > .pill, .b-one > .btn, .b-one > .seg { flex: none; }
+.b-one > .panel-title { flex: none; }
+.b-one > .muted { font-size: var(--fs-small); }
 .b-one > label { display: flex; align-items: center; gap: 8px; white-space: nowrap; flex: none; }
 .b-one > .plan-pill { flex: none; }
 .b-one .b-pager { padding: 0; flex: none; white-space: nowrap; }
 .b-one .b-pager label { margin-left: 4px; }
 .b-one select { height: 30px; padding: 0 8px; }
-.b-matrix-card { padding-top: 0; padding-bottom: 4px; }
+.b-matrix-card { padding-top: 6px; padding-bottom: 6px; gap: 0; }
 /* the header: under the line when the page scrolls; its rule is a shadow, which stays with it (a collapsed border does not) */
 .b-page[data-b-page] .b-matrix th { top: 42px; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--line-default); vertical-align: bottom; }
 .b-page[data-b-page] .b-tool-cell > span { min-height: 0; gap: 3px; }
@@ -25,6 +28,24 @@
 .b-matrix .b-actions-cell .icon-btn { vertical-align: middle; }
 /* the ⓘ beside a server's name: 28 px to press, quiet until pointed at */
 .b-matrix .b-name .icon-btn { border-color: transparent; background: none; color: var(--ink-muted); margin: -4px 0 -4px -4px; }
+.b-matrix .b-name .b-info { width: 28px; height: 28px; margin: -4px 0 -4px -4px; color: var(--ink-muted); }
+/* a row's actions at its right edge; a tick in its 28 px square, which lights under the pointer */
+.racts { display: inline-flex; align-items: center; gap: 4px; justify-content: flex-end; }
+.b-matrix .b-tool-cell label.tick { display: inline-flex; width: 28px; height: 28px; margin: 0; align-items: center; justify-content: center; border-radius: 8px; cursor: pointer; }
+.b-matrix .b-tool-cell label.tick:hover { background: var(--bg-well); }
+.b-matrix tbody tr:last-child td { border-bottom: 0; }
+.b-matrix .b-src { font-size: var(--fs-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a path or a folder, shown not edited: pressed in, cut with … */
+.pathv { height: 28px; line-height: 28px; padding: 0 10px; border-radius: 8px; background: var(--bg-well); font-size: var(--fs-small); color: var(--ink-secondary); flex: 0 1 auto; max-width: 340px; }
+/* a panel's count beside its title */
+.panel-head .n, .panel-title .n { height: 22px; min-width: 22px; padding: 0 7px; border-radius: var(--radius-pill); background: var(--bg-well); font-size: var(--fs-small); font-weight: 600; color: var(--ink-secondary); display: inline-grid; place-items: center; margin-right: auto; }
+.panel-title .n { margin-left: 6px; vertical-align: 2px; }
+.b-list > .panel-head { justify-content: flex-start; }
+/* nothing here yet: a mark, then what to do */
+.b-page .b-empty { flex-direction: row; align-items: center; gap: 10px; padding: 14px 4px; color: var(--ink-secondary); }
+.b-page .b-empty > svg { flex: none; color: var(--ink-muted); }
+/* what a narrow window leaves out of a line (said elsewhere on the page, or in a title) */
+@container sheet (max-width: 1040px) { .hide-n { display: none; } }
 /* a tool's hand-made entry: the cell says so under its box, and the box is outlined in amber */
 .b-tool-cell.b-kept input[type=checkbox] { outline: 1px dashed var(--warn); outline-offset: 2px; }
 .b-kept-mark { display: block; margin-top: 4px; font-size: var(--fs-small); color: var(--warn); white-space: nowrap; }
@@ -32,6 +53,12 @@
 
 /* ---------- Skills: Discover ---------- */
 .b-page[data-b-page=skills] .filter-chip { min-height: 28px; }
+.b-disc { gap: 0; }
+.b-disc .b-one { position: static; flex-wrap: wrap; row-gap: 6px; padding-top: 3px; padding-bottom: 3px; }
+.b-disc .field { height: 32px; flex: 0 1 230px; }
+.b-disc .b-into { border-top: 1px solid var(--line-subtle); }
+.b-repo svg { color: var(--ink-muted); }
+.b-repo:hover svg { color: var(--neg); }
 /* "Install into": the tools stand together after the label; a repository's card keeps the page's gap from the next */
 .b-page[data-b-page=skills] .b-toolbar > label.filter-chip { margin-left: 0; }
 .b-page[data-b-page=skills] [data-testid=discover] { display: flex; flex-direction: column; gap: 12px; }
@@ -43,12 +70,44 @@
 .b-editor .b-toolbar > .muted { flex: 1; min-width: 0; }
 .b-live-prompt { min-height: 160px; }
 .b-live-prompt:focus-visible { outline: 2px solid var(--line-focus); outline-offset: 2px; }
-.b-prompt-choice { width: 100%; cursor: pointer; }
-.b-prompt-choice:hover { background: var(--bg-card-hover); }
+.b-prompts { padding-top: 6px; gap: 10px; }
+.b-prompts > .b-one { position: static; }
+.b-prompt-list { display: flex; flex-direction: column; gap: 4px; }
+.b-prompt-choice { width: 100%; cursor: pointer; border: 0; background: transparent; padding: 10px 12px; }
+.b-prompt-choice:hover { background: var(--bg-panel-hi); }
+.b-prompt-choice:active { background: var(--bg-well); }
+.b-prompt-choice.active { background: var(--bg-well); box-shadow: var(--inset-sm); }
+.b-prompt-choice.active > b { color: var(--ac-ink); }
+.b-prompt-choice > b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.b-prompt-choice > .pill { order: 3; }
+.b-prompt-list .b-none { padding: 10px 12px; }
+.b-editor { display: flex; flex-direction: column; gap: 10px; padding-left: 16px; border-left: 1px solid var(--line-subtle); }
+.b-titleline { display: flex; align-items: flex-end; gap: 10px; }
+.b-titleline .form-field { flex: 1; }
+.b-titleline .pill { margin-bottom: 6px; }
+.b-where { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: var(--fs-small); }
+.b-where .pathv { max-width: none; flex: 0 1 auto; }
+.b-page .b-live-prompt { margin: 0; background: var(--bg-well); box-shadow: var(--inset-sm); }
 
 /* ---------- API keys & routing: the cards hold rows as the lists of the other pages do (44 px, a hairline between) ---------- */
-.b-page[data-b-page=routing] .b-route { gap: 6px; padding: 0 0 10px; }
-.b-page[data-b-page=routing] .b-route:last-child { padding-bottom: 0; }
+/* the router on one line: its state, the day's numbers, Stop or Start */
+.b-router { padding-top: 6px; padding-bottom: 6px; }
+.b-router .b-one { position: static; gap: 14px; min-height: 48px; }
+.b-router .b-router-stats { grid-template-columns: repeat(4, auto); gap: 18px; }
+.b-router .b-router-stats > div { flex-direction: row; align-items: baseline; gap: 6px; padding: 0; white-space: nowrap; }
+.b-router .b-router-stats > div > span { font-size: var(--fs-small); }
+/* a route a row: its name, how it picks, the chain of providers, Remove */
+.b-page[data-b-page=routing] .b-route { display: grid; grid-template-columns: minmax(90px, 160px) 92px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line-default); border-bottom: 0; }
+.b-route-what { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.b-route .b-how { font-size: var(--fs-small); }
+.b-page[data-b-page=routing] .b-chain { gap: 6px; }
+.b-chain .then { font-size: var(--fs-small); color: var(--ink-muted); }
+.b-chain > .muted { font-size: var(--fs-small); margin-left: 6px; }
+.b-page[data-b-page=routing] .b-chain .pill.candidate-pill { min-width: 0; min-height: 0; height: 24px; flex-direction: row; align-items: center; justify-content: flex-start; gap: 0; padding: 0 9px; border: 0; border-radius: var(--radius-pill); background: var(--bg-well); box-shadow: none; white-space: pre; }
+.b-page[data-b-page=routing] .b-chain .pill.candidate-pill.ok { background: var(--pos-soft); }
+.b-page[data-b-page=routing] .b-chain .pill.candidate-pill.ok :is(b, span) { color: var(--pos); }
+.b-page[data-b-page=routing] .b-chain .pill.candidate-pill.warn { background: var(--warn-soft); }
+.b-page[data-b-page=routing] .replies-table .num { text-align: right; }
 .b-route-head { display: flex; align-items: center; gap: 8px; min-height: 44px; min-width: 0; }
 .b-page[data-b-page=routing] .b-route details summary { padding: 6px 0; }
 .b-page[data-b-page=routing] .b-chain .candidate-pill { min-height: 44px; justify-content: center; }
@@ -63,6 +122,17 @@
 /* ---------- Apps ---------- */
 .b-page[data-b-page=apps] .b-apps td { height: 52px; }
 .b-page[data-b-page=apps] .b-copy-row td { height: 40px; }
+.b-page[data-b-page=apps] .b-apps tr:last-child td { border-bottom: 0; }
+.b-tool { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.b-tool > div { min-width: 0; }
+.b-tool .ticon { flex: none; }
+.b-tool .b-command { margin-top: 1px; color: var(--ink-muted); }
+.b-apps .b-newer { color: var(--warn); font-weight: 700; }
+/* the tools not installed continue the list above: the same columns, their names said once */
+.b-apps thead.b-sr-head th { height: 0; padding-top: 0; padding-bottom: 0; border: 0; font-size: 0; line-height: 0; color: transparent; }
+.b-self { padding-top: 6px; padding-bottom: 6px; }
+.b-self .b-one { position: static; min-height: 48px; }
+.b-page .notice-bar > svg { flex: none; }
 /* at 1280 the path gets the room the action does not need */
 @container sheet (max-width: 1168px) {
   .b-page[data-b-page=apps] .b-apps th:first-child { width: 31%; }
@@ -83,3 +153,6 @@
 .dlg .b-command { white-space: normal; overflow-wrap: anywhere; }
 .dlg .account-session .mono { overflow-wrap: anywhere; white-space: normal; }
 .dlg label.filter-chip { cursor: pointer; }
+.dlg .b-checks { gap: 6px 14px; }
+.dlg .b-checks .chk { height: 28px; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
+.mcp-dlg .seg { align-self: flex-start; }

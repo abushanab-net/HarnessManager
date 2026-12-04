@@ -3,9 +3,9 @@
 // repositories and "Install into" chips, the Install and Import dialogs. The page draws from its last data.
 
 import { S, call, view, toast, attempt, mutate, changed, confirmDialog, openDialog, closeDialog, dlgHead, openMenu, action, render, shownTools, patch, pickFolder } from './core.js';
-import { pageHead, plural, seg } from './parts.js';
-import { esc, toolIcon, ic } from './lib.js';
-import { syncReport, badge, empty, panel, field, dlgFoot, pagerHtml, toMatrixTop, toolHead, toolCell, findText } from './mcp.js';
+import { libHead, plural, seg } from './parts.js';
+import { esc, toolIcon, icon } from './lib.js';
+import { syncReport, badge, empty, panel, field, dlgFoot, pagerHtml, toMatrixTop, toolHead, toolCell, findText, more } from './mcp.js';
 
 const sk = { tab: 'installed', source: '', updates: {}, disc: null, loading: false, per: 25, page: 0, dq: '', repo: '' };
 const sourceOf = (s) => (s.source.startsWith('https://github.com/') ? s.source.replace('https://github.com/', '').split('/').slice(0, 2).join('/') : s.source === 'imported' ? 'Imported' : s.source === 'store' ? 'Store' : 'Local');
@@ -23,30 +23,31 @@ const filtered = (d) => { const q = findText(); return d.skills.filter((s) => (!
 function draw() {
   const { d, hs } = cache, unm = d.unmanaged, total = d.skills.length + unm.length, upd = Object.values(sk.updates).filter((v) => v === true).length;
   const status = total ? `${plural(d.skills.length, 'skill')} managed${unm.length ? `; ${plural(unm.length, 'folder')} in the store ${unm.length === 1 ? 'is' : 'are'} not managed yet` : ''}${upd ? `; ${plural(upd, 'update')} available` : ''}.` : 'No skill yet.';
-  const top = pageHead('skills', status,
+  const top = libHead('skills', status,
     (sk.tab === 'discover' ? `<button class="btn" data-act="disc-refresh" data-testid="disc-refresh">Refresh</button>` : `<button class="btn" data-act="skill-check" data-testid="skill-check">Check for updates</button><button class="btn" data-act="import-from" data-kind="skill">Import from a tool</button>`)
-    + `<button class="btn primary" data-act="skill-install" data-testid="skill-install">Install skill</button>`);
-  if (sk.tab === 'discover') return patch(document.getElementById('sheet'), `<div class="page-body b-page" data-b-page="skills">${top}<div class="b-one">${tabs(d.skills.length)}</div>${discover(d, hs)}</div>`);
+    + `<button class="btn tonal" data-act="skill-install" data-testid="skill-install">${icon('plus')}Install skill</button>`);
+  if (sk.tab === 'discover') return patch(document.getElementById('sheet'), `<div class="page-body b-page" data-b-page="skills">${top}${discover(d, hs)}</div>`);
   const list = filtered(d), pg = pagerHtml(list.length, sk, 'sk');
   const rows = list.slice(sk.page * sk.per, (sk.page + 1) * sk.per).map((s) => {
     const desc = (d.skill_info[s.name] || {}).description || '';
     return `<tr data-key="skill-${esc(s.name)}" data-name="${esc(s.name)}" data-testid="skill-row-${esc(s.name)}">
-      <td><div class="b-name"><b>${esc(s.name)}</b>${sk.updates[s.name] === true ? `<button class="btn sm" data-act="skill-update" data-name="${esc(s.name)}" title="A newer version is at its source" data-testid="skill-update-${esc(s.name)}">Update</button>` : ''}</div>
+      <td><div class="b-name"><b>${esc(s.name)}</b>${sk.updates[s.name] === true ? `<button class="btn sm tonal" data-act="skill-update" data-name="${esc(s.name)}" title="A newer version is at its source" data-testid="skill-update-${esc(s.name)}">Update</button>` : ''}</div>
         ${desc ? `<div class="muted b-clamp" title="${esc(desc)}">${esc(desc)}</div>` : ''}</td>
-      <td title="${esc(s.source)}">${esc(sourceOf(s))}</td>
+      <td class="b-src ${s.source.startsWith('https://github.com/') ? 'mono' : ''}" title="${esc(s.source)}">${esc(sourceOf(s))}</td>
       ${hs.map((h) => toolCell('skill', s.name, h, onFor(d, s.name, h.id))).join('')}
-      <td class="b-actions-cell"><button class="icon-btn" data-act="skill-menu" data-name="${esc(s.name)}" data-source="${esc(s.source)}" data-path="${esc(d.skill_store + '\\' + s.name)}" aria-label="More for ${esc(s.name)}" aria-haspopup="menu">${ic.dots}</button></td></tr>`;
+      <td class="b-actions-cell"><span class="racts">${more('More for ' + s.name, `data-act="skill-menu" data-name="${esc(s.name)}" data-source="${esc(s.source)}" data-path="${esc(d.skill_store + '\\' + s.name)}" data-testid="skill-menu-${esc(s.name)}"`)}</span></td></tr>`;
   }).join('');
   // the header: each tool's tick stands for every skill shown; some ticked shows as indeterminate (set after the draw)
-  const thead = `<thead><tr><th>Skill</th><th>Source</th>${hs.map((h) => { const n = list.filter((s) => onFor(d, s.name, h.id)).length; return toolHead(h, n, `<label>${n}<input type="checkbox" data-act="skill-bulk" data-h="${h.id}" data-bulk="${n > 0 && n < list.length ? 'mixed' : ''}" ${n === list.length && n ? 'checked' : ''} aria-label="Every skill shown, for ${esc(h.label)}" data-testid="skill-bulk-${h.id}"></label>`); }).join('')}<th><span class="b-sr">Actions</span></th></tr></thead>`;
+  const thead = `<thead><tr><th>Skill</th><th>Source</th>${hs.map((h) => { const n = list.filter((s) => onFor(d, s.name, h.id)).length; return toolHead(h, n, `<label title="Every skill shown, for ${esc(h.label)}">${n}<input type="checkbox" data-act="skill-bulk" data-h="${h.id}" data-bulk="${n > 0 && n < list.length ? 'mixed' : ''}" ${n === list.length && n ? 'checked' : ''} aria-label="Every skill shown, for ${esc(h.label)}" data-testid="skill-bulk-${h.id}"></label>`); }).join('')}<th><span class="b-sr">Actions</span></th></tr></thead>`;
   const table = `<div class="b-matrix-wrap"><table class="replies-table b-matrix" data-testid="skill-matrix">${thead}<tbody>${rows || `<tr><td colspan="${hs.length + 3}">${empty('No skill matches.')}</td></tr>`}</tbody></table></div>`;
   const unmRows = unm.filter((u) => { const q = findText(); return !q || (u.name + ' ' + (u.description || '')).toLowerCase().includes(q); }).map((u) => `<div class="account-session" data-key="unmanaged-${esc(u.name)}" data-testid="skill-row-${esc(u.name)}"><div><b>${esc(u.name)}</b><div class="muted">${esc(u.description || '')}${u.description ? ' · ' : ''}${u.linked.length ? 'linked in ' + esc(u.linked.map((id) => (hs.find((h) => h.id === id) || { label: id }).label).join(', ')) : 'not linked'}</div></div><button class="btn sm" data-act="skill-adopt" data-name="${esc(u.name)}" data-testid="skill-adopt-${esc(u.name)}">Manage</button></div>`).join('');
-  // ONE line above the matrix: Installed or Discover, the store's folder, the source, the folders not managed, the
-  // pager and the rows a page; it and the tools' header stay in view while the rows scroll
+  // the panel's first line: Installed or Discover, the store's folder, the source, the folders not managed, the pager
+  // and the rows a page; it and the tools' header stay in view while the rows scroll
+  const one = `<div class="b-one" data-testid="skill-line">${tabs(d.skills.length)}<span class="pathv mono trunc" title="The store, where every skill is kept once: ${esc(d.skill_store)}">${esc(d.skill_store)}</span><span class="grow"></span><label>Source <select data-act="sk-source" id="sk-filter" aria-label="Skill source">${['', ...new Set(d.skills.map(sourceOf))].sort().concat(unm.length ? ['Not managed'] : []).map((v) => `<option value="${esc(v)}" ${sk.source === v ? 'selected' : ''}>${esc(v || 'All sources')}</option>`).join('')}</select></label>${unm.length ? `<button class="btn sm" data-act="sk-jump" data-testid="skill-jump-unmanaged">Not managed, ${unm.length}</button>` : ''}${sk.source === 'Not managed' || !d.skills.length ? '' : pg}</div>`;
   patch(document.getElementById('sheet'), `<div class="page-body b-page" data-b-page="skills">${top}
-    <div class="b-one" data-testid="skill-line">${tabs(d.skills.length)}<span class="mono muted trunc grow" title="The store, where every skill is kept once: ${esc(d.skill_store)}">${esc(d.skill_store)}</span><label>Source <select data-act="sk-source" id="sk-filter" aria-label="Skill source">${['', ...new Set(d.skills.map(sourceOf))].sort().concat(unm.length ? ['Not managed'] : []).map((v) => `<option value="${esc(v)}" ${sk.source === v ? 'selected' : ''}>${esc(v || 'All sources')}</option>`).join('')}</select></label>${unm.length ? `<button class="btn sm" data-act="sk-jump" data-testid="skill-jump-unmanaged">Not managed · ${unm.length}</button>` : ''}${sk.source === 'Not managed' || !d.skills.length ? '' : pg}</div>
-    ${sk.source === 'Not managed' ? '' : d.skills.length ? `<section class="panel-card b-matrix-card" aria-label="Linked tools"><h2 class="panel-title b-sr">Linked tools</h2>${table}</section>` : panel('Installed', empty('No skills yet.', 'Find some under Discover, install one from a folder or a GitHub link, or import a tool\'s own skills.'))}
-    ${unm.length && (!sk.source || sk.source === 'Not managed') ? panel(`Not managed · ${unm.length}`, unmRows, `<button class="btn sm" data-act="skill-adopt" data-testid="skill-adopt-all">Manage all</button>`, 'id="sk-unmanaged"') : ''}</div>`);
+    <section class="panel-card b-matrix-card" aria-label="Linked tools"><h2 class="panel-title b-sr">Installed</h2>${one}
+      ${sk.source === 'Not managed' ? '' : d.skills.length ? table : empty('No skills yet.', 'Find some under Discover, install one from a folder or a GitHub link, or import a tool\'s own skills.')}</section>
+    ${unm.length && (!sk.source || sk.source === 'Not managed') ? panel(`Not managed <span class="n">${unm.length}</span>`, unmRows, `<button class="btn sm" data-act="skill-adopt" data-testid="skill-adopt-all">Manage all</button>`, 'id="sk-unmanaged"') : ''}</div>`);
   document.querySelectorAll('[data-bulk]').forEach((x) => { x.indeterminate = x.dataset.bulk === 'mixed'; });
 }
 
@@ -54,12 +55,15 @@ function discover(d, hs) {
   const repos = d.skill_repos, on = enabled(), q = sk.dq.trim().toLowerCase();
   const groups = sk.disc ? (sk.disc.filter((r) => repos.some((x) => x.owner + '/' + x.name === r.repo))).map((r) => {
     const hits = r.skills.filter((s) => !q || (s.name + ' ' + (s.description || '') + ' ' + r.repo).toLowerCase().includes(q));
-    return panel(esc(r.repo), r.error ? `<span class="b-danger">${esc(r.error)}</span>` : hits.map((s) => `<div class="account-session" data-key="dc-${esc(s.folder)}" data-testid="dc-${esc(s.folder)}"><div><b>${esc(s.name)}</b> ${s.path ? `<span class="mono muted">${esc(s.path)}</span>` : ''}${s.description ? `<div class="muted">${esc(s.description)}</div>` : ''}</div>${s.installed ? badge('Installed', 'good') : `<button class="btn-secondary" data-act="dc-install" data-url="${esc(s.url)}" data-folder="${esc(s.folder)}" data-testid="dc-install-${esc(s.folder)}">Install</button>`}</div>`).join('')
+    return panel(esc(r.repo), r.error ? `<span class="b-danger">${esc(r.error)}</span>` : hits.map((s) => `<div class="account-session" data-key="dc-${esc(s.folder)}" data-testid="dc-${esc(s.folder)}"><div><b>${esc(s.name)}</b> ${s.path ? `<span class="mono muted">${esc(s.path)}</span>` : ''}${s.description ? `<div class="muted">${esc(s.description)}</div>` : ''}</div>${s.installed ? badge('Installed', 'good', '', 'check') : `<button class="btn sm" data-act="dc-install" data-url="${esc(s.url)}" data-folder="${esc(s.folder)}" data-testid="dc-install-${esc(s.folder)}">Install</button>`}</div>`).join('')
       || empty(r.skills.length ? 'No skill matches.' : 'No SKILL.md in this repository.'), '', `data-key="repo-${esc(r.repo)}"`);
   }).join('') : empty(`Reading ${repos.length} ${repos.length === 1 ? 'repository' : 'repositories'}…`, 'the first time downloads each one.');
-  return `<div class="b-toolbar">${field('dc-q', 'Search skills in these repositories', sk.dq, { extra: 'data-f="dq"', testid: 'dc-search' })}${field('dc-repo', 'Repository', sk.repo, { extra: 'placeholder="owner/repository or a GitHub link" data-f="repo"', testid: 'dc-repo' })}<button class="btn-secondary" data-act="repo-add" data-testid="dc-repo-add">Add</button></div>
-    <div class="chip-group">${repos.map((r) => `<button class="filter-chip" data-act="repo-remove" data-o="${esc(r.owner)}" data-n="${esc(r.name)}" aria-label="Remove ${esc(r.owner + '/' + r.name)}" title="Remove this repository">${esc(r.owner + '/' + r.name)} ×</button>`).join('')}</div>
-    <div class="b-toolbar"><b>Install into</b>${hs.map((h) => `<label class="filter-chip"><input type="checkbox" data-act="dc-enable" data-h="${h.id}" ${on.includes(h.id) ? 'checked' : ''} data-testid="dc-for-${h.id}"> ${toolIcon(h.id, 14)} ${esc(h.label)}</label>`).join('')}<span class="muted">Remembered for the next install; Installed ticks the rest</span></div>
+  // one panel for the tabs, the search and the repositories with where a skill is installed into; then a panel a repository
+  return `<section class="panel-card b-matrix-card b-disc" aria-label="Discover"><h2 class="panel-title b-sr">Discover</h2>
+      <div class="b-one">${tabs(d.skills.length)}<span class="grow"></span><label class="b-sr" for="dc-q">Search skills in these repositories</label><input class="field" id="dc-q" type="search" value="${esc(sk.dq)}" placeholder="Search these repositories" data-f="dq" data-testid="dc-search">
+        <label class="b-sr" for="dc-repo">Repository</label><input class="field" id="dc-repo" value="${esc(sk.repo)}" placeholder="owner/repository or a GitHub link" data-f="repo" data-testid="dc-repo"><button class="btn sm" data-act="repo-add" data-testid="dc-repo-add">Add</button></div>
+      <div class="b-one b-into">${repos.map((r) => `<button type="button" class="btn sm b-repo mono" data-act="repo-remove" data-o="${esc(r.owner)}" data-n="${esc(r.name)}" aria-label="Remove ${esc(r.owner + '/' + r.name)}" title="Remove this repository">${esc(r.owner + '/' + r.name)}${icon('x', true)}</button>`).join('')}
+        <span class="muted">Install into</span>${hs.map((h) => `<label class="chk"><input type="checkbox" data-act="dc-enable" data-h="${h.id}" ${on.includes(h.id) ? 'checked' : ''} data-testid="dc-for-${h.id}"> ${toolIcon(h.id, 14)} ${esc(h.label)}</label>`).join('')}<span class="muted hide-n">Remembered for the next install; Installed ticks the rest</span></div></section>
     <div data-testid="discover">${groups}</div>`;
 }
 
@@ -136,6 +140,7 @@ action('skill-update', async (el) => {
 action('skill-menu', (el) => openMenu(el, [
   ...(canUpdate(el.dataset.source) ? [{ label: 'Update from its source', run: async () => { if (await mutate(() => call('skill_update', { name: el.dataset.name }), `Updated ${el.dataset.name}`)) sk.updates[el.dataset.name] = false; } }] : []),
   { label: 'Open folder', run: () => attempt(() => call('open_folder', { path: el.dataset.path })) },
+  { sep: true },
   { label: 'Remove…', danger: true, run: async () => {
     if (await confirmDialog('Remove ' + el.dataset.name, `Remove <b>${esc(el.dataset.name)}</b> from every tool it is linked into?`, 'Remove')) {
       syncReport(await mutate(() => call('item_remove', { kind: 'skill', name: el.dataset.name })));

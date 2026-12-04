@@ -1,14 +1,15 @@
-// Computers, as the 1.10 drawing draws it (docs/project-review-2026-11/mockups/a-computers.html): the head with the one
-// primary "Pair a computer…", a card per computer (this one first: its dot and name, a ⋯ menu, four facts and the
-// sessions running there), the phones paired with this computer (S24: their grants as switches, Revoke…), then "How
-// your computers sync": the two ways side by side and three switches. The chip, the helpers and the dialogs (pairing a
+// Computers, as the Daybook draws it (design/variations/daybook, the "computers" screen): the head under its breadcrumb
+// from Settings, with "Pair a computer…"; the computers as one table (this one first: its dot and name, its system,
+// version, when it was last seen, how it is reached, the sessions running there, Sync now and a ⋯ menu); the phones
+// paired with this computer in the same form (their grants as switches, Revoke…); then "How your computers sync":
+// the two ways, a row each, over four switches. The chip, the helpers and the dialogs (pairing a
 // computer or a phone, the hub, the recovery key, the first-run choice) are in computers.js.
 
 import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, loadState, patch, dialogOpen, keyStore, openMenu } from './core.js';
-import { esc, dur } from './lib.js';
+import { esc, dur, icon } from './lib.js';
 import { computersStatus, syncOn, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, hubLeave, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
 import { info, row, toggle } from './settings.js';
-import { pageHead, plural, pill } from './parts.js';
+import { crumbHead, plural, pill } from './parts.js';
 
 const stamp = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const ago = (t) => (Date.now() - t < 60000 ? 'just now' : dur(Date.now() - t) + ' ago');
@@ -17,7 +18,9 @@ const since = (ms) => { const m = Math.max(1, Math.round(ms / 60000)); return (m
 const OS = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
 /** The one line of a card whose computer's journal did not arrive whole (`gap` of the status). */
 const GAP = "Part of this computer's history is missing here.";
-const dots = (label, act, data, testid) => `<button class="btn sm icon" data-act="${act}" ${data} aria-haspopup="menu" aria-label="${esc(label)}" title="${esc(label)}" data-testid="${testid}">⋯</button>`;
+const dots = (label, act, data, testid) => `<button class="btn sm icon" data-act="${act}" ${data} aria-haspopup="menu" aria-label="${esc(label)}" title="${esc(label)}" data-testid="${testid}">${icon('more')}</button>`;
+/** The columns of the table of computers, and of the phones. */
+const COLS = 'minmax(150px, 1.5fr) 82px 92px 84px minmax(130px, 1.2fr) 70px 136px', PCOLS = 'minmax(170px, 1.3fr) repeat(3, 108px) 96px';
 
 view('computers', async (sheet) => {
   sheet.className = 'sheet';
@@ -31,9 +34,9 @@ view('computers', async (sheet) => {
   const status = !syncOn(c) ? 'Sync is off: only this computer.'
     : `${plural(n, 'computer shares its', 'computers share their')} sessions ${c.mode === 'hub' ? 'through a hub' : c.mode === 'folder' ? 'through a folder' : 'directly'}${direct.length && c.mode !== 'off' ? `; ${esc(direct.join(', '))} ${direct.length === 1 ? 'is' : 'are'} connected directly` : ''}.`;
   patch(sheet, `<div class="page-body b-page" data-b-page="computers">
-    ${pageHead('computers', status, `${phones ? '<button class="btn" data-act="phone-pair" data-testid="phone-pair-head">Pair a phone…</button>' : ''}<button class="btn primary" data-act="pair" data-testid="pair-head">Pair a computer…</button>`)}
-    ${c.error ? `<div role="alert" class="notice-bar warn" data-testid="sync-error">${esc(c.error)}</div>` : ''}
-    <div class="pcs" data-testid="computer-cards">${computers(c).map((d) => card(c, d, st)).join('')}</div>
+    ${crumbHead('computers', ['#settings', 'Settings'], 'Computers and sync', status, `${phones ? `<button class="btn" data-act="phone-pair" data-testid="phone-pair-head">${icon('phone')}Pair a phone…</button>` : ''}<button class="btn tonal" data-act="pair" data-testid="pair-head">${icon('plus')}Pair a computer…</button>`)}
+    ${c.error ? `<div role="alert" class="notice-bar warn" data-testid="sync-error">${icon('alert')}<span>${esc(c.error)}</span></div>` : ''}
+    <section class="card panel-card pctab" style="--cols: ${COLS}" aria-label="Computers" data-testid="computer-cards"><div class="thead" aria-hidden="true">${['Computer', 'System', 'App version', 'Last seen', 'Connection', 'Running', ''].map((h) => `<span>${h}</span>`).join('')}</div>${computers(c).map((d) => card(c, d, st)).join('')}</section>
     ${phones ? phonesCard(phones) : ''}
     ${syncCard(c, st.settings, ts)}
   </div>`);
@@ -53,13 +56,16 @@ function card(c, d, st) {
   const seen = me || d.connected || (d.last_seen && now - d.last_seen < 60000) ? 'Now' : d.last_seen ? since(now - d.last_seen) : 'Not yet';
   const [conn, tone] = connection(c, d, me, now);
   const menu = dots(me ? 'More actions: Rename…' : `More actions for ${d.name}: Forget…`, 'pc-menu', `data-id="${esc(d.id || '')}" data-name="${esc(d.name)}" data-me="${me ? 1 : ''}" data-direct="${d.direct ? 1 : ''}" data-address="${esc(d.address || '')}"`, `pc-menu-${esc(id)}`);
-  return `<section class="card panel-card pc" data-key="computer-${esc(id)}" data-testid="computer-${esc(id)}">
-    <div class="pc-head"><i class="pc-dot c${colorIdx(c, d.id)}"></i><h2 class="section trunc" title="${esc(d.name)}">${esc(d.name)}</h2>${me ? pill('This computer', 'ok') : ''}<span class="grow"></span>${!me && d.direct ? `<button class="btn sm" data-act="computers-now" data-testid="now-${esc(id)}">Sync now</button>` : ''}${menu}</div>
-    <div class="pc-body">
-      <dl class="kv"><dt>System</dt><dd>${esc(OS[me ? st.os : d.os] || (me ? st.os : d.os) || '—')}</dd><dt>App version</dt><dd>${esc((me ? st.version : d.app_version) || '—')}</dd><dt>Last seen</dt><dd>${esc(seen)}</dd>
-        <dt>Connection</dt><dd class="trunc ${tone}" title="${esc(conn)}" data-testid="transport">${esc(conn)}</dd></dl>
-      <div class="count"><b class="key ${running ? '' : 'dim'}">${running}</b><span>${running === 1 ? 'session' : 'sessions'}<br>running</span></div>
-    </div>${!me && d.gap ? `<p class="pc-note warnT" data-testid="gap-${esc(id)}">${esc(GAP)}</p>` : ''}</section>`;
+  const os = OS[me ? st.os : d.os] || (me ? st.os : d.os), ver = me ? st.version : d.app_version, none = '<span class="muted">not known</span>';
+  // a row of the table; each fact names itself to a screen reader, as the head line is for the eye
+  const fact = (label, html) => `<span><span class="b-sr">${label}: </span>${html}</span>`;
+  return `<div class="trow pc" role="group" aria-label="${esc(d.name)}" data-key="computer-${esc(id)}" data-testid="computer-${esc(id)}">
+    <span class="pc-who"><i class="pc-dot c${colorIdx(c, d.id)}"></i><b class="pc-n trunc" title="${esc(d.name)}">${esc(d.name)}</b>${me ? pill('This computer', 'ok') : ''}</span>
+    ${fact('System', os ? esc(os) : none)}${fact('App version', ver ? esc(ver) : none)}${fact('Last seen', esc(seen))}
+    <span class="trunc ${tone}" title="${esc(conn)}" data-testid="transport"><span class="b-sr">Connection: </span>${esc(conn)}</span>
+    <span class="pc-run"><b class="${running ? '' : 'dim'}">${running}</b><span class="b-sr"> ${running === 1 ? 'session' : 'sessions'} running</span></span>
+    <span class="racts">${!me && d.direct ? `<button class="btn sm" data-act="computers-now" data-testid="now-${esc(id)}">Sync now</button>` : ''}${menu}</span>
+    ${!me && d.gap ? `<p class="pc-note warnT" data-testid="gap-${esc(id)}">${icon('alert', true)}${esc(GAP)}</p>` : ''}</div>`;
 }
 // the ⋯ of a card: Rename… for this computer; Sync now, Edit address… (a paired one) and Forget… for another; Details… for both
 action('pc-menu', (el) => {
@@ -72,6 +78,7 @@ action('pc-menu', (el) => {
     { label: 'Sync now', testid: 'computers-now', run: syncNow },
     ...(direct ? [{ label: 'Edit address…', testid: `addr-edit-${id}`, run: () => addressDialog(id, name, address) }] : []),
     details,
+    { sep: true },
     { label: 'Forget…', testid: `forget-${id}`, danger: true, run: () => forget(id, name) },
   ]);
 });
@@ -121,14 +128,15 @@ function phonesCard(list) {
   const now = Date.now(), on = list.filter((p) => !p.revoked_at), gone = list.filter((p) => p.revoked_at && now - p.revoked_at < 7 * 86400e3);
   const line = (p) => [esc(PLATFORM[p.platform] || p.platform || 'Phone'), esc(ROUTE[p.route] || 'not connected'),
     `last seen ${p.last_seen ? (now - p.last_seen < 60000 ? 'now' : since(now - p.last_seen)) : 'never'}`, p.paired_at ? `paired ${esc(new Date(p.paired_at).toLocaleDateString([], { day: 'numeric', month: 'short' }))}` : ''].filter(Boolean).join(' · ');
-  const grant = (p, [k, t]) => `<span class="ph-sw">${t}${toggle(k, !!(p.grants || {})[k], `${t} for ${p.name}`, `phone-${esc(p.phone_id)}-${k}`, 'phone-grant')}</span>`;
-  return `<section class="card panel-card set-pane" data-testid="phones">
-    <div class="pane-head"><h2 class="section">Phones</h2><span class="muted" data-testid="phones-count">${on.length}</span>${info('phones', `<b>Summaries</b>: limits, usage and sessions, and that a request waits, not what it asks or a session's title. <b>Transcripts</b>: what each session said and did, and what a request asks. <b>Control</b>: answer requests, with Transcripts (a phone answers only what it can read), reply and Stop; off unless you turn it on.<br>A change reaches the phone at its next request.`)}<span class="grow"></span></div>
-    ${on.map((p) => `<div class="srow ph-row" data-key="phone-${esc(p.phone_id)}" data-testid="phone-${esc(p.phone_id)}">
-      <div class="what"><div class="row"><b class="trunc" title="${esc(p.name)}">${esc(p.name)}</b></div><p data-testid="phone-line">${line(p)}</p></div>
-      <div class="ctl" data-id="${esc(p.phone_id)}">${GRANTS.map((g) => grant(p, g)).join('')}<button class="btn sm negT" data-act="phone-revoke" data-id="${esc(p.phone_id)}" data-name="${esc(p.name)}" data-testid="phone-revoke-${esc(p.phone_id)}">Revoke…</button></div></div>`).join('')
-      || '<p class="set-none" data-testid="phones-none">No phone yet. Pair a phone… shows a code to scan with Harness Manager on the phone.</p>'}
-    ${gone.map((p) => `<div class="srow ph-row gone" data-testid="phone-${esc(p.phone_id)}"><div class="what"><div class="row"><b class="trunc muted" title="${esc(p.name)}">${esc(p.name)}</b></div>
+  const grant = (p, [k, t]) => `<span class="ph-sw"><span class="b-sr">${t}</span>${toggle(k, !!(p.grants || {})[k], `${t} for ${p.name}`, `phone-${esc(p.phone_id)}-${k}`, 'phone-grant')}</span>`;
+  return `<section class="card panel-card set-pane phs" style="--cols: ${PCOLS}" data-testid="phones">
+    <div class="pane-head"><h2 class="section">Phones</h2><span class="n" data-testid="phones-count">${on.length}</span>${info('phones', `<b>Summaries</b>: limits, usage and sessions, and that a request waits, not what it asks or a session's title. <b>Transcripts</b>: what each session said and did, and what a request asks. <b>Control</b>: answer requests, with Transcripts (a phone answers only what it can read), reply and Stop; off unless you turn it on.<br>A change reaches the phone at its next request.`)}<span class="grow"></span><button class="btn sm" data-act="phone-pair" data-testid="phone-pair-card">${icon('plus', true)}Pair a phone…</button></div>
+    ${on.length ? `<div class="thead" aria-hidden="true"><span>Phone</span>${GRANTS.map(([, t]) => `<span>${t}</span>`).join('')}<span></span></div>` : ''}
+    ${on.map((p) => `<div class="trow srow ph-row" data-key="phone-${esc(p.phone_id)}" data-testid="phone-${esc(p.phone_id)}">
+      <div class="what"><div class="row">${icon('phone', true)}<b class="trunc" title="${esc(p.name)}">${esc(p.name)}</b></div><p data-testid="phone-line">${line(p)}</p></div>
+      <div class="ctl" data-id="${esc(p.phone_id)}">${GRANTS.map((g) => grant(p, g)).join('')}<span class="racts"><button class="btn sm quiet danger" data-act="phone-revoke" data-id="${esc(p.phone_id)}" data-name="${esc(p.name)}" data-testid="phone-revoke-${esc(p.phone_id)}">Revoke…</button></span></div></div>`).join('')
+      || `<p class="set-none" data-testid="phones-none">${icon('phone', true)}<span>No phone yet. Pair a phone… shows a code to scan with Harness Manager on the phone.</span></p>`}
+    ${gone.map((p) => `<div class="trow srow ph-row gone" data-testid="phone-${esc(p.phone_id)}"><div class="what"><div class="row">${icon('phone', true)}<b class="trunc muted" title="${esc(p.name)}">${esc(p.name)}</b>${pill('Revoked', '')}</div>
       <p data-testid="phone-line">Revoked ${esc(new Date(p.revoked_at).toLocaleDateString([], { day: 'numeric', month: 'short' }))} · ${ACK.map(([k, , w]) => `${w} ${mark((p.acks || {})[k])}`).join(' · ')}</p></div></div>`).join('')}
     <p class="pc-note">A phone is never a full peer: it gets no recovery key and no admin token. Revoking confirms on this computer, the hub and the push relay.</p>
   </section>`;
@@ -154,24 +162,24 @@ action('phone-revoke', async (el) => {
 // ---------- how the computers sync: the two ways, one in use at most, and what travels ----------
 function syncCard(c, s, ts) {
   const hub = c.hub || {}, folderOn = c.mode === 'folder', hubOn = c.mode === 'hub' && !!hub.joined;
-  const way = (testid, on, name, tip, state, line, acts) => `<div class="way ${on ? 'on' : ''}" data-testid="${testid}"><span class="radio"></span><div class="two"><div class="row"><b>${name}</b>${state}${tip}</div>${line}</div>${acts}</div>`;
-  const inUse = pill('In use', 'ok');
+  const way = (testid, on, ico, name, tip, state, line, acts) => `<div class="way ${on ? 'on' : ''}" data-testid="${testid}">${icon(ico)}<div class="two"><div class="row"><b>${name}</b>${state}${tip}</div>${line}</div><span class="racts">${acts}</span></div>`;
+  const inUse = pill(icon('check', true) + 'In use', 'ok');
   return `<section class="card panel-card set-pane" data-testid="computers">
-    <div class="pane-head"><h2 class="section">How your computers sync</h2>${info('syncmode', 'Pick one per computer. Each computer writes its own journal there and reads the others\'. Logins never go in it, and API keys only with Sync API keys on, sealed. Switching later keeps everything, because the journal is the same either way.<br><b>Default: off.</b>')}
+    <div class="pane-head"><h2 class="section">How your computers sync</h2>${info('syncmode', 'Pick one per computer. Each computer writes its own journal there and reads the others\'. Logins never go in it, and API keys only with Sync API keys on, sealed. Switching later keeps everything, because the journal is the same either way.<br><b>Default: off.</b>')}<span class="grow"></span>
       ${syncOn(c) ? `<span class="small muted" data-testid="last-round">${c.last_run ? 'Last round ' + esc(ago(c.last_run)) : 'No round yet'}</span>` : ''}<button class="btn sm quiet" data-act="firstrun-open" data-testid="firstrun-open">First-run choices…</button></div>
     <div class="ways">
-      ${way('sync-folder', folderOn, 'A shared folder', info('way-folder', WAYS.folder), folderOn ? inUse : '',
-        c.folder ? `<div class="mono trunc" title="${esc(c.folder)}" data-testid="sync-folder-path">${esc(c.folder)}</div>` : '<div class="muted" data-testid="sync-folder-path">No folder chosen</div>',
+      ${way('sync-folder', folderOn, 'folder', 'A shared folder', info('way-folder', WAYS.folder), folderOn ? inUse : '',
+        c.folder ? `<div class="pathv mono trunc" title="${esc(c.folder)}" data-testid="sync-folder-path">${esc(c.folder)}</div>` : '<div class="muted" data-testid="sync-folder-path">No folder chosen</div>',
         `<button class="btn sm" data-act="sync-folder-pick" data-testid="sync-folder-pick">${c.folder ? 'Change…' : 'Choose…'}</button>${folderOn ? dots('More actions: Stop syncing…', 'way-menu', 'data-way="folder"', 'sync-folder-menu') : ''}`)}
-      ${way('sync-hub', hubOn, 'A hub you host', info('way-hub', `${WAYS.hub}<br><b>The recovery key</b> is the ring key that seals every chunk, presence report and transcript before it goes to the hub, so the hub stores what it cannot read. It is made on the first computer that joins the hub, kept in ${esc(keyStore())}, carried to paired computers with the pairing, and shown once: 8 groups of 4 letters and digits for your password manager. A computer that is not paired needs it typed in.`),
-        hubOn ? (hub.ring ? inUse : `<span class="pill bad" title="This computer cannot read or write the hub. Enter the recovery key shown on the computer that first joined, or pair with it." data-testid="no-ring">No recovery key</span>`) : '',
-        hubOn ? `<div class="row"><span class="mono trunc" title="${esc(hub.url || '')}" data-testid="hub-url">${esc(hub.url || '')}</span><span class="muted" data-testid="hub-line">· ${plural(hub.devices || 0, 'computer')} · ${hub.ws ? 'live' : 'polling'}</span></div>` : hub.rejoin ? `<div class="b-warn" data-testid="hub-rejoin">${esc(hub.rejoin_text)}</div>` : hub.leave_owed ? `<div class="b-warn" data-testid="hub-leave-owed">${esc(hub.leave_owed)}</div>` : '<div class="muted" data-testid="hub-url">Not joined</div>',
+      ${way('sync-hub', hubOn, 'shield', 'A hub you host', info('way-hub', `${WAYS.hub}<br><b>The recovery key</b> is the ring key that seals every chunk, presence report and transcript before it goes to the hub, so the hub stores what it cannot read. It is made on the first computer that joins the hub, kept in ${esc(keyStore())}, carried to paired computers with the pairing, and shown once: 8 groups of 4 letters and digits for your password manager. A computer that is not paired needs it typed in.`),
+        hubOn ? (hub.ring ? inUse : `<span class="pill bad" title="This computer cannot read or write the hub. Enter the recovery key shown on the computer that first joined, or pair with it." data-testid="no-ring">${icon('alert', true)}No recovery key</span>`) : '',
+        hubOn ? `<div class="row"><span class="pathv mono trunc" title="${esc(hub.url || '')}" data-testid="hub-url">${esc(hub.url || '')}</span><span class="muted" data-testid="hub-line">· ${plural(hub.devices || 0, 'computer')} · ${hub.ws ? 'live' : 'polling'}</span></div>` : hub.rejoin ? `<div class="b-warn" data-testid="hub-rejoin">${esc(hub.rejoin_text)}</div>` : hub.leave_owed ? `<div class="b-warn" data-testid="hub-leave-owed">${esc(hub.leave_owed)}</div>` : '<div class="muted" data-testid="hub-url">Not joined</div>',
         `${!hubOn ? '<button class="btn sm" data-act="hub-join" data-testid="hub-join">Join with a code…</button>' : hub.ring ? '<button class="btn sm" data-act="hub-invite" data-testid="hub-invite">Invite a computer…</button>' : '<button class="btn sm" data-act="ring-enter" data-testid="ring-enter">Enter the recovery key…</button>'}${hubOn || hub.ring || hub.rejoin ? dots('More actions: the recovery key, Leave…', 'way-menu', `data-way="hub" data-on="${hubOn ? 1 : ''}" data-ring="${hub.ring ? 1 : ''}" data-leave="${hubOn || hub.rejoin ? 1 : ''}"`, 'sync-hub-menu') : ''}`)}
     </div>
     ${row('transcripts', 'Carry transcripts', info('transcripts', `Also share this computer's session transcripts, so they can be read and resumed on another computer. A transcript over 20 MB is not carried; the folder holds up to 200 MB of this computer's transcripts, the oldest going first.${ts ? `<br>Carried ${ts.carried} · ${(ts.bytes / 1048576).toFixed(1)} MB${ts.skipped && ts.skipped.length ? ` · ${ts.skipped.length} skipped` : ''}` : ''}<br><b>Default: on.</b>`), 'Over 20 MB is skipped; the store holds 200 MB.', toggle('sync_transcripts', s.sync_transcripts !== false, 'Carry transcripts', 'st-transcripts', 'computers-set'))}
     ${row('presence', 'Share what runs here', info('presence', 'Writes what is running here every minute while the app is open, so the other computers show it in Running now.<br><b>Default: on.</b>'), "Your other computers see this one's sessions, every minute.", toggle('sync_presence', s.sync_presence !== false, 'Share what runs here', 'st-presence', 'computers-set'))}
     ${row('direct', 'Connect directly', info('direct', 'Finds your other computers on this network (mDNS) or at an address you give (a VPN name), after pairing once with a six-digit code, and talks to them over TLS: what runs there every ten seconds, their history the moment it is written. The folder keeps working underneath; a computer reached neither way is still merged through it.<br><b>Default: off.</b>'), 'Paired computers talk over TLS; the folder keeps working.',
-      `${toggle('direct_connection', s.direct_connection, 'Connect directly', 'st-direct', 'computers-set')}<button class="btn sm" data-act="listen-port" title="The port the direct connection listens on" data-testid="listen-port-change">Listen port <span data-testid="listen-port">${c.port || 'chosen at first use'}</span></button>`)}
+      `<button class="btn sm" data-act="listen-port" title="The port the direct connection listens on" data-testid="listen-port-change">Listen port <span data-testid="listen-port">${c.port || 'chosen at first use'}</span></button>${toggle('direct_connection', s.direct_connection, 'Connect directly', 'st-direct', 'computers-set')}`)}
     ${keysRow(c)}
   </section>`;
 }
@@ -182,7 +190,7 @@ function keysRow(c) {
     : other.length ? `<span class="b-danger" data-testid="keys-other">${esc(other.join(', '))} ${other.length === 1 ? 'has' : 'have'} another vault key. Enter the same key on both.</span>`
     : `<span data-testid="keys-line">${plural(held, 'key')} in the vault${k.waiting ? ` · ${k.waiting} waiting` : ''}</span>`;
   return row('keys', 'Sync API keys', info('keys', `Account API keys and router provider keys go to your other computers that turn this on, through the folder, the hub or the direct connection, sealed with a vault key they cannot read. Each computer saves them in ${esc(keyStore())}. The vault key is made on the first computer and typed on each other one; pairing does not carry it. Logins stay on each computer.<br><b>Default: off.</b>`), text,
-    `${toggle('sync_keys', !!k.on, 'Sync API keys', 'st-keys', 'keys-toggle')}${k.key ? dots('More actions: the vault key, the keys in the vault', 'keys-menu', '', 'keys-menu') : ''}`);
+    `${k.key ? dots('More actions: the vault key, the keys in the vault', 'keys-menu', '', 'keys-menu') : ''}${toggle('sync_keys', !!k.on, 'Sync API keys', 'st-keys', 'keys-toggle')}`);
 }
 // the switch shows what was asked while its dialog is open, and goes back if that does not happen
 action('keys-toggle', async (el) => {
@@ -194,6 +202,7 @@ action('keys-menu', (el) => openMenu(el, [
   { label: 'Keys in the vault…', testid: 'keys-list', run: () => vaultListDialog((S.cache.computers || {}).keys) },
   { label: 'Show the vault key…', testid: 'keys-show', run: vaultShowAgain },
   { label: 'Enter another vault key…', testid: 'keys-enter', run: () => keysOnDialog(true) },
+  { sep: true },
   { label: 'Make a new vault key…', testid: 'keys-rotate', danger: true, run: vaultRotate },
 ]));
 // the ⋯ of a way: Stop syncing… for the folder; the recovery key, Invite and Leave… for the hub

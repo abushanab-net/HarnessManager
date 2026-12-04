@@ -67,7 +67,7 @@ function build() {
   act(icon('box'), 'Check for tool updates', 'Library › Apps', 'apps-check');
   act(icon('key'), st.router && st.router.running ? 'Stop router' : 'Start router', 'Library › API keys & routing', st.router && st.router.running ? 'router-stop' : 'router-start');
   act(navIcon('settings'), 'Find tools again', 'Settings › Maintenance', 'detect');
-  act(navIcon('settings'), 'Archive now', 'old sessions, Settings › Backups', 'archive-now');
+  act(navIcon('settings'), 'Archive now', 'old sessions, Settings › Session archive', 'archive-now');
   act(navIcon('settings'), 'Open log', 'Settings › Log', 'log-open');
   act(ic.info, 'Tour of this page', '', 'tour-start');
 

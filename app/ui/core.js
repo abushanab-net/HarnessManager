@@ -215,7 +215,8 @@ async function renderNow(background) {
   // Computers has no item in the rail: the computer switcher that leads to it is marked instead
   const pc = document.getElementById('computer');
   if (pc) { if (page === 'computers') pc.setAttribute('aria-current', 'page'); else pc.removeAttribute('aria-current'); }
-  drawSubnav(page);
+  // (Library's tabs are part of its page now, under the one head: parts.js libHead. The strip between the top bar and
+  // the page stays empty and hidden; drawSubnav is listed in design/variations/shared/DEAD.md)
   document.querySelectorAll('#nav-pins a[data-nav-project]').forEach((a) => a.classList.toggle('active', S.route.view === 'sessions' && a.dataset.navProject === S.route.params.project));
   // a page inside a shut fold of the rail opens the fold
   const fold = document.querySelector('.nav a[data-nav].active')?.closest('.nav-sublist');
