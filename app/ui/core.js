@@ -314,6 +314,14 @@ const dark = window.matchMedia('(prefers-color-scheme: dark)');
 let themeSetting = 'system';
 const setTheme = () => { document.documentElement.dataset.theme = themeSetting === 'system' ? (dark.matches ? 'dark' : 'light') : themeSetting; };
 dark.addEventListener('change', setTheme);
+// A change of look is not a change of state: nothing eases between the two themes. Without this the controls that
+// ease their fill (a button, the search box) were seen half way, light fills on the dark bar, for a moment after the
+// theme changed. The mark is set before the next paint and taken off two frames later.
+new MutationObserver(() => {
+  const el = document.documentElement;
+  el.classList.add('theme-switch');
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('theme-switch')));
+}).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-brand'] });
 export function applyTheme(st) {
   if (!st || !st.settings) return;
   themeSetting = st.settings.theme || 'system';
@@ -424,12 +432,21 @@ export function openDialog(html, { onClose, size = '', label = '' } = {}) {
   root._onClose = onClose;
   frame().inert = true;
   focusFirst(root.querySelector('.modal-card'));
+  // a dialog that draws itself again (a sign-in or a pairing that follows its steps) takes the focused button away
+  // with the old markup: the focus then goes back into the dialog, never to the page behind it
+  if (!root._keep) {
+    root._keep = new MutationObserver(() => { const card = root.querySelector('.modal-card'); if (card && !card.contains(document.activeElement)) focusFirst(card); });
+    // (a button that is disabled while its request runs loses the focus the same way)
+    root._keep.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden'] });
+  }
   return root.querySelector('.modal-card');
 }
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex="0"]';
 function focusFirst(card) {
   if (!card) return;
-  const first = card.querySelector('input:not([type=hidden]):not([readonly]):not([disabled]), select:not([disabled]), textarea:not([disabled]), .tool-pick-card.active, button.btn-primary:not([disabled])') || card.querySelector(FOCUSABLE);
+  // (one that is drawn: a field inside a hidden part cannot take the focus, and the dialog would open with none)
+  const shown = (sel) => [...card.querySelectorAll(sel)].find((e) => e.getClientRects().length);
+  const first = shown('input:not([type=hidden]):not([readonly]):not([disabled]), select:not([disabled]), textarea:not([disabled]), .tool-pick-card.active, button.btn-primary:not([disabled])') || shown(FOCUSABLE);
   (first || card).focus({ preventScroll: true });
 }
 
@@ -439,7 +456,9 @@ export function closeDialog() {
   if (root._onClose) { const f = root._onClose; root._onClose = null; f(); }
   root.innerHTML = '';
   frame().inert = false;
+  // the focus returns to what opened it; when that is gone (its row was redrawn away), to the page, never to nowhere
   if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+  else if (!document.activeElement || document.activeElement === document.body) document.getElementById('sheet')?.focus({ preventScroll: true });
   opener = null;
   // a background refresh that arrived while the dialog was open catches up now
   if (S.dirty) { S.dirty = false; render(true); }

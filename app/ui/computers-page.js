@@ -60,7 +60,7 @@ function card(c, d, st) {
   // a row of the table; each fact names itself to a screen reader, as the head line is for the eye
   const fact = (label, html) => `<span><span class="b-sr">${label}: </span>${html}</span>`;
   return `<div class="trow pc" role="group" aria-label="${esc(d.name)}" data-key="computer-${esc(id)}" data-testid="computer-${esc(id)}">
-    <span class="pc-who"><i class="pc-dot c${colorIdx(c, d.id)}"></i><b class="pc-n trunc" title="${esc(d.name)}">${esc(d.name)}</b>${me ? pill('This computer', 'ok') : ''}</span>
+    <span class="pc-who"><i class="pc-dot c${colorIdx(c, d.id)}"></i><b class="pc-n trunc" title="${esc(d.name)}">${esc(d.name)}</b>${me ? pill(icon('check', true) + 'This computer', 'ok') : ''}</span>
     ${fact('System', os ? esc(os) : none)}${fact('App version', ver ? esc(ver) : none)}${fact('Last seen', esc(seen))}
     <span class="trunc ${tone}" title="${esc(conn)}" data-testid="transport"><span class="b-sr">Connection: </span>${esc(conn)}</span>
     <span class="pc-run"><b class="${running ? '' : 'dim'}">${running}</b><span class="b-sr"> ${running === 1 ? 'session' : 'sessions'} running</span></span>

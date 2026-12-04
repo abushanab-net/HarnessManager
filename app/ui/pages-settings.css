@@ -141,7 +141,7 @@
 .ph-step { display: flex; flex-direction: column; gap: 10px; min-width: 0; line-height: 18px; }
 .ph-step + .ph-step { border-left: 1px solid var(--line-subtle); padding-left: 18px; margin-left: 18px; }
 .ph-step h3 { display: flex; align-items: center; gap: 8px; font-size: var(--fs-body); font-weight: 600; }
-.ph-step h3 .n { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 11px; background: var(--bg-card-hover); color: var(--ink-secondary); }
+.ph-step h3 .n { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: var(--fs-small); font-variant-numeric: tabular-nums; background: var(--bg-card-hover); color: var(--ink-secondary); }
 .ph-step p { font-size: var(--fs-small); color: var(--ink-secondary); }
 .ph-step p.muted { color: var(--ink-muted); } .ph-step p.b-good { color: var(--ac); } .ph-step p.b-danger { color: var(--neg); }
 .ph-qr { position: relative; align-self: center; width: 176px; height: 176px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line-default); background: #fff; }

@@ -13,7 +13,8 @@ use crate::{opt, s, AppState};
 pub fn sessions(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let mut f: SessionFilter = serde_json::from_value(a["filter"].clone()).unwrap_or_default();
     f.scope = f.scope.or_else(|| opt(a, "scope"));
-    Ok(json!({"groups": service::grouped_sessions(ctx, &f, a["group"].as_str().unwrap_or("project"))?, "total": service::sessions_total(ctx, &f)?}))
+    Ok(json!({"groups": service::grouped_sessions(ctx, &f, a["group"].as_str().unwrap_or("project"))?, "total": service::sessions_total(ctx, &f)?,
+        "tools": service::sessions_by_tool(ctx, &f)?}))
 }
 
 // with `device` another computer's: its fetched transcript (phase 3)

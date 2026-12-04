@@ -41,7 +41,7 @@ html[data-brand="hm"][data-theme="dark"] {
   --r2: #5cc7d6; --sand: #e5a93c;
   --track-bg: #101016; --track-grid: rgba(236, 235, 243, 0.1);
   --starve-stripe: repeating-linear-gradient(-45deg, rgba(224, 89, 74, 0.26), rgba(224, 89, 74, 0.26) 5px, rgba(224, 89, 74, 0.07) 5px, rgba(224, 89, 74, 0.07) 10px);
-  --sh-hi: rgba(255, 255, 255, 0.055); --sh-lo: rgba(0, 0, 0, 0.55); --sh-lo-2: rgba(0, 0, 0, 0.4); --sh-ac: rgba(124, 109, 240, 0.3);
+  --sh-hi: rgba(255, 255, 255, 0.055); --sh-lo: rgba(0, 0, 0, 0.55); --sh-lo-2: rgba(0, 0, 0, 0.4); --sh-ac: rgba(0, 0, 0, 0.5); /* under the primary: neutral in dark, where a coloured shadow reads as a glow */
   --gloss: rgba(255, 255, 255, 0.22); --press-shade: rgba(10, 6, 40, 0.55);
   --shadow-lg: -3px -3px 9px var(--sh-hi), 0 18px 44px rgba(0, 0, 0, 0.6); --backdrop: rgba(6, 6, 12, 0.62); color-scheme: dark;
 }
@@ -134,6 +134,8 @@ mark { background: var(--warn-soft); color: inherit; }
 .ic-sm { width: 14px; height: 14px; stroke-width: 2; }
 [data-motion="still"] *, [data-motion="still"] *::before, [data-motion="still"] *::after { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+/* while the look changes (core.js marks the root for two frames) nothing eases from one theme's colour to the other's */
+.theme-switch *, .theme-switch *::before, .theme-switch *::after { transition: none !important; }
 /* ---------- the shell: the rail, the workspace with its top bar, the notice and the page ---------- */
 .frame { position: fixed; inset: 0; display: grid; grid-template-columns: 84px minmax(0, 1fr); background: var(--bg-canvas); }
 .workspace { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -282,6 +284,9 @@ html[data-theme="light"] .yc-cell.lv-0 { fill: var(--line-subtle); }
 @container sheet (max-width: 1168px) { [data-testid=activity-pc] .pc-name { display: none; } }
 /* the year clock's card is at most 340px: the switch goes under the title when it has no room beside it, and long names are cut (the full one is on hover) */
 [data-testid=activity] .panel-head { flex-wrap: wrap; }
+/* Latest replies: where the title, its note and the filters do not fit one line (the window at 1100), the filters go under, at the right; nothing leaves the panel */
+section[data-key=replies] > .panel-head { flex-wrap: wrap; row-gap: 8px; }
+section[data-key=replies] > .panel-head > .row { margin-left: auto; }
 [data-testid=activity-pc], [data-testid=activity-pc] .seg { min-width: 0; max-width: 100%; }
 [data-testid=activity-pc] .seg > * { min-width: 0; }
 [data-testid=activity-pc] .seg > :first-child, [data-testid=activity-pc] .pc-dot { flex: none; }

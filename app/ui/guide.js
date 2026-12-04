@@ -5,7 +5,7 @@ import { S, action, keyStore, rectOf, windowSize } from './core.js';
 import { esc } from './lib.js';
 
 // [selector of the part to highlight (null: the middle of the window), title, explanation]
-const TOURS = {
+export const TOURS = {
   home: [
     [null, 'Welcome to Harness Manager', 'It keeps every account of Claude Code, Codex, OpenCode, Antigravity, Pi and Oh My Pi on this computer in one place. The ? at the top shows this tour of a page.'],
     ['aside.rail nav', 'Every page', 'Today for what waits for you and what runs, Sessions to read past work, Accounts to add and start accounts, Usage for the tokens they spent, and Library for the MCP servers, skills and system prompts shared between accounts, the tools themselves and the routing to other providers. A count at the corner of an item appears only for something to act on or watch.'],
@@ -102,7 +102,7 @@ const TOURS = {
   computers: [
     ['[data-testid=computer-cards]', 'Your computers', 'A row per computer, this one first: its system and version, when it was last seen, how it is reached and what runs there. Its ⋯ has the details, renames this computer, and syncs with or forgets another.'],
     ['[data-testid=phones]', 'Phones', 'The phones paired with this computer, and what each may do: read summaries, read transcripts, answer and control. A switch saves at once; Revoke… takes the access away.'],
-    ['[data-testid=computers]', 'How your computers sync', 'Pick a shared folder your other computers also sync, or join a hub you host with a code. Each computer writes its own history there and reads the others\', so the Overview, Sessions and Projects add them all up. Logins never go in either, and API keys only sealed, with Sync API keys on; the hub only ever holds sealed data.'],
+    ['[data-testid=computers]', 'How your computers sync', 'Pick a shared folder your other computers also sync, or join a hub you host with a code. Each computer writes its own history there and reads the others\', so Today, Sessions and Usage add them all up. Logins never go in either, and API keys only sealed, with Sync API keys on; the hub only ever holds sealed data.'],
     ['[data-key=setting-direct]', 'Direct connection', 'With this on, your computers find each other on this network or at an address you give and talk directly: what runs there within ten seconds, their history the moment it is written. The folder keeps working underneath.'],
     ['[data-testid=pair-head]', 'Pair a computer', 'Once per pair of computers: one shows a six-digit code, the other types it. Each row then says how that computer is reached, and Forget in its ⋯ drops it again.'],
   ],

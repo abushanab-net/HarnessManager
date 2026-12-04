@@ -270,6 +270,8 @@ a.td-t:active, button.td-t:active { color: var(--ac-press); }
   .td-row { grid-template-columns: 20px minmax(0, 1fr) minmax(0, max-content) 32px 92px; }
   .td-row .td-pin { width: 32px; padding: 0; }
   .td-row .td-pin .lbl, .pin-new .lbl, .tag-rec .lbl, .td-shelf .lbl-s .lbl { display: none; }
+  /* (with nothing pinned the dashed note carries the pin itself: the label's lone pin steps aside) */
+  .td-shelf:has(> .td-shelf-empty) > .lbl-s { display: none; }
   .pin-new { padding: 0 10px; }
   .tag-rec { padding: 0 4px; }
   .tag-rec .ic { display: block; }
