@@ -8,9 +8,9 @@
 // is kept below without a caller and listed in design/variations/shared/DEAD.md.
 
 import { S, call, view, render, attempt, loadState, action, acctName, shownTools, warmPage, keepPage, patch, openDialog, dlgHead, dialogOpen, mutate, openMenu, needsMark, pickFolder, toast } from './core.js';
-import { esc, fmt, hm, dur, when, toolIcon, brandMark, icon, blockMeter, blockCells } from './lib.js';
+import { esc, fmt, hm, dur, when, toolIcon, brandMark, icon, blockCells } from './lib.js';
 import { accountViews, metricsOf, fmtDuration, fmtAbsoluteReset, money, TOOL, w5of, wkof, showUsed } from './accounts.js';
-import { creditText, freshCredits, freshReset, resetHint, limitSlots, roomCls, roomText } from './limits.js';
+import { creditText, freshCredits, freshReset, resetHint, limitSlots, roomCls, roomText, modelName, lockOf, acctState as stateOf, limitMeter } from './limits.js';
 import { computersStatus, syncOn, computers, nameOf, scope, setScope } from './computers.js';
 import { pageHead, plural, seg } from './parts.js';
 import { resumeData, canResume, reasonShort } from './resume.js';
@@ -92,8 +92,7 @@ function yearClock(days, pcs, dev) {
 }
 
 // ---------- what a window says, in the few words a row has room for ----------
-/** A per-model limit's short name: "Fable" of "Week · Fable". */
-const modelName = (w) => w.label.split(' · ').pop();
+// (modelName, lockOf and the roster's state word are limits.js's: Accounts says the same)
 const shortName = (w) => (w.kind === '5h' ? '5h' : w.kind === 'week' ? 'Wk' : modelName(w));
 const longName = (w) => (w.kind === '5h' ? '5-hour' : w.kind === 'week' ? 'Week' : modelName(w));
 /** "15:07" today, "Fri 09:00" another day, "next Tue" on today's weekday a week away. */
@@ -101,8 +100,6 @@ const clock = (at, now) => (at - now > DAY && new Date(at).getDay() === new Date
 const dayOf = (at, now) => fmtAbsoluteReset(at, now).replace(/^Today /, 'today ');
 /** A stretch of time in one unit, for a line with little room: "40 m", "21 h", "3 d". */
 const about = (ms) => (ms < H ? `${Math.max(1, Math.round(ms / 60000))} m` : ms < 2 * DAY ? `${Math.round(ms / H)} h` : `${Math.round(ms / DAY)} d`);
-/** The shared windows (5-hour, week) that are used up: the account cannot start until the last of them is back. */
-const lockOf = (a) => [w5of(a), wkof(a)].filter((w, i, l) => w && l.indexOf(w) === i && w.kind !== 'model' && w.open && w.left === 0).sort((x, y) => y.resetMs - x.resetMs)[0] || null;
 /** The window a row's lane and verdict speak for: the 5-hour or the weekly one when that is the choice; else a window
  * that is used up, else the one on pace to run out first, else the week. */
 function governing(a) {
@@ -314,18 +311,6 @@ function askPanel(waiting, titles, pinBtn) {
   return `<section class="card td-ask" aria-label="Waiting for you" data-key="ask" data-testid="waiting">${waiting.map(one).join('')}</section>`;
 }
 
-/** What an account's row says in a word or two, with its tone and icon: the state never rests on the meter's colour. */
-function stateOf(a, m) {
-  if (a.needsLogin) return ['bad', 'key', a.p.identity.needs_login ? 'Login expired' : 'Not logged in'];
-  if (a.cap) return ['acc', 'coin', 'Daily cap'];
-  if (a.kind !== 'subscription') return ['acc', 'coin', 'Pay per use'];
-  if (!a.measured) return a.noPlan ? ['', 'infinity', 'No plan limits'] : ['', 'empty', 'Not read'];
-  if (lockOf(a)) return ['bad', 'empty', 'Used up'];
-  const spent = a.windows.find((w) => w.open && w.left === 0);
-  if (spent) return ['warn', 'alert', `${modelName(spent)} used up`];
-  if (m.atRisk.some((r) => r.acct === a)) return ['warn', 'alert', 'Running out'];
-  return Math.min(...a.windows.map((w) => w.left)) < 25 ? ['warn', 'alert', 'Running low'] : ['ok', 'check', 'Has room'];
-}
 /** An account's limits in the roster: the week and the 5-hour window as two compact block meters; one line of words
  * with its rail or its hatched cells for an account that has none to show. `today` is the list price of today's tokens. */
 function unitMeters(a, used, today) {
@@ -334,7 +319,7 @@ function unitMeters(a, used, today) {
   if (a.needsLogin || (a.kind === 'subscription' && !a.measured && !a.noPlan)) return wide(blockCells(null, 'unread'), 'Not read');
   if (a.kind !== 'subscription') return wide('<span class="rail-line paid" aria-hidden="true"></span>', today != null ? `≈ ${money(today)} today` : 'Pay per use');
   if (!a.measured) return wide('<span class="rail-line" aria-hidden="true"></span>', 'No plan limit');
-  return [wkof(a), w5of(a)].filter((w, i, l) => w && l.indexOf(w) === i).map((w) => blockMeter({ label: w.kind === '5h' ? '5 h' : w.kind === 'week' ? 'Week' : modelName(w), left: w.left, row: true, text: used ? `${w.used}%<small> used</small>` : '' })).join('');
+  return [wkof(a), w5of(a)].filter((w, i, l) => w && l.indexOf(w) === i).map((w) => limitMeter(w, used, true)).join('');
 }
 
 // the tools the recommendation can be for, as the page last drew them (the "Recommend for" menu lists them)

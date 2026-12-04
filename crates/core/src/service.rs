@@ -447,6 +447,9 @@ pub struct UsageSummary {
     pub days: Vec<String>,
     /// profile -> tokens per day (input + output)
     pub by_profile: BTreeMap<String, Vec<i64>>,
+    /// profile -> every token per day (input, output, cache reads and cache writes), as the breakdowns count them:
+    /// the Usage page's chart by day adds up to its totals with these
+    pub all_by_profile: BTreeMap<String, Vec<i64>>,
     pub by_model: Vec<(String, i64)>,
     pub by_project: Vec<(String, i64)>,
     pub total: i64,
@@ -460,10 +463,12 @@ pub fn usage_summary(ctx: &Ctx, days_back: i64, profile: Option<&str>) -> Result
     ctx.db.read(|c| {
         let pf = profile; // NULL means every profile; an exact match, so `dev_1` never counts `dev-1`
         let mut by_profile: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-        let mut st = c.prepare("select profile, day, sum(input+output) from usage_day where day>=?1 and (?2 is null or profile = ?2) group by profile, day")?;
-        for r in st.query_map(rusqlite::params![from, pf], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?.flatten() {
-            let e = by_profile.entry(r.0).or_insert_with(|| vec![0; days.len()]);
-            if let Some(i) = days.iter().position(|d| *d == r.1) { e[i] += r.2; }
+        let mut all_by_profile: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        let mut st = c.prepare("select profile, day, sum(input+output), sum(input+output+cache_read+cache_write) from usage_day where day>=?1 and (?2 is null or profile = ?2) group by profile, day")?;
+        for r in st.query_map(rusqlite::params![from, pf], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?.flatten() {
+            let Some(i) = days.iter().position(|d| *d == r.1) else { continue };
+            by_profile.entry(r.0.clone()).or_insert_with(|| vec![0; days.len()])[i] += r.2;
+            all_by_profile.entry(r.0).or_insert_with(|| vec![0; days.len()])[i] += r.3;
         }
         let pairs = |sql: &str| -> rusqlite::Result<Vec<(String, i64)>> {
             let mut st = c.prepare(sql)?;
@@ -473,7 +478,7 @@ pub fn usage_summary(ctx: &Ctx, days_back: i64, profile: Option<&str>) -> Result
         let by_model = pairs("select model, sum(input+output) t from usage_day where day>=?1 and (?2 is null or profile = ?2) group by model order by t desc")?;
         let by_project = pairs("select project, sum(input+output) t from usage_day where day>=?1 and (?2 is null or profile = ?2) group by project order by t desc limit 20")?;
         let (total, cr, cw): (i64, i64, i64) = c.query_row("select coalesce(sum(input+output),0), coalesce(sum(cache_read),0), coalesce(sum(cache_write),0) from usage_day where day>=?1 and (?2 is null or profile = ?2)", rusqlite::params![from, pf], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        Ok(UsageSummary { days: days.clone(), by_profile, by_model, by_project, total, cache_read: cr, cache_write: cw })
+        Ok(UsageSummary { days: days.clone(), by_profile, all_by_profile, by_model, by_project, total, cache_read: cr, cache_write: cw })
     })
 }
 
@@ -1583,6 +1588,33 @@ mod tests {
         let cost = |scope: Option<&str>| { let mut v: Vec<(String, Option<f64>, i64)> = projects(&ctx, None, scope).unwrap().into_iter().map(|p| (p.key, p.cost, p.series.iter().sum())).collect(); v.sort_by(|a, b| a.0.cmp(&b.0)); v };
         assert_eq!(cost(None), vec![("github.com/example/app".to_string(), Some(1.625), 330), ("github.com/example/billing".to_string(), Some(2.0), 110), ("github.com/example/docs".to_string(), Some(0.25), 110)]);
         assert_eq!(cost(Some("here")), vec![("github.com/example/app".to_string(), Some(1.0), 110), ("github.com/example/billing".to_string(), Some(2.0), 110)]);
+    }
+
+    #[test]
+    fn the_usage_summary_counts_every_token_of_a_day_for_each_account_beside_its_input_and_output() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = crate::index::tests::computer(t.path());
+        let now = now_ms();
+        let used = |id: &str, profile: &str, ts: i64, cache_read: i64, cache_write: i64| UsageRow { request_id: id.into(), profile: profile.into(), harness: "claude".into(), ts, model: "m".into(), project: String::new(), session_id: "s".into(),
+            input: 100, output: 10, cache_read, cache_write, ttft_ms: None, gen_ms: None };
+        ctx.db.with(|c| {
+            crate::db::upsert_usage(c, &used("a1", "claude-main", now, 1000, 50), &ctx.db.device, Some(1.0), Some("t"))?;
+            crate::db::upsert_usage(c, &used("a2", "claude-main", now, 2000, 0), &ctx.db.device, Some(1.0), Some("t"))?;
+            crate::db::upsert_usage(c, &used("b1", "work", now, 0, 0), &ctx.db.device, None, None)?;
+            Ok(())
+        }).unwrap();
+        let s = usage_summary(&ctx, 7, None).unwrap();
+        assert_eq!(s.days.len(), 7);
+        // today is the last day: input and output alone in `by_profile`, every token in `all_by_profile`
+        assert_eq!((s.by_profile["claude-main"][6], s.all_by_profile["claude-main"][6]), (220, 3270));
+        assert_eq!((s.by_profile["work"][6], s.all_by_profile["work"][6]), (110, 110));
+        assert_eq!(s.all_by_profile["claude-main"][..6].iter().sum::<i64>(), 0, "nothing on the days before");
+        // and they add up to what the breakdown by account counts
+        let by: BTreeMap<String, i64> = breakdown(&ctx, "profile", Some(7), None).unwrap().into_iter().map(|b| (b.key, b.tokens)).collect();
+        for (k, v) in &s.all_by_profile { assert_eq!(v.iter().sum::<i64>(), by[k], "{k}"); }
+        // one account alone
+        let one = usage_summary(&ctx, 7, Some("work")).unwrap();
+        assert_eq!(one.all_by_profile.keys().collect::<Vec<_>>(), vec!["work"]);
     }
 
     #[test]
