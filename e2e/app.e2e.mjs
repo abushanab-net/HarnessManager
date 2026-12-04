@@ -3511,13 +3511,17 @@ description: Bulk skill ${i}
       phones_set_grants: (a) => { const p = ph.list.find((x) => x.phone_id === a.id); p.grants = a.grants; return p; },
       phones_revoke: (a) => { const p = ph.list.find((x) => x.phone_id === a.id); p.revoked_at = Date.now(); p.acks = { connection: true, hub: false, push: null }; return { phone_id: a.id, revoked_at: p.revoked_at, acks: p.acks }; },
       // each showing of a code is an attempt; the decisions name it
-      phones_pair_start: () => ({ attempt: (ph.attempt = 'att-' + (ph.n = (ph.n || 0) + 1)), state: 'waiting', code: '481920', expires_at: Date.now() + 91000, host_hint: 'WORKSTATION:47100', port: 47100, qr: 'hm-phone:1?h=WORKSTATION:47100&c=481920&f=ab12', qr_svg: svg }),
+      phones_pair_start: () => ({ attempt: (ph.attempt = 'att-' + (ph.n = (ph.n || 0) + 1)), state: 'waiting', code: '481920', expires_at: Date.now() + 91000, host_hint: '192.168.1.20:47100',
+        hosts: ['192.168.1.20:47100', 'WORKSTATION.local:47100', 'WORKSTATION:47100'], port: 47100, qr: 'hm-phone:1?h=192.168.1.20:47100&c=481920&f=ab12&a=WORKSTATION.local:47100,WORKSTATION:47100', qr_svg: svg }),
+      // Windows Firewall: open unless a test says otherwise (ph.fw), and Allow on this network… lets it in
+      firewall_check: () => ph.fw || { blocked: false },
+      firewall_allow: () => { if (ph.fwRefuse) throw new Error('Windows did not get your permission, so nothing changed'); return (ph.fw = { blocked: false, profile: 'Private' }); },
       phones_pair_status: () => ph.status || null,
       phones_pair_approve: (a) => (ph.status = { state: 'paired', phone: { name: 'iPhone 17', platform: 'ios' }, grants: a.grants }),
       phones_pair_refuse: () => (ph.status = { state: 'refused', phone: { name: 'iPhone 17', platform: 'ios' } }),
       phones_pair_cancel: () => (ph.status = null),
     };
-    t.core = { ...real, invoke: (cmd, a, o) => (a && fake[a.op] ? (ph.calls.push([a.op, a.args]), Promise.resolve(fake[a.op](a.args || {}))) : real.invoke(cmd, a, o)) };`);
+    t.core = { ...real, invoke: (cmd, a, o) => (a && fake[a.op] ? (ph.calls.push([a.op, a.args]), new Promise((ok) => ok(fake[a.op](a.args || {})))) : real.invoke(cmd, a, o)) };`);
   const phonesFakeOff = () => exec('if (window.__phReal) { window.__TAURI__.core = window.__phReal; window.__phReal = null; } document.documentElement.dataset.theme = "light";');
   /** The phones-pairing event, as the core sends it, through Tauri's own event bus. */
   const phoneEvent = (st) => exec('return window.__TAURI__.event.emit("phones-pairing", { attempt: window.__ph.attempt, ...arguments[0] })', [st]);
@@ -3603,6 +3607,50 @@ description: Bulk skill ${i}
       await dialogGone();
       assert.equal((await phCalls('phones_pair_cancel')).length, before + 1, 'Cancel ends the pairing in the core');
     } finally { await phonesFakeOff(); await nav('#home'); }
+  });
+
+  await test('phones: Pair a phone… gives the LAN address to type and the others; a firewall that blocks this app on the Private network says so, and Allow on this network… asks Windows and checks again', async () => {
+    await phonesFakeOn();
+    try {
+      await nav('#home');
+      await nav('#computers');
+      await click('[data-testid=phone-pair-head]');
+      await $('[data-testid=phone-qr] svg');
+      assert.equal(await text('[data-testid=phone-address]'), '192.168.1.20:47100', 'the first address, an IP the phone can reach, to type');
+      assert.equal(await text('[data-testid=phone-address-more]'), '(or WORKSTATION.local:47100, WORKSTATION:47100)');
+      await sleep(300);
+      assert.ok(await exec("return document.querySelector('[data-testid=fw-notice]').hidden"), 'no notice while the firewall lets it in');
+      await click('.dlg .dh [data-act=dialog-close]');
+      await dialogGone();
+      // blocked on the Private home network: the notice and its one button; Windows refusing the prompt is said, then allowing works
+      await exec("window.__ph.fw = { blocked: true, profile: 'Private', reason: 'no_rule', fixable: true }; window.__ph.fwRefuse = true;");
+      await click('[data-testid=phone-pair-head]');
+      await hasText('[data-testid=fw-notice]', 'Windows Firewall blocks Harness Manager on this network');
+      assert.equal(await text('[data-testid=fw-allow]'), 'Allow on this network…');
+      await shot('19u-phone-pair-firewall');
+      await click('[data-testid=fw-allow]');
+      await hasText('[data-testid=fw-error]', 'did not get your permission');
+      await exec('window.__ph.fwRefuse = false;');
+      await click('[data-testid=fw-allow]');
+      await hasText('[data-testid=fw-ok]', 'now lets them in');
+      assert.equal((await phCalls('firewall_allow')).length, 2);
+      await click('.dlg .dh [data-act=dialog-close]');
+      await dialogGone();
+      // a Public network: what to change in Windows, and no button (the app never allows Public)
+      await exec("window.__ph.fw = { blocked: true, profile: 'Public', reason: 'no_rule', fixable: false };");
+      await click('[data-testid=phone-pair-head]');
+      await hasText('[data-testid=fw-notice]', 'Windows treats this network as Public');
+      assert.ok(!(await exec("return !!document.querySelector('[data-testid=fw-allow]')")), 'no Allow button on a Public network');
+      await click('.dlg .dh [data-act=dialog-close]');
+      await dialogGone();
+      // Pair a computer… › Show a code has the same exposure and the same notice
+      await exec("window.__ph.fw = { blocked: true, profile: 'Private', reason: 'block_rule', fixable: true };");
+      await click('[data-testid=pair-head]');
+      await hasText('[data-testid=pair-show-body] [data-testid=fw-notice]', 'Windows Firewall blocks Harness Manager');
+      await $('[data-testid=pair-show-body] [data-testid=fw-allow]');
+      await click('[data-testid=pair-cancel]');
+      await dialogGone();
+    } finally { await exec('if (window.__ph) { window.__ph.fw = null; window.__ph.fwRefuse = false; }'); await phonesFakeOff(); await nav('#home'); }
   });
 
   await test('phones: the Phones list on Computers: platform, route, last seen, the grants as switches saved at once, Revoke… with a confirmation and the acknowledgements', async () => {

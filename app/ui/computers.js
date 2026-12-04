@@ -131,7 +131,9 @@ async function showCode() {
   if (!el.isConnected) { call('computers_pair_cancel').catch(() => {}); return; } // the dialog went while asking
   el.innerHTML = `<span>On the other computer: Computers › Pair a computer… › Enter a code, and type</span>
     <strong class="b-pair-code" data-testid="pair-code">${esc(fmtCode(r.code))}</strong>
-    <span class="muted">Good for <span id="pair-left" data-testid="pair-left">${mmss(r.expires_at - Date.now())}</span> · on another network, enter this address with the code:</span><span class="mono" data-testid="pair-host-hint">${esc(r.host_hint || '')}</span>`;
+    <span class="muted">Good for <span id="pair-left" data-testid="pair-left">${mmss(r.expires_at - Date.now())}</span> · on another network, enter this address with the code:</span><span class="mono" data-testid="pair-host-hint">${esc(r.host_hint || '')}</span>
+    <div class="fw-notice" data-testid="fw-notice" hidden></div>`;
+  fwNotice(el.querySelector('[data-testid=fw-notice]'));
   const timer = setInterval(() => {
     const left = document.getElementById('pair-left');
     if (!left) return clearInterval(timer);
@@ -171,6 +173,30 @@ if (ev) ev.listen('computers-pairing', (e) => {
   if (r.ok) changed();
 });
 
+/** Windows Firewall likely refuses this app on the network the phone or computer would use (the core's verdict):
+ * said under the code, with Allow on this network… (one UAC prompt, a rule for this app on Private networks only) when
+ * the network is Private; on a Public or managed one, what to change instead (firewall_check | firewall_allow). */
+async function fwNotice(box) {
+  let v;
+  try { v = await call('firewall_check'); } catch { return; }
+  if (!box || !box.isConnected || !v || !v.blocked) return;
+  const draw = (v, err) => {
+    box.hidden = false;
+    if (!v.blocked) { box.innerHTML = '<p class="b-good" data-testid="fw-ok">Windows Firewall now lets them in on this network.</p>'; return; }
+    box.innerHTML = v.fixable
+      ? `<p><b>Windows Firewall blocks Harness Manager on this network</b>, so a phone or another computer cannot reach it.</p>${err ? `<p class="b-danger" role="alert" data-testid="fw-error">${esc(err)}</p>` : ''}<button class="btn-secondary" data-testid="fw-allow">Allow on this network…</button>`
+      : v.profile === 'Public'
+        ? '<p><b>Windows treats this network as Public</b> and its firewall blocks Harness Manager here. If this is your home network, set it to Private in Windows Settings › Network & internet, then show a new code.</p>'
+        : '<p><b>Windows Firewall blocks Harness Manager on this managed network.</b> Ask its administrator to allow Harness Manager.</p>';
+    const b = box.querySelector('[data-testid=fw-allow]');
+    if (b) b.onclick = async () => {
+      b.disabled = true; b.textContent = 'Waiting for Windows…';
+      try { draw(await call('firewall_allow')); } catch (e) { draw(v, errText(e)); }
+    };
+  };
+  draw(v);
+}
+
 // ---------- pairing a phone: a QR code and its six digits here; the phone proves the code, then this computer checks
 // the three words and approves it with its grants (phones_pair_start | status | approve | refuse | cancel and the
 // phones-pairing event) ----------
@@ -186,6 +212,7 @@ function phonePairDialog() {
   openDialog(`${dlgHead('Pair a phone')}<div class="ph-pair" data-testid="phone-pair-body">
       <div class="ph-step" data-testid="phone-pair-code"><h3><span class="n">1</span>Scan or type the code</h3><p class="muted">Asking for a code…</p></div>
       <div class="ph-step" data-testid="phone-pair-ask"><h3><span class="n">2</span>Check and approve</h3><p class="muted">When the phone has used the code, its name and three words show here.</p></div></div>
+    <div class="fw-notice" data-testid="fw-notice" hidden></div>
     <div class="modal-foot" id="phone-pair-foot"><span id="phone-pair-left" data-testid="phone-pair-left"></span><span class="acts"><button class="btn-secondary" data-act="dialog-close" data-testid="phone-pair-close">Cancel</button></span></div>`,
   { onClose: () => { if (phone) { clearInterval(phone.timer); const { attempt } = phone.r, open = ['waiting', 'confirm'].includes(phone.st.state); phone = null; if (open) call('phones_pair_cancel', { attempt }).catch(() => {}); } }, size: 'ph', label: 'Pair a phone' });
   phoneStart();
@@ -195,12 +222,15 @@ async function phoneStart() {
   let r;
   try { r = await call('phones_pair_start'); } catch (e) { if (el && el.isConnected) phoneShow({ state: 'failed', error: errText(e) }); return; }
   if (!el.isConnected) { call('phones_pair_cancel', { attempt: r.attempt }).catch(() => {}); return; } // the dialog went while asking
+  // the addresses the QR code carries, in the order the phone tries them: the first to type, the others smaller
+  const [first, ...more] = r.hosts || [r.host_hint];
   el.innerHTML = `<h3><span class="n">1</span>Scan or type the code</h3>
     <div class="ph-qr" data-testid="phone-qr" role="img" aria-label="QR code for the phone">${r.qr_svg || ''}<span class="used">✓ Code used</span></div>
-    <p>On the phone: Harness Manager › Pair with a computer. Or type <b class="mono" data-testid="phone-code">${esc(fmtCode(r.code))}</b>.</p>
+    <p>On the phone: Harness Manager › Pair with a computer. Or type <b class="mono" data-testid="phone-code">${esc(fmtCode(r.code))}</b> and the address <b class="mono" data-testid="phone-address">${esc(first || '')}</b>${more.length ? ` <span class="muted ph-more" data-testid="phone-address-more">(or ${more.map((h) => `<span class="mono">${esc(h)}</span>`).join(', ')})</span>` : ''}.</p>
     <p class="muted">Open 2 minutes, 3 tries. Same network, or through your hub.</p>`;
   phone = { r, st: { state: 'waiting' }, timer: setInterval(phoneTick, 1000) };
   phoneTick();
+  fwNotice(document.querySelector('.ph-pair ~ [data-testid=fw-notice]'));
 }
 /** The time left in the foot; at zero a code nobody used, or a phone not approved yet, has expired. */
 function phoneTick() {
