@@ -127,7 +127,10 @@ function draw() {
   lists.forEach((l, i) => { const more = Math.min(free, l.length - n[i]); n[i] += more; free -= more; });
   const total = lists[0].length + lists[1].length + found.length;
   P.rows = lists.flatMap((l, i) => l.slice(0, n[i]));
-  P.i = Math.max(0, P.rows.findIndex((it) => same(it) === was)); // the chosen row stays chosen when rows arrive around it
+  // the chosen row stays chosen when rows arrive around it; when they push it off the list (the last page, when a
+  // project's action joins), the choice keeps its place instead of jumping to the first row
+  const kept = was ? P.rows.findIndex((it) => same(it) === was) : 0;
+  P.i = kept >= 0 ? kept : Math.max(0, Math.min(P.i, P.rows.length - 1));
   let i = 0;
   const row = (it) => { const k = i++; return `<div class="pal-r ${k === P.i ? 'on' : ''}" role="option" id="pal-r${k}" aria-selected="${k === P.i}" data-i="${k}" data-testid="pal-row"><span class="pal-ic">${it.icon}</span><div class="trunc"><b>${marked(it.title, ws)}</b>${it.desc ? ` <span class="sub">${marked(it.desc, ws)}</span>` : ''}</div><kbd class="kbd">${hint(k)}</kbd></div>`; };
   document.getElementById('pal-list').innerHTML = ['Actions', 'Go to', 'Sessions'].map((g, gi) => (n[gi] ? `<div role="group" aria-labelledby="pal-g${gi}"><div class="pal-g" id="pal-g${gi}">${g}</div>${lists[gi].slice(0, n[gi]).map(row).join('')}</div>` : '')).join('')

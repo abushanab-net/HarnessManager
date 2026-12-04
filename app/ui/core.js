@@ -412,8 +412,11 @@ export function openDialog(html, { onClose, size = '', label = '' } = {}) {
   // a dialog that draws itself again (a sign-in or a pairing that follows its steps) takes the focused button away
   // with the old markup: the focus then goes back into the dialog, never to the page behind it
   if (!root._keep) {
-    root._keep = new MutationObserver(() => { const card = root.querySelector('.modal-card'); if (card && !card.contains(document.activeElement)) focusFirst(card); });
-    // (a button that is disabled while its request runs loses the focus the same way)
+    const keep = () => { const card = root.querySelector('.modal-card'); if (card && !card.contains(document.activeElement)) focusFirst(card); };
+    // (a button that is disabled while its request runs loses the focus the same way, but only when the next frame is
+    // drawn: until then it is still the active element, so it is looked at again after that frame. A request that
+    // takes seconds, a pairing or a hub join, would otherwise leave the focus on the page behind for all of them)
+    root._keep = new MutationObserver(() => { keep(); requestAnimationFrame(() => setTimeout(keep)); });
     root._keep.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden'] });
   }
   return root.querySelector('.modal-card');

@@ -269,7 +269,7 @@ let useToolsNow = [];
 /** The New session panel: the folder, the roster of every account (one is picked: the recommended one until another
  * is), why in words, and Start. The recommendation is Use next's rule: the most room, or with "5h first" the 5-hour
  * window that resets soonest, among one tool's accounts when one is chosen. */
-function launchPanel({ state, accts, tools, m, used, now, today }) {
+function launchPanel({ state, accts, tools, m, used, now, today, pcl }) {
   const useTools = useToolsNow = tools.filter((h) => accts.some((a) => a.tool === h.id)), useTool = useTools.some((h) => h.id === st.useTool) ? st.useTool : '';
   const pool = useTool ? accts.filter((a) => a.tool === useTool) : accts, pm = metricsOf(pool);
   const toolName = useTool ? (useTools.find((h) => h.id === useTool) || {}).label : '';
@@ -290,7 +290,9 @@ function launchPanel({ state, accts, tools, m, used, now, today }) {
   const hintSaid = (a) => { const h = hintOf(a); return h ? ` <span data-testid="reset-hint">${esc(h).replace(/\.?$/, '.')}</span>` : ''; };
   const unit = (a) => {
     const sel = a === picked, rec = a === next, [tone, ico, word] = stateOf(a, m), plan = planOf(a), lock = lockOf(a);
-    const title = [`${a.name}: ${TOOL[a.tool] || a.tool}${plan ? ', ' + plan : ''}${a.isMain ? ', the main profile' : ''}`, ...said(a), hintOf(a), a.measured ? a.windows.map((w) => `${w.label} ${w.left}% left`).join(', ') : ''].filter(Boolean).join('. ');
+    // (its open sessions, and the computers they run on: the row has no other place for where an account is in use)
+    const open = a.openSessions ? `${plural(a.openSessions, 'session')} open${a.computers.length ? ' on ' + a.computers.map((id) => (pcl.find((c) => c.id === id) || {}).name || id).join(', ') : ''}` : '';
+    const title = [`${a.name}: ${TOOL[a.tool] || a.tool}${plan ? ', ' + plan : ''}${a.isMain ? ', the main profile' : ''}`, ...said(a), hintOf(a), open, a.measured ? a.windows.map((w) => `${w.label} ${w.left}% left`).join(', ') : ''].filter(Boolean).join('. ');
     return `<button type="button" class="td-unit ${a.needsLogin || lock ? 'is-off' : ''}" data-act="home-select" data-name="${esc(a.id)}" aria-pressed="${sel}" title="${esc(title)}" data-key="lane-${esc(a.id)}" data-testid="lane-${esc(a.id)}">${toolIcon(a.tool, 18)}
       <span class="u-name"><span class="nm">${esc(a.name)}</span>${sel ? `${rec ? '' : icon('check', true)}<span class="b-sr">selected</span>` : ''}${rec ? `<span class="tag-rec" title="Recommended" data-testid="use-rec">${icon('spark', true)}<span class="lbl">Recommended</span></span>` : ''}${a.isMain ? '<span class="tag-main">main</span>' : ''}</span>
       <span class="u-state ${tone}" data-testid="verdict-${esc(a.id)}">${icon(ico, true)}${esc(word)}</span><span class="u-meters">${unitMeters(a, used, today[a.id])}</span></button>`;
@@ -413,7 +415,7 @@ function draw(sheet) {
   const toolSeg = segOf('Replies of', [['', 'All', '', 'tool-all'], ...tools.map((h) => [h.id, toolIcon(h.id, 14), h.label, 'tool-' + h.id])], st.harness, 'home-tool', 'tight');
   patch(sheet, `<div class="page-body ov td">${hello(status, say, figures(k, o.heatmap, waiting.length, sessions.length, pcl.length, peers))}
     <div class="td-grid"><div class="td-left">${askPanel(waiting, titles, pinBtn)}${shelf}<div class="card td-recent" data-testid="today-sessions">${attention(m, accts, d, now)}${running}${pickUp}</div></div>
-      ${launchPanel({ state, accts, tools, m, used, now, today })}</div>
+      ${launchPanel({ state, accts, tools, m, used, now, today, pcl })}</div>
     <div class="ov-lower"><section class="panel-card" data-testid="activity"><div class="panel-head"><h2 class="panel-title">Activity, 53 weeks</h2>${peers ? `<span data-testid="activity-pc">${segOf('Year clock computer', [['', 'All', '', 'activity-pc-all'], ...pcl.map((c) => [c.id, `<i class="pc-dot c${c.ci}"></i><span class="pc-name">${esc(c.name)}</span>`, c.name, 'activity-pc-' + c.id])], pcl.some((c) => c.id === st.device) ? st.device : '', 'home-device')}</span>` : ''}</div>
         <div class="year-clock-wrap">${yc.svg}<div class="year-clock-facts"><div><b class="ink">Monday inside</b> · daily tokens</div><div class="muted">Busiest: <b class="ink">${yc.bv ? new Date(yc.best.day + 'T12:00').toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' (' + fmt(yc.bv) + ')' : '—'}</b></div><div class="muted">53-wk total: <b class="ac">${fmt(yc.total)}</b></div>${peers ? `<div class="year-clock-pcs">${byDev.map((c) => `<span><i class="pc-dot c${c.ci} mr"></i>${esc(c.name)}: ${fmt(c.tokens)} (53w)</span>`).join('')}</div>` : ''}</div></div></section>
       <section class="panel-card" aria-label="Latest replies" data-key="replies"><div class="panel-head"><div class="head-group"><h2 class="panel-title">Latest replies</h2><span class="panel-note">${st.total.toLocaleString()} ${RANGE_LABEL[st.range].toLowerCase()} · first reply is approximate (≈)</span></div><span class="row" data-testid="home-filters">${toolSeg}<button class="btn sm" data-act="home-log" title="Every request of the range, with its tokens and cost" data-testid="request-log-open">Request log</button></span></div>${repliesTable(st.rows, pcl, peers)}</section></div>

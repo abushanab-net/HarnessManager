@@ -66,6 +66,13 @@ const env = {
 delete env.CLAUDE_CONFIG_DIR; delete env.ANTHROPIC_API_KEY; delete env.CODEX_HOME;
 const hrm = (...args) => execFileSync(path.join(appDir, 'hrm.exe'), args, { env, encoding: 'utf8' });
 const readLines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+/** What the tool got at the last launch of an account, found by the account's folder: the log's last line may be
+ * another launch's (a tool an earlier test left running when it stopped its hrm run writes its line when it ends). */
+const lastRun = (name) => {
+  const l = readLines(runLog).filter((l) => l.env && (l.env.CLAUDE_CONFIG_DIR || '').endsWith(name)).pop();
+  assert.ok(l, `a launch of ${name} in the run log`);
+  return l.env;
+};
 
 // fixtures: a main Claude profile with a session in a git repository, a main Codex profile with a rollout
 const now = new Date().toISOString();
@@ -1033,7 +1040,7 @@ try {
     await click('[data-testid=add-create]');
     await hasText('[data-testid=row-team-ci]', 'API key');
     hrm('run', 'team-ci');
-    assert.equal(readLines(runLog).pop().env.ANTHROPIC_API_KEY, 'sk-ant-e2e');
+    assert.equal(lastRun('team-ci').ANTHROPIC_API_KEY, 'sk-ant-e2e');
   });
 
   await test('the line a tool names itself with: replaced in the add dialog, removed on the account page, and the account then goes through the router', async () => {
@@ -1053,7 +1060,7 @@ try {
     assert.equal(JSON.parse(hrm('show', 'team-plain', '--json')).intro, 'You are a coding assistant.');
     // the tool gets the router's address and token, never the key
     hrm('run', 'team-plain');
-    const ran = readLines(runLog).pop().env;
+    const ran = lastRun('team-plain');
     hrm('router', 'stop');
     assert.ok(ran.ANTHROPIC_BASE_URL.endsWith('/r/~/team-plain') && !ran.ANTHROPIC_API_KEY, JSON.stringify(ran));
     // on its page: the saved choice, changed to "Removed"
@@ -1768,7 +1775,7 @@ try {
     try { await fn(); } finally { await exec('window.__TAURI__.core = window.__core'); }
   };
   /** Open Accounts again from another page, so it is drawn from a fresh read. */
-  const reopenAccounts = async () => { await nav('#home'); await nav('#accounts'); await drawn('accounts'); await $('[data-testid=accounts-table] .acct-row'); };
+  const reopenAccounts = async () => { await nav('#home'); await drawn('Today'); await nav('#accounts'); await drawn('accounts'); await $('[data-testid=accounts-table] .acct-row'); };
   /** What the rows measure: each one's height, the lines of every piece of text in it, and whether a column runs into the next. */
   const rowFacts = () => exec(`const z = document.documentElement.currentCSSZoom || 1, out = { heights: [], wrapped: [], overlap: [] };
     for (const row of document.querySelectorAll('.acct-row')) {
@@ -3792,7 +3799,8 @@ description: Bulk skill ${i}
     const cards = await exec(`return [...document.querySelectorAll('[data-testid=computer-cards] .pc')].map((d) => d.innerText.replace(/\\s+/g, ' '))`);
     assert.equal(cards.length, 2);
     assert.ok(/This computer.*Through the folder/.test(cards[0]), cards[0]);
-    assert.ok(/LAPTOP.*System Windows.*App version 1\.3\.2.*Last seen (Now|.* ago).*Connection Through the folder.*1 session running/.test(cards[1]), cards[1]);
+    // (each fact names itself to a screen reader, "System: Windows", and the row's text carries those labels)
+    assert.ok(/LAPTOP.*System: Windows.*App version: 1\.3\.2.*Last seen: (Now|.* ago).*Connection: Through the folder.*1 session running/.test(cards[1]), cards[1]);
     assert.ok(fs.existsSync(path.join(sync, 'devices')) && fs.readdirSync(path.join(sync, 'devices')).length === 2, 'this computer wrote its own record beside the other');
     // another computer's ⋯: Sync now and Forget…; no address to edit for one that is not paired
     await click('[data-testid=pc-menu-' + dev + ']');
@@ -4855,7 +4863,8 @@ description: Bulk skill ${i}
     assert.deepEqual([await palChosen(), await exec("return [...document.querySelectorAll('.pal-r kbd')].map((k) => k.textContent).slice(0, 3)"), await exec("return document.getElementById('pal-q').getAttribute('aria-activedescendant')")], [1, ['Ctrl+1', '↵', 'Ctrl+3'], 'pal-r1']);
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('ArrowUp');
-    assert.equal(await palChosen(), d.n - 1, 'up from the first row is the last');
+    // (the last of the rows there are now: a project's action joins the list a moment after it opens)
+    assert.equal(await palChosen(), (await exec("return document.querySelectorAll('[data-testid=pal-row]').length")) - 1, 'up from the first row is the last');
     // a pointer resting where a row is drawn does not take the choice; moving it does
     const at = await exec("const r = document.getElementById('pal-r2').getBoundingClientRect(); return [r.left + 200, r.top + 20]");
     await page.keyboard.press('Escape');
