@@ -500,3 +500,10 @@ svg.a-track rect { fill: var(--ac); }
 .a-mopt:has(input:checked) { background: var(--bg-well); box-shadow: var(--inset-sm); }
 .a-mopt .grow { display: flex; flex-direction: column; min-width: 0; }
 .pj-quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+/* where the session started one under it (sessions.js spawnCard): a dashed card in the conversation */
+.a-spawn { display: flex; align-items: center; gap: 10px; margin: 6px 0; padding: 9px 12px; border-radius: var(--radius-tile); border: 1.5px dashed var(--ac-mid); background: var(--tint-panel); min-width: 0; }
+.a-spawn.k-inside { border-color: var(--r2); } .a-spawn.k-fork { border-color: var(--warn-fill); }
+.a-spawn .grow { display: flex; flex-direction: column; min-width: 0; }
+.a-spawn .t { font-weight: 700; color: var(--ink-primary); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-spawn .t:hover { color: var(--ac-ink); text-decoration: underline; }
+.a-spawn .sub { font-size: var(--fs-tiny); color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

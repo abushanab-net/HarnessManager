@@ -18,58 +18,19 @@ issue with the label `known-limit`.
 
 | Id | Area | Limit | Verdict | Tracking |
 |---|---|---|---|---|
-| KL-1 | Sessions | A parent's conversation does not mark where each sub-agent started | Fixable; workaround | [#10](https://github.com/abushanab-net/HarnessManager/issues/10) |
-| KL-2 | Sessions | A Claude Code sub-agent never shows as running | Fixable; workaround | [#11](https://github.com/abushanab-net/HarnessManager/issues/11) |
-| KL-3 | Sessions | Links you set by hand stay on the computer you set them on | Fixable; workaround | [#12](https://github.com/abushanab-net/HarnessManager/issues/12) |
 | KL-4 | Sessions | A tool started inside a session without `hrm run`, and gone before Harness Manager saw it, is not linked | Cannot; workaround | — |
 | KL-5 | Sessions | A fork made with Claude Code's own `--fork-session` in a plain terminal is not linked | Cannot; workaround | [#13](https://github.com/abushanab-net/HarnessManager/issues/13) |
 | KL-6 | Sessions | A session resumed on another computer (Resume here) shows no link | By design | — |
-| KL-10 | Phone | The phone lists sessions flat, without families | By design for now; fixable | [#14](https://github.com/abushanab-net/HarnessManager/issues/14) |
-| KL-11 | Usage | A Claude Code sub-agent's spend counts in its parent's per-session numbers | Fixable; workaround | [#15](https://github.com/abushanab-net/HarnessManager/issues/15) |
+| KL-10 | Phone | The phone app does not fold sessions into families yet | Fixable in the phone app | [#14](https://github.com/abushanab-net/HarnessManager/issues/14) |
 | KL-14 | Account sync | A computer on an older version drops the sharing choices when it saves the account list | Cannot for old versions; workaround | — |
 | KL-15 | Account sync | A hub that runs an older release does not carry accounts | Workaround | — |
 | KL-16 | Account sync | Logins and API keys never travel with an account | By design | — |
 | KL-18 | Account sync | Removing a secret value from a shared MCP server does not remove it on your other computers | Fixable | [#19](https://github.com/abushanab-net/HarnessManager/issues/19) |
 | KL-19 | Account sync | A computer without key sync cannot read the account offer of one that has it | By design; workaround | — |
+| KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
+| KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
 
 ## Sessions: sub-agents, forks and sessions started inside another
-
-### KL-1. A parent's conversation does not mark where each sub-agent started
-
-**What happens.** A parent session's page shows its Family card with every sub-agent, but the conversation itself has
-no card at the turn where a sub-agent was started.
-
-**Why.** The page draws the parent's transcript without matching its steps to the sub-agents.
-
-**Fix.** Claude Code writes the `toolUseId` of the call that started a sub-agent in `subagents/agent-*.meta.json`.
-Match it against the parent's tool steps and draw the card there. Codex writes no such id in the thread's
-`session_meta`; for Codex, place the card by start time instead.
-
-**Workaround today.** The Family card at the top of the parent's page lists every sub-agent, with its time on the
-parent's clock, and opens each one.
-
-### KL-2. A Claude Code sub-agent never shows as running
-
-**What happens.** A Claude Code sub-agent shows as ended even while it works, so the family's "running" count leaves it
-out.
-
-**Why.** A sub-agent runs inside its parent's process. Harness Manager finds running sessions by their process, so
-there is no process of its own to find.
-
-**Fix.** Call a sub-agent running while its parent is open and its log (`subagents/agent-*.jsonl`) was written in the
-last minute or two, and its `.meta.json` does not say `"finished": true`.
-
-**Workaround today.** The parent shows as running, and its page's Family card shows which sub-agent wrote last.
-
-### KL-3. Links you set by hand stay on the computer you set them on
-
-**What happens.** "Move under a session…" and "Detach" change the families on this computer only.
-
-**Why.** The links are kept in this computer's database, and the sync journal does not carry them.
-
-**Fix.** Add the hand-set links (and detaches) to the sync journal as their own entries, so every computer applies them.
-
-**Workaround today.** Set the link on each computer.
 
 ### KL-4. A tool started inside a session without `hrm run`, and gone before Harness Manager saw it, is not linked
 
@@ -107,27 +68,32 @@ itself. Its page already says which computer it came from.
 
 **Verdict.** By design.
 
-### KL-10. The phone lists sessions flat, without families
+### KL-10. The phone app does not fold sessions into families yet
 
-**What happens.** The phone companion shows every session as its own row.
+**What happens.** The phone lists every session as its own row.
 
-**Why.** Its list has a fixed page size, and nesting changes how many rows a page holds.
+**Why.** The desktop now sends each session's family with it: `parent` (the parent's key) and `children` (`{n, running}`)
+on every item of the phone's session list, left out when empty so an older app still reads it. The phone app, which
+lives in its own repository, does not read them yet.
 
-**Fix.** Send the phone the family counts and let it fold them, once the phone app is updated to read them.
+**Fix.** In the phone app: fold a session's children under it, using those two fields.
+### KL-20. A computer on an older version stops reading the sync journal at a link you set by hand
+
+**What happens.** Links you set by hand (Move under a session…, Detach) travel to your other computers as their own
+journal entries. A computer that runs an older version does not know that entry, and reads no further in that
+computer's journal until it is updated.
+
+**Workaround today.** Update Harness Manager on every computer that syncs.
 
 ## Usage
 
-### KL-11. A Claude Code sub-agent's spend counts in its parent's per-session numbers
+### KL-21. Sub-agent spend another computer synced before this version stays filed under the parent
 
-**What happens.** The parent session's token and cost readouts include its sub-agents' spend, and a sub-agent's own
-readouts are empty. Totals by account, project and day are right; nothing is counted twice.
+**What happens.** A Claude Code sub-agent's spend is now filed under the sub-agent, and this computer re-files its own
+older usage once. Usage that came from another computer before that computer ran this version stays filed under the
+parent, so the sub-agent's own readouts show nothing for it. Totals by account, project and day are right either way.
 
-**Why.** Claude Code writes the parent's session id on every line of a sub-agent's log, so the usage import files that
-spend under the parent.
-
-**Fix.** Tag each usage row with the `agentId` when it has one, and split per-session numbers by it.
-
-**Workaround today.** The Family card shows each member's own tokens, read from its own log.
+**Workaround today.** Update the other computer: what it syncs from then on is filed under the sub-agent.
 
 ## Account sync
 

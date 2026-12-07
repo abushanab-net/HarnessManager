@@ -195,6 +195,10 @@ fn every_route_answers_a_phone_with_its_grants_and_nothing_outside_them() {
     std::fs::write(&f, [json!({"type": "user", "sessionId": "s1", "cwd": cwd, "timestamp": stamp, "message": {"role": "user", "content": "fix the build"}}),
         json!({"type": "assistant", "sessionId": "s1", "cwd": cwd, "timestamp": stamp, "message": {"id": "m1", "model": "claude-opus-5-5", "usage": {"input_tokens": 10, "output_tokens": 5}, "content": [{"type": "text", "text": "done"}]}})]
         .iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    // a sub-agent of it: a row of its own in the flat list, naming its parent, and the parent counts it (KL-10)
+    let sub = f.with_extension("").join("subagents").join("agent-x1.jsonl");
+    std::fs::create_dir_all(sub.parent().unwrap()).unwrap();
+    std::fs::write(&sub, format!("{}\n", json!({"type": "user", "sessionId": "s1", "agentId": "x1", "isSidechain": true, "cwd": cwd, "timestamp": stamp, "message": {"role": "user", "content": "look"}}))).unwrap();
 
     let full = pair(&rt, &d, json!({"control": true}));
     let c = &full.c;
@@ -214,6 +218,12 @@ fn every_route_answers_a_phone_with_its_grants_and_nothing_outside_them() {
     let page = rt.block_on(c.sessions(None)).unwrap();
     let one = page.sessions.iter().find(|x| x.session.id == "s1").unwrap_or_else(|| panic!("{page:?}"));
     assert_eq!((one.session.computer.name.as_str(), one.session.profile.as_str(), page.next_cursor), ("A", "claude-main", None));
+    let child = page.sessions.iter().find(|x| x.session.id == "s1.agent-x1").unwrap_or_else(|| panic!("{page:?}"));
+    assert_eq!((child.session.parent.as_deref(), child.session.children.as_ref()), (Some("claude/claude-main/s1"), None));
+    assert_eq!((one.session.parent.as_deref(), one.session.children.clone()), (None, Some(companion_proto::api::Family { n: 1, running: 0 })));
+    // absent when none: an older phone reads the same items as before
+    let plain = serde_json::to_value(&child.session).unwrap();
+    assert!(plain.get("children").is_none() && serde_json::to_value(&one.session).unwrap().get("parent").is_none(), "{plain}");
     assert!(rt.block_on(c.sessions(Some(1))).unwrap().sessions.is_empty(), "past the last page");
     let tr = rt.block_on(c.transcript("claude", "claude-main", "s1", None)).unwrap();
     assert_eq!((tr.turns[0]["prompt"].as_str(), tr.next, tr.total), (Some("fix the build"), None, 1));

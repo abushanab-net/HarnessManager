@@ -503,8 +503,16 @@ function drawSession(sheet) {
   const win = !S.state || !S.state.os || S.state.os === 'windows';
   const tool = TOOL[m.harness] || m.harness;
   const project = m.project_name || (m.cwd || '').split(/[\\/]/).filter(Boolean).pop() || 'no folder';
+  // where this session started the sessions under it (KL-1): a Claude Code sub-agent at the step that started it (its
+  // tool call's id), any other at the end of the turn it began in
+  const meKey = `${m.harness}/${m.profile}/${m.id}`, kids = read.fam ? read.fam.members.filter((x) => x.parent === meKey) : [];
+  const byCall = new Map(kids.filter((x) => x.tool_use_id).map((x) => [x.tool_use_id, x]));
+  const turnOf = (x) => { let i = -1; t.turns.forEach((tu, j) => { if ((tu.prompt_at || 0) <= (x.started_at || 0)) i = j; }); return Math.max(0, i); };
+  const late = kids.filter((x) => !x.tool_use_id || !t.turns.some((tu) => tu.steps.some((st) => st.id === x.tool_use_id)));
+  const spawnCard = (x) => `<div class="a-spawn k-${esc(x.kind || 'manual')}" data-key="spawn:${esc(x.key)}" data-testid="spawn-card">${kindTag(x, x.harness)}<div class="grow"><a class="t" href="${famHref(x.key)}">${esc(x.title || 'Untitled session')}</a><span class="sub">${x.task ? esc(x.task) + ' · ' : ''}${esc(hm(x.started_at || 0))} · ${x.open ? 'running' : 'ended'} · ${fmt(x.tokens || 0)} tokens</span></div><a class="btn sm" href="${famHref(x.key)}">${x.open ? 'Follow' : 'Open'}</a></div>`;
   // one step, a flat line: ✓ / ✗ / …, the tool, what it worked on, its time, its change; it unfolds to its output or diff
-  const row = (st, k) => {
+  const row = (st, k) => (st.id && byCall.has(st.id) ? stepRow(st, k) + spawnCard(byCall.get(st.id)) : stepRow(st, k));
+  const stepRow = (st, k) => {
     const open = rv.open.has(k), bad = st.status === 'error', busy = st.status === 'running' || st.status === 'pending';
     const dur = bad ? `failed${st.duration_ms ? ' · ' + secsOf(st.duration_ms) : ''}` : st.duration_ms ? secsOf(st.duration_ms) : busy ? 'running now' : '';
     return `<div class="a-step ${open ? 'open' : ''} ${bad ? 'failed' : ''}" data-key="st:${k}"><button class="a-sb" data-act="step-open" data-k="${k}" aria-expanded="${open}"><span class="${bad ? 'a-bad' : busy ? 'a-busy' : 'a-ok'}">${bad ? '✗' : busy ? '…' : '✓'}</span><span class="a-k">${esc(st.tool)}</span><span class="a-what mono" title="${esc(st.input)}">${esc(st.input)}</span><span class="a-sdur ${bad ? 'a-bad' : ''}">${esc(dur)}</span><span class="a-sdiff">${st.change ? `+${st.change.added} −${st.change.removed}` : ''}</span></button>${open ? `<div class="a-sdet">${st.change ? diffHtml(st.change.diff) : `<pre class="a-sout mono">${esc(st.error || st.result || 'No output.')}</pre>`}</div>` : ''}</div>`;
@@ -526,7 +534,7 @@ function drawSession(sheet) {
     x.answer.forEach((a, i) => { if (!groups.length || groups[groups.length - 1].p !== pos[i]) groups.push({ p: pos[i], a: [] }); groups[groups.length - 1].a.push(a); });
     groups.forEach((g, gi) => { flush(Math.max(from, g.p)); out += `<div class="a-msg ai" data-key="ai:${ti}:${gi}">${who(x)}<div class="a-tx">${g.a.map(md).join('')}</div></div>`; });
     flush(x.steps.length);
-    return out;
+    return out + late.filter((y) => turnOf(y) === ti).map(spawnCard).join('');
   }).join('');
   // Changes and Failed: only those steps, as one list
   const picked = steps.map((st, j) => [st, j]).filter(([st]) => (rv.mode === 'changes' ? st.change : st.status === 'error'));

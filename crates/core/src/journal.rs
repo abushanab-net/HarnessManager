@@ -121,6 +121,9 @@ fn record_missing(ctx: &Ctx, quota: bool) -> Result<usize> {
             group by kind, key having not exists (select 1 from outbox o where o.op = 'tag' and o.key = t.kind || '/' || t.key)", params![now, dev])?;
         n += tx.execute("insert into outbox(ts, op, key, data) select (select ts from tag_times x where x.kind = t.kind and x.key = t.key), 'tag', kind || '/' || key, json_object('tags', json_group_array(tag)) from tags t
             group by kind, key having not exists (select 1 from outbox o where o.op = 'tag' and o.key = t.kind || '/' || t.key)", [])?;
+        // ties and unties made here by hand (a row from before the column says no computer: it is this one's)
+        n += tx.execute("insert into outbox(ts, op, key, data) select at, 'link', child, json_object('parent', parent) from session_link l
+            where source = 'you' and device in ('', ?1) and not exists (select 1 from outbox o where o.op = 'link' and o.key = l.child)", [dev])?;
         tx.execute("insert or replace into kv values('journal:backfilled', '1')", [])?;
         tx.commit()?;
         Ok(n)
@@ -267,6 +270,12 @@ fn apply(tx: &Connection, device: &str, here: &str, e: &Entry) -> Result<bool> {
         },
         // phase 3: the entry is stored, the file fetched when the session is read or resumed here
         "transcript" => crate::sync::transcripts::apply(tx, device, e)?,
+        // a tie or untie set by hand there (KL-3): the later one holds, as with tags
+        "link" => {
+            let parent = e.data["parent"].as_str().context("link entry")?;
+            if !session_key_ok(&e.key) || !(parent.is_empty() || session_key_ok(parent)) { bail!("link entry with names that cannot be used here"); }
+            crate::links::apply_journal(tx, device, &e.key, parent, e.ts)?;
+        }
         _ => return Ok(false),
     }
     Ok(true)

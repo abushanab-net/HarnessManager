@@ -231,6 +231,20 @@ pub struct Session {
     pub state: String,
     pub open: bool,
     pub last_active_at: i64,
+    /// The session that started this one (a sub-agent's, a fork's source), by its key `<harness>/<profile>/<id>`;
+    /// absent when none. The list stays flat: a phone may fold a family by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Its family below it, every depth; absent when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub children: Option<Family>,
+}
+
+/// How many sessions a session's family holds below it, and how many of them run now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Family {
+    pub n: u32,
+    pub running: u32,
 }
 
 /// An open request: a permission or a question a session's hook holds.

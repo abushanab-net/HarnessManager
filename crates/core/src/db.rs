@@ -312,6 +312,8 @@ impl Db {
             ("phones", "push_needs_reregistering", "integer not null default 0"),
             ("phone_actions", "generation", "text not null default ''"),
             ("run_ask", "push_claimed", "integer not null default 0"),
+            // the computer a tie or untie of yours was made on: it decides between two made at the same moment (links.rs)
+            ("session_link", "device", "text not null default ''"),
         ] {
             if !conn.prepare("select 1 from pragma_table_info(?1) where name = ?2")?.exists([table, col])? {
                 add_column(&conn, table, col, ty)?;
@@ -334,6 +336,12 @@ impl Db {
         if !conn.prepare("select 1 from kv where k = 'migrated:session-links'")?.exists([])? {
             conn.execute_batch("delete from sessions where instr(key, '|') > 0 and harness in ('codex', 'pi', 'omp'); delete from kv where k = 'index:refreshed_at';
                 insert or replace into kv values('migrated:session-links', '1');")?;
+        }
+        // Claude Code sub-agents learned the tool call that started them, and their spend moves to their own session id
+        // (KL-1, KL-11): their logs are read again, for the index and for usage (a request already stored is only re-filed)
+        if !conn.prepare("select 1 from kv where k = 'migrated:subagent-usage'")?.exists([])? {
+            conn.execute_batch("delete from sessions where instr(key, '|') > 0 and harness = 'claude' and key like '%subagents%'; delete from cursors where path like '%subagents%';
+                delete from kv where k = 'index:refreshed_at'; insert or replace into kv values('migrated:subagent-usage', '1');")?;
         }
         // each reading once: they used to be copied back and forth between computers (see `quota_known`). Only a
         // tidy-up: should it fail (another process writing), the next start does it
