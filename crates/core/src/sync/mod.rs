@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod folder;
 pub mod hub;
+pub mod library;
 pub mod peer;
 pub mod transcripts;
 pub mod vault;

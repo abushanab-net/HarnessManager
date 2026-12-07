@@ -5,7 +5,7 @@
 import { S, call, view, toast, attempt, mutate, changed, confirmDialog, openDialog, closeDialog, dlgHead, openMenu, action, render, shownTools, patch, pickFolder } from './core.js';
 import { libHead, plural, seg } from './parts.js';
 import { esc, toolIcon, icon } from './lib.js';
-import { syncReport, badge, empty, panel, field, dlgFoot, pagerHtml, toMatrixTop, toolHead, toolCell, findText, more } from './mcp.js';
+import { syncReport, badge, empty, panel, field, dlgFoot, pagerHtml, toMatrixTop, toolHead, toolCell, findText, more, shareItem } from './mcp.js';
 
 const sk = { tab: 'installed', source: '', updates: {}, disc: null, loading: false, per: 25, page: 0, dq: '', repo: '' };
 const sourceOf = (s) => (s.source.startsWith('https://github.com/') ? s.source.replace('https://github.com/', '').split('/').slice(0, 2).join('/') : s.source === 'imported' ? 'Imported' : s.source === 'store' ? 'Store' : 'Local');
@@ -140,6 +140,7 @@ action('skill-update', async (el) => {
 action('skill-menu', (el) => openMenu(el, [
   ...(canUpdate(el.dataset.source) ? [{ label: 'Update from its source', run: async () => { if (await mutate(() => call('skill_update', { name: el.dataset.name }), `Updated ${el.dataset.name}`)) sk.updates[el.dataset.name] = false; } }] : []),
   { label: 'Open folder', run: () => attempt(() => call('open_folder', { path: el.dataset.path })) },
+  ...shareItem('skill', el.dataset.name),
   { sep: true },
   { label: 'Remove…', danger: true, run: async () => {
     if (await confirmDialog('Remove ' + el.dataset.name, `Remove <b>${esc(el.dataset.name)}</b> from every tool it is linked into?`, 'Remove')) {

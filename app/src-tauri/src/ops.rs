@@ -62,6 +62,8 @@ pub static OPS: &[Op] = &[
     op("accounts_share_choose", accounts::accounts_share_choose, 0),
     op("accounts_offered", accounts::accounts_offered, NO_LOCK | NO_CHANGE),
     op("accounts_bring", accounts::accounts_bring, 0),
+    op("library_share", accounts::library_share, 0),
+    op("library_dismiss", accounts::library_dismiss, NO_LOCK),
     op("account_link", accounts::account_link, 0),
     op("accounts_dismiss", accounts::accounts_dismiss, NO_LOCK),
     op("limits_extra", accounts::limits_extra, NO_LOCK | NO_CHANGE),

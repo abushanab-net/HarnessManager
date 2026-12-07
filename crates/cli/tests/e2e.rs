@@ -1493,9 +1493,9 @@ fn shared_accounts_are_offered_to_another_computer_and_only_the_picked_ones_come
     // the two works are one account: linked, nothing more is offered
     b.ok(&["computers", "accounts", "link", "work", "--from", &from]);
     assert_eq!(b.json(&["computers", "accounts", "offered"])["accounts"], json!([]));
-    // the folder holds the definitions, never a key, and never the account A keeps to itself
+    // with key sync on, the folder holds the offer sealed (KL-17): no name, no key, and never the account A keeps to itself
     let text = all_text(&folder);
-    assert!(text.contains("\"team\"") && !text.contains("sk-ant-shared") && !text.contains("\"solo\""), "only the picked accounts' definitions travel");
+    assert!(!text.contains("\"team\"") && !text.contains("sk-ant-shared") && !text.contains("\"solo\""), "the offer is sealed in the folder");
     // A stops sharing team: B keeps its own, and no longer sees it elsewhere
     a.ok(&["computers", "accounts", "share", "team", "off"]);
     a.ok(&["computers", "now"]);
@@ -1503,6 +1503,67 @@ fn shared_accounts_are_offered_to_another_computer_and_only_the_picked_ones_come
     let st = b.json(&["computers", "accounts", "status"]);
     assert_eq!((st["accounts"]["team"]["elsewhere"].as_array().map(Vec::len), st["accounts"]["work"]["elsewhere"].as_array().map(Vec::len)), (Some(0), Some(1)), "{st}");
     b.ok(&["run", "team"]);
+}
+
+#[test]
+fn shared_mcp_servers_prompts_and_skills_are_offered_and_brought_and_the_folder_offer_is_sealed_with_key_sync() {
+    let (a, b) = (Env::new(), Env::new());
+    let folder = a.home.join("cloud").join("sync");
+    std::fs::create_dir_all(&folder).unwrap();
+    for e in [&a, &b] { e.ok(&["computers", "set", "--mode", "folder", "--folder", folder.to_str().unwrap()]); }
+    // A's library: a server with a secret, one it keeps to itself, a skill from a local folder, a prompt
+    a.ok(&["mcp", "add", "gh", "--command", "gh-mcp", "--env", "TOKEN=ghp_one"]);
+    a.ok(&["mcp", "add", "private", "--command", "private-mcp"]);
+    let skill = a.home.join("my-skill");
+    std::fs::create_dir_all(skill.join("scripts")).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---
+name: demo
+---
+hello from A").unwrap();
+    std::fs::write(skill.join("scripts").join("run.ps1"), "echo hi").unwrap();
+    a.ok(&["skills", "install", skill.to_str().unwrap(), "--name", "demo"]);
+    let rules = a.home.join("rules.md");
+    std::fs::write(&rules, "Always answer in haiku.").unwrap();
+    a.ok(&["prompts", "add", "claude", "House rules", "--file", rules.to_str().unwrap()]);
+    let pid = a.json(&["prompts", "list"])[0]["id"].as_str().unwrap().to_string();
+    for (k, n) in [("mcp", "gh"), ("skill", "demo"), ("prompt", pid.as_str())] { a.ok(&["computers", "accounts", "share-item", k, n, "on"]); }
+    a.ok(&["computers", "now"]);
+    b.ok(&["computers", "now"]);
+    // without key sync the offer is readable and signed, and holds no secret value
+    let text = all_text(&folder);
+    assert!(text.contains("gh-mcp") && !text.contains("ghp_one") && !text.contains("private-mcp"), "definitions of the shared items only");
+    let o = b.json(&["computers", "accounts", "offered"]);
+    assert_eq!((&o["mcp"][0]["name"], &o["mcp"][0]["secret_keys"], &o["mcp"][0]["values_via_vault"]), (&json!("gh"), &json!(["TOKEN"]), &json!(false)), "{o}");
+    assert_eq!((&o["skills"][0]["name"], &o["skills"][0]["files"], &o["prompts"][0]["id"]), (&json!("demo"), &json!(true), &json!(pid)), "{o}");
+    assert_eq!(o["mcp"].as_array().unwrap().len(), 1, "the server A keeps to itself is not offered");
+    // nothing was created on arrival
+    assert_eq!(b.json(&["mcp", "list"])["servers"], json!([]));
+    let said = b.ok(&["computers", "accounts", "bring", "--mcp", "gh", "--skill", "demo", "--prompt", &pid]);
+    assert!(said.contains("TOKEN empty here"), "the server arrives with its secret empty and says so: {said}");
+    let m = b.json(&["mcp", "list"]);
+    assert_eq!((&m["servers"][0]["command"], &m["servers"][0]["env"]["TOKEN"]), (&json!("gh-mcp"), &json!("")), "{m}");
+    assert_eq!(std::fs::read_to_string(b.home.join(".agents").join("skills").join("demo").join("SKILL.md")).unwrap(), "---
+name: demo
+---
+hello from A");
+    assert!(b.home.join(".agents").join("skills").join("demo").join("scripts").join("run.ps1").is_file());
+    let p = b.json(&["prompts", "list"]);
+    assert_eq!((&p[0]["id"], &p[0]["body"], &p[0]["enabled"]), (&json!(pid), &json!("Always answer in haiku."), &json!(false)), "arrives turned off: {p}");
+    assert_eq!(b.json(&["computers", "accounts", "offered"])["mcp"], json!([]), "brought: nothing more is offered");
+    // key sync on both: the folder offer goes sealed, the readable one goes, and the server's value comes through the vault
+    let out = a.ok(&["computers", "keys", "on"]);
+    let key = out.lines().map(str::trim).find(|l| l.len() == 39 && l.split(' ').count() == 8).unwrap_or_else(|| panic!("no vault key in {out}")).to_string();
+    b.ok(&["computers", "keys", "enter", &key]);
+    a.ok(&["computers", "accounts", "share-item", "mcp", "private", "on"]);
+    a.ok(&["computers", "now"]);
+    b.ok(&["computers", "now"]);
+    let text = all_text(&folder);
+    assert!(!text.contains("gh-mcp") && !text.contains("private-mcp") && !text.contains("House rules") && !text.contains("ghp_one"), "sealed in the folder");
+    let devices: Vec<_> = std::fs::read_dir(folder.join("devices")).unwrap().flatten().map(|e| e.path()).collect();
+    assert!(devices.iter().any(|d| d.join("accounts.bin").is_file()) && !devices.iter().any(|d| d.join("accounts.json").exists()), "the readable offer is taken away");
+    let o = b.json(&["computers", "accounts", "offered"]);
+    assert_eq!(o["mcp"][0]["name"], json!("private"), "B reads the sealed offer: {o}");
+    assert_eq!(b.json(&["mcp", "list"])["servers"][0]["env"]["TOKEN"], json!("ghp_one"), "the value came through the vault");
 }
 
 /// A leave whose removal the hub never answered says it is unconfirmed (never that the hub surely still lists this

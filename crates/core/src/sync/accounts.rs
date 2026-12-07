@@ -3,11 +3,12 @@
 //! (`offered`), and only `bring` adds it. An account keeps its name and `created_at`, so the key sync's items
 //! (`key:<name>#<created_at>`) find it, and its keys arrive through the vault as before.
 //!
-//! The offer is one signed document per computer, carried where the vault is: `devices/<id>/accounts.json` in the
-//! shared folder (signed, readable, like the journal and presence there), a slot on the hub (sealed with the ring
-//! key), and `GET /v1/accounts` on the direct connection (TLS between paired computers). It holds definitions only:
-//! never a login, an API key, an MCP value or this computer's settings. A routed account brings the route and the
-//! providers it needs, without their keys.
+//! The offer is one signed document per computer, carried where the vault is: in the shared folder as
+//! `devices/<id>/accounts.bin`, sealed with the vault key, while key sync is on here, else as `devices/<id>/accounts.json`
+//! (signed, readable, like the journal and presence there); a slot on the hub (sealed with the ring key); and
+//! `GET /v1/accounts` on the direct connection (TLS between paired computers). It holds definitions only: never a
+//! login, an API key, an MCP value or this computer's settings. A routed account brings the route and the providers
+//! it needs, without their keys. The MCP servers, prompts and skills the owner shares ride in it too (`library`).
 
 use std::collections::BTreeMap;
 
@@ -15,6 +16,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::registry::{Profile, Registry, Sharing};
+use crate::sync::library;
 use crate::sync::peer::{identity, store};
 use crate::util::now_ms;
 use crate::{harness, journal, Ctx};
@@ -22,8 +24,10 @@ use crate::{harness, journal, Ctx};
 /// The offer's format; a newer one is noted and left, never half read.
 const FORMAT: u64 = 1;
 const FILE: &str = "accounts.json";
-/// No more than this is read of another computer's offer.
-pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// The same offer sealed with the vault key, in the folder while key sync is on.
+const SEALED: &str = "accounts.bin";
+/// No more than this is read of another computer's offer: the skills' files are held to a quarter of it.
+pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 fn offer_kv(origin: &str) -> String { format!("accounts:offer:{origin}") }
 fn dismissed_kv(key: &str) -> String { format!("accounts:dismissed:{key}") }
@@ -53,11 +57,13 @@ fn body(ctx: &Ctx, reg: &Registry) -> Value {
     let routes: Vec<&crate::registry::Route> = reg.routes.iter().filter(|r| shared.iter().any(|p| p.route.as_deref() == Some(&r.id))).collect();
     let providers: Vec<&crate::registry::Provider> = reg.providers.iter()
         .filter(|pv| routes.iter().any(|r| r.providers.contains(&pv.id) || r.default_provider.as_deref() == Some(&pv.id))).collect();
-    json!({"v": FORMAT, "id": ctx.settings.device_id, "name": ctx.settings.device_name, "accounts": accounts, "routes": routes, "providers": providers})
+    let mut v = json!({"v": FORMAT, "id": ctx.settings.device_id, "name": ctx.settings.device_name, "accounts": accounts, "routes": routes, "providers": providers});
+    for (k, x) in library::body(ctx, reg).as_object().cloned().unwrap_or_default() { v[k] = x; }
+    v
 }
 
 /// This computer's offer, signed: `{v, id, name, at, accounts: [{profile, plan, email, logged_in}], routes, providers,
-/// pubkey, sig}`. `at` moves only when the rest changes, so an unchanged offer is the same bytes.
+/// vault, mcp, prompts, skills (see `library::body`), pubkey, sig}`. `at` moves only when the rest changes, so an unchanged offer is the same bytes.
 pub fn offer(ctx: &Ctx) -> Result<Value> {
     let mut v = body(ctx, &ctx.registry()?);
     let sha = crate::util::sha256_hex(v.to_string().as_bytes());
@@ -93,17 +99,46 @@ pub fn take(ctx: &Ctx, origin: &str, bytes: &[u8]) -> Result<bool> {
     Ok(true)
 }
 
+/// Whether this computer seals its folder offer: key sync on, with the vault key here.
+fn seals(ctx: &Ctx) -> bool { ctx.settings.sync_keys && crate::sync::vault::has_key(ctx) }
+
 /// The shared folder: this computer's offer out when it changed, the others' in. Nothing here fails the round.
+/// With key sync on the offer goes sealed with the vault key (`accounts.bin`), and the readable one is taken away;
+/// with it off, readable and signed (`accounts.json`). Another computer's is read in either form.
 pub fn folder(ctx: &Ctx, root: &std::path::Path) {
     let r = offer_bytes(ctx).and_then(|mine| {
-        let path = crate::sync::folder::mine(ctx, root).join(FILE);
-        if std::fs::read(&path).ok().as_deref() != Some(&mine[..]) { crate::util::write_atomic(&path, &mine)?; }
+        let dir = crate::sync::folder::mine(ctx, root);
+        let (plain, sealed) = (dir.join(FILE), dir.join(SEALED));
+        if seals(ctx) {
+            // sealing draws a new nonce each time: written again only when the offer changed, or the file is gone
+            let sha = crate::util::sha256_hex(&mine);
+            if ctx.db.kv_get("accounts:sealed_sha")?.as_deref() != Some(&sha) || !sealed.is_file() {
+                crate::util::write_atomic(&sealed, &crate::sync::vault::seal_for(ctx, "accounts", &mine)?)?;
+                ctx.db.kv_set("accounts:sealed_sha", &sha)?;
+            }
+            if plain.exists() { std::fs::remove_file(&plain)?; }
+        } else {
+            if std::fs::read(&plain).ok().as_deref() != Some(&mine[..]) { crate::util::write_atomic(&plain, &mine)?; }
+            if sealed.exists() { std::fs::remove_file(&sealed)?; }
+        }
         Ok(())
     });
     if let Err(e) = r { crate::log::warn(&format!("accounts: the folder: {e:#}")); }
     for (id, dir) in crate::sync::folder::others(ctx, root) {
-        let Ok(f) = std::fs::File::open(dir.join(FILE)) else { continue };
-        if let Err(e) = crate::util::read_capped(f, None, MAX_BYTES, FILE).and_then(|b| take(ctx, &id, &b)) { crate::log::warn(&format!("accounts: {id} in the folder: {e:#}")); }
+        let read = |name: &str| std::fs::File::open(dir.join(name)).ok().map(|f| crate::util::read_capped(f, None, MAX_BYTES, name));
+        let got: Result<()> = (|| {
+            if let Some(b) = read(SEALED) {
+                if !seals(ctx) { crate::log::info(&format!("accounts: {id} seals its offer with the vault key; turn key sync on here to see it")); return Ok(()); }
+                match crate::sync::vault::open_for(ctx, "accounts", &id, &b?)? {
+                    Some(plain) => { take(ctx, &id, &plain)?; }
+                    None => crate::log::info(&format!("accounts: {id} seals its offer with another vault key")),
+                }
+                return Ok(());
+            }
+            if let Some(b) = read(FILE) { take(ctx, &id, &b?)?; }
+            Ok(())
+        })();
+        if let Err(e) = got { crate::log::warn(&format!("accounts: {id} in the folder: {e:#}")); }
     }
 }
 
@@ -119,25 +154,34 @@ struct Offer {
     providers: Vec<crate::registry::Provider>,
 }
 
-/// Every account the other computers this one still knows offer, newest offer first.
-fn offers(ctx: &Ctx) -> Result<Vec<Offer>> {
+/// The offers kept from the computers this one still knows, newest first: `(id, name, seen_at, doc)`.
+pub(crate) fn docs(ctx: &Ctx) -> Result<Vec<(String, String, i64, Value)>> {
     let known: Vec<String> = journal::peers(ctx)?.into_iter().map(|p| p.id).collect();
     let rows: Vec<(String, String)> = ctx.db.with(|c| {
         let v = c.prepare("select substr(k, 16), v from kv where k like 'accounts:offer:%'")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })?;
+    let mut out: Vec<(String, String, i64, Value)> = rows.into_iter().filter(|(o, _)| known.contains(o)).filter_map(|(origin, v)| {
+        let k = serde_json::from_str::<Value>(&v).ok()?;
+        let name = k["doc"]["name"].as_str().unwrap_or(&origin).to_string();
+        Some((origin, name, k["seen_at"].as_i64().unwrap_or(0), k["doc"].clone()))
+    }).collect();
+    out.sort_by_key(|d| std::cmp::Reverse(d.2));
+    Ok(out)
+}
+
+/// Every account the other computers this one still knows offer, newest offer first.
+fn offers(ctx: &Ctx) -> Result<Vec<Offer>> {
     let mut out = vec![];
-    for (origin, v) in rows.into_iter().filter(|(o, _)| known.contains(o)) {
-        let Ok(k) = serde_json::from_str::<Value>(&v) else { continue };
-        let doc = &k["doc"];
+    for (origin, from_name, seen_at, doc) in docs(ctx)? {
+        let doc = &doc;
         let routes: Vec<crate::registry::Route> = serde_json::from_value(doc["routes"].clone()).unwrap_or_default();
         let providers: Vec<crate::registry::Provider> = serde_json::from_value(doc["providers"].clone()).unwrap_or_default();
         for e in doc["accounts"].as_array().into_iter().flatten() {
             // a name that cannot be a folder here, or a tool this version does not know: not offered
             let Ok(p) = serde_json::from_value::<Profile>(e["profile"].clone()) else { continue };
             if !crate::util::valid_name(&p.name) || harness::by_id(&p.harness).is_none() { continue; }
-            out.push(Offer { profile: p, entry: e.clone(), from: origin.clone(), from_name: doc["name"].as_str().unwrap_or(&origin).to_string(),
-                seen_at: k["seen_at"].as_i64().unwrap_or(0), routes: routes.clone(), providers: providers.clone() });
+            out.push(Offer { profile: p, entry: e.clone(), from: origin.clone(), from_name: from_name.clone(), seen_at, routes: routes.clone(), providers: providers.clone() });
         }
     }
     out.sort_by_key(|o| std::cmp::Reverse(o.seen_at));
@@ -159,8 +203,9 @@ fn fingerprint(o: &Offer) -> String { crate::util::sha256_hex(o.entry["profile"]
 
 /// What the other computers offer that this one does not have as they have it:
 /// `{share_chosen, accounts: [{name, label, tool, tool_label, kind, plan, email, main, created_at, logged_in_there,
-/// from: {id, name}, seen_at, state, differs, dismissed}], computers: [{id, name, shared, seen_at}]}`. One account
-/// offered by two computers is listed once, from the one heard from last.
+/// from: {id, name}, seen_at, state, differs, dismissed}], mcp, prompts, skills (see `library::offered`), computers:
+/// [{id, name, shared, seen_at}]}`. One account or item offered by two computers is listed once, from the one heard
+/// from last.
 pub fn offered(ctx: &Ctx) -> Result<Value> {
     let reg = ctx.registry()?;
     let all = offers(ctx)?;
@@ -181,12 +226,15 @@ pub fn offered(ctx: &Ctx) -> Result<Value> {
         let c = computers.entry(o.from.clone()).or_insert_with(|| json!({"id": o.from, "name": o.from_name, "shared": 0, "seen_at": o.seen_at}));
         c["shared"] = json!(c["shared"].as_u64().unwrap_or(0) + 1);
     }
-    Ok(json!({"share_chosen": reg.share_chosen, "accounts": accounts, "computers": computers.into_values().collect::<Vec<_>>()}))
+    let mut out = json!({"share_chosen": reg.share_chosen, "accounts": accounts, "computers": computers.into_values().collect::<Vec<_>>()});
+    for (k, x) in library::offered(ctx, &reg, &docs(ctx)?)?.as_object().cloned().unwrap_or_default() { out[k] = x; }
+    Ok(out)
 }
 
 /// Per account here, for the Accounts page: `{share_chosen, offered, accounts: {name: {shared, from: {id, name}|null,
 /// elsewhere: [{id, name, logged_in, plan, email}]}}}`. `elsewhere`: the computers that offer this same account.
-/// `offered`: how many accounts are offered here and not dismissed.
+/// `offered`: how many accounts, MCP servers, prompts and skills are offered here and not dismissed. `library`: the
+/// MCP servers, prompts (by id) and skills shared from here, `{mcp: [name], prompts: [id], skills: [name]}`.
 pub fn summary(ctx: &Ctx) -> Result<Value> {
     let reg = ctx.registry()?;
     let all = offers(ctx)?;
@@ -197,8 +245,10 @@ pub fn summary(ctx: &Ctx) -> Result<Value> {
             .map(|o| json!({"id": o.from, "name": o.from_name, "logged_in": o.entry["logged_in"] == true, "plan": o.entry["plan"], "email": o.entry["email"]})).collect();
         m.insert(p.name.clone(), json!({"shared": s.shared, "from": s.from.as_ref().map(|id| json!({"id": id, "name": s.from_name})), "elsewhere": elsewhere}));
     }
-    let offered = offered(ctx)?["accounts"].as_array().map(|a| a.iter().filter(|x| x["dismissed"] != true).count()).unwrap_or(0);
-    Ok(json!({"share_chosen": reg.share_chosen, "offered": offered, "accounts": m}))
+    let o = offered(ctx)?;
+    let offered: usize = ["accounts", "mcp", "prompts", "skills"].iter().map(|k| o[*k].as_array().map(|a| a.iter().filter(|x| x["dismissed"] != true).count()).unwrap_or(0)).sum();
+    let shared = |kind: &str| reg.library_shared.iter().filter_map(|k| k.strip_prefix(&format!("{kind}:")).map(String::from)).collect::<Vec<_>>();
+    Ok(json!({"share_chosen": reg.share_chosen, "offered": offered, "accounts": m, "library": {"mcp": shared("mcp"), "prompts": shared("prompt"), "skills": shared("skill")}}))
 }
 
 // ---------- the owner's choices ----------
@@ -225,6 +275,12 @@ pub fn choose(ctx: &Ctx, names: &[String]) -> Result<()> {
     ctx.save_registry(&reg)
 }
 
+/// Stop offering these MCP servers (`mcp`), prompts (`prompt`, by id) or skills (`skill`) here until they change.
+pub fn dismiss_items(ctx: &Ctx, kind: &str, names: &[String]) -> Result<usize> {
+    if !library::KINDS.contains(&kind) { bail!("kind is mcp, prompt or skill"); }
+    library::dismiss(ctx, &docs(ctx)?, kind, names)
+}
+
 /// Stop offering these here until they change on the computer that offers them.
 pub fn dismiss(ctx: &Ctx, names: &[String]) -> Result<usize> {
     let mut n = 0;
@@ -239,9 +295,12 @@ pub fn dismiss(ctx: &Ctx, names: &[String]) -> Result<usize> {
 /// ones added, `differs` ones updated to that computer's definition. A `same_name` one comes only under another
 /// name (`rename`: offered name → name here); else it is skipped, to be linked (`link`) or renamed. A main account
 /// stays main only where this computer has no main account of that tool. A routed account brings its route and
-/// providers when this computer has none by those ids. The caller holds the registry lock.
-/// Returns `{brought, updated, routes, providers, skipped: [{name, why}]}`.
-pub fn bring(ctx: &Ctx, names: &[String], rename: &BTreeMap<String, String>) -> Result<Value> {
+/// providers when this computer has none by those ids. `library`: the MCP servers, prompts (by id) and skills picked
+/// with them, as `[("mcp", names), ("prompt", ids), ("skill", names)]` (see `library::bring`). The caller holds the
+/// registry lock. Returns `{brought, updated, routes, providers, library: {mcp, prompts, skills}, mcp_empty:
+/// [{name, keys}], skipped: [{name, why}, {kind, name, why}]}`. `mcp_empty`: brought servers whose secret values are
+/// still empty here (key sync off, or the vault has not brought them yet).
+pub fn bring(ctx: &Ctx, names: &[String], rename: &BTreeMap<String, String>, library: &[(&str, Vec<String>)]) -> Result<Value> {
     let mut reg = ctx.registry()?;
     let all = offers(ctx)?;
     let (mut brought, mut updated, mut routes, mut providers, mut skipped) = (vec![], vec![], vec![], vec![], vec![]);
@@ -278,10 +337,22 @@ pub fn bring(ctx: &Ctx, names: &[String], rename: &BTreeMap<String, String>) -> 
             }
         }
     }
-    if !brought.is_empty() || !updated.is_empty() { ctx.save_registry(&reg)?; }
-    // the keys that waited for these accounts apply now, not at the next round
-    if !brought.is_empty() { crate::sync::vault::round(ctx); }
-    Ok(json!({"brought": brought, "updated": updated, "routes": routes, "providers": providers, "skipped": skipped}))
+    let (lib, lib_skipped) = library::bring(ctx, &mut reg, &docs(ctx)?, library);
+    skipped.extend(lib_skipped);
+    let lib_any = ["mcp", "prompts", "skills"].iter().any(|k| lib[*k].as_array().is_some_and(|a| !a.is_empty()));
+    if !brought.is_empty() || !updated.is_empty() || lib_any { ctx.save_registry(&reg)?; }
+    // the keys and MCP values that waited for these apply now, not at the next round
+    if !brought.is_empty() || lib_any { crate::sync::vault::round(ctx); }
+    // the tools get the brought servers and skills they were on for there
+    if lib["mcp"].as_array().is_some_and(|a| !a.is_empty()) || lib["skills"].as_array().is_some_and(|a| !a.is_empty()) {
+        if let Err(e) = crate::items::sync(ctx, &ctx.registry()?) { crate::log::warn(&format!("accounts: the brought MCP servers and skills into the tools: {e:#}")); }
+    }
+    let reg = ctx.registry()?;
+    let mcp_empty: Vec<Value> = lib["mcp"].as_array().into_iter().flatten().filter_map(|n| reg.mcp.iter().find(|m| Some(m.name.as_str()) == n.as_str())).filter_map(|m| {
+        let keys: Vec<&String> = m.env.iter().chain(m.headers.iter()).filter(|(_, v)| v.is_empty()).map(|(k, _)| k).collect();
+        (!keys.is_empty()).then(|| json!({"name": m.name, "keys": keys}))
+    }).collect();
+    Ok(json!({"brought": brought, "updated": updated, "routes": routes, "providers": providers, "library": lib, "mcp_empty": mcp_empty, "skipped": skipped}))
 }
 
 /// Two accounts by one name, made apart on two computers, are one account: the one here takes the identity of the
