@@ -465,6 +465,16 @@ fn parse_lines<S: AsRef<str>>(lines: impl Iterator<Item = S>, has_events: bool, 
                 if sub.is_object() {
                     agent = format!("Sub-agent {}{}", sub["agent_nickname"].as_str().unwrap_or("thread"), sub["agent_role"].as_str().map(|r| format!(" · {r}")).unwrap_or_default());
                 }
+                // the thread that spawned it, or the session it was forked from (the first session_meta says; a resume repeats it)
+                if meta.link.is_none() {
+                    let parent = |id: &str| format!("codex/{profile}/{id}");
+                    if let Some(p) = sub["parent_thread_id"].as_str() {
+                        let label = [sub["agent_nickname"].as_str(), sub["agent_role"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                        meta.link = Some(Link { label: Some(label).filter(|l| !l.is_empty()), depth: sub["depth"].as_u64().unwrap_or(1) as u32, ..Link::new("subagent", "tool", parent(p)) });
+                    } else if let Some(f) = pl["forked_from_id"].as_str().filter(|f| !f.is_empty()) {
+                        meta.link = Some(Link::new("fork", "tool", parent(f)));
+                    }
+                }
             }
             "turn_context" => if let Some(m) = pl["model"].as_str() { meta.model = m.into() },
             "event_msg" => match ptype {

@@ -23,7 +23,7 @@ pub fn alive(pid: u32) -> bool { start_ms(pid).is_some() }
 /// Processes with one of these names (and, when given, this program file): (pid, start ms, working folder).
 pub fn by_name(names: &[&str], exe: Option<&std::path::Path>) -> Vec<(u32, i64, Option<String>)> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let hits: Vec<Pid> = names_now().iter().filter(|(_, n)| names.iter().any(|x| n == x)).map(|(p, _)| Pid::from_u32(*p)).collect();
+    let hits: Vec<Pid> = names_now().iter().filter(|(_, n, _)| names.iter().any(|x| n == x)).map(|(p, _, _)| Pid::from_u32(*p)).collect();
     if hits.is_empty() { return vec![]; }
     // the folder and the program file only for the few that match: reading them for every process of a busy
     // computer (1,600 of them) took seconds, once per account
@@ -36,22 +36,40 @@ pub fn by_name(names: &[&str], exe: Option<&std::path::Path>) -> Vec<(u32, i64, 
         .collect()
 }
 
-/// Every process as (pid, lowercase name without .exe), from one scan shared for two seconds: the accounts of a
-/// page all ask at once, and a scan opens every process.
-fn names_now() -> std::sync::Arc<Vec<(u32, String)>> {
+type Names = std::sync::Arc<Vec<(u32, String, Option<u32>)>>;
+
+/// Every process as (pid, lowercase name without .exe, parent pid), from one scan shared for two seconds: the accounts
+/// of a page all ask at once, and a scan opens every process.
+fn names_now() -> Names {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-    static LAST: Mutex<Option<(Instant, Arc<Vec<(u32, String)>>)>> = Mutex::new(None);
+    static LAST: Mutex<Option<(Instant, Names)>> = Mutex::new(None);
     // held while scanning, so the accounts asking together wait for one scan instead of each making their own
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, v)) = last.as_ref() { if at.elapsed() < Duration::from_secs(2) { return v.clone(); } }
-    let v: Arc<Vec<(u32, String)>> = Arc::new(System::new().map(|mut sys| {
+    let v: Names = Arc::new(System::new().map(|mut sys| {
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-        sys.processes().values().map(|p| (p.pid().as_u32(), p.name().to_string_lossy().to_ascii_lowercase().trim_end_matches(".exe").to_string())).collect()
+        sys.processes().values().map(|p| (p.pid().as_u32(), p.name().to_string_lossy().to_ascii_lowercase().trim_end_matches(".exe").to_string(), p.parent().map(|q| q.as_u32()))).collect()
     }).unwrap_or_default());
     *last = Some((Instant::now(), v.clone()));
     v
+}
+
+/// For a few processes, one variable of each one's environment (the name in any case; read for these alone, the
+/// costly part), and every process's parent (from the shared scan).
+/// shortcut: a parent that exited and whose pid was given to another program is taken as the parent; a start-time check would need every process's times.
+pub fn lineage(pids: &[u32], var: &str) -> (std::collections::HashMap<u32, String>, std::collections::HashMap<u32, u32>) {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let parents = names_now().iter().filter_map(|(p, _, up)| up.map(|u| (*p, u))).collect();
+    let hits: Vec<Pid> = pids.iter().map(|p| Pid::from_u32(*p)).collect();
+    let Ok(mut sys) = System::new() else { return (Default::default(), parents) };
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&hits), true, ProcessRefreshKind::nothing().with_environ(UpdateKind::Always));
+    let env = hits.iter().filter_map(|pid| sys.process(*pid)).filter_map(|p| p.environ().iter().find_map(|e| {
+        let e = e.to_string_lossy();
+        e.split_once('=').filter(|(n, _)| n.eq_ignore_ascii_case(var)).map(|(_, v)| (p.pid().as_u32(), v.to_string()))
+    })).collect();
+    (env, parents)
 }
 
 /// When a running process started (epoch ms), to tell a reused pid from the process that wrote a pid file.

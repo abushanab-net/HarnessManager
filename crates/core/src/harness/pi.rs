@@ -336,6 +336,9 @@ pub fn parse_session(text: &str, harness: &str, profile: &str, path: &Path, full
             "session" => {
                 meta.id = v["id"].as_str().unwrap_or("").into();
                 meta.cwd = v["cwd"].as_str().unwrap_or("").into();
+                // a fork names its source's file, `<timestamp>_<id>.jsonl`, by a path of the computer that wrote it
+                let parent = v["parentSession"].as_str().and_then(|f| f.rsplit(['/', '\\']).next()?.trim_end_matches(".jsonl").rsplit('_').next().map(String::from));
+                meta.link = parent.filter(|id| !id.is_empty()).map(|id| Link::new("fork", "tool", format!("{harness}/{profile}/{id}")));
             }
             "title" => title = v["title"].as_str().unwrap_or("").trim().into(),
             "session_info" => named = v["name"].as_str().unwrap_or("").trim().into(),

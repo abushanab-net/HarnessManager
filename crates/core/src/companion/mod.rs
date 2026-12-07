@@ -216,7 +216,8 @@ async fn sessions(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>, Q
     let page = q.cursor.unwrap_or(0);
     if !(0..i64::MAX / SESSIONS_PER_PAGE).contains(&page) { return (StatusCode::BAD_REQUEST, Json(json!({"error": "no such page"}))).into_response(); }
     answer(blocking(move || {
-        let f = SessionFilter { scope: Some("here".into()), per: Some(SESSIONS_PER_PAGE), page: Some(page), ..Default::default() };
+        // flat: a phone's page is SESSIONS_PER_PAGE rows, as its cursor counts them
+        let f = SessionFilter { scope: Some("here".into()), per: Some(SESSIONS_PER_PAGE), page: Some(page), subagents: Some("flat".into()), ..Default::default() };
         let list = service::sessions(&ctx, &f)?;
         let runs = hooks::runs(&ctx)?;
         let me = computer(&ctx);

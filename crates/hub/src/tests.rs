@@ -536,6 +536,21 @@ async fn each_computer_keeps_one_vault_slot_and_deleting_the_computer_takes_it()
     assert!(v.get("aaaa").is_none() && v.get("bbbb").is_some(), "{v}");
 }
 
+#[tokio::test]
+async fn each_computer_keeps_one_accounts_slot_beside_its_vault_and_deleting_the_computer_takes_it() {
+    let hub = start(2048).await;
+    let (a, b) = joined(&hub).await;
+    assert_eq!(a.req(reqwest::Method::PUT, &hub, "/v1/accounts").body(b"sealed-a1".to_vec()).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(a.req(reqwest::Method::PUT, &hub, "/v1/accounts").body(b"sealed-a2".to_vec()).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(b.req(reqwest::Method::PUT, &hub, "/v1/vault").body(b"vault-b".to_vec()).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let v: Value = b.req(reqwest::Method::GET, &hub, "/v1/accounts").send().await.unwrap().json().await.unwrap();
+    assert_eq!((&v["aaaa"]["blob"], v.get("bbbb")), (&json!(b64(b"sealed-a2")), None), "its own slot, apart from the vault: {v}");
+    assert_eq!(reqwest::Client::new().get(format!("{}/v1/accounts", hub.url)).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(a.req(reqwest::Method::DELETE, &hub, "/v1/devices/aaaa").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let v: Value = b.req(reqwest::Method::GET, &hub, "/v1/accounts").send().await.unwrap().json().await.unwrap();
+    assert!(v.get("aaaa").is_none(), "{v}");
+}
+
 /// A vault upload or a phone invite that authenticated just before its computer was deleted writes nothing after
 /// the deletion: no vault slot and no phone come back for a computer that is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

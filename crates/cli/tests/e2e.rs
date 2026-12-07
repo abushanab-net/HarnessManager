@@ -1454,6 +1454,57 @@ fn with_key_sync_an_api_key_saved_on_one_computer_starts_the_tool_on_another() {
     assert!(b.fail(&["settings", "sync_keys", "true"]).contains("hrm computers keys"));
 }
 
+#[test]
+fn shared_accounts_are_offered_to_another_computer_and_only_the_picked_ones_come_with_their_keys() {
+    // two computers with their own account lists and credential stores, one sync folder between them
+    let (mut a, b) = (Env::new(), Env::new());
+    let folder = a.home.join("cloud").join("sync");
+    std::fs::create_dir_all(&folder).unwrap();
+    for e in [&a, &b] { e.ok(&["computers", "set", "--mode", "folder", "--folder", folder.to_str().unwrap()]); }
+    let out = a.ok(&["computers", "keys", "on"]);
+    let key = out.lines().map(str::trim).find(|l| l.len() == 39 && l.split(' ').count() == 8).unwrap_or_else(|| panic!("no vault key in {out}")).to_string();
+    b.ok(&["computers", "keys", "enter", &key]);
+    a.extra.push(("HRM_API_KEY".into(), "sk-ant-shared-1".into()));
+    a.ok(&["add", "team", "--api-key"]);
+    for n in ["work", "solo"] { a.ok(&["add", n, "--no-login"]); }
+    // nothing is shared until the owner picks: the first round offers nothing
+    assert!(a.ok(&["computers", "accounts", "status"]).contains("not chosen"));
+    a.ok(&["computers", "now"]);
+    b.ok(&["computers", "now"]);
+    assert_eq!(b.json(&["computers", "accounts", "offered"])["accounts"], json!([]));
+    // A shares two of its three; B made a "work" of its own by hand
+    a.ok(&["computers", "accounts", "choose", "team", "work"]);
+    b.ok(&["add", "work", "--no-login"]);
+    a.ok(&["computers", "now"]);
+    b.ok(&["computers", "now"]);
+    let o = b.json(&["computers", "accounts", "offered"]);
+    let state = |o: &Value, n: &str| o["accounts"].as_array().unwrap().iter().find(|x| x["name"] == n).map(|x| x["state"].as_str().unwrap().to_string());
+    assert_eq!((state(&o, "team").as_deref(), state(&o, "work").as_deref(), state(&o, "solo")), (Some("new"), Some("same_name"), None), "{o}");
+    let from = o["accounts"][0]["from"]["id"].as_str().unwrap().to_string();
+    // nothing was created on arrival
+    assert!(b.fail(&["run", "team"]).contains("no profile named 'team'"));
+    // B brings what it picked: team comes, work waits for a link or another name
+    let said = b.fail(&["computers", "accounts", "bring", "team", "work"]);
+    assert!(said.contains("skipped work"), "{said}");
+    b.ok(&["run", "team"]);
+    assert_eq!(b.runs().pop().unwrap()["env"]["ANTHROPIC_API_KEY"], "sk-ant-shared-1", "the key that waited in the vault applies with the account");
+    let st = b.json(&["computers", "accounts", "status"]);
+    assert_eq!((&st["accounts"]["team"]["shared"], &st["accounts"]["team"]["from"]["id"]), (&json!(true), &json!(from)), "{st}");
+    // the two works are one account: linked, nothing more is offered
+    b.ok(&["computers", "accounts", "link", "work", "--from", &from]);
+    assert_eq!(b.json(&["computers", "accounts", "offered"])["accounts"], json!([]));
+    // the folder holds the definitions, never a key, and never the account A keeps to itself
+    let text = all_text(&folder);
+    assert!(text.contains("\"team\"") && !text.contains("sk-ant-shared") && !text.contains("\"solo\""), "only the picked accounts' definitions travel");
+    // A stops sharing team: B keeps its own, and no longer sees it elsewhere
+    a.ok(&["computers", "accounts", "share", "team", "off"]);
+    a.ok(&["computers", "now"]);
+    b.ok(&["computers", "now"]);
+    let st = b.json(&["computers", "accounts", "status"]);
+    assert_eq!((st["accounts"]["team"]["elsewhere"].as_array().map(Vec::len), st["accounts"]["work"]["elsewhere"].as_array().map(Vec::len)), (Some(0), Some(1)), "{st}");
+    b.ok(&["run", "team"]);
+}
+
 /// A leave whose removal the hub never answered says it is unconfirmed (never that the hub surely still lists this
 /// computer) and exits 1; plain `hrm hub status` then says it too, as its JSON does.
 #[test]

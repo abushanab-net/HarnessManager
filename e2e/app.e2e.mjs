@@ -277,7 +277,8 @@ try {
     await hasText('[data-testid=kpi-hit]', 'cached');
     // one screen, session-first: what waits for you, the shelf, the sessions; the New session panel at the right
     assert.deepEqual(await exec("return [...document.querySelector('.td-left').children].map((e) => e.dataset.testid)"), ['waiting', 'shelf', 'today-sessions'], 'the left column, in this order');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.td-grid h2')].map((h) => h.textContent)"), ['Needs attention', 'Running now', 'Pick up where you left off', 'New session'], 'the sections, in this order');
+    // (Resets this week stands after Needs attention whenever an account has an open week: its own test covers it)
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.td-grid h2')].map((h) => h.textContent).filter((t) => t !== 'Resets this week')"), ['Needs attention', 'Running now', 'Pick up where you left off', 'New session'], 'the sections, in this order');
     await hasText('[data-testid=waiting]', 'Nothing is waiting for you');
     await $('[data-testid=running-now]');
     await $('[data-testid=attention]');
@@ -663,7 +664,7 @@ try {
         status: q('[data-testid=page-status]').textContent, n: q('[data-testid=fig-waiting] b').textContent, tint: getComputedStyle(w).backgroundColor };`);
       assert.ok(ask.first, 'what waits for you comes first');
       assert.ok(/^Waiting for you, 4 m ?Invoice export: totals off by one cent ?in billing-api, claude-main ?Unpin$/.test(ask.top), 'how long, which session, where, and its project\'s pin: ' + ask.top);
-      assert.deepEqual(ask.opts, ['Half-even (banker’s)', 'Half-up', 'Show me both results', 'Read the session first'], 'its options as buttons, then Read the session first');
+      assert.deepEqual(ask.opts, ['Half-even (banker’s)', 'Half-up', 'Show me both results', 'Other…', 'Read the session first'], 'its options as buttons, Other… for own words, then Read the session first');
       assert.deepEqual([ask.status, ask.n, ask.tint], ['One session is waiting for your answer, in billing-api.', '1', 'rgb(238, 235, 251)'], 'the status and the count say it; the panel is tinted');
       await page.mouse.move(700, 22);
       await sleep(2800); // the toast that said it has gone
@@ -905,14 +906,14 @@ try {
       try {
         // on Today its options are buttons, each with its description on hover; Read the session first opens its page
         await hasText('[data-testid=waiting] [data-testid=ask-question]', 'Which colour?');
-        assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=waiting] .td-opts button')].map((b) => b.textContent + (b.title && b.dataset.testid === 'ask-opt' ? ' (' + b.title + ')' : ''))"), ['Blue (calm)', 'Red (loud)', 'Read the session first']);
+        assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=waiting] .td-opts button')].map((b) => b.textContent + (b.title && b.dataset.testid === 'ask-opt' ? ' (' + b.title + ')' : ''))"), ['Blue (calm)', 'Red (loud)', 'Other…', 'Read the session first']);
         await click('[data-testid=waiting] [data-testid=att-open]');
         await onPage();
         await hasText('[data-testid=ask-card]', 'Asks you');
         // one question with one set of options: the question in large, each option a button (its description on hover), as on Today
         await hasText('[data-testid=ask-card] [data-testid=ask-question]', 'Which colour?');
         assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=ask-card] [data-testid=ask-opt]')].map((b) => b.textContent + ' (' + b.title + ')')"), ['Blue (calm)', 'Red (loud)']);
-        assert.ok(!(await page.$('[data-testid=ask-card] [data-testid=ask-send]')), 'one press answers: no Send answer');
+        assert.ok(await exec("const b = document.querySelector('[data-testid=ask-card] [data-testid=ask-send]'); return !b || !!b.closest('[hidden]')"), 'one press answers: no Send answer in sight (only behind Other…)');
         await shot('needs-question-inline');
         await click('[data-testid=ask-card] [data-testid=ask-opt][data-v=Red]');
         await hasText('#toast', 'Answer sent.');
@@ -932,7 +933,7 @@ try {
       const run = start({ hook_event_name: 'PreToolUse', session_id: 'needs-1', cwd: repo, tool_name: 'AskUserQuestion', tool_input: { questions } });
       try {
         await hasText('[data-testid=ask-card] .ask-q legend', 'Which colour?');
-        assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=ask-card] .ask-q')].map((f) => f.innerText.replace(/\\s+/g, ' ').trim())"), ['Which colour? Blue calm Red loud', 'Which size? Small fits Large roomy'], 'each question with its own options');
+        assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=ask-card] .ask-q')].map((f) => f.innerText.replace(/\\s+/g, ' ').trim())"), ['Colour Which colour? Blue calm Red loud Other', 'Size Which size? Small fits Large roomy Other'], 'each question with its own options: ' + JSON.stringify(await exec("return [...document.querySelectorAll('[data-testid=ask-card] .ask-q')].map((f) => f.innerText.replace(/\s+/g, ' ').trim())")));
         await click('[data-testid=ask-card] .ask-q input[value=Red]');
         await click('[data-testid=ask-card] [data-testid=ask-send]');
         await hasText('#toast', 'Choose an answer for "Which size?"');
@@ -941,6 +942,41 @@ try {
         await hasText('#toast', 'Answer sent.');
         const got = await waitFor(() => asked().length > before && asked().pop(), 'the answers at the tool');
         assert.deepEqual(JSON.parse(got.stdout).hookSpecificOutput.updatedInput.answers, { 'Which colour?': 'Red', 'Which size?': 'Small' });
+        await waitFor(async () => (await needs()) === null, 'the row gone with the session', 20000);
+      } finally { run.kill(); }
+    }
+    // the tool's "Other": one's own words in place of an option. One question: Other… opens a line and Enter sends it;
+    // a choice of many with previews: a checkbox, words beside it, and the preview of the option in focus
+    {
+      await nav('#session?profile=claude-main&id=needs-1');
+      await onPage();
+      const one = [{ question: 'Which colour?', header: 'Colour', multiSelect: false, options: [{ label: 'Blue', description: 'calm' }, { label: 'Red', description: 'loud' }] }];
+      const asked = () => readLines(runLog).filter((l) => l.hook === 'PreToolUse');
+      let before = asked().length;
+      let run = start({ hook_event_name: 'PreToolUse', session_id: 'needs-1', cwd: repo, tool_name: 'AskUserQuestion', tool_input: { questions: one } });
+      try {
+        await hasText('[data-testid=ask-card] [data-testid=ask-header]', 'Colour');
+        assert.ok(await exec("return document.querySelector('[data-testid=ask-card] .ask-ownrow').hidden"), 'the line for own words waits behind Other…');
+        await click('[data-testid=ask-card] [data-testid=ask-other-open]');
+        await type('[data-testid=ask-card] [data-testid=ask-other]', 'Teal, like the logo' + String.fromCharCode(10));
+        await hasText('#toast', 'Answer sent.');
+        const got = await waitFor(() => asked().length > before && asked().pop(), 'the own words at the tool');
+        assert.deepEqual(JSON.parse(got.stdout).hookSpecificOutput.updatedInput.answers, { 'Which colour?': 'Teal, like the logo' });
+        await waitFor(async () => (await needs()) === null, 'the row gone with the session', 20000);
+      } finally { run.kill(); }
+      const many = [{ question: 'Which layouts?', header: 'Layout', multiSelect: true, options: [{ label: 'Grid', description: 'cards', preview: '[ ][ ]' + String.fromCharCode(10) + '[ ][ ]' }, { label: 'List', description: 'rows', preview: '-----' + String.fromCharCode(10) + '-----' }] }];
+      before = asked().length;
+      run = start({ hook_event_name: 'PreToolUse', session_id: 'needs-1', cwd: repo, tool_name: 'AskUserQuestion', tool_input: { questions: many } });
+      try {
+        await hasText('[data-testid=ask-card] [data-testid=ask-preview]', '[ ][ ]');
+        await click('[data-testid=ask-card] .ask-q input[value=List]');
+        await hasText('[data-testid=ask-card] [data-testid=ask-preview]', '-----');
+        await type('[data-testid=ask-card] [data-testid=ask-other]', 'a timeline too');
+        await shot('needs-question-other');
+        await click('[data-testid=ask-card] [data-testid=ask-send]');
+        await hasText('#toast', 'Answer sent.');
+        const got = await waitFor(() => asked().length > before && asked().pop(), 'the choices and own words at the tool');
+        assert.deepEqual(JSON.parse(got.stdout).hookSpecificOutput.updatedInput.answers, { 'Which layouts?': 'List, a timeline too' });
         await waitFor(async () => (await needs()) === null, 'the row gone with the session', 20000);
       } finally { run.kill(); }
     }
@@ -1520,7 +1556,7 @@ try {
       assert.ok(await exec("return !!document.querySelector('#sheet .a-pill.live svg')"), 'said with an icon and a word, not a colour alone');
       await click('[data-testid=session-menu]');
       assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …')).filter((x) => !x.startsWith('Resume as '))"),
-        ['Resume in …', 'Tags…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the tags, the terminal and the log folder behind ⋯ (with Resume as …, checked where a session is read)');
+        ['Resume in …', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the tags, the terminal and the log folder behind ⋯ (with Resume as …, checked where a session is read)');
       await page.keyboard.press('Escape');
     } finally { await exec('window.__TAURI__.core = window.__core'); await nav('#sessions'); }
   });
@@ -1624,18 +1660,18 @@ try {
     // Settings: the sections in the drawing's order, and as many rows in each as its head counts
     await nav('#settings');
     await $('[data-testid=sec-appearance]');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=set-nav] a .t')].map((a) => a.textContent.trim())"), ['Appearance', 'Window and terminal', 'Updates', 'Limits', 'Connections', 'Log', 'Maintenance', 'Backups', 'Session archive', 'Computers and sync', 'Apps', 'CLI reference'], 'the sections (Session archive is its own, after Backups), then the three pages reached from here');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=set-nav] a .t')].map((a) => a.textContent.trim())"), ['Appearance', 'Window and terminal', 'Sessions', 'Updates', 'Limits', 'Connections', 'Log', 'Maintenance', 'Backups', 'Session archive', 'Computers and sync', 'Apps', 'CLI reference'], 'the sections (Session archive is its own, after Backups), then the three pages reached from here');
     assert.ok(await exec("return [...document.querySelectorAll('[data-testid=set-nav] a')].every((a) => !!a.querySelector('svg'))"), 'each with its mark');
     const counts = [], listed = await exec("return [...document.querySelectorAll('[data-testid=set-nav] a[data-act=set-tab] .n')].map((n) => +n.textContent)");
-    for (const id of ['appearance', 'window', 'updates', 'limits', 'connections', 'log', 'maintenance', 'backups', 'archive']) {
+    for (const id of ['appearance', 'window', 'sessions', 'updates', 'limits', 'connections', 'log', 'maintenance', 'backups', 'archive']) {
       await nav('#settings?tab=' + id);
       await $(`[data-testid=sec-${id}]`);
       const [rows, says] = await exec("return [document.querySelectorAll('.set-pane .srow[data-key^=setting-]').length, document.querySelector('.set-pane .pane-head .muted').textContent]");
       assert.equal(says, `${rows} settings`, `${id}: the head counts its rows`);
       counts.push(rows);
     }
-    assert.deepEqual(counts, [5, 7, 2, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
-    assert.equal(counts.reduce((a, b) => a + b, 0), 35, 'as many settings as before the archive became a section of its own');
+    assert.deepEqual(counts, [5, 7, 3, 2, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
+    assert.equal(counts.reduce((a, b) => a + b, 0), 38, 'as many settings as before the archive became a section of its own, and the three of Sessions');
     assert.deepEqual(listed, counts, 'the list of sections says how many settings each holds');
   });
 
@@ -1804,7 +1840,7 @@ try {
     // the columns are named once, over the rows, and each row's cells start where the names do
     const cols = await exec(`const x = (e) => Math.round(e.getBoundingClientRect().left), head = [...document.querySelector('[data-testid=acct-cols]').children];
       return { names: head.map((h) => h.textContent.replace(/\\s+/g, ' ').trim()), same: [...document.querySelectorAll('.acct-row')].every((r) => [...r.children].slice(0, 3).every((c, i) => Math.abs(x(c) - x(head[i])) <= 1)) };`); // (the fourth name is for a screen reader only: the buttons need none on screen)
-    assert.deepEqual(cols.names, ['Account', 'Limits, % left: week, model, 5 h', 'What to expect', 'Action'], 'the columns, named once');
+    assert.deepEqual(cols.names, ['Account', 'Limits, % left: week, model, 5 h', 'Week resets', 'What to expect', 'Action. By toolSoonest'], 'the columns, named once (the last holds the order, and a name for a screen reader)');
     assert.ok(cols.same, 'every row keeps the columns of the head');
     // an account with five windows, one of them with a long name and one used up, and a long plan name
     const soon = Date.now() + 3 * 3600e3;
@@ -2226,7 +2262,7 @@ try {
     assert.deepEqual(await paneRules(), { small: [], low: [], wide: false, above: [] }, 'nothing under 12 px, no control under 28 px, nothing wider than the inspector');
     // ⋯ holds what the session page's ⋯ holds, with Export and the tags; Esc closes the menu, not the inspector
     await click('[data-testid=pane-menu]');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim()).filter((x) => !x.startsWith('Resume as '))"), ['Export as Markdown', 'Tags…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Export, the tags, the terminal and the log folder behind ⋯');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim()).filter((x) => !x.startsWith('Resume as '))"), ['Export as Markdown', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Export, the tags, the terminal and the log folder behind ⋯');
     await page.keyboard.press('Escape');
     await waitFor(async () => !(await exec("return !!document.querySelector('.menu')")), 'the menu closed');
     assert.ok((await inspFacts()).pane, 'and the inspector stayed');
@@ -2323,7 +2359,7 @@ try {
       assert.equal(await exec("return document.querySelector('[data-testid=pane-primary]').getAttribute('href')"), '#session?profile=claude-main&id=s-main-1', 'which opens its page, following');
       await click('[data-testid=pane-menu]');
       assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …')).filter((x) => !x.startsWith('Resume as '))"),
-        ['Resume in …', 'Export as Markdown', 'Tags…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, Export, the tags, the terminal and the log folder behind ⋯, as on its page');
+        ['Resume in …', 'Export as Markdown', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, Export, the tags, the terminal and the log folder behind ⋯, as on its page');
       await page.keyboard.press('Escape');
       // from another computer, resumable here: Resume here; what the index knows is shown, the rest is said to be there, and nothing is fetched
       await pick('cx-1');
@@ -2431,32 +2467,133 @@ try {
     await waitFor(async () => { const g = await inspFacts(); return g.current.length === 1 && g.current[0] === rows[1][0] && g.label === rows[1][1]; }, 'Back returns to the list with the same row selected and shown');
   });
 
-  await test('the old Projects address: #projects is Sessions grouped by project, with what followed it; a link that chose the old list\'s sorting is the list of all projects', async () => {
+  await test('Projects in the rail: #projects is the pinned projects as cards, All projects is the list of every project, a link that chose the old list\'s sorting is that list, and a project\'s page has Start here', async () => {
     const at = () => exec("return { hash: location.hash, title: document.title, lit: (document.querySelector('aside.rail a[data-nav].active') || { dataset: {} }).dataset.testid, find: document.getElementById('find').placeholder }");
-    await nav('#home');
-    await nav('#projects');
-    await hashIs('#sessions', '#projects became Sessions');
-    await drawn('sessions');
-    await $('[data-testid=group]');
-    assert.deepEqual(await at(), { hash: '#sessions', title: 'Sessions · Harness Manager', lit: 'nav-sessions', find: 'Search sessions' });
-    assert.ok(await exec("return document.querySelector('[data-testid=filters] [aria-pressed=true], [data-testid=filters] .active').textContent.trim() === 'Project' && !!document.querySelector('[data-testid=group] [data-act=project-pin]')"), 'grouped by project, each group with its Pin project');
-    await nav('#home');
-    await nav('#projects?days=all');
-    await hashIs('#sessions?days=all', 'the range is kept');
-    // a saved link to the old list, sorted by cost: the list itself, Projects by name, with Sessions lit and its own search
-    await nav('#home');
-    await nav('#projects?days=all&sort=cost');
-    await hashIs('#sessions?days=all&sort=cost&list=projects', 'the old list\'s address became the list\'s new one');
-    await $('[data-testid=project-cards] .a-pcard');
-    assert.deepEqual(await at(), { hash: '#sessions?days=all&sort=cost&list=projects', title: 'Projects · Harness Manager', lit: 'nav-sessions', find: 'Filter projects' });
-    await hasText('[data-testid=page-title]', 'Projects');
-    assert.ok(await exec("return !!document.querySelector('#sheet .back-chip[href=\"#sessions\"]')"), 'with the way back to Sessions');
-    // a project's row there opens its sessions, where its name, tags, pin, merge and New session are
-    await click('[data-testid=project-cards] .a-pcard .a-pname');
-    await waitFor(async () => /^#sessions\?.*project=/.test(await exec('return location.hash')), 'a project opens as Sessions of that project');
-    await $('[data-testid=project-head] [data-testid=project-new]');
-    assert.ok(await exec("const h = document.querySelector('[data-testid=project-head]'); return !!h.querySelector('[data-act=project-pin]') && !!h.querySelector('[data-testid=project-menu]') && !!h.querySelector('[data-testid=project-stats]')"), 'the project\'s head: Pin project, New session here, its menu and its numbers');
-    await nav('#home');
+    const list = await exec("return import('./core.js').then((c) => c.call('projects', { days: null }))");
+    const p = list.find((x) => x.root) || list[0];
+    assert.ok(p, 'a project to pin');
+    const wasPinned = !!p.pinned;
+    if (!wasPinned) await exec("return import('./core.js').then((c) => c.call('project_pin', { key: arguments[0], on: true }))", [p.key]);
+    try {
+      await nav('#home');
+      await click('[data-testid=nav-projects]');
+      await hashIs('#projects', 'the rail opens Projects');
+      await $(`[data-testid=pinned-projects] [data-testid="pcard-${p.key}"]`);
+      assert.deepEqual(await at(), { hash: '#projects', title: 'Projects · Harness Manager', lit: 'nav-projects', find: 'Filter projects' });
+      // a card: its numbers, its latest sessions, New session with an account (or why not), its sessions and Unpin
+      const card = `[data-testid="pcard-${p.key}"]`;
+      await hasText(card + ' .pc-stats', 'sessions');
+      assert.ok(await exec("const c = document.querySelector(arguments[0]); return !!c.querySelector('[data-testid^=pc-new-]') && !!c.querySelector('[data-testid^=pc-sessions-]') && !!c.querySelector('[data-testid^=pc-unpin-]')", [card]), 'New session, Sessions and Unpin on the card');
+      assert.ok(await exec("return !!document.querySelector('[data-testid=pin-a-project]')"), 'Pin a project ends the cards');
+      await shot('projects-pinned');
+      // All projects: the list of every project, with Projects still lit
+      await click('[data-testid=pj-tab-all]');
+      await hashIs('#sessions?list=projects', 'All projects opens the list');
+      await $('[data-testid=project-cards] .a-pcard');
+      assert.equal((await at()).lit, 'nav-projects');
+      await click('[data-testid=pj-tab-pinned]');
+      await hashIs('#projects', 'Pinned goes back');
+      // a saved link to the old list, sorted by cost, is that list
+      await nav('#projects?days=all&sort=cost');
+      await hashIs('#sessions?days=all&sort=cost&list=projects', 'the old list\'s address became the list\'s');
+      await $('[data-testid=project-cards] .a-pcard');
+      // the card's Sessions opens the project's page: the way back to Projects, its head, and Start here when its folder is here
+      await nav('#projects');
+      await click(`[data-testid="pc-sessions-${p.key}"]`);
+      await waitFor(async () => /^#sessions\?.*project=/.test(await exec('return location.hash')), 'the project\'s page');
+      await $('[data-testid=project-head]');
+      assert.equal((await at()).lit, 'nav-projects', 'a project\'s page belongs to Projects');
+      assert.ok(await exec("return !!document.querySelector('[data-testid=back-projects]')"), 'with the way back to Projects');
+      if (p.root) await $('[data-testid=project-head] [data-testid=start-here-go]');
+      await shot('project-page');
+    } finally {
+      if (!wasPinned) await exec("return import('./core.js').then((c) => c.call('project_pin', { key: arguments[0], on: false }))", [p.key]);
+      await nav('#home');
+    }
+  });
+
+  await test('families: a Claude session\'s sub-agents sit under it and fold; its page shows the Family; a sub-agent names its parent and its sibling; Detach and Move under a session', async () => {
+    const dir = path.join(home, '.claude', 'projects', 'p'), id = 'fam-parent-1';
+    const t0 = new Date(Date.now() - 600000).toISOString(), t1 = new Date(Date.now() - 300000).toISOString();
+    write(path.join(dir, id + '.jsonl'), jl([{ type: 'user', sessionId: id, cwd: repo, timestamp: t0, message: { role: 'user', content: 'Plan the family test' } },
+      { type: 'assistant', sessionId: id, cwd: repo, timestamp: t1, message: { id: 'fp1', model: 'claude-opus-5-5', usage: { input_tokens: 5, output_tokens: 5 }, content: [{ type: 'text', text: 'Done.' }] } }]));
+    for (const [a, task] of [['aaa111', 'Find the config'], ['bbb222', 'Review the change']]) {
+      write(path.join(dir, id, 'subagents', `agent-${a}.jsonl`), jl([{ type: 'user', sessionId: id, agentId: a, isSidechain: true, cwd: repo, timestamp: t0, message: { role: 'user', content: task } },
+        { type: 'assistant', sessionId: id, agentId: a, isSidechain: true, cwd: repo, timestamp: t1, message: { id: 'fs' + a, model: 'claude-haiku-4-5', usage: { input_tokens: 3, output_tokens: 3 }, content: [{ type: 'text', text: 'ok' }] } }]));
+      write(path.join(dir, id, 'subagents', `agent-${a}.meta.json`), JSON.stringify({ agentType: 'Explore', description: task, spawnDepth: 1, finished: true }));
+    }
+    const kid = `[data-testid="session-${id}.agent-aaa111"]`;
+    try {
+      await nav('#home');
+      await nav('#sessions?days=all&group=date');
+      await waitFor(async () => { await exec("return import('./core.js').then((c) => c.render())"); return exec(`return !!document.querySelector('[data-testid=fam-${id}]')`); }, 'the parent with its family', 40000);
+      await hasText(`[data-testid=fam-${id}]`, '2 sub-agents');
+      // nothing in it runs: folded, its sub-agents are no rows yet; opened, they are, indented, each with its kind
+      assert.ok(!(await page.$(kid)), 'folded at first');
+      await click(`[data-testid=fam-${id}]`);
+      await $(kid + '.a-kid');
+      await hasText(kid + ' [data-testid=kind]', 'Sub-agent · Explore');
+      await shot('families-list');
+      // Flat: every session a row of its own; the kind still says what it is
+      await click('[data-testid=sub-flat]');
+      await waitFor(async () => !!(await page.$(kid)) && !(await page.$(kid + '.a-kid')), 'a flat row');
+      await click('[data-testid=sub-nested]');
+      // the parent's page: the Family, the parent and its two sub-agents on one clock
+      await nav(`#session?profile=claude-main&id=${id}`);
+      await $('[data-testid=family]');
+      assert.equal(await exec("return document.querySelectorAll('[data-testid=family] [data-testid=fam-row]').length"), 3, 'the session and its two sub-agents');
+      await shot('families-parent');
+      // a sub-agent's page: what started it, and its sibling
+      await click('[data-testid=family] [data-testid=fam-row]:nth-of-type(2)');
+      await hasText('[data-testid=fam-banner] [data-testid=fam-parent]', 'Plan the family test');
+      await $('[data-testid=fam-banner] [data-testid=fam-next], [data-testid=fam-banner] [data-testid=fam-prev]');
+      await shot('families-child');
+      assert.ok(await exec("return !!document.querySelector('[data-testid=resume-parent]') && !document.querySelector('[data-testid=resume]')"), 'a sub-agent is resumed through its parent');
+      // Detach: it stands on its own; Move under a session: under its parent again, by the reader's hand
+      await click('[data-testid=session-menu]');
+      await click('[data-testid=menu-detach]');
+      await hasText('#toast', 'Detached');
+      await waitFor(async () => !(await page.$('[data-testid=fam-banner]')), 'no banner once detached', 20000);
+      await click('[data-testid=session-menu]');
+      await click('[data-testid=menu-move-under]');
+      await click(`[data-testid=mv-list] input[value="claude/claude-main/${id}"]`);
+      await click('[data-testid=mv-ok]');
+      await hasText('#toast', 'Moved under it.');
+      await $('[data-testid=fam-banner] [data-testid=fam-parent]');
+    } finally {
+      fs.rmSync(path.join(dir, id), { recursive: true, force: true });
+      fs.rmSync(path.join(dir, id + '.jsonl'), { force: true });
+      await nav('#home');
+    }
+  });
+
+  await test('resets: Today\'s roster counts down to each week\'s reset, Resets this week lays them out soonest first, Accounts has a Week resets column and an order by it', async () => {
+    await sampleOn();
+    try {
+      await nav('#home');
+      await drawn('Today');
+      // the roster: the week's reset beside each account that has an open week, none for the others
+      await hasText('[data-testid=reset-in-work-max]', ' h');
+      assert.ok(!(await page.$('[data-testid=reset-in-team-ci]')), 'pay per use: no reset');
+      // Resets this week: the lanes, soonest first (codex-main is used up and back in about a day)
+      const order = await exec("return [...document.querySelectorAll('[data-testid=resets-week] [data-testid^=rs-]')].map((r) => r.dataset.testid.slice(3))");
+      assert.equal(order[0], 'codex-main', 'the soonest reset first: ' + order.join(', '));
+      assert.ok(order.includes('work-max') && !order.includes('team-ci') && !order.includes('client-acme'), order.join(', '));
+      await hasText('[data-testid=resets-week]', 'Next: codex-main');
+      await shot('today-resets');
+      // Accounts: the column, the status sentence, and Soonest as one list in reset order, remembered
+      await nav('#accounts');
+      await $('[data-testid=resets-work-max] .rs-lane');
+      await hasText('[data-testid=resets-team-ci]', 'no weekly reset');
+      await hasText('[data-testid=page-status]', 'Next reset: codex-main');
+      await click('[data-testid=order-reset]');
+      await $('[data-testid=group-soonest]');
+      const rows = await exec("return [...document.querySelectorAll('[data-testid=group-soonest] [data-testid^=row-]')].map((r) => r.dataset.name)");
+      assert.equal(rows[0], 'codex-main', rows.join(', '));
+      await shot('accounts-resets');
+      await click('[data-testid=order-tool]');
+      await $('[data-testid=group-claude]');
+    } finally { await exec("localStorage.removeItem('hm.acctOrder')"); await sampleOff(); }
   });
 
   await test('detail pane, sessions: the pane of a running session follows it as its tool writes, while the list is not drawn again', async () => {
@@ -2497,7 +2634,7 @@ try {
       return { cells: r.children.length, acts: [...r.querySelectorAll('.acts button')].map((b) => b.textContent.trim() || '⋯'), spark: !!r.querySelector('.spark'), height: Math.round(r.getBoundingClientRect().height / z) >= 50,
         head: [...document.querySelectorAll('.page-head .actions .btn')].map((b) => b.textContent.trim() + (b.classList.contains('primary') ? ' (primary)' : b.classList.contains('tonal') ? ' (tonal)' : '')), cols: [...document.querySelectorAll('.acct-cols > *')].map((l) => l.textContent.replace(/\\s+/g, ' ').trim()) };`);
     const before = await rowOf();
-    assert.deepEqual([before.cells, before.acts, before.spark, before.height, before.cols], [4, ['Start', '⋯'], false, true, ['Account', 'Limits, % left: week, model, 5 h', 'What to expect', 'Action']], 'the roster\'s row: the account, its limits, what to expect, its actions: ' + JSON.stringify(before));
+    assert.deepEqual([before.cells, before.acts, before.spark, before.height, before.cols], [5, ['Start', '⋯'], false, true, ['Account', 'Limits, % left: week, model, 5 h', 'Week resets', 'What to expect', 'Action. By toolSoonest']], 'the roster\'s row: the account, its limits, what to expect, its actions: ' + JSON.stringify(before));
     assert.deepEqual(before.head, ['Start in a folder…', 'Add account (tonal)'], 'the head: Start in a folder…, and Add account in the tonal form (the one primary is New session in the top bar)');
     // the row's menu, to compare with the pane's
     await click('[data-testid=menu-codex-main]');
@@ -5209,6 +5346,52 @@ description: Bulk skill ${i}
     const copy = path.join(home, '.claude-' + to, 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'), 's-main-1.jsonl');
     await waitFor(() => readLines(termLog).some((t) => t.cwd === repo && t.args.join(' ') === `run ${to} -- --resume ${copy} --fork-session`), 'resumed as ' + to);
     assert.equal(fs.readFileSync(copy, 'utf8'), fs.readFileSync(path.join(home, '.claude', 'projects', 'p', 's-main-1.jsonl'), 'utf8'), 'the copy is the transcript, the original kept');
+  });
+
+  await test('account sync: another computer shares the accounts its owner picked; here they are offered, brought by choice, then logged in to one by one; the owner picks what this computer shares', async () => {
+    // the second computer: its own data and account list, the same sync folder; it shares one of its two accounts
+    const folder = path.join(sb, 'acct-sync'), data4 = path.join(sb, 'data4'), home4 = path.join(sb, 'home4');
+    for (const d of [folder, home4]) fs.mkdirSync(d, { recursive: true });
+    write(path.join(data4, 'settings.json'), JSON.stringify({ theme: 'light', device_name: 'NOTEBOOK' }));
+    const env4 = { ...env, HRM_HOME: data4, HRM_PROFILES_HOME: home4 };
+    const hrm4 = (...args) => execFileSync(path.join(appDir, 'hrm.exe'), args, { env: env4, encoding: 'utf8' });
+    const was = await exec("return import('./core.js').then((c) => c.call('state')).then((s) => ({ mode: s.settings.sync_mode, folder: s.settings.sync_folder }))");
+    hrm4('computers', 'set', '--mode', 'folder', '--folder', folder);
+    hrm4('add', 'notebook-work', '--no-login');
+    hrm4('add', 'notebook-solo', '--no-login');
+    hrm4('computers', 'accounts', 'choose', 'notebook-work');
+    hrm4('computers', 'now');
+    try {
+      await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: { sync_mode: 'folder', sync_folder: arguments[0] } })", [folder]);
+      await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_now', args: {} })").catch(() => null);
+      await nav('#home');
+      await nav('#accounts');
+      // the offer: only what the notebook's owner picked, nothing created on arrival
+      await waitFor(async () => { await exec("return import('./core.js').then((c) => c.changed())"); return !!(await page.$('[data-testid=offered-banner]')); }, 'the offer over the roster', 30000);
+      assert.ok(!(await page.$('[data-testid=row-notebook-work]')), 'nothing is made before it is brought');
+      await click('[data-testid=bring-open]');
+      await $('[data-testid=bring-notebook-work]');
+      assert.ok(!(await page.$('[data-testid=bring-notebook-solo]')), 'an account its owner keeps to itself is not offered');
+      await shot('account-sync-bring');
+      await click('[data-testid=bring-ok]');
+      // Log in to each: the brought account, not logged in here
+      await $('[data-testid=login-queue] [data-testid=queue-login-notebook-work]');
+      await shot('account-sync-queue');
+      await click('[data-testid=queue-done]');
+      await $('[data-testid=row-notebook-work]');
+      await hasText('[data-testid=from-notebook-work]', 'NOTEBOOK');
+      // this computer has not chosen what it shares: the owner picks, and the row says it is shared
+      await click('[data-testid=share-choose-open]');
+      await $('[data-testid=share-list]');
+      await exec("for (const b of document.querySelectorAll('[data-testid=share-list] input')) b.checked = b.value === 'claude-main'");
+      await click('[data-testid=share-ok]');
+      await $('[data-testid=shared-claude-main]');
+      assert.ok(!(await page.$('[data-testid=share-banner]')), 'the choice is asked once');
+      await shot('account-sync-shared');
+    } finally {
+      await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: { sync_mode: arguments[0], sync_folder: arguments[1] } })", [was.mode || 'off', was.folder || '']).catch(() => null);
+      await nav('#home');
+    }
   });
 
   await test('layout: no dialog, page or pane the run drew was wider than its frame', async () => {

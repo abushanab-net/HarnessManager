@@ -494,6 +494,7 @@ pub fn round(ctx: &Ctx) -> Result<Value> {
             folder::write_presence(ctx, root)?;
             merge(ctx, root)?;
             crate::sync::vault::folder(ctx, root);
+            crate::sync::accounts::folder(ctx, root);
         }
         if ctx.settings.sync_mode == "hub" { crate::sync::hub::round(ctx)?; }
         if ctx.settings.direct_connection { peer::pull_all(ctx); }
