@@ -8,7 +8,9 @@
 //! Items merge by counter, not by clock: the higher `(n, by)` wins, and a deleted key stays as a marker (`val`
 //! None), so a computer that was away deletes it too and an older snapshot cannot bring it back. Each computer
 //! publishes what it merged, so keys also reach a computer through any other one. Received keys go into this
-//! computer's credential store, where the router and the tools read them as before. Logins and MCP values stay out.
+//! computer's credential store, where the router and the tools read them as before. Logins stay out. An MCP server's
+//! env and header values come in only for a server the owner shares (`sync::accounts`), as `mcp:<server>:<env|header>:<key>`,
+//! and are written only on a computer where that server is shared too.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -150,6 +152,22 @@ fn merge(mine: &mut Snapshot, theirs: Snapshot) -> usize {
 }
 
 pub fn account_item(p: &Profile) -> String { format!("key:{}#{}", p.name, p.created_at) }
+pub fn mcp_item(server: &str, kind: &str, key: &str) -> String { format!("mcp:{server}:{kind}:{key}") }
+
+/// The values of the MCP servers shared here, into the vault, as this computer has them. Run before each apply, so a
+/// change reaches the others at the next round. An empty value is never noted: a server brought here has its values
+/// empty until the vault fills them, and noting that would delete them everywhere.
+// shortcut: a value removed from a shared server is not removed on the other computers; add a deletion marker for a
+// key taken off the definition if that matters
+fn note_mcp(ctx: &Ctx) {
+    if !ctx.settings.sync_keys { return; }
+    let Ok(reg) = ctx.registry() else { return };
+    for m in reg.mcp.iter().filter(|m| reg.item_shared("mcp", &m.name)) {
+        for (kind, map) in [("env", &m.env), ("header", &m.headers)] {
+            for (k, v) in map.iter().filter(|(_, v)| !v.is_empty()) { note(ctx, &mcp_item(&m.name, kind, k), Some(v)); }
+        }
+    }
+}
 pub fn provider_item(id: &str) -> String { format!("provider:{id}") }
 
 /// A key set (`Some`) or deleted (`None`) on this computer, into the vault when key sync is on. Never fails the
@@ -205,7 +223,7 @@ enum Here {
     /// An account by that name is here, made apart from the one the key belongs to (another `created_at`): never
     /// written, and never marked done, so it applies once the two are linked (`sync::accounts::link`). Shown.
     Other,
-    /// Nothing to do here, ever: a kind a newer version applies.
+    /// Nothing to do here, ever: a kind a newer version applies, or an MCP value whose name cannot be one.
     Skip,
 }
 
@@ -221,6 +239,14 @@ fn here(reg: &Registry, name: &str, deleted: bool) -> Here {
             None if deleted => Here::Apply(secrets::key_target(acct)),
             None => Here::Wait,
         };
+    }
+    if let Some(rest) = name.strip_prefix("mcp:") {
+        let mut it = rest.splitn(3, ':');
+        let (Some(server), Some(kind), Some(key)) = (it.next(), it.next(), it.next()) else { return Here::Skip };
+        if !matches!(kind, "env" | "header") { return Here::Skip; }
+        // only into a server shared here too: one of this computer's own by that name keeps its own values
+        let ours = reg.item_shared("mcp", server) && reg.mcp.iter().any(|m| m.name == server && (if kind == "env" { &m.env } else { &m.headers }).contains_key(key));
+        return if ours { Here::Apply(secrets::mcp_target(server, kind, key)) } else { Here::Wait };
     }
     if let Some(id) = name.strip_prefix("provider:") {
         return if deleted || reg.providers.iter().any(|p| p.id == id) { Here::Apply(secrets::provider_target(id)) } else { Here::Wait };
@@ -290,6 +316,7 @@ pub fn folder(ctx: &Ctx, root: &std::path::Path) {
 /// The end of a sync round: what the transports brought, into the credential store.
 pub fn round(ctx: &Ctx) {
     if !ctx.settings.sync_keys { return; }
+    note_mcp(ctx);
     let r = key(ctx).and_then(|key| { let _lock = crate::util::NamedLock::take("vault"); apply(ctx, &load(ctx, &key)?) });
     let last = match r {
         Ok((done, waiting)) => {
@@ -300,6 +327,31 @@ pub fn round(ctx: &Ctx) {
     };
     let _ = ctx.db.kv_set("vault:last", &last.to_string());
 }
+
+/// Another document sealed with the vault key, for `purpose` (bound in, with the computer that sealed it, so a
+/// vault cannot be handed out as an offer nor one computer's as another's): `kid ++ nonce ++ ciphertext`.
+pub fn seal_for(ctx: &Ctx, purpose: &str, plain: &[u8]) -> Result<Vec<u8>> {
+    let key = key(ctx)?;
+    let k = kid(&key);
+    Ok([k.as_bytes(), &hub::seal(&key, plain, &aad_for(purpose, &ctx.settings.device_id, &k))?].concat())
+}
+
+/// A document `origin` sealed with `seal_for`: None when it was sealed with another vault key.
+pub fn open_for(ctx: &Ctx, purpose: &str, origin: &str, bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let key = key(ctx)?;
+    if bytes.len() < KID + 12 + 16 { bail!("too short to be sealed"); }
+    let (k, rest) = bytes.split_at(KID);
+    let k = String::from_utf8_lossy(k).into_owned();
+    if k != kid(&key) { return Ok(None); }
+    let (nonce, ct) = rest.split_at(12);
+    ChaCha20Poly1305::new_from_slice(&key)?.decrypt(&Nonce::from(<[u8; 12]>::try_from(nonce)?), Payload { msg: ct, aad: &aad_for(purpose, origin, &k) })
+        .map(Some).map_err(|_| anyhow!("the {purpose} of {origin} does not open: sealed as another computer's, or changed on the way"))
+}
+
+fn aad_for(purpose: &str, origin: &str, kid: &str) -> Vec<u8> { format!("hrm-{purpose}
+1
+{origin}
+{kid}").into_bytes() }
 
 // ---------- turning it on and off ----------
 
@@ -324,6 +376,7 @@ pub fn turn_on(ctx: &Ctx, key: Option<&str>) -> Result<(Ctx, Option<String>)> {
     };
     let fresh = crate::journal::configure(&ctx.data, &ctx.home, &json!({"sync_keys": true}))?;
     let added = seed_here(&fresh, &self::key(&fresh)?)?;
+    note_mcp(&fresh);
     crate::log::info(&format!("key sync: on; {added} keys of this computer joined the vault"));
     Ok((fresh, shown))
 }
@@ -362,6 +415,8 @@ pub fn status(ctx: &Ctx) -> Value {
     let items: Vec<Value> = snap.iter().flat_map(|s| s.items.iter()).map(|(name, it)| {
         let (kind, shown) = match name.split_once(':') {
             Some(("key", rest)) => ("account", rest.rsplit_once('#').map(|(a, _)| a).unwrap_or(rest)),
+        // the server and the value's name, never the value
+        Some(("mcp", rest)) => ("mcp", rest),
             Some((k, rest)) => (k, rest),
             None => ("", name.as_str()),
         };
@@ -438,6 +493,15 @@ mod tests {
         assert!(matches!(here(&reg, "provider:or", false), Here::Wait));
         assert!(matches!(here(&reg, "provider:or", true), Here::Apply(_)));
         assert!(matches!(here(&reg, "login:x", false), Here::Skip));
+        // an MCP value goes only into a server shared here, never into one of this computer's own by that name
+        let mut gh = crate::registry::McpServer { name: "gh".into(), transport: "stdio".into(), command: Some("x".into()), ..Default::default() };
+        gh.env.insert("TOKEN".into(), String::new());
+        reg.mcp = vec![gh];
+        assert!(matches!(here(&reg, "mcp:gh:env:TOKEN", false), Here::Wait), "not shared here");
+        reg.library_shared.insert("mcp:gh".into());
+        assert!(matches!(here(&reg, "mcp:gh:env:TOKEN", false), Here::Apply(t) if t == secrets::mcp_target("gh", "env", "TOKEN")));
+        assert!(matches!(here(&reg, "mcp:gh:env:OTHER", false), Here::Wait), "a key the server does not have");
+        assert!(matches!(here(&reg, "mcp:gh:file:TOKEN", false), Here::Skip));
     }
 
     /// A computer of its own, in a temporary folder, with key sync on and its own credential namespace.

@@ -287,6 +287,8 @@ enum ComputersCmd {
 enum AccountsCmd {
     /// Each account here: shared or not, and the computer it came from
     Status { #[command(flatten)] j: Json },
+    /// Share an MCP server, a prompt (by its id) or a skill with your other computers, or stop
+    ShareItem { #[arg(value_parser = ["mcp", "prompt", "skill"])] kind: String, name: String, #[arg(value_parser = ["on", "off"])] on: String },
     /// Share an account with your other computers, or stop (on / off)
     Share { name: String, #[arg(value_parser = ["on", "off"])] on: String },
     /// Share exactly these accounts, and not the others
@@ -294,11 +296,20 @@ enum AccountsCmd {
     /// What your other computers share that is not here as they have it
     Offered { #[command(flatten)] j: Json },
     /// Bring these offered accounts here (not logged in here); --as old=new brings one under another name
-    Bring { names: Vec<String>, #[arg(long = "as", value_name = "OFFERED=HERE")] rename: Vec<String> },
+    Bring {
+        names: Vec<String>,
+        #[arg(long = "as", value_name = "OFFERED=HERE")] rename: Vec<String>,
+        /// An offered MCP server to bring too (repeatable)
+        #[arg(long)] mcp: Vec<String>,
+        /// An offered prompt to bring too, by its id (repeatable)
+        #[arg(long)] prompt: Vec<String>,
+        /// An offered skill to bring too (repeatable)
+        #[arg(long)] skill: Vec<String>,
+    },
     /// The account here by this name and the one that computer offers are one account
     Link { name: String, #[arg(long)] from: String },
-    /// Stop offering these until they change where they come from
-    Dismiss { names: Vec<String> },
+    /// Stop offering these until they change where they come from (--kind mcp|prompt|skill for those)
+    Dismiss { names: Vec<String>, #[arg(long, value_parser = ["mcp", "prompt", "skill"])] kind: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -517,6 +528,7 @@ fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
     use hrm_core::sync::accounts;
     // the commands that change the list hold its lock, as every other one does
     let _l = (!matches!(cmd, AccountsCmd::Status { .. } | AccountsCmd::Offered { .. } | AccountsCmd::Dismiss { .. })).then(|| ctx.lock_registry());
+    let shown = |v: &serde_json::Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     match cmd {
         AccountsCmd::Status { j } => {
             let s = accounts::summary(&ctx)?;
@@ -526,7 +538,14 @@ fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
                 let from = a["from"]["name"].as_str().map(|f| format!("from {f}")).unwrap_or_default();
                 println!("{:<28} {:<10} {}", n, if a["shared"] == true { "shared" } else { "this only" }, from);
             }
+            for (k, label) in [("mcp", "MCP servers"), ("prompts", "prompts"), ("skills", "skills")] {
+                if s["library"][k].as_array().is_some_and(|a| !a.is_empty()) { println!("shared {label}: {}", shown(&s["library"][k])); }
+            }
             if s["offered"].as_u64().unwrap_or(0) > 0 { println!("{} offered by your other computers: `hrm computers accounts offered`", s["offered"]); }
+        }
+        AccountsCmd::ShareItem { kind, name, on } => {
+            hrm_core::sync::library::set_shared(&ctx, &kind, &name, on == "on")?;
+            println!("{kind} {name}: {}", if on == "on" { "shared" } else { "kept on this computer only" });
         }
         AccountsCmd::Share { name, on } => { accounts::set_shared(&ctx, &name, on == "on")?; println!("{name}: {}", if on == "on" { "shared" } else { "kept on this computer only" }); }
         AccountsCmd::Choose { names } => { accounts::choose(&ctx, &names)?; println!("shared: {}", if names.is_empty() { "none".into() } else { names.join(", ") }); }
@@ -534,27 +553,40 @@ fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
             let o = accounts::offered(&ctx)?;
             if j.json { return print_json(&o).map(|_| 0); }
             let list = o["accounts"].as_array().cloned().unwrap_or_default();
-            if list.is_empty() { println!("nothing offered: your other computers share no account that is not here"); }
+            let lib: Vec<(&str, serde_json::Value)> = ["mcp", "prompt", "skill"].into_iter().zip(["mcp", "prompts", "skills"]).flat_map(|(k, l)| o[l].as_array().cloned().unwrap_or_default().into_iter().map(move |x| (k, x))).collect();
+            if list.is_empty() && lib.is_empty() { println!("nothing offered: your other computers share nothing that is not here"); }
+            for (k, x) in &lib {
+                let note = match *k { "mcp" if !x["secret_keys"].as_array().is_none_or(|a| a.is_empty()) => if x["values_via_vault"] == true { " (values through the vault)" } else { " (values stay empty here)" },
+                    "skill" if x["installable"] != true => " (too large, and not from GitHub: cannot come)", _ => "" };
+                println!("{:<6} {:<28} from {:<16} {}{}{}", k, x["name"].as_str().unwrap_or(""), x["from"]["name"].as_str().unwrap_or(""), x["state"].as_str().unwrap_or(""), note,
+                    if x["dismissed"] == true { " (dismissed)" } else { "" });
+            }
             for a in list {
                 println!("{:<28} {:<12} {:<14} from {:<16} {}{}", a["name"].as_str().unwrap_or(""), a["tool_label"].as_str().unwrap_or(""), a["plan"].as_str().unwrap_or(""),
                     a["from"]["name"].as_str().unwrap_or(""), a["state"].as_str().unwrap_or(""), if a["dismissed"] == true { " (dismissed)" } else { "" });
             }
         }
-        AccountsCmd::Bring { names, rename } => {
+        AccountsCmd::Bring { names, rename, mcp, prompt, skill } => {
             let rename = rename.iter().map(|r| r.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).with_context(|| format!("--as {r}: give it as offered=here"))).collect::<Result<_>>()?;
-            let r = accounts::bring(&ctx, &names, &rename)?;
+            let r = accounts::bring(&ctx, &names, &rename, &[("mcp", mcp), ("prompt", prompt), ("skill", skill)])?;
+            for (k, label) in [("mcp", "MCP server"), ("prompts", "prompt (turned off: `hrm prompts enable <id>`)"), ("skills", "skill")] {
+                for n in r["library"][k].as_array().into_iter().flatten() { println!("brought {label} {}", n.as_str().unwrap_or("")); }
+            }
+            for m in r["mcp_empty"].as_array().into_iter().flatten() {
+                println!("{}: {} empty here; turn key sync on to bring them, or set them (`hrm mcp add`)", m["name"].as_str().unwrap_or(""), shown(&m["keys"]));
+            }
             for n in r["brought"].as_array().into_iter().flatten() { println!("brought {}: not logged in here yet (`hrm login {}`)", n.as_str().unwrap_or(""), n.as_str().unwrap_or("")); }
             for n in r["updated"].as_array().into_iter().flatten() { println!("updated {}", n.as_str().unwrap_or("")); }
             let mut code = 0;
             for s in r["skipped"].as_array().into_iter().flatten() {
                 code = 1;
                 let why = match s["why"].as_str() { Some("same_name") => "an account by that name is here: `link` it, or bring it with --as", Some("not_offered") => "not offered", Some(w) => w, None => "" };
-                eprintln!("skipped {}: {why}", s["name"].as_str().unwrap_or(""));
+                eprintln!("skipped {}{}: {why}", s["kind"].as_str().map(|k| format!("{k} ")).unwrap_or_default(), s["name"].as_str().unwrap_or(""));
             }
             return Ok(code);
         }
         AccountsCmd::Link { name, from } => { accounts::link(&ctx, &name, &from)?; println!("{name} here and on {from} are one account now"); }
-        AccountsCmd::Dismiss { names } => println!("{} dismissed", accounts::dismiss(&ctx, &names)?),
+        AccountsCmd::Dismiss { names, kind } => println!("{} dismissed", match kind { Some(k) => accounts::dismiss_items(&ctx, &k, &names)?, None => accounts::dismiss(&ctx, &names)? }),
     }
     Ok(0)
 }

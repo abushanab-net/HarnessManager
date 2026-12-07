@@ -632,7 +632,7 @@ fn a_shared_account_reaches_a_paired_computer_offered_and_comes_only_when_brough
     assert_eq!(names, ["acct-shared"], "the account A keeps to itself is not offered: {o}");
     assert_eq!((o["accounts"][0]["from"]["name"].as_str(), o["accounts"][0]["state"].as_str()), (Some("A"), Some("new")), "{o}");
     assert!(b.ctx.registry().unwrap().profile("acct-shared").is_none(), "nothing is created on arrival");
-    let r = accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default()).unwrap();
+    let r = accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default(), &[]).unwrap();
     assert_eq!(r["brought"], json!(["acct-shared"]), "{r}");
     let made = |c: &Ctx| c.registry().unwrap().profile("acct-shared").unwrap().created_at;
     assert_eq!(made(&b.ctx), made(&a.ctx), "the same account on both: its keys find it");
@@ -647,6 +647,6 @@ fn a_shared_account_reaches_a_paired_computer_offered_and_comes_only_when_brough
     // dismissed, it is not counted until it changes again
     accounts::dismiss(&b.ctx, &["acct-shared".into()]).unwrap();
     assert_eq!(accounts::summary(&b.ctx).unwrap()["offered"], 0);
-    assert_eq!(accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default()).unwrap()["updated"], json!(["acct-shared"]));
+    assert_eq!(accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default(), &[]).unwrap()["updated"], json!(["acct-shared"]));
     assert_eq!(b.ctx.registry().unwrap().profile("acct-shared").unwrap().model.as_deref(), Some("claude-opus-5-5"));
 }

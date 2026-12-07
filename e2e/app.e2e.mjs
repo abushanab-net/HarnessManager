@@ -5353,13 +5353,17 @@ description: Bulk skill ${i}
     const folder = path.join(sb, 'acct-sync'), data4 = path.join(sb, 'data4'), home4 = path.join(sb, 'home4');
     for (const d of [folder, home4]) fs.mkdirSync(d, { recursive: true });
     write(path.join(data4, 'settings.json'), JSON.stringify({ theme: 'light', device_name: 'NOTEBOOK' }));
-    const env4 = { ...env, HRM_HOME: data4, HRM_PROFILES_HOME: home4 };
+    // (a credential store of its own, as another computer has: a key it keeps cannot show up here by sharing the store)
+    const env4 = { ...env, HRM_HOME: data4, HRM_PROFILES_HOME: home4, HRM_CRED_PREFIX: `${prefix}-nb`, HRM_AGY_CRED: `${prefix}-nb-agylive` };
     const hrm4 = (...args) => execFileSync(path.join(appDir, 'hrm.exe'), args, { env: env4, encoding: 'utf8' });
     const was = await exec("return import('./core.js').then((c) => c.call('state')).then((s) => ({ mode: s.settings.sync_mode, folder: s.settings.sync_folder }))");
     hrm4('computers', 'set', '--mode', 'folder', '--folder', folder);
     hrm4('add', 'notebook-work', '--no-login');
     hrm4('add', 'notebook-solo', '--no-login');
     hrm4('computers', 'accounts', 'choose', 'notebook-work');
+    // and one MCP server, whose secret stays behind (key sync is off here)
+    hrm4('mcp', 'add', 'notebook-fs', '--command', 'npx', '--env', 'FS_TOKEN=secret-1', '--args', 'server-fs');
+    hrm4('computers', 'accounts', 'share-item', 'mcp', 'notebook-fs', 'on');
     hrm4('computers', 'now');
     try {
       await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: { sync_mode: 'folder', sync_folder: arguments[0] } })", [folder]);
@@ -5372,10 +5376,15 @@ description: Bulk skill ${i}
       await click('[data-testid=bring-open]');
       await $('[data-testid=bring-notebook-work]');
       assert.ok(!(await page.$('[data-testid=bring-notebook-solo]')), 'an account its owner keeps to itself is not offered');
+      // the shared MCP server is offered beside it, its key left behind
+      await hasText('[data-testid=bring-mcp-notebook-fs]', 'keys stay empty here');
       await shot('account-sync-bring');
       await click('[data-testid=bring-ok]');
       // Log in to each: the brought account, not logged in here
       await $('[data-testid=login-queue] [data-testid=queue-login-notebook-work]');
+      await hasText('#dialog-root', 'notebook-fs: fill in its keys');
+      const mcp = await exec("return import('./core.js').then((c) => c.call('items')).then((i) => i.mcp.find((m) => m.name === 'notebook-fs'))");
+      assert.ok(mcp && !JSON.stringify(mcp).includes('secret-1'), 'the server came here, its secret did not');
       await shot('account-sync-queue');
       await click('[data-testid=queue-done]');
       await $('[data-testid=row-notebook-work]');

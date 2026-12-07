@@ -26,11 +26,11 @@ issue with the label `known-limit`.
 | KL-6 | Sessions | A session resumed on another computer (Resume here) shows no link | By design | — |
 | KL-10 | Phone | The phone lists sessions flat, without families | By design for now; fixable | [#14](https://github.com/abushanab-net/HarnessManager/issues/14) |
 | KL-11 | Usage | A Claude Code sub-agent's spend counts in its parent's per-session numbers | Fixable; workaround | [#15](https://github.com/abushanab-net/HarnessManager/issues/15) |
-| KL-13 | Account sync | MCP servers, system prompts and skills do not travel with accounts | Fixable (next phase) | [#16](https://github.com/abushanab-net/HarnessManager/issues/16) |
 | KL-14 | Account sync | A computer on an older version drops the sharing choices when it saves the account list | Cannot for old versions; workaround | — |
 | KL-15 | Account sync | A hub that runs an older release does not carry accounts | Workaround | — |
 | KL-16 | Account sync | Logins and API keys never travel with an account | By design | — |
-| KL-17 | Account sync | In a sync folder the account offer is signed but readable | By design; fixable | [#17](https://github.com/abushanab-net/HarnessManager/issues/17) |
+| KL-18 | Account sync | Removing a secret value from a shared MCP server does not remove it on your other computers | Fixable | [#19](https://github.com/abushanab-net/HarnessManager/issues/19) |
+| KL-19 | Account sync | A computer without key sync cannot read the account offer of one that has it | By design; workaround | — |
 
 ## Sessions: sub-agents, forks and sessions started inside another
 
@@ -131,14 +131,6 @@ spend under the parent.
 
 ## Account sync
 
-### KL-13. MCP servers, system prompts and skills do not travel with accounts
-
-**What happens.** A brought account arrives with its definition, plan and route, but not the MCP servers, system prompts
-or skills set up on the other computer.
-
-**Fix.** The next phase of account sync: offer them the same way as accounts, picked and brought by choice. MCP values
-(their keys) would travel only through the sealed key vault.
-
 ### KL-14. A computer on an older version drops the sharing choices when it saves the account list
 
 **What happens.** If the account list (`profiles.json`) is shared, for example through a cloud folder, an older version
@@ -164,12 +156,25 @@ out, and moving them widens what a stolen sync folder exposes. API keys travel o
 
 **Verdict.** By design. A later phase may copy a login once, only for a tool that passes a two-computer test.
 
-### KL-17. In a sync folder the account offer is signed but readable
+### KL-18. Removing a secret value from a shared MCP server does not remove it on your other computers
 
-**What happens.** The file `devices/<id>/accounts.json` in a sync folder can be read by anyone who can read the folder.
-It holds account names, tools, plans and emails, never a login or a key. On a hub, the offer is sealed.
+**What happens.** With key sync on, an MCP server's secret values (an `env` value, a header) reach the other computers
+that brought the server. If you later empty one of those values here, the other computers keep theirs.
 
-**Why.** The sync folder's journal is readable in the same way, and the receiver checks the signature before trusting
-the offer.
+**Why.** The key vault carries values that are set; an emptied value is not sent as a removal.
 
-**Fix.** When key sync is on, seal the offer with the vault's ring key, as on the hub.
+**Fix.** Send an emptied value as a removal through the vault, as a removed API key is.
+
+**Workaround today.** Empty the value on each computer, in Library › MCP servers.
+
+### KL-19. A computer without key sync cannot read the account offer of one that has it
+
+**What happens.** With key sync on, a computer seals its account offer in the sync folder with the vault's key. A
+computer without key sync cannot open it, so it is offered nothing from that computer, and its log says why.
+
+**Why.** Only computers that hold the vault's key can read a sealed offer. That is what sealing is for.
+
+**Verdict.** By design.
+
+**Workaround today.** Turn key sync on there too (Computers › Sync API keys, with the recovery key), or turn it off on
+the computer that shares.
