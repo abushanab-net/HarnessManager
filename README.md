@@ -387,8 +387,8 @@ your own MCP servers, skills or settings.
 ## Known limits
 
 What Harness Manager does not do yet, or cannot do, is tracked in [docs/known-limits.md](docs/known-limits.md). Each
-limit has an id (`KL-n`), the reason, and a verdict: fixable, a workaround, or not possible. Name the id in a pull request
-that changes one, and move it to the Fixed table when it is done.
+open limit has an id (`KL-n`), the reason, and a verdict: fixable, a workaround, or not possible. A fixed limit leaves
+the list in the pull request that fixes it.
 
 ## How it works
 

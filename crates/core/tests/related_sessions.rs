@@ -158,3 +158,14 @@ fn opencode_child_sessions_stay_out_with_families_off_as_they_did_before() {
     assert!(has(&plain, "ses_1") && !has(&plain, "ses_2"), "families off: the child stays out, its parent stays");
     assert_eq!(service::sessions_total(&ctx, &SessionFilter { harness: Some("opencode".into()), ..Default::default() }).unwrap(), 1);
 }
+
+/// The switch for Claude Code's sub-agents takes effect when it is flipped, not at the next full refresh (KL-12).
+#[test]
+fn the_claude_sub_agent_switch_takes_effect_at_once() {
+    let (_d, ctx) = ctx();
+    assert!(ids(&list(&ctx, "flat")).contains(&SUB));
+    let off = service::settings_set(&ctx, "related_claude_subagents", serde_json::json!(false)).unwrap();
+    assert!(!ids(&list(&off, "flat")).contains(&SUB), "off: the sub-agent leaves the list at once");
+    let on = service::settings_set(&off, "related_claude_subagents", serde_json::json!(true)).unwrap();
+    assert!(ids(&list(&on, "flat")).contains(&SUB), "on again: it is back at once");
+}

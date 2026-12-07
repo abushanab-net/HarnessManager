@@ -1,8 +1,8 @@
 # Known limits
 
-What Harness Manager does not do yet, or cannot do, with the reason and what to do about it. Each entry has an id
-(`KL-n`) so a pull request or an issue can name it. When one is fixed, move it to **Fixed** at the end with the version
-that fixed it; do not delete it.
+What Harness Manager does not do yet, or cannot do, with the reason and what to do about it. Only open limits are
+listed. Each has an id (`KL-n`) that a pull request or an issue can name; ids are not reused. When a limit is fixed,
+delete its entry here (and from the wiki's copy) in the same pull request, and close its issue.
 
 Verdicts:
 
@@ -12,7 +12,7 @@ Verdicts:
 - **By design**: we chose this on purpose; the entry says why.
 
 Last reviewed: 7 December 2026, on branch `feat/resets-projects-families`. Each open limit that can change has a GitHub
-issue with the label `known-limit`; close it and move the entry to Fixed in the same pull request.
+issue with the label `known-limit`.
 
 ## Summary
 
@@ -24,12 +24,8 @@ issue with the label `known-limit`; close it and move the entry to Fixed in the 
 | KL-4 | Sessions | A tool started inside a session without `hrm run`, and gone before Harness Manager saw it, is not linked | Cannot; workaround | — |
 | KL-5 | Sessions | A fork made with Claude Code's own `--fork-session` in a plain terminal is not linked | Cannot; workaround | [#13](https://github.com/abushanab-net/HarnessManager/issues/13) |
 | KL-6 | Sessions | A session resumed on another computer (Resume here) shows no link | By design | — |
-| KL-7 | Sessions | "Started inside" could, rarely, name the wrong parent if a process id was reused | Fixed | see Fixed |
-| KL-8 | Sessions | The Sessions list builds the family graph three times per read; its speed on a large index is unmeasured | Fixed | see Fixed |
-| KL-9 | Sessions | OpenCode child sessions are listed even with "Group sub-agents and forks" off | Fixed | see Fixed |
 | KL-10 | Phone | The phone lists sessions flat, without families | By design for now; fixable | [#14](https://github.com/abushanab-net/HarnessManager/issues/14) |
 | KL-11 | Usage | A Claude Code sub-agent's spend counts in its parent's per-session numbers | Fixable; workaround | [#15](https://github.com/abushanab-net/HarnessManager/issues/15) |
-| KL-12 | Settings | Turning off "Claude Code sub-agents" takes effect at the next full refresh | Workaround | — |
 | KL-13 | Account sync | MCP servers, system prompts and skills do not travel with accounts | Fixable (next phase) | [#16](https://github.com/abushanab-net/HarnessManager/issues/16) |
 | KL-14 | Account sync | A computer on an older version drops the sharing choices when it saves the account list | Cannot for old versions; workaround | — |
 | KL-15 | Account sync | A hub that runs an older release does not carry accounts | Workaround | — |
@@ -111,40 +107,6 @@ itself. Its page already says which computer it came from.
 
 **Verdict.** By design.
 
-### KL-7. "Started inside" could, rarely, name the wrong parent if a process id was reused
-
-**Fixed** on branch `feat/resets-projects-families`; see the Fixed table.
-
-**What happens.** When a tool's parent process has ended, Windows can give its process id to a new process. If that new
-process is another session's tool, the child could be linked to the wrong session.
-
-**Why.** The check walks up the live process tree and matches process ids, without comparing start times.
-
-**Fix.** Accept a parent only if it started before the child (`procs::start_ms` is already there for this).
-
-**Workaround today.** "Detach" and "Move under a session…" correct a wrong link, and a hand-set link is never replaced
-by a guess.
-
-### KL-8. The Sessions list builds the family graph three times per read
-
-**Fixed** on branch `feat/resets-projects-families`; see the Fixed table.
-
-**What happens.** Each read of the Sessions list scans the whole index three times to build families. It is fast on our
-test data; on a very large index it may slow the list down.
-
-**Fix.** Build the graph once per read and pass it along.
-
-### KL-9. OpenCode child sessions are listed even with "Group sub-agents and forks" off
-
-**Fixed** on branch `feat/resets-projects-families`; see the Fixed table.
-
-**What happens.** Before families existed, OpenCode's child sessions were hidden. Now they are always listed, under their
-parent when grouping is on and as their own rows when it is off.
-
-**Fix.** Hide them again when grouping is off, if that is what you want.
-
-**Workaround today.** Choose "Sub-agents: Hidden" in the Sessions filter line.
-
 ### KL-10. The phone lists sessions flat, without families
 
 **What happens.** The phone companion shows every session as its own row.
@@ -166,14 +128,6 @@ spend under the parent.
 **Fix.** Tag each usage row with the `agentId` when it has one, and split per-session numbers by it.
 
 **Workaround today.** The Family card shows each member's own tokens, read from its own log.
-
-## Settings
-
-### KL-12. Turning off "Claude Code sub-agents" takes effect at the next full refresh
-
-**What happens.** After you turn the setting off, sub-agent rows stay until the index is read again.
-
-**Workaround today.** Press Refresh (↻) in the top bar.
 
 ## Account sync
 
@@ -219,12 +173,3 @@ It holds account names, tools, plans and emails, never a login or a key. On a hu
 the offer.
 
 **Fix.** When key sync is on, seal the offer with the vault's ring key, as on the hub.
-
-## Fixed
-
-| Id | Limit | Fixed in |
-|---|---|---|
-| KL-7 | "Started inside" could name the wrong parent if a process id was reused | `feat/resets-projects-families`: a parent must have started before its child |
-| KL-8 | The Sessions list built the family graph three times per read | `feat/resets-projects-families`: built once per read |
-| KL-9 | OpenCode child sessions were listed with "Group sub-agents and forks" off | `feat/resets-projects-families`: hidden again when grouping is off and no choice is made in the filter |
-| KL-0 | `hrm` overflowed its stack at start in a debug build on Windows once session links and account sync were added | `feat/resets-projects-families` (the command line now runs on a thread with an 8 MB stack) | — |
