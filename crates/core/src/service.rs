@@ -1510,6 +1510,10 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
     fresh.save_settings()?;
     // the block goes into every prompt file, or out of it, with the switch
     if key == "agent_hint" { crate::items::apply_hint(&fresh, &fresh.registry()?)?; }
+    // Claude Code's sub-agent logs come into the list, or leave it, with the switch: the index is read again at once (KL-12)
+    if key == "related_claude_subagents" && fresh.settings.related_claude_subagents != ctx.settings.related_claude_subagents {
+        crate::index::refresh(&fresh, crate::index::Scope::All)?;
+    }
     Ok(fresh)
 }
 
