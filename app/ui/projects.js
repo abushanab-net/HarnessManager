@@ -4,12 +4,13 @@
 // `project_pin`, `project_alias`. The page's state is in the hash (#projects?days=30&sort=cost&metric=cost&per=25&page=2)
 // through replaceState; every choice redraws through patch(), so the tiles stay the same nodes.
 
-import { S, call, go, attempt, mutate, changed, openDialog, closeDialog, dlgHead, openMenu, action, drawPins, patch, render, editing } from './core.js';
-import { esc, fmt, when, ic, icon } from './lib.js';
+import { S, call, go, view, attempt, mutate, changed, openDialog, closeDialog, dlgHead, openMenu, action, drawPins, patch, render, editing, loadState, acctName } from './core.js';
+import { esc, fmt, when, ic, icon, toolIcon } from './lib.js';
+import { accountViews, eligible, metricsOf, wkof, resetChip } from './limits.js';
 import { pinBtn as pinOf } from './shelf.js';
 import { computersStatus, syncOn, computers, nameOf, cdot } from './computers.js';
 import { tagsHtml, href, money } from './sessions.js';
-import { detailHead, seg, plural } from './parts.js';
+import { detailHead, pageHead, seg, plural } from './parts.js';
 
 const pj = { list: null, fetched: '', days: '7', sort: 'active', metric: 'tokens', per: 10, page: 0, tiles: {}, q: '' };
 /** The list is a view of Sessions (#sessions?list=projects): whether it is the page shown. */
@@ -77,7 +78,7 @@ function draw() {
   const list = pj.list, pcs = S.cache.computers, rangeTxt = pj.days === 'all' ? 'all time' : 'the last ' + esc(pj.days) + ' days';
   const liveN = list.filter((p) => p.live).length;
   const head = detailHead({ back: ['#sessions', 'Sessions'], title: 'Projects', titleAttrs: 'data-testid="page-title"', status: list.length ? `${plural(list.length, 'project')} ran in ${rangeTxt}${syncOn(pcs) ? ' on ' + plural(computers(pcs).length, 'computer') : ''}${liveN ? `; ${liveN} ${liveN === 1 ? 'has' : 'have'} a session open now` : ''}.` : `No project ran in ${rangeTxt}.`,
-    actions: `${pseg('days', [['7', '7 d'], ['30', '30 d'], ['all', 'All']], pj.days, 'Range', 'pdays')}<span class="label">Sort</span>${pseg('sort', [['active', 'Active'], ['cost', 'Cost'], ['tokens', 'Tokens'], ['name', 'Name']], pj.sort, 'Sort', 'psort')}` });
+    actions: `${pjTabs('all')}${pseg('days', [['7', '7 d'], ['30', '30 d'], ['all', 'All']], pj.days, 'Range', 'pdays')}<span class="label">Sort</span>${pseg('sort', [['active', 'Active'], ['cost', 'Cost'], ['tokens', 'Tokens'], ['name', 'Name']], pj.sort, 'Sort', 'psort')}` });
   if (!list.length) { patch(sheet, `<div class="page-body" data-tour="projects">${head}<section class="panel-card empty-state"><span class="muted">A project is a folder your tools ran in.</span><div>${pj.days !== 'all' ? '<button class="btn" data-act="p-set" data-k="days" data-v="all">Show all time</button>' : '<button class="btn primary" data-act="session-new">New session</button>'}</div></section></div>`); return; }
   // the five tiles; a number that changed since the last draw flashes once
   const tokens = list.reduce((a, p) => a + p.tokens, 0), sessions = list.reduce((a, p) => a + p.sessions, 0), live = list.reduce((a, p) => a + p.live, 0);
@@ -202,3 +203,67 @@ function projectDialog(key, name, mode) {
     if (await attempt(() => call('project_alias', mode === 'rename' ? { key, name: v } : { key, merge_into: v }), 'Saved')) { closeDialog(); changed(); }
   };
 }
+
+// ---------- Projects (Daybook): the rail's destination. Pinned (the default) draws each pinned project as a card; All
+// projects is the list above, at #sessions?list=projects. A card says what the project is, how busy it was in the
+// range, what ran in it lately, and starts a session in it with the account best placed for it. ----------
+/** The two tabs of Projects, in the head of each. */
+const pjTabs = (on) => seg('Projects', [['pinned', 'Pinned'], ['all', 'All projects']], on, (v) => `data-act="pj-tab" data-v="${v}" data-testid="pj-tab-${v}"`, 'pj-tabs');
+action('pj-tab', (el) => (el.dataset.v === 'all' ? go('sessions', { list: 'projects' }) : go('projects')));
+/** The account a new session in project `p` starts with: of the accounts that worked in it, the one with the most room
+ * now; else the account with the most room of all; else the first that can start. */
+export function bestFor(p, accts) {
+  const ok = accts.filter(eligible), mine = ok.filter((a) => (p.accounts || []).includes(a.id));
+  return metricsOf(mine).bestRoomAcct || metricsOf(ok).bestRoomAcct || accts.find((a) => !a.needsLogin) || null;
+}
+const pv = { days: '30' };
+view('projects', async (sheet, params) => {
+  pv.days = params.days || '30';
+  sheet.className = 'sheet';
+  if (!sheet.querySelector('[data-testid=pinned-projects]')) sheet.innerHTML = `<div class="page-body">${pageHead('projects', 'Reading projects…')}</div>`;
+  const [list, st, pcs, x] = await Promise.all([call('projects', { days: pv.days === 'all' ? null : +pv.days }), loadState(), computersStatus().catch(() => null), call('limits_extra').catch(() => ({}))]);
+  drawPins(list);
+  const pins = list.filter((p) => p.pinned);
+  // each pinned project's latest three sessions, of every computer
+  const recent = await Promise.all(pins.map((p) => call('sessions', { filter: { project: p.key, per: 3, page: 0 }, group: 'date', scope: 'all' }).then((r) => ((r && r.groups) || []).flatMap((g) => g.sessions).slice(0, 3)).catch(() => [])));
+  const now = Date.now(), accts = accountViews(st, x, now, pcs), apart = tellApart(list), range = pv.days === 'all' ? 'all time' : pv.days + ' d';
+  const live = pins.reduce((a, p) => a + (p.live || 0), 0), rest = list.filter((p) => !p.pinned);
+  const status = pins.length ? `${plural(pins.length, 'pinned project')}${live ? `, ${plural(live, 'session')} running in them` : ''}; ${plural(list.length, 'project')} ran in ${pv.days === 'all' ? 'all' : 'the last ' + pv.days + ' days'}.` : 'Nothing pinned yet.';
+  const row = (s) => { const go2 = s.open ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}">${icon('terminal', true)}Follow</button>` : `<button class="btn sm" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}">${icon('play', true)}Resume</button>`;
+    return `<li class="pc-s" data-testid="pc-session-${esc(s.id)}">${toolIcon(s.harness, 16)}<div class="grow"><a class="t trunc" href="#session?profile=${encodeURIComponent(s.profile)}&id=${encodeURIComponent(s.id)}">${esc(s.title || 'Untitled session')}</a><span class="sub trunc">${esc(acctName(s.profile))}${s.device_name ? ' · ' + esc(s.device_name) : ''}${s.messages ? ' · ' + plural(s.messages, 'message') : ''}</span></div><span class="pill ${s.open ? 'ok' : ''}">${s.open ? icon('play', true) + 'Running' : 'Ended ' + esc(when(s.last_active_at).replace(/^(Today|Yesterday)/, (m) => m.toLowerCase()))}</span>${go2}</li>`; };
+  const card = (p, i) => {
+    const rec = bestFor(p, accts), where = p.remote || p.root || apart.get(p.key).hint, away = !p.root;
+    const names = (p.accounts || []).map((n) => accts.find((a) => a.id === n)).filter(Boolean);
+    const start = away ? `<button class="btn" disabled title="Its folder is not on this computer: clone it here, or start it on the computer that has it" data-testid="pc-new-${esc(p.key)}">${icon('folder', true)}Not on this computer</button>`
+      : rec ? `<span class="pc-split"><button class="btn primary" data-act="pj-start" data-dir="${esc(p.root)}" data-name="${esc(p.name)}" data-profile="${esc(rec.id)}" title="Start ${esc(rec.name)} in ${esc(p.root)}" data-testid="pc-new-${esc(p.key)}">${icon('terminal', true)}<span class="trunc">New session with ${esc(rec.name)}</span></button><button class="btn primary icon" data-act="pj-start-menu" data-dir="${esc(p.root)}" data-name="${esc(p.name)}" aria-label="Start with another account" aria-haspopup="menu" title="Another account, or more options" data-testid="pc-new-menu-${esc(p.key)}">${icon('chev', true)}</button></span>`
+      : `<button class="btn primary" data-act="project-new" data-dir="${esc(p.root)}" data-name="${esc(p.name)}" data-profile="" data-testid="pc-new-${esc(p.key)}">${icon('plus', true)}New session</button>`;
+    return `<article class="panel-card pcard" data-key="pc-${esc(p.key)}" data-find="${esc(`${p.name} ${where}`.toLowerCase())}" data-testid="pcard-${esc(p.key)}">
+      <div class="pc-head">${icon('pinned')}<a class="pc-name trunc" href="#sessions?project=${encodeURIComponent(p.key)}" title="Its sessions">${esc(p.name)}</a>${p.live ? `<span class="pill ok">${icon('play', true)}${p.live} running</span>` : ''}${away ? '<span class="pill">Not on this computer</span>' : ''}${tagsHtml(p.tags, 'project', p.key, p.name)}<span class="grow"></span><button class="a-ib" data-act="project-menu" data-key="${esc(p.key)}" data-name="${esc(p.name)}" data-root="${esc(p.root || '')}" data-pinned="1" title="More" aria-label="More for ${esc(p.name)}" aria-haspopup="menu">${ic.dots}</button></div>
+      <span class="pc-path mono trunc" title="${esc(where)}">${esc(where)}</span>
+      <div class="pc-stats well"><div><b>${p.sessions}</b><span>sessions · ${esc(range)}</span></div><div><b>${p.live || 0}</b><span>running now</span></div><div><b>${fmt(p.tokens)}</b><span>tokens</span></div><div><b>${money(p.cost)}</b><span>≈ list prices</span></div></div>
+      <div class="pc-mid"><div><span class="small muted">Tokens a day · ${esc(range)}</span>${area(p.series || [])}</div><div><span class="small muted">Accounts in it</span><div class="pc-accts">${names.map((a) => `<span class="pc-acct" title="${esc(a.name)}">${toolIcon(a.tool, 14)}${esc(a.name)}${resetChip(a, now)}</span>`).join('') || '<span class="muted small">none yet</span>'}</div></div></div>
+      ${recent[i].length ? `<ul class="pc-list">${recent[i].map(row).join('')}</ul>` : '<p class="muted small">No session in it yet.</p>'}
+      <div class="pc-foot">${start}<a class="btn" href="#sessions?project=${encodeURIComponent(p.key)}" data-testid="pc-sessions-${esc(p.key)}">Sessions ${p.sessions}${icon('right', true)}</a><span class="grow"></span><button class="btn sm quiet" data-act="pin-off" data-key="${esc(p.key)}" title="Unpin ${esc(p.name)}. It leaves the shelf; its sessions stay." data-testid="pc-unpin-${esc(p.key)}">${icon('pin', true)}Unpin</button></div></article>`;
+  };
+  const quick = !pins.length && rest.length ? `<div class="pj-quick">${rest.slice(0, 5).map((p) => `<button class="btn sm" data-act="pj-pin-one" data-key="${esc(p.key)}" title="${esc(p.root || p.key)}" data-testid="pj-pin-${esc(p.key)}">${icon('pin', true)}${esc(p.name)}</button>`).join('')}</div><p class="small muted">A pinned project also stands on the shelf of Today and Sessions, ready for a new session in its folder.</p><p class="small muted">All projects lists every project with its tokens and cost.</p>` : '';
+  const add = `<div class="pcard-add" data-testid="pin-a-project">${icon('pin')}<b>Pin a project</b><span class="small muted">${rest.length ? `Pick one of the ${plural(rest.length, 'project')} that ran lately, or use Pin project on any session.` : 'Use Pin project on any session to keep its project here.'}</span>${quick || (rest.length ? '<button class="btn sm" data-act="pj-pick" aria-haspopup="menu" data-testid="pj-pick">Choose a project…</button>' : '')}</div>`;
+  patch(sheet, `<div class="page-body pj-page" data-tour="projects">${pageHead('projects', esc(status), `${pjTabs('pinned')}${pseg2(pv.days)}`)}
+    ${pins.length ? `<div class="pc-grid" data-testid="pinned-projects">${pins.map(card).join('')}${add}</div>` : `<section class="panel-card empty-state pj-empty" data-testid="pinned-projects">${add}</section>`}</div>`);
+  S.pjRest = rest;
+  // the top bar's search (/) narrows the cards to a name or a path
+  S.pageFind = (v) => { const q = (v || '').trim().toLowerCase(); for (const c of sheet.querySelectorAll('.pcard')) c.hidden = !!q && !c.dataset.find.includes(q); };
+  const f = document.getElementById('find');
+  if (f && f.value) S.pageFind(f.value);
+});
+const pseg2 = (cur) => seg('Range', [['7', '7 d'], ['30', '30 d'], ['all', 'All']], cur, (v) => `data-act="pj-days" data-v="${v}" data-testid="pj-days-${v}"`);
+action('pj-pin-one', async (el) => { if (await attempt(() => call('project_pin', { key: el.dataset.key, on: true }), 'Pinned. It is on your shelf.')) render(); });
+action('pj-days', (el) => go('projects', el.dataset.v === '30' ? {} : { days: el.dataset.v }));
+action('pj-pick', (el) => openMenu(el, (S.pjRest || []).slice(0, 12).map((p) => ({ label: p.name, hint: p.root || p.key, testid: 'pj-pick-' + p.key, run: async () => { if (await attempt(() => call('project_pin', { key: p.key, on: true }), 'Pinned. It is on your shelf.')) render(); } }))));
+// a new session in a pinned project: at once with the account the card names, or another from the arrow's menu
+const startIn = (dir, name, profile) => attempt(() => call('start', { name: profile, cwd: dir }), `Opened ${acctName(profile)} in ${name}`);
+action('pj-start', (el) => startIn(el.dataset.dir, el.dataset.name, el.dataset.profile));
+action('pj-start-menu', async (el) => {
+  const st = await loadState(), now = Date.now(), accts = accountViews(st, S.cache.extra || {}, now, S.cache.computers).filter((a) => !a.needsLogin);
+  openMenu(el, [...accts.map((a) => ({ label: a.name, hint: eligible(a) ? `${wkof(a).left}% of the week left` : a.kind !== 'subscription' ? 'pay per use' : '', testid: 'pj-with-' + a.id, run: () => startIn(el.dataset.dir, el.dataset.name, a.id) })), { sep: true },
+    { label: 'More options…', hint: 'skip prompts, another folder', run: () => document.dispatchEvent(new CustomEvent('hm:new-in', { detail: { dir: el.dataset.dir, name: el.dataset.name } })) }]);
+});

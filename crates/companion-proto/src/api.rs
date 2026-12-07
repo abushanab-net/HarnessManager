@@ -302,7 +302,7 @@ pub struct Target {
     pub ask_id: Option<String>,
 }
 
-/// `POST /c1/actions`. The payload: `{"behavior": "allow"|"deny"}` or `{"answers": {...}}` for an answer,
+/// `POST /c1/actions`. The payload: `{"behavior": "allow"|"deny"}` or `{"answers": {...}, "other": {question: text}?}` for an answer,
 /// `{"text": ...}` for a reply, `{}` for Stop.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Action {

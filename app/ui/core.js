@@ -135,12 +135,13 @@ function parseHash() {
   const params = Object.fromEntries(new URLSearchParams(q || ''));
   // `page` is the page module on screen: the view itself, or the one that draws the chosen tab of Library. What is
   // said or kept per page (its name, its search, its tour) goes by it.
-  // (the list of all projects is drawn by Sessions' view at #sessions?list=projects, and is the page Projects)
-  return { view: v, params, page: v === 'library' ? libTab(params)[1] : v === 'sessions' && params.list === 'projects' ? 'projects' : v };
+  // (the list of all projects is drawn by Sessions' view at #sessions?list=projects, the All projects tab of Projects;
+  // a project's sessions, #sessions?project=, are its page and belong to Projects too)
+  return { view: v, params, page: v === 'library' ? libTab(params)[1] : v === 'sessions' && params.list === 'projects' ? 'projects' : v === 'sessions' && params.project ? 'project' : v === 'projects' ? 'pinned' : v };
 }
 
 /** What the top bar's search does on a page that filters its own list; everywhere else it searches the sessions. */
-const FIND = { accounts: 'Filter accounts', projects: 'Filter projects', mcp: 'Filter MCP servers', 'mcp-edit': 'Filter MCP servers', skills: 'Filter skills' };
+const FIND = { accounts: 'Filter accounts', projects: 'Filter projects', pinned: 'Filter projects', mcp: 'Filter MCP servers', 'mcp-edit': 'Filter MCP servers', skills: 'Filter skills' };
 
 // ---------- Library: one destination with five tabs; each tab is drawn by the page module it had as a page of its own ----------
 const libTab = (params) => LIBRARY.find(([t]) => t === params.tab) || LIBRARY[0];
@@ -151,9 +152,9 @@ const OLD = Object.fromEntries(LIBRARY.map(([tab, v]) => [v, tab]));
 function redirectOld() {
   const [v, q] = location.hash.slice(1).split('?');
   if (OLD[v]) history.replaceState(null, '', `#library?tab=${OLD[v]}${q ? '&' + q : ''}`);
-  // Projects is a view of Sessions now: #projects is Sessions grouped by project (with its range), and an address
-  // that chose the old list's sort, metric or page is that list, which lives at #sessions?list=projects
-  else if (v === 'projects') { const p = new URLSearchParams(q || ''), list = ['sort', 'metric', 'per', 'page'].some((k) => p.has(k)); if (list) p.set('list', 'projects'); const s = p.toString(); history.replaceState(null, '', '#sessions' + (s ? '?' + s : '')); }
+  // #projects is the rail's Projects (its pinned projects); an address that chose the old list's sort, metric or page
+  // is that list, its All projects tab, which lives at #sessions?list=projects
+  else if (v === 'projects') { const p = new URLSearchParams(q || ''); if (['sort', 'metric', 'per', 'page'].some((k) => p.has(k))) { p.set('list', 'projects'); history.replaceState(null, '', '#sessions?' + p); } }
 }
 
 // renders run one after another, so a slow earlier page never paints over the one you moved to

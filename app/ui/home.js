@@ -8,9 +8,9 @@
 import { S, call, view, render, attempt, loadState, action, acctName, shownTools, warmPage, keepPage, patch, openDialog, dlgHead, dialogOpen, mutate, openMenu, needsMark, pickFolder, toast } from './core.js';
 import { esc, fmt, hm, dur, when, toolIcon, brandMark, icon, blockCells } from './lib.js';
 import { accountViews, metricsOf, fmtDuration, fmtAbsoluteReset, money, TOOL, w5of, wkof, showUsed } from './accounts.js';
-import { creditText, freshCredits, freshReset, resetHint, modelName, lockOf, acctState as stateOf, limitMeter } from './limits.js';
+import { creditText, freshCredits, freshReset, resetHint, modelName, lockOf, acctState as stateOf, limitMeter, resetChip, weekWin, resetLane, laneAxis, resetAt } from './limits.js';
 import { computersStatus, syncOn, computers, nameOf, scope, setScope } from './computers.js';
-import { plural } from './parts.js';
+import { plural, askBody } from './parts.js';
 import { resumeData, canResume, reasonShort } from './resume.js';
 import { sendAnswer } from './sessions.js';
 import { pinBtn as pinOf, pinMark as markOf, shelfHtml } from './shelf.js';
@@ -182,12 +182,28 @@ function openRequestLog() {
 }
 
 // ---------- the first-run and empty states ----------
+/** Resets this week: the old Overview's runway in Daybook's words. A lane per account with an open week, the soonest
+ * reset first, from now to +7 d, with the time to its reset and its day at the end; the accounts with no week to reset
+ * are named once under the lanes. Nothing when no account has an open week. */
+function resetsCard(accts, now) {
+  const on = accts.filter(weekWin).sort((a, b) => weekWin(a).resetMs - weekWin(b).resetMs);
+  if (!on.length) return '';
+  const first = on[0], fw = weekWin(first), rest = accts.filter((a) => !weekWin(a));
+  const why = (a) => { const w = weekWin(a); return w.left === 0 ? `${w.label} used up, back ${resetAt(w.resetsAt, now)}` : w.outAt ? `${w.label}: ${w.left}% left, ≈ runs out ${resetAt(w.outAt, now)}, before its reset` : `${w.label}: ${w.left}% left, lasts until its reset`; };
+  const row = (a) => { const w = weekWin(a); return `<li class="td-rs" title="${esc(`${a.name}: ${why(a)}`)}" data-testid="rs-${esc(a.id)}">${toolIcon(a.tool, 16)}<a class="nm trunc" href="#account?name=${encodeURIComponent(a.id)}">${esc(a.name)}</a>${resetLane(w, now)}<span class="when"><b class="${w.resetMs < DAY ? 'acT' : ''}">${esc(fmtDuration(w.resetMs))}</b><span>${esc(resetAt(w.resetsAt, now))}</span></span></li>`; };
+  const none = rest.length ? `<p class="td-rs-note">${esc(rest.map((a) => a.name).join(', '))} ${rest.length === 1 ? 'has' : 'have'} no weekly reset to show (${rest.some((a) => a.needsLogin) ? 'not read, ' : ''}pay per use, no plan limits or not read yet).</p>` : '';
+  return `<section class="td-sec td-resets" data-key="resets" data-testid="resets-week" aria-label="Resets this week"><header><h2>Resets this week</h2><span class="cnt trunc">Next: <b>${esc(first.name)}</b> in ${esc(fmtDuration(fw.resetMs))}</span><a class="td-lnk" href="#accounts">All accounts</a></header>
+    <ul><li class="td-rs ax" aria-hidden="true"><span></span><span></span>${laneAxis(now)}<span></span></li>${on.map(row).join('')}</ul>
+    <p class="td-rs-key"><span class="k f"></span>room until the tick<span class="k w"></span>forecast to run out first<span class="k x"></span>nothing left until the reset</p>${none}</section>`;
+}
 function firstRun(state, accts, tools) {
+  // a computer joined to your others (after a reformat, say) is offered the accounts they share
+  const offered = (state.account_sync && state.account_sync.offered) || 0;
   if (!accts.length) {
     const none = `${tools.some((t) => t.installed) ? 'No account yet' : 'No AI coding tool found'} on ${esc(state.computer || 'this computer')}`;
     return `<div class="page-body td">${hello(none + '.', none + '.')}<section class="panel-card empty-state center"><div class="empty-logo" id="empty-mark"></div><h2>${none}</h2>
       <div class="tool-pick-grid full">${tools.map((t) => `<div class="tool-pick-card"><div class="tool-pick-head"><span class="tool-pick-name">${toolIcon(t.id, 14)} ${esc(t.label)}</span><span class="plan-pill">${t.installed ? 'Installed' : 'Not installed'}</span></div><div class="tool-pick-sup">Supports: ${['Subscription', t.caps.api_key ? 'API key' : '', t.caps.routable ? 'Routed' : ''].filter(Boolean).join(' · ')}</div><button class="btn-secondary" data-act="add-account-for" data-h="${t.id}">Prepare ${esc(t.label)} account</button></div>`).join('')}</div>
-      <div class="row-actions"><button class="btn-primary" data-act="add-account" data-testid="add-account">+ Add first account</button></div></section></div>`;
+      <div class="row-actions">${offered ? `<button class="btn-primary" data-act="accounts-bring" data-testid="firstrun-bring">Bring your ${offered === 1 ? 'account' : offered + ' accounts'} from another computer</button><button class="btn-secondary" data-act="add-account" data-testid="add-account">+ Add an account</button>` : '<button class="btn-primary" data-act="add-account" data-testid="add-account">+ Add first account</button>'}</div></section></div>`;
   }
   const found = `${plural(accts.length, 'account')} found on ${state.computer || 'this computer'}; limits have not been read yet.`;
   return `<div class="page-body td">${hello(esc(found), found)}<section class="panel-card first-run-card"><div class="eyebrow-row"><span class="eyebrow ac">Profiles on ${esc(state.computer || 'this computer')} · ${accts.length} ${accts.length === 1 ? 'profile' : 'profiles'} ready</span><span class="eyebrow-note">Limits not read (—) until first sign-in or refresh</span></div>
@@ -237,13 +253,8 @@ function askPanel(waiting, titles, pinBtn) {
     const term = `<button type="button" class="btn quiet" data-act="show-run" data-run="${esc(r.run)}" title="Bring its terminal to the front" data-testid="ask-terminal">Terminal</button>`;
     let body;
     if (!a) body = `<p class="td-q" data-testid="ask-reason">${esc(r.reason || 'It waits for an answer in its terminal.')}</p><div class="td-opts">${read}${term}</div>`;
-    else if (a.kind === 'question') {
-      const qs = a.input.questions || [];
-      body = qs.length === 1 && !qs[0].multiSelect && (qs[0].options || []).length
-        ? `<p class="td-q" data-testid="ask-question">${esc(qs[0].question)}</p><div class="td-opts">${qs[0].options.map((o) => `<button type="button" class="btn" data-act="home-answer" data-id="${esc(a.id)}" data-v="${esc(o.label)}" ${o.description ? `title="${esc(o.description)}"` : ''} data-testid="ask-opt">${esc(o.label)}</button>`).join('')}${read}</div>`
-        : `<div class="ask td-form">${qs.map((q, i) => `<fieldset class="ask-q" data-q="${i}"><legend>${esc(q.question)}</legend>${(q.options || []).map((o) => `<label class="chk"><input type="${q.multiSelect ? 'checkbox' : 'radio'}" name="ask-${esc(a.id)}-${i}" value="${esc(o.label)}"> <span><b>${esc(o.label)}</b>${o.description ? ` <span class="muted">${esc(o.description)}</span>` : ''}</span></label>`).join('')}</fieldset>`).join('')}
-            <div class="td-opts"><button type="button" class="btn" data-act="ask-send" data-id="${esc(a.id)}" data-testid="ask-send">Send answer</button>${read}</div></div>`;
-    } else {
+    else if (a.kind === 'question') body = askBody(a, { q: 'td-q', opts: 'td-opts', form: 'td-form', extra: read });
+    else {
       body = `<p class="td-q" data-testid="ask-question">Wants to use ${esc(a.tool)}</p><pre class="ask-what mono" tabindex="0" data-testid="ask-what">${esc(a.what || a.tool)}</pre>${a.input.description ? `<p class="small muted" data-testid="ask-desc">${esc(a.input.description)}</p>` : ''}${/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(a.tool) ? '<p class="small muted" data-testid="ask-change">Only the file is named here; the change itself is shown in the terminal.</p>' : ''}
         <div class="td-opts"><button type="button" class="btn" data-act="ask-answer" data-id="${esc(a.id)}" data-behavior="allow" data-testid="ask-allow">Approve once</button><button type="button" class="btn" data-act="ask-answer" data-id="${esc(a.id)}" data-behavior="deny" data-testid="ask-deny">Deny</button>${read}</div>`;
     }
@@ -294,7 +305,7 @@ function launchPanel({ state, accts, tools, m, used, now, today, pcl }) {
     const open = a.openSessions ? `${plural(a.openSessions, 'session')} open${a.computers.length ? ' on ' + a.computers.map((id) => (pcl.find((c) => c.id === id) || {}).name || id).join(', ') : ''}` : '';
     const title = [`${a.name}: ${TOOL[a.tool] || a.tool}${plan ? ', ' + plan : ''}${a.isMain ? ', the main profile' : ''}`, ...said(a), hintOf(a), open, a.measured ? a.windows.map((w) => `${w.label} ${w.left}% left`).join(', ') : ''].filter(Boolean).join('. ');
     return `<button type="button" class="td-unit ${a.needsLogin || lock ? 'is-off' : ''}" data-act="home-select" data-name="${esc(a.id)}" aria-pressed="${sel}" title="${esc(title)}" data-key="lane-${esc(a.id)}" data-testid="lane-${esc(a.id)}">${toolIcon(a.tool, 18)}
-      <span class="u-name"><span class="nm">${esc(a.name)}</span>${sel ? `${rec ? '' : icon('check', true)}<span class="b-sr">selected</span>` : ''}${rec ? `<span class="tag-rec" title="Recommended" data-testid="use-rec">${icon('spark', true)}<span class="lbl">Recommended</span></span>` : ''}${a.isMain ? '<span class="tag-main">main</span>' : ''}</span>
+      <span class="u-name"><span class="nm">${esc(a.name)}</span>${sel ? `${rec ? '' : icon('check', true)}<span class="b-sr">selected</span>` : ''}${rec ? `<span class="tag-rec" title="Recommended" data-testid="use-rec">${icon('spark', true)}<span class="lbl">Recommended</span></span>` : ''}${a.isMain ? '<span class="tag-main">main</span>' : ''}${resetChip(a, now)}</span>
       <span class="u-state ${tone}" data-testid="verdict-${esc(a.id)}">${icon(ico, true)}${esc(word)}</span><span class="u-meters">${unitMeters(a, used, today[a.id])}</span></button>`;
   };
   // why: the recommendation in words; about another account once it is picked, with the way back to the recommended one
@@ -385,12 +396,17 @@ function draw(sheet) {
   // ---- Running now: a row per session; the header counts them per computer, and a count shows that computer's alone
   const live = sessions.filter((s) => s.computer === me).length, others = pcl.slice(1).map((c) => ({ ...c, n: sessions.filter((s) => s.computer === c.id).length })).filter((c) => c.n);
   const livePc = st.livePc !== 'all' && sessions.some((s) => s.computer === st.livePc) ? st.livePc : 'all';
-  const shownSessions = sessions.filter((s) => livePc === 'all' || s.computer === livePc).sort((a, b) => (b.streaming - a.streaming) || ((a.since || 0) - (b.since || 0)));
+  // a family that runs takes one row: a session started by another running one is counted on its parent's row
+  const keyOf = (s) => `${s.tool}/${s.accountId}/${s.id}`, runningKeys = new Set(sessions.filter((s) => s.id).map(keyOf));
+  const linkOf = (s) => (s.id && titles[s.accountId + '/' + s.id] ? titles[s.accountId + '/' + s.id].link : null);
+  const inside = new Map();
+  for (const s of sessions) { const l = linkOf(s); if (l && runningKeys.has(l.parent)) inside.set(l.parent, (inside.get(l.parent) || 0) + 1); }
+  const shownSessions = sessions.filter((s) => { const l = linkOf(s); return !(l && runningKeys.has(l.parent)); }).filter((s) => livePc === 'all' || s.computer === livePc).sort((a, b) => (b.streaming - a.streaming) || ((a.since || 0) - (b.since || 0)));
   const count = (id, text) => (others.length && sessions.some((s) => s.computer === id) ? `<button type="button" class="ov-count ${livePc === id ? 'on' : ''}" aria-pressed="${livePc === id}" data-act="home-live-pc" data-v="${esc(id)}" title="Show only these; again for all">${text}</button>` : `<span>${text}</span>`);
   const runRow = (s) => {
     const mine = s.computer === me, opens = `data-act="open-session" data-profile="${esc(s.accountId)}" data-id="${esc(s.id)}" ${mine ? '' : `data-device="${esc(s.computer)}"`}`;
     return `<li class="td-row" data-key="live-${esc(s.computer)}-${esc(s.id || s.pid)}" data-testid="run-row">${s.tool ? toolIcon(s.tool, 18) : '<span></span>'}<div class="td-main">${s.id ? `<button type="button" class="td-t trunc" ${opens} title="${esc(s.title)}">${esc(s.title)}</button>` : `<span class="td-t trunc">${esc(s.title)}</span>`}<span class="s trunc">${pinMark(s.pkey)}${esc(s.project)}, ${esc(acctName(s.accountId))}${pcl.length > 1 ? `, on ${pcDot(pcl, s.computer)} ${esc(nameOf(pcs, s.computer) || pcl[0].name)}` : ''}</span></div>
-      <span class="td-st"><span class="pill ok" title="${s.streaming ? 'Its account sent tokens in the last minutes' : 'Open'}">${icon('play', true)}Running${s.since ? ' ' + fmtDuration(now - s.since) : ''}</span>${mine && s.id ? needsMark(s.accountId, s.id) : ''}</span>${pinBtn(s.pkey, s.project)}
+      <span class="td-st">${inside.get(keyOf(s)) ? `<a class="a-fam" href="#sessions?live=1" title="Sessions started inside it that run now" data-testid="run-inside">${icon('spark', true)}+${inside.get(keyOf(s))}</a>` : ''}<span class="pill ok" title="${s.streaming ? 'Its account sent tokens in the last minutes' : 'Open'}">${icon('play', true)}Running${s.since ? ' ' + fmtDuration(now - s.since) : ''}</span>${mine && s.id ? needsMark(s.accountId, s.id) : ''}</span>${pinBtn(s.pkey, s.project)}
       ${s.id ? `<button type="button" class="btn sm" ${opens}>${icon('terminal', true)}Follow</button>` : `<button type="button" class="btn sm" data-act="show-window" data-pid="${s.pid}" title="Bring its console window to the front">Show</button>`}</li>`;
   };
   const running = `<section class="td-sec" data-key="running" data-testid="running-now" aria-label="Running now"><header><h2>Running now</h2><span class="cnt ov-counts" title="The local router is ${state.router.running ? 'running on :' + esc(state.router.port) : 'stopped'}" data-testid="running-count">${count(me, `${live} here`)}${others.map((c) => ` · ${count(c.id, `${c.n} on ${esc(c.name)}`)}`).join('')}</span><a class="td-lnk" href="#sessions" data-testid="all-sessions">All sessions</a></header>
@@ -414,7 +430,7 @@ function draw(sheet) {
   const byDev = pcl.map((c) => ({ ...c, tokens: heatmap.reduce((s, dd) => s + (dd.by_device[c.id] || 0), 0) }));
   const toolSeg = segOf('Replies of', [['', 'All', '', 'tool-all'], ...tools.map((h) => [h.id, toolIcon(h.id, 14), h.label, 'tool-' + h.id])], st.harness, 'home-tool', 'tight');
   patch(sheet, `<div class="page-body ov td">${hello(status, say, figures(k, o.heatmap, waiting.length, sessions.length, pcl.length, peers))}
-    <div class="td-grid"><div class="td-left">${askPanel(waiting, titles, pinBtn)}${shelf}<div class="card td-recent" data-testid="today-sessions">${attention(m, accts, d, now)}${running}${pickUp}</div></div>
+    <div class="td-grid"><div class="td-left">${askPanel(waiting, titles, pinBtn)}${shelf}<div class="card td-recent" data-testid="today-sessions">${attention(m, accts, d, now)}${resetsCard(accts, now)}${running}${pickUp}</div></div>
       ${launchPanel({ state, accts, tools, m, used, now, today, pcl })}</div>
     <div class="ov-lower"><section class="panel-card" data-testid="activity"><div class="panel-head"><h2 class="panel-title">Activity, 53 weeks</h2>${peers ? `<span data-testid="activity-pc">${segOf('Year clock computer', [['', 'All', '', 'activity-pc-all'], ...pcl.map((c) => [c.id, `<i class="pc-dot c${c.ci}"></i><span class="pc-name">${esc(c.name)}</span>`, c.name, 'activity-pc-' + c.id])], pcl.some((c) => c.id === st.device) ? st.device : '', 'home-device')}</span>` : ''}</div>
         <div class="year-clock-wrap">${yc.svg}<div class="year-clock-facts"><div><b class="ink">Monday inside</b> · daily tokens</div><div class="muted">Busiest: <b class="ink">${yc.bv ? new Date(yc.best.day + 'T12:00').toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' (' + fmt(yc.bv) + ')' : '—'}</b></div><div class="muted">53-wk total: <b class="ac">${fmt(yc.total)}</b></div>${peers ? `<div class="year-clock-pcs">${byDev.map((c) => `<span><i class="pc-dot c${c.ci} mr"></i>${esc(c.name)}: ${fmt(c.tokens)} (53w)</span>`).join('')}</div>` : ''}</div></div></section>

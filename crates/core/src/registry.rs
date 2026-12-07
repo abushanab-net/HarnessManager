@@ -217,6 +217,20 @@ pub struct ProjectAlias {
     pub merge_into: Option<String>,
 }
 
+/// Account sync, per account: whether this computer offers it to the owner's other computers, and the computer it
+/// was brought from. Kept beside the accounts, not in them: it never travels, and a list without it shares nothing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Sharing {
+    /// Offered to the other computers (`sync::accounts`). Off until the owner picks it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    /// The computer (device id) it was brought from, and that computer's name then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
+}
+
 /// The file's format. 2: an MCP env or header value may be `null` (see `Registry::file_text`).
 const VERSION: u32 = 2;
 
@@ -243,6 +257,12 @@ pub struct Registry {
     pub targets: Vec<Target>,
     #[serde(default)]
     pub projects: Vec<ProjectAlias>,
+    /// Account sync: each account's `Sharing`, by account name. An account not in it is not shared.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sharing: std::collections::BTreeMap<String, Sharing>,
+    /// The owner has answered "which accounts to share" once (`sync::accounts::choose`); until then the window asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share_chosen: bool,
 }
 
 impl Registry {
@@ -362,6 +382,9 @@ impl Registry {
 
     pub fn profile(&self, name: &str) -> Option<&Profile> { self.profiles.iter().find(|p| p.name == name) }
 
+    /// Whether this account is offered to the other computers.
+    pub fn shared(&self, name: &str) -> bool { self.sharing.get(name).is_some_and(|s| s.shared) }
+
     pub fn get(&self, name: &str) -> Result<&Profile> {
         match self.profile(name) {
             Some(p) => Ok(p),
@@ -407,6 +430,7 @@ impl Registry {
     pub fn remove_profile(&mut self, name: &str) -> Result<Profile> {
         let i = self.profiles.iter().position(|p| p.name == name).ok_or_else(|| anyhow::anyhow!("no profile named '{name}'"))?;
         self.targets.retain(|t| t.profile.as_deref() != Some(name));
+        self.sharing.remove(name);
         Ok(self.profiles.remove(i))
     }
 }

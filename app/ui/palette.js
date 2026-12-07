@@ -28,11 +28,11 @@ const navIcon = (id) => icon(NAV[id] || id);
 
 // ---------- what it lists ----------
 // the six destinations of the rail, in its order: the "Go to" list with nothing typed
-const PAGES = [['home', 'What waits for you, what runs now, where you left off'], ['sessions', "Every tool's sessions"], ['accounts', 'Limits and the state of each account'], ['usage', 'Tokens and cost by day, account and model'],
+const PAGES = [['home', 'What waits for you, what runs now, where you left off'], ['sessions', "Every tool's sessions"], ['projects', 'Your pinned projects, and every project with its tokens'], ['accounts', 'Limits and the state of each account'], ['usage', 'Tokens and cost by day, account and model'],
   ['library', 'MCP servers, skills, system prompts, apps and routing'], ['settings', 'Theme, limits, updates, backups']];
 // the pages inside them and beside them, found by typing: Library's tabs, Projects, Computers, the CLI reference
 const TAB_DESC = { mcp: 'shared with every tool', skills: 'shared with every tool', prompts: "each tool's instructions file", apps: 'the tools and their versions', routes: 'providers, routes, the router' };
-const MORE = [['projects', 'Tokens and cost by project'], ['computers', 'Pairing, the hub and sync'], ['cli', 'The hrm commands']];
+const MORE = [['computers', 'Pairing, the hub and sync'], ['cli', 'The hrm commands']];
 
 /** Every row the palette can show, in the order of use: { g (its group), icon, title, name (what a title-start match
  * is measured on; the title when absent), desc, top (listed with nothing typed), and act + data (a button's data-act
@@ -76,7 +76,7 @@ function build() {
   for (const [id, desc] of PAGES) to(navIcon(id), PAGE[id], id === 'sessions' && live ? `${live} running now` : desc, id, {}, { top: true });
   for (const [tab, v, ic2] of LIBRARY) to(icon(ic2), 'Library › ' + PAGE[v], TAB_DESC[tab], 'library', { tab }, { name: PAGE[v] });
   // (Projects is a view of Sessions: the list of every project with its numbers)
-  for (const [id, desc] of MORE) to(navIcon(id), PAGE[id], desc, id === 'projects' ? 'sessions' : id, id === 'projects' ? { list: 'projects' } : {});
+  for (const [id, desc] of MORE) to(navIcon(id), PAGE[id], desc, id, {});
   for (const a of accts) to(toolIcon(a.tool, 18), 'Accounts › ' + a.name, `${label(a.tool)}: Start, limits, sessions`, 'account', { name: a.id }, { name: a.name });
   for (const p of projects) to(navIcon('projects'), 'Projects › ' + p.name, [apart.get(p.key).hint, 'its sessions'].filter(Boolean).join(', '), 'sessions', { project: p.key }, { name: p.name });
   for (const s of settings) to(navIcon('settings'), 'Settings › ' + s.title, '', 'settings', { tab: s.id }, { name: s.title });

@@ -151,6 +151,7 @@ a.td-t:active, button.td-t:active { color: var(--ac-press); }
 .td-unit.is-off .ticon { filter: grayscale(1); opacity: .6; }
 .u-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13.5px; font-weight: 700; line-height: 18px; }
 .u-name .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-name .rs-chip { margin-left: auto; padding-left: 6px; } /* the week's reset, at the row's end before its state */
 .td-unit[aria-pressed="true"] .u-name { color: var(--ac-ink); font-weight: 800; }
 .tag-rec, .tag-main { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 7px; border-radius: var(--radius-pill); font-size: var(--fs-tiny); white-space: nowrap; flex: none; }
 .tag-rec { background: var(--ac-soft); color: var(--ac-ink); font-weight: 700; }
@@ -202,3 +203,17 @@ a.td-t:active, button.td-t:active { color: var(--ac-press); }
   .td-figs { flex-wrap: wrap; row-gap: 6px; }
   .td-fig.td-tok .l > span { display: none; }
 }
+/* Resets this week (home.js resetsCard): a lane per account with an open week, from now to +7 d */
+.td-resets ul { padding: 0 12px 4px; }
+.td-rs { display: grid; grid-template-columns: 16px minmax(90px, 150px) minmax(0, 1fr) 118px; gap: 12px; align-items: center; padding: 5px 0; min-width: 0; }
+.td-rs.ax { padding: 0; }
+.td-rs .nm { font-weight: 600; color: var(--ink-primary); text-decoration: none; }
+.td-rs .nm:hover { color: var(--ac-ink); text-decoration: underline; }
+.td-rs .when { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.2; white-space: nowrap; }
+.td-rs .when b { font-weight: 700; font-variant-numeric: tabular-nums; }
+.td-rs .when span { font-size: var(--fs-tiny); color: var(--ink-dim); }
+.td-rs-key, .td-rs-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 2px 12px 8px; font-size: var(--fs-tiny); color: var(--ink-dim); }
+.td-rs-key .k { width: 14px; height: 8px; border-radius: 2px; display: inline-block; margin-left: 6px; }
+.td-rs-key .k:first-child { margin-left: 0; }
+.td-rs-key .k.f { background: var(--pos-fill); } .td-rs-key .k.w { background: var(--warn-fill); } .td-rs-key .k.x { background: var(--starve-stripe); }
+.u-name:has(.rs-chip) .tag-rec { padding: 0 4px; } .u-name:has(.rs-chip) .tag-rec .lbl { display: none; } .u-name:has(.rs-chip) .tag-rec .ic { display: block; } /* room for the reset countdown: Recommended becomes its spark */

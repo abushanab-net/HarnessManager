@@ -1,7 +1,7 @@
 //! The direct connection's server: HTTPS on `listen_port` with mutual TLS, where the only client certificates
 //! let in are those of paired computers and phones (read from `peers` and `phones` at each handshake, so a
 //! forgotten computer or a revoked phone is refused at once). A computer gets the `/v1` routes: who this is, an
-//! origin's chunk list, a chunk, what runs here now, a transcript and this computer's sealed key vault. A phone
+//! origin's chunk list, a chunk, what runs here now, a transcript, this computer's sealed key vault and the accounts it shares. A phone
 //! gets only the companion API (`/c1`, `crate::companion`): each connection carries who showed which certificate.
 
 use std::net::{IpAddr, SocketAddr};
@@ -121,6 +121,7 @@ pub fn start(ctx: Arc<Ctx>, rt: &tokio::runtime::Handle, bind: IpAddr, port: u16
         .route("/v1/presence", get(presence))
         .route("/v1/transcript/{origin}/{harness}/{profile}/{id}", get(transcript))
         .route("/v1/vault", get(vault))
+        .route("/v1/accounts", get(accounts))
         .route_layer(axum::middleware::from_fn(crate::companion::peers_only))
         .with_state(Served { ctx: ctx.clone(), record: Kept::default(), presence: Kept::default() })
         .merge(crate::companion::router(ctx.clone()));
@@ -224,6 +225,14 @@ async fn vault(State(ctx): State<Arc<Ctx>>) -> Response {
             Ok(b) => (StatusCode::OK, b).into_response(),
             Err(_) => StatusCode::NOT_FOUND.into_response(),
         }
+    }).await
+}
+
+/// The accounts this computer shares, signed: any paired computer may fetch them (definitions only).
+async fn accounts(State(ctx): State<Arc<Ctx>>) -> Response {
+    blocking(move || match crate::sync::accounts::offer_bytes(&ctx) {
+        Ok(b) => (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], b).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }).await
 }
 
