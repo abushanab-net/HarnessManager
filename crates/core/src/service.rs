@@ -658,8 +658,11 @@ pub fn family_graph(ctx: &Ctx) -> Result<crate::links::Graph> { ensure_index(ctx
 
 fn graph(ctx: &Ctx) -> Result<crate::links::Graph> {
     let me = ctx.db.device.clone();
-    let nodes = rows(ctx, &SessionFilter::default(), false)?.into_iter().map(|(l, _)| crate::links::Node {
-        key: l.skey(), local: l.device == me && !l.archived, tokens: l.tokens, open: l.open && !l.archived, started: l.started_at, link: l.link }).collect();
+    let all = rows(ctx, &SessionFilter::default(), false)?;
+    let open: std::collections::HashSet<String> = all.iter().filter(|(l, _)| l.open && !l.archived).map(|(l, _)| l.skey()).collect();
+    let nodes = all.into_iter().map(|(l, _)| crate::links::Node {
+        key: l.skey(), local: l.device == me && !l.archived, tokens: l.tokens, started: l.started_at,
+        open: !l.archived && (l.open || crate::links::sub_agent_running(&l.key, l.link.as_ref(), l.last_active_at, &open)), link: l.link }).collect();
     Ok(crate::links::Graph::new(ctx, nodes))
 }
 
@@ -795,7 +798,7 @@ fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>, g: &crate::lin
         m.device_name = names.get(&m.device).cloned().unwrap_or_else(|| m.device.clone());
         if !l.project_key.is_empty() { m.project_key = l.project_key; m.project_name = l.project_name; }
         m.tags = stags.get(&format!("{}/{}", m.profile, m.id)).cloned().unwrap_or_default();
-        m.open = l.open && !l.archived;
+        m.open = (l.open || g.is_open(&key)) && !l.archived;
         m.open_elsewhere = !l.archived && elsewhere.contains(&m.id);
         if l.archived {
             m.archived = true;
@@ -848,9 +851,11 @@ pub fn session_family(ctx: &Ctx, key: &str) -> Result<serde_json::Value> {
         let mut m = rows.get(&k)?.clone();
         let l = g.link(&k);
         for (f, v) in [("kind", l.as_ref().map(|l| serde_json::json!(l.kind))), ("source", l.as_ref().map(|l| serde_json::json!(l.source))), ("label", l.as_ref().and_then(|l| l.label.clone()).map(serde_json::Value::from)),
-            ("task", l.as_ref().and_then(|l| l.task.clone()).map(serde_json::Value::from)), ("parent", l.as_ref().map(|l| serde_json::json!(l.parent)))] {
+            ("task", l.as_ref().and_then(|l| l.task.clone()).map(serde_json::Value::from)), ("parent", l.as_ref().map(|l| serde_json::json!(l.parent))),
+            ("tool_use_id", l.as_ref().and_then(|l| l.tool_use_id.clone()).map(serde_json::Value::from))] {
             m[f] = v.unwrap_or(serde_json::Value::Null);
         }
+        if g.is_open(&k) { m["open"] = serde_json::json!(true); }
         m["key"] = serde_json::json!(k);
         m["depth"] = serde_json::json!(depth);
         Some(m)

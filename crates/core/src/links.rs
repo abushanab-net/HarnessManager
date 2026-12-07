@@ -117,15 +117,47 @@ impl Graph {
         if child == parent { bail!("a session cannot be tied to itself"); }
         for k in [child, parent] { if !self.knows(k) { bail!("no session {k} in the index"); } }
         if self.up(parent).contains(&child) { bail!("{parent} is below {child}: tying them would make a loop"); }
-        ctx.db.with(|c| Ok(c.execute("insert or replace into session_link(child, parent, kind, source, at) values(?, ?, 'manual', 'you', ?)", params![child, parent, now_ms()])?))?;
-        Ok(())
+        put_yours(ctx, child, parent)
     }
+
+    /// Whether a session counts as running here: a console works in it, or it is a Claude Code sub-agent at work (KL-2).
+    pub fn is_open(&self, key: &str) -> bool { self.info.get(key).is_some_and(|i| i.1) }
 }
 
 /// Untie `child` by your hand: whatever any source says, it stands alone until you tie it again.
-pub fn clear(ctx: &Ctx, child: &str) -> Result<()> {
-    ctx.db.with(|c| Ok(c.execute("insert or replace into session_link(child, parent, kind, source, at) values(?, '', 'manual', 'you', ?)", params![child, now_ms()])?))?;
-    Ok(())
+pub fn clear(ctx: &Ctx, child: &str) -> Result<()> { put_yours(ctx, child, "") }
+
+/// A tie (or, with no parent, an untie) of yours, journaled so your other computers make it too (KL-3). Its time is
+/// later than the one it replaces even when this computer's clock is behind, so every computer keeps it.
+pub(crate) fn put_yours(ctx: &Ctx, child: &str, parent: &str) -> Result<()> {
+    let (device, journal) = (ctx.db.device.clone(), ctx.db.journal);
+    ctx.db.with(|c| {
+        let tx = c.transaction()?;
+        let at: i64 = tx.query_row("select max(?1, coalesce((select at + 1 from session_link where child = ?2 and source = 'you'), 0))", params![now_ms(), child], |r| r.get(0))?;
+        tx.execute("insert or replace into session_link(child, parent, kind, source, at, device) values(?, ?, 'manual', 'you', ?, ?)", params![child, parent, at, device])?;
+        if journal { crate::journal::record_at(&tx, at, "link", child, &serde_json::json!({"parent": parent}))?; }
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// Another computer's tie or untie (`device`, made at `at`), from its journal: it replaces what a tool's process was
+/// seen or Harness Manager said here, and one of yours when it is the later (the computer's id decides between equal times).
+pub(crate) fn apply_journal(tx: &Connection, device: &str, child: &str, parent: &str, at: i64) -> rusqlite::Result<usize> {
+    tx.execute("insert into session_link(child, parent, kind, source, at, device) values(?1, ?2, 'manual', 'you', ?3, ?4)
+        on conflict(child) do update set parent = ?2, kind = 'manual', source = 'you', at = ?3, device = ?4
+        where session_link.source <> 'you' or ?3 > session_link.at or (?3 = session_link.at and ?4 > session_link.device)", params![child, parent, at, device])
+}
+
+/// A Claude Code sub-agent runs inside its parent's process, so no console names it: it counts as running while its parent
+/// is open, its log (the row's key here: `claude|<account>|<path>`) was written in the last two minutes and its
+/// `.meta.json` does not say it finished (KL-2). The file is read only for such a recent sub-agent of an open session.
+pub fn sub_agent_running(row_key: &str, link: Option<&Link>, last_active_at: i64, open: &HashSet<String>) -> bool {
+    let Some((_, path)) = row_key.strip_prefix("claude|").and_then(|k| k.split_once('|')) else { return false };
+    let path = std::path::Path::new(path);
+    link.is_some_and(|l| l.kind == "subagent" && l.source == "tool" && open.contains(&l.parent)) && now_ms() - last_active_at < 120_000
+        && crate::harness::claude::sub_agent(path).is_some()
+        && crate::util::read_json(&path.with_extension("meta.json")).is_none_or(|m| m["finished"] != true)
 }
 
 /// The `hrm run`s started inside another whose sessions both are known now: kept, before either row goes. Over a link
@@ -205,7 +237,7 @@ mod tests {
     fn you_then_the_tool_then_harness_manager_then_what_was_seen_and_a_detach_hides_them_all() {
         let t = tempfile::tempdir().unwrap();
         let ctx = ctx(&t);
-        let put = |child: &str, parent: &str, kind: &str, source: &str| ctx.db.with(|c| Ok(c.execute("insert or replace into session_link values(?, ?, ?, ?, 0)", params![child, parent, kind, source])?)).unwrap();
+        let put = |child: &str, parent: &str, kind: &str, source: &str| ctx.db.with(|c| Ok(c.execute("insert or replace into session_link(child, parent, kind, source, at) values(?, ?, ?, ?, 0)", params![child, parent, kind, source])?)).unwrap();
         ctx.db.kv_set("forked:claude/b/f1", r#"{"account": "a", "at": 1}"#).unwrap();
         put("claude/a/s1", "claude/a/p", "inside", "seen");
         put("claude/b/f1", "claude/a/p", "inside", "seen");
@@ -224,7 +256,7 @@ mod tests {
         let c = g.children("claude/a/p").unwrap();
         assert_eq!((c.n, c.tokens, c.kinds.manual, c.kinds.inside), (2, 20, 1, 1));
         // what is seen later never replaces yours, and Harness Manager's replaces only what was seen
-        ctx.db.with(|c| Ok(c.execute("insert into session_link values('claude/a/s1', 'claude/a/q', 'inside', 'seen', 0) on conflict(child) do nothing", [])?)).unwrap();
+        ctx.db.with(|c| Ok(c.execute("insert into session_link(child, parent, kind, source, at) values('claude/a/s1', 'claude/a/q', 'inside', 'seen', 0) on conflict(child) do nothing", [])?)).unwrap();
         assert_eq!(stored(&ctx)["claude/a/s1"].2, "you");
     }
 
@@ -275,5 +307,47 @@ mod tests {
         let console = |pid, id: &str| RunningConsole { pid, started_at: None, cwd: None, session_id: Some(id.into()) };
         note_seen(&ctx, &[("claude".into(), "a".into(), console(me, "p2")), ("codex".into(), "b".into(), console(up, "c9"))]);
         assert_eq!(stored(&ctx)["claude/a/p2"], ("codex/b/c9".into(), "inside".into(), "seen".into()));
+    }
+
+    /// A computer with sync on through the folder `shared` (as the journal's own tests make one).
+    fn synced(dir: &std::path::Path, name: &str, shared: &std::path::Path) -> Ctx {
+        std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id()));
+        let mut ctx = Ctx::open_at(&dir.join(name), &dir.join("home")).unwrap();
+        ctx.settings.device_name = name.into();
+        ctx.settings.sync_mode = "folder".into();
+        ctx.settings.sync_folder = shared.display().to_string();
+        ctx.save_settings().unwrap();
+        Ctx::open_at(&dir.join(name), &dir.join("home")).unwrap()
+    }
+
+    #[test]
+    fn ties_and_unties_of_yours_reach_your_other_computers_and_the_later_one_holds() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (synced(t.path(), "A", &shared), synced(t.path(), "B", &shared));
+        struct Keys(Vec<String>);
+        impl Drop for Keys { fn drop(&mut self) { for id in &self.0 { let _ = crate::secrets::delete(&crate::sync::peer::identity::target(id)); } } }
+        let _k = Keys(vec![a.settings.device_id.clone(), b.settings.device_id.clone()]);
+        let sync = || for c in [&a, &b, &a, &b] { crate::journal::round(c).unwrap(); };
+        let you = |c: &Ctx, k: &str| stored(c).get(k).filter(|r| r.2 == "you").map(|r| r.0.clone());
+        // B saw c2 running inside p1: A's untie holds over that there too
+        b.db.with(|c| Ok(c.execute("insert into session_link(child, parent, kind, source, at) values('claude/work/c2', 'claude/work/p1', 'inside', 'seen', 0)", [])?)).unwrap();
+        put_yours(&a, "claude/work/c1", "claude/work/p1").unwrap();
+        clear(&a, "claude/work/c2").unwrap();
+        sync();
+        assert_eq!((you(&b, "claude/work/c1"), you(&b, "claude/work/c2")), (Some("claude/work/p1".into()), Some(String::new())));
+        // the later tie wins on both, whichever entry each applies last
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        put_yours(&b, "claude/work/c1", "claude/work/p2").unwrap();
+        sync();
+        assert_eq!((you(&a, "claude/work/c1"), you(&b, "claude/work/c1")), (Some("claude/work/p2".into()), Some("claude/work/p2".into())));
+        // made at the same moment on both: the computer's id decides, the same way on both
+        put_yours(&a, "claude/work/c3", "claude/work/p1").unwrap();
+        put_yours(&b, "claude/work/c3", "claude/work/p2").unwrap();
+        for c in [&a, &b] { c.db.with(|x| Ok(x.execute_batch("update outbox set ts = 5000 where op = 'link' and key = 'claude/work/c3'; update session_link set at = 5000 where child = 'claude/work/c3';")?)).unwrap(); }
+        sync();
+        let winner = if a.settings.device_id > b.settings.device_id { "claude/work/p1" } else { "claude/work/p2" };
+        assert_eq!((you(&a, "claude/work/c3"), you(&b, "claude/work/c3")), (Some(winner.into()), Some(winner.into())));
     }
 }

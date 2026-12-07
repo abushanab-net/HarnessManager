@@ -445,7 +445,12 @@ impl Harness for Claude {
                     ts: first,
                     model: model.into(),
                     project: v["cwd"].as_str().unwrap_or("").into(),
-                    session_id: v["sessionId"].as_str().unwrap_or("").into(),
+                    // a sub-agent's line names its parent's session and its own agent: its spend is the sub-agent's
+                    // session's (`<parent id>.agent-<agentId>`, as the index lists it), not the parent's (KL-11)
+                    session_id: match v["agentId"].as_str().filter(|a| v["isSidechain"] == true && !a.is_empty()) {
+                        Some(a) => format!("{}.agent-{a}", v["sessionId"].as_str().unwrap_or("")),
+                        None => v["sessionId"].as_str().unwrap_or("").into(),
+                    },
                     input: u["input_tokens"].as_i64().unwrap_or(0),
                     output: u["output_tokens"].as_i64().unwrap_or(0),
                     cache_read: u["cache_read_input_tokens"].as_i64().unwrap_or(0),
@@ -458,6 +463,14 @@ impl Harness for Claude {
         }, |r: Result<(Vec<UsageRow>, Option<crate::harness::parse::NewCursor>)>| {
             match r {
                 Ok((rows, cursor)) => {
+                    // a sub-agent's request stored before under its parent's id (an earlier version) is filed under its own;
+                    // only the session id moves, so the account, project and day totals stay as they are
+                    if rows.iter().any(|r| r.session_id.contains(".agent-")) { ctx.db.with(|c| {
+                        for r in rows.iter().filter(|r| r.session_id.contains(".agent-")) {
+                            c.prepare_cached("update usage set session_id = ?1 where request_id = ?2 and session_id <> ?1")?.execute(rusqlite::params![r.session_id, r.request_id])?;
+                        }
+                        Ok(())
+                    })?; }
                     stored += ctx.db.insert_usage(&rows, &prices)?;
                     if let Some(c) = cursor { c.save(ctx)?; }
                 }
@@ -562,7 +575,7 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
     if let Some((parent, _)) = &sub {
         let m = read_json(&path.with_extension("meta.json")).unwrap_or(Value::Null);
         let s = |k: &str| m[k].as_str().filter(|s| !s.is_empty()).map(String::from);
-        meta.link = Some(Link { label: s("agentType"), task: s("description"), depth: m["spawnDepth"].as_u64().unwrap_or(1) as u32, ..Link::new("subagent", "tool", format!("claude/{profile}/{parent}")) });
+        meta.link = Some(Link { label: s("agentType"), task: s("description"), depth: m["spawnDepth"].as_u64().unwrap_or(1) as u32, tool_use_id: s("toolUseId"), ..Link::new("subagent", "tool", format!("claude/{profile}/{parent}")) });
     }
     let side = sub.is_some();
     let mut turns: Vec<Turn> = vec![];
@@ -656,7 +669,7 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
                         "tool_use" => {
                             let tool = b["name"].as_str().unwrap_or("tool").to_string();
                             let input = summarize_input(&tool, &b["input"]);
-                            let mut step = Step { kind: "tool".into(), tool: tool.clone(), input, ..Default::default() };
+                            let mut step = Step { kind: "tool".into(), tool: tool.clone(), input, id: b["id"].as_str().unwrap_or("").into(), ..Default::default() };
                             if matches!(tool.as_str(), "Edit" | "MultiEdit") {
                                 // the result carries the real patch; until then show the requested edit
                                 let old = b["input"]["old_string"].as_str().unwrap_or("");

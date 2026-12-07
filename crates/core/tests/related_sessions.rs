@@ -59,15 +59,52 @@ fn a_claude_sub_agent_is_a_session_of_its_own_and_its_tokens_are_counted_once() 
     assert_eq!((c.n, c.running, c.tokens, c.kinds.subagent), (1, 0, 133, 1));
     assert!(p.link.is_none() && s.children.is_none());
     service::import_usage(&ctx).unwrap();
-    let (n, tokens, parents): (i64, i64, i64) = ctx.db.read(|c| Ok(c.query_row("select count(*), sum(input + output), sum(session_id = ?1) from usage where harness = 'claude'", [PARENT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)).unwrap();
-    assert_eq!((n, tokens, parents), (4, 483, 4), "each request once, every one under the parent's id (its log names the parent)");
-    // its transcript reads its own lines
+    // each request once; the sub-agent's under its own session (KL-11), and the totals by account, project and day whole
+    let counts = |ctx: &Ctx| -> (i64, i64, i64, i64, i64) { ctx.db.read(|c| Ok(c.query_row("select count(*), sum(input + output), sum(session_id = ?1), sum(session_id = ?2),
+        (select sum(input + output) from usage_day where profile = 'claude-main') from usage where harness = 'claude'", [PARENT, SUB], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?)).unwrap() };
+    assert_eq!(counts(&ctx), (4, 483, 2, 2, 483));
+    let stats = |id: &str| { let v = hrm_core::dash::session_stats(&ctx, "claude-main", id).unwrap(); (v["requests"].as_i64().unwrap(), v["tokens"].as_i64().unwrap()) };
+    assert_eq!((stats(PARENT), stats(SUB)), ((2, 350), (2, 133)), "the parent's numbers are its own lines; the sub-agent's, its own");
+    // requests an earlier version filed under the parent move to the sub-agent when its log is read again, and no total moves
+    ctx.db.with(|c| Ok(c.execute_batch(&format!("update usage set session_id = '{PARENT}'; delete from cursors;"))?)).unwrap();
+    service::import_usage(&ctx).unwrap();
+    assert_eq!(counts(&ctx), (4, 483, 2, 2, 483));
+    // its transcript reads its own lines; the parent's step that started it carries the id the sub-agent names (KL-1)
     let t = service::transcript(&ctx, "claude-main", SUB).unwrap();
     assert_eq!(t.turns[0].prompt, "Search the tests for the upload retry.");
+    assert_eq!(l.tool_use_id.as_deref(), Some("toolu_01"));
+    let pt = service::transcript(&ctx, "claude-main", PARENT).unwrap();
+    assert_eq!(pt.turns[0].steps.iter().find(|s| s.kind == "tool").map(|s| s.id.as_str()), Some("toolu_01"));
+    let fam = service::session_family(&ctx, &format!("claude/claude-main/{SUB}")).unwrap();
+    assert_eq!((fam["members"][0]["tool_use_id"].clone(), fam["members"][1]["tool_use_id"].clone()), (serde_json::Value::Null, serde_json::json!("toolu_01")));
     // turned off, the next walk lists them no more
     ctx.settings.related_claude_subagents = false;
     refresh(&ctx, Scope::All).unwrap();
     assert!(!ids(&list(&ctx, "flat")).contains(&SUB));
+}
+
+#[test]
+fn a_claude_sub_agent_runs_while_its_parent_is_open_its_log_is_fresh_and_it_has_not_finished() {
+    let (_dir, ctx) = ctx();
+    let dir = ctx.home.join(".claude").join("projects").join("C--work").join(PARENT).join("subagents");
+    let log = dir.join("agent-a5e1c2d3f4b5a6c7.jsonl");
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let line = serde_json::json!({"type": "assistant", "sessionId": PARENT, "agentId": "a5e1c2d3f4b5a6c7", "isSidechain": true, "cwd": "C:\\work", "timestamp": now,
+        "message": {"id": "msg_s3", "role": "assistant", "model": "claude-haiku-4-5", "content": [{"type": "text", "text": "still looking"}]}});
+    std::fs::write(&log, format!("{}{line}\n", std::fs::read_to_string(&log).unwrap())).unwrap();
+    let meta = |finished: bool| std::fs::write(dir.join("agent-a5e1c2d3f4b5a6c7.meta.json"), serde_json::json!({"agentType": "Explore", "toolUseId": "toolu_01", "finished": finished}).to_string()).unwrap();
+    meta(false);
+    refresh(&ctx, Scope::All).unwrap();
+    let state = || { let v = list(&ctx, "flat"); (row(&v, SUB).open, row(&v, PARENT).children.as_ref().unwrap().running) };
+    assert_eq!(state(), (false, 0), "its parent is not open");
+    // the parent's console works in it (no console runs in the sandbox: the column says so)
+    let open = || ctx.db.with(|c| Ok(c.execute("update sessions set open = 1 where id = ?", [PARENT])?)).unwrap();
+    open();
+    assert_eq!(state(), (true, 1));
+    let fam = service::session_family(&ctx, &format!("claude/claude-main/{PARENT}")).unwrap();
+    assert_eq!(fam["members"][1]["open"], true);
+    meta(true);
+    assert_eq!(state(), (false, 0), "it says it finished");
 }
 
 #[test]

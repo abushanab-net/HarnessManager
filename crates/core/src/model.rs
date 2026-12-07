@@ -191,10 +191,13 @@ pub struct Link {
     /// Steps below the top of its family: 1 for a direct child.
     #[serde(default)]
     pub depth: u32,
+    /// The parent's tool call that started it (Claude Code's `toolUseId`): the parent's transcript step with this `id`.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
 }
 
 impl Link {
-    pub fn new(kind: &str, source: &str, parent: String) -> Link { Link { kind: kind.into(), source: source.into(), parent, label: None, task: None, depth: 1 } }
+    pub fn new(kind: &str, source: &str, parent: String) -> Link { Link { kind: kind.into(), source: source.into(), parent, label: None, task: None, depth: 1, tool_use_id: None } }
 }
 
 /// A session's family below it: how many, how many are open now, their tokens, and how many of each kind of link.
@@ -256,6 +259,9 @@ pub struct Step {
     pub status: String,
     pub error: String,
     pub duration_ms: Option<i64>,
+    /// The tool call's own id where the tool logs one (Claude Code's `tool_use` id), "" otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     /// For edits: file path and unified-ish diff text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<Change>,
