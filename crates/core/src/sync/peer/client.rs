@@ -227,6 +227,10 @@ pub fn pull_all(ctx: &Ctx) {
                 if let Err(e) = crate::sync::vault::take(ctx, &p.id, &b) { crate::log::warn(&format!("key sync: {}: {e:#}", p.name)); }
             }
         }
+        // the accounts it shares: a computer of a version before account sync has none to give
+        if let Ok(b) = c.bytes("/v1/accounts", crate::sync::accounts::MAX_BYTES) {
+            if let Err(e) = crate::sync::accounts::take(ctx, &p.id, &b) { crate::log::warn(&format!("accounts: {}: {e:#}", p.name)); }
+        }
     }
     let connected: HashSet<&str> = via.iter().map(|v| v.0.id.as_str()).collect();
     let mut known: BTreeSet<String> = peers.iter().map(|p| p.id.clone()).collect();

@@ -77,6 +77,7 @@ pub(crate) fn refresh_profiles(ctx: &Ctx, reg: &Registry, names: &[String], all:
     let mut rep = Report::default();
     let mut to_journal: Vec<SessionMeta> = vec![];
     let mut infos: HashMap<String, ProjectInfo> = HashMap::new();
+    let mut consoles = vec![];
     for p in reg.profiles.iter().filter(|p| names.contains(&p.name)) {
         let h = harness::of(p);
         // by its changed files alone when each is a file, or a session's file that went: a folder that came, went or
@@ -97,7 +98,10 @@ pub(crate) fn refresh_profiles(ctx: &Ctx, reg: &Registry, names: &[String], all:
         rep.sessions += list.len();
         reconcile(ctx, h, p, list, open.as_ref(), only.as_deref(), &mut res, &mut infos, &mut to_journal, &mut rep)?;
         if only.is_some() { set_open(ctx, h, p, &running)?; }
+        if all { consoles.extend(running.into_iter().map(|r| (h.id().to_string(), p.name.clone(), r))); }
     }
+    // a walk sees every account's consoles: the ones started inside another session are kept as such
+    if all { crate::links::note_seen(ctx, &consoles); }
     // the other computers learn of this one's sessions here, once their projects are known
     if let Err(e) = ctx.db.journal_sessions(&to_journal) { crate::log::warn(&format!("journal: sessions: {e:#}")); }
     ctx.db.with(|c| {
@@ -191,10 +195,14 @@ fn reconcile(ctx: &Ctx, h: &dyn Harness, p: &Profile, list: Vec<SessionMeta>, op
 /// minute, so a session whose console closed stops showing as live without a file change).
 pub fn mark_open(ctx: &Ctx) -> Result<()> {
     let reg = ctx.registry()?;
+    let mut consoles = vec![];
     for p in &reg.profiles {
         let h = harness::of(p);
-        set_open(ctx, h, p, &h.running(ctx, p))?;
+        let running = h.running(ctx, p);
+        set_open(ctx, h, p, &running)?;
+        consoles.extend(running.into_iter().map(|r| (h.id().to_string(), p.name.clone(), r)));
     }
+    crate::links::note_seen(ctx, &consoles);
     Ok(())
 }
 
@@ -352,15 +360,26 @@ pub(crate) mod tests {
         assert_eq!((parsed.prompts, parsed.last_active_at), (2, harness::parse::ts_ms("2026-11-06T09:00:00.000Z")));
         // a path under no account's folder refreshes nothing
         assert_eq!(refresh(&ctx, Scope::Paths(vec![t.path().join("elsewhere.jsonl")])).unwrap().profiles, 0);
-        // a sub-agent's log lies deeper than the sessions and is none: nothing is listed for it, as a walk lists nothing
+        // a sub-agent's log lies deeper than the sessions and is a session of its own: its first write lists the account
         let sub = f2.with_extension("").join("subagents").join("agent-1.jsonl");
         std::fs::create_dir_all(sub.parent().unwrap()).unwrap();
         std::fs::write(&sub, format!("{line}\n")).unwrap();
         let r = refresh(&ctx, Scope::Paths(vec![sub.clone()])).unwrap();
+        assert_eq!((r.profiles, r.sessions, r.changed, r.removed), (1, 3, 1, 0), "{r:?}");
+        assert!(ids(&ctx, &SessionFilter::default()).contains(&"s2.agent-1".to_string()));
+        // what else lies there (a tool's output) is none: nothing is listed for it, as a walk lists nothing
+        let out = f2.with_extension("").join("tool-results").join("r1.txt");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        std::fs::write(&out, "output").unwrap();
+        let r = refresh(&ctx, Scope::Paths(vec![out])).unwrap();
         assert_eq!((r.profiles, r.sessions, r.changed, r.removed), (1, 0, 0, 0), "{r:?}");
         // a folder among the changed paths can bring or take any number of files: the account is listed whole
         let r = refresh(&ctx, Scope::Paths(vec![sub.parent().unwrap().to_path_buf()])).unwrap();
-        assert_eq!((r.sessions, r.changed, r.removed), (2, 0, 0), "{r:?}");
+        assert_eq!((r.sessions, r.changed, r.removed), (3, 0, 0), "{r:?}");
+        // the sub-agent's log that went is dropped by its path alone
+        std::fs::remove_dir_all(f2.with_extension("")).unwrap();
+        let r = refresh(&ctx, Scope::Paths(vec![sub.clone()])).unwrap();
+        assert_eq!((r.sessions, r.changed, r.removed), (0, 0, 1), "{r:?}");
         // a session's file that went is dropped by its path alone, and the other row stays
         std::fs::remove_file(&f2).unwrap();
         let r = refresh(&ctx, Scope::Paths(vec![f2.clone()])).unwrap();

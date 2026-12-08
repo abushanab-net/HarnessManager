@@ -133,7 +133,16 @@ action('mcp-info', async (el) => {
 
 action('mcp-new', () => editMcp(''));
 action('mcp-edit', (el) => editMcp(el.dataset.name));
+/** Share a Library item with your other computers (account sync, sync/library.rs), or stop: a menu item, only while
+ * this computer syncs with another. `kind` is mcp, prompt or skill; a prompt is named by its id. */
+export const shareItem = (kind, name) => {
+  const sync = S.state && S.state.account_sync, c = S.cache.computers;
+  if (!sync || !c || (c.mode === 'off' && !(c.peers || []).length)) return [];
+  const on = ((sync.library || {})[kind === 'prompt' ? 'prompts' : kind === 'skill' ? 'skills' : 'mcp'] || []).includes(name);
+  return [{ label: on ? 'Stop sharing with my other computers' : 'Share with my other computers', testid: 'share-item', run: () => mutate(() => call('library_share', { kind, name, on: !on }), on ? 'No longer shared' : 'Shared. Your other computers can bring it.') }];
+};
 action('mcp-menu', (el) => openMenu(el, [
+  ...shareItem('mcp', el.dataset.name),
   { label: 'Where it is written', run: () => document.querySelector(`[data-testid="mcp-info-${CSS.escape(el.dataset.name)}"]`)?.click() },
   { label: 'Copy as JSON', run: async () => {
     const it = (await call('items')).mcp.find((m) => m.name === el.dataset.name);

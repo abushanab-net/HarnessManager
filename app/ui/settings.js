@@ -26,7 +26,7 @@ const pick = (key, cur, opts, testid) => seg(key.replaceAll('_', ' '), opts, cur
 const field = (id, label, extra = '') => `<input id="${id}" aria-label="${esc(label)}" ${extra}>`;
 const pathv = (v, none, testid = '') => `<span class="pathv ${v ? 'mono' : 'is-none'} trunc" title="${esc(v || '')}" ${testid ? `data-testid="${testid}"` : ''}>${esc(v || none)}</span>`;
 /** Each section's mark in the list. */
-const MARK = { appearance: 'brush', window: 'monitor', updates: 'refresh', limits: 'usage', connections: 'plug', log: 'list', maintenance: 'box', backups: 'shield', archive: 'archive' };
+const MARK = { appearance: 'brush', window: 'monitor', sessions: 'chat', updates: 'refresh', limits: 'usage', connections: 'plug', log: 'list', maintenance: 'box', backups: 'shield', archive: 'archive' };
 const btn = (label, act, extra = '') => `<button class="btn sm" data-act="${act}" ${extra}>${label}</button>`;
 const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 const stamp = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -53,6 +53,10 @@ function sections(st, b, ar, path) {
       + row('cli-path', 'hrm on the PATH', '', !path ? 'Could not read the terminal PATH.' : path.on_path ? 'New terminals find this copy of hrm.' : 'New terminals do not find this copy of hrm.',
         (path?.can_add ? btn('Add', 'cli-path', 'data-add="true" aria-label="Add hrm to the PATH"') : '')
         + (path?.can_remove ? btn('Remove', 'cli-path', 'aria-label="Remove hrm from the PATH"') : ''))],
+    ['sessions', 'Sessions',
+      row('related', 'Group sub-agents and forks', info('related', 'A session started by another (a sub-agent, a fork, or a tool run from inside it) shows under the session that started it, on Sessions, Today and a project’s page.<br><b>Default: on.</b> Off: every session is a row of its own, as before.'), 'Under the session that started them.', toggle('related_group', s.related_group !== false, 'Group sub-agents and forks', 'st-related-group'))
+      + row('related-claude', 'Claude Code sub-agents', info('related-claude', 'Claude Code keeps each sub-agent’s log in its session’s folder. On, they are listed under their session, with their task and their tokens.<br><b>Default: on.</b> Off takes effect at the next full refresh.'), 'Read from each session’s folder.', toggle('related_claude_subagents', s.related_claude_subagents !== false, 'List Claude Code sub-agents', 'st-related-claude'))
+      + row('related-inside', 'Sessions started inside another', info('related-inside', 'A tool started from inside a session (Claude running <span class="mono">codex exec</span>, for one) is tied to it: by the mark <span class="mono">hrm run</span> gives every session it starts, or by its parent process while it runs. Nothing is sent anywhere.<br><b>Default: on.</b>'), 'Across tools and accounts.', toggle('related_inside', s.related_inside !== false, 'Link sessions started inside another', 'st-related-inside'))],
     ['updates', 'Updates',
       row('self', 'Harness Manager', info('self', 'New versions are looked for at launch and every hour; only signed updates are installed.<br><b>Default: checks at launch and every hour.</b>'), selfUpd && selfUpd.version ? `Version <b>${esc(selfUpd.version)}</b> is available; you have ${esc(st.version)}.${selfUpd.notes ? ' ' + esc(selfUpd.notes) : ''} Signed updates only.` : `Version ${esc(st.version)}${selfUpd ? ', the newest' : ''}. Signed updates only.`,
         selfUpd && selfUpd.version ? '<button class="btn sm tonal" data-act="self-install" data-testid="self-install">Update and restart…</button>' : btn('Check for updates', 'self-check', 'data-testid="self-check"'))

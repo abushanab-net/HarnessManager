@@ -13,8 +13,10 @@ use crate::{opt, s, AppState};
 pub fn sessions(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let mut f: SessionFilter = serde_json::from_value(a["filter"].clone()).unwrap_or_default();
     f.scope = f.scope.or_else(|| opt(a, "scope"));
-    Ok(json!({"groups": service::grouped_sessions(ctx, &f, a["group"].as_str().unwrap_or("project"))?, "total": service::sessions_total(ctx, &f)?,
-        "tools": service::sessions_by_tool(ctx, &f)?}))
+    // one family graph for the groups and both counts (KL-8)
+    let g = service::family_graph(ctx)?;
+    Ok(json!({"groups": service::grouped_sessions_in(ctx, &f, a["group"].as_str().unwrap_or("project"), Some(&g))?, "total": service::sessions_total_in(ctx, &f, Some(&g))?,
+        "tools": service::sessions_by_tool_in(ctx, &f, Some(&g))?}))
 }
 
 // with `device` another computer's: its fetched transcript (phase 3)
@@ -120,6 +122,13 @@ pub fn tag_set(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     service::tag_set(ctx, &s(a, "kind")?, &s(a, "key")?, &tags)?;
     Ok(json!(true))
 }
+
+// related sessions: a tie of yours (`{child, parent}`, session keys `<harness>/<profile>/<id>`), an untie (`{child}`), and a family for the timeline (`{key}`)
+pub fn session_link_set(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { service::session_link_set(ctx, &s(a, "child")?, &s(a, "parent")?)?; Ok(json!(true)) }
+
+pub fn session_link_clear(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { service::session_link_clear(ctx, &s(a, "child")?)?; Ok(json!(true)) }
+
+pub fn session_family(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { service::session_family(ctx, &s(a, "key")?) }
 
 pub fn tag_list(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
     Ok(json!(ctx.db.tag_list()?.into_iter().map(|(t, s, p)| json!({"tag": t, "sessions": s, "projects": p})).collect::<Vec<_>>()))

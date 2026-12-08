@@ -216,7 +216,8 @@ async fn sessions(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>, Q
     let page = q.cursor.unwrap_or(0);
     if !(0..i64::MAX / SESSIONS_PER_PAGE).contains(&page) { return (StatusCode::BAD_REQUEST, Json(json!({"error": "no such page"}))).into_response(); }
     answer(blocking(move || {
-        let f = SessionFilter { scope: Some("here".into()), per: Some(SESSIONS_PER_PAGE), page: Some(page), ..Default::default() };
+        // flat: a phone's page is SESSIONS_PER_PAGE rows, as its cursor counts them
+        let f = SessionFilter { scope: Some("here".into()), per: Some(SESSIONS_PER_PAGE), page: Some(page), subagents: Some("flat".into()), ..Default::default() };
         let list = service::sessions(&ctx, &f)?;
         let runs = hooks::runs(&ctx)?;
         let me = computer(&ctx);
@@ -224,7 +225,8 @@ async fn sessions(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>, Q
             let run = runs.iter().find(|r| !s.id.is_empty() && r.session_id == s.id && r.profile == s.profile);
             let mut v = json!(api::Session { harness: s.harness.clone(), profile: s.profile.clone(), id: s.id.clone(), title: if p.grants.transcripts { s.title.clone() } else { String::new() }, project: s.project_name.clone(),
                 project_key: (!s.project_key.is_empty()).then(|| history::project_key(&s.project_key)), computer: me.clone(),
-                state: run.map(|r| r.state.clone()).unwrap_or_default(), open: s.open, last_active_at: s.last_active_at });
+                state: run.map(|r| r.state.clone()).unwrap_or_default(), open: s.open, last_active_at: s.last_active_at,
+                parent: s.link.as_ref().map(|l| l.parent.clone()), children: s.children.as_ref().map(|c| api::Family { n: c.n, running: c.running }) });
             if let Some(r) = run { v["run"] = json!(r.run); v["state_version"] = json!(r.version); v["actions"] = run_actions(); }
             v
         }).collect();

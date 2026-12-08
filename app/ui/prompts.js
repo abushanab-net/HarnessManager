@@ -4,7 +4,7 @@
 
 import { S, call, view, toast, attempt, mutate, changed, confirmDialog, action, render, shownTools, patch } from './core.js';
 import { esc, toolIcon, icon } from './lib.js';
-import { badge } from './mcp.js';
+import { badge, shareItem } from './mcp.js';
 import { libHead, plural } from './parts.js';
 
 const FILE = { claude: 'CLAUDE.md', codex: 'AGENTS.md', opencode: 'AGENTS.md', agy: 'GEMINI.md', pi: 'AGENTS.md', omp: 'AGENTS.md' };
@@ -40,7 +40,7 @@ view('prompts', async (sheet) => {
         ${where}
         ${sel ? `<label class="b-sr" for="pr-body">Prompt text</label><textarea id="pr-body" class="mono" rows="12" data-f="body">${esc(draft.body)}</textarea>
           <div class="b-toolbar"><span class="muted">${inFile(sel) ? 'This prompt is in the file now.' : sel.enabled ? 'Saved here, but the file holds other text.' : 'Not in the file yet.'}</span>
-            <button class="btn sm quiet danger" data-act="prompt-delete" data-id="${esc(sel.id)}">Delete…</button><button class="btn sm" data-act="prompt-sel" data-id="">Show live file</button>
+            ${shareItem('prompt', sel.id).map((it) => `<button class="btn sm quiet" data-act="prompt-share" data-id="${esc(sel.id)}" data-testid="prompt-share">${esc(it.label)}</button>`).join('')}<button class="btn sm quiet danger" data-act="prompt-delete" data-id="${esc(sel.id)}">Delete…</button><button class="btn sm" data-act="prompt-sel" data-id="">Show live file</button>
             ${inFile(sel) ? '' : `<button class="btn sm" data-act="prompt-enable" data-id="${esc(sel.id)}" data-testid="prompt-enable">${sel.enabled ? 'Write to the file' : 'Use this prompt'}</button>`}<button class="btn sm tonal" data-act="prompt-save" data-id="${esc(sel.id)}" data-testid="prompt-save">Save</button></div>`
         : `<pre class="b-live-prompt mono" tabindex="0" aria-label="The file's text">${esc(live ? live.body || '(the file is empty)' : `No profile of ${t.label} yet.`)}</pre>`}</div></div></section></div>`);
 });
@@ -59,6 +59,7 @@ action('prompt-save', async (el) => {
   if (await mutate(() => call('prompt_save', { id: el.dataset.id, ...v }), 'Saved')) delete drafts[el.dataset.id];
 });
 // saves, then writes the file; what the file held before is saved as a prompt first (the backend does that)
+action('prompt-share', (el) => { const it = shareItem('prompt', el.dataset.id)[0]; if (it) it.run(); });
 action('prompt-enable', async (el) => {
   if (!(await attempt(() => call('prompt_save', { id: el.dataset.id, ...typed() })))) return;
   delete drafts[el.dataset.id];

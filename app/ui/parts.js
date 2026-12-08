@@ -7,7 +7,7 @@ import { esc, icon } from './lib.js';
 /** Every view's stable name: the head's title, the lit item in the sidebar and the window's title. A detail view
  * (an account, a session, an MCP server being edited) carries the name of the page it belongs to. */
 export const PAGE = {
-  home: 'Today', sessions: 'Sessions', session: 'Sessions', projects: 'Projects', accounts: 'Accounts', account: 'Accounts', usage: 'Usage',
+  home: 'Today', sessions: 'Sessions', session: 'Sessions', projects: 'Projects', project: 'Projects', pinned: 'Projects', accounts: 'Accounts', account: 'Accounts', usage: 'Usage',
   library: 'Library', computers: 'Computers', mcp: 'MCP servers', 'mcp-edit': 'MCP servers', skills: 'Skills', prompts: 'System prompts',
   routing: 'API keys & routing', apps: 'Apps', cli: 'CLI reference', settings: 'Settings',
 };
@@ -15,7 +15,7 @@ export const PAGE = {
 /** The Daybook rail has six destinations; every view belongs to one, which is the item lit while the view shows.
  * Computers has no item: it is reached from the computer switcher in the top bar, which is marked instead. */
 export const RAIL = {
-  home: 'home', sessions: 'sessions', session: 'sessions', projects: 'sessions', accounts: 'accounts', account: 'accounts', usage: 'usage',
+  home: 'home', sessions: 'sessions', session: 'sessions', projects: 'projects', project: 'projects', pinned: 'projects', accounts: 'accounts', account: 'accounts', usage: 'usage',
   library: 'library', mcp: 'library', 'mcp-edit': 'library', skills: 'library', prompts: 'library', routing: 'library', apps: 'library',
   settings: 'settings', cli: 'settings', computers: '',
 };
@@ -62,3 +62,23 @@ export const needsAttention = (p, now = Date.now()) => (p.kind === 'subscription
 
 /** "1 account", "3 accounts"; a third argument gives an irregular plural ("1 session is", "2 sessions are"). */
 export const plural = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+/** A tool's question (Claude Code's AskUserQuestion: `questions`, each with a `header`, `options` of `label`,
+ * `description` and an optional `preview`, and `multiSelect`), drawn one way for Today and a session's page. One
+ * question with one choice and no previews: each option a button that answers at one press, and Other… opens a line
+ * for the person's own words. Anything else: a form, a question to a fieldset (radios, or checkboxes for a choice of
+ * many), the preview of the option in focus beside its options, and a line of one's own words under each, as the
+ * tool's own prompt always offers "Other". `c`: the caller's classes (`q` the question, `opts` the row of buttons,
+ * `form` the form) and `extra`, markup after the buttons (Today's Read the session first). */
+export function askBody(a, c = {}) {
+  const qs = a.input.questions || [], id = esc(a.id), hdr = (q) => (q.header ? `<span class="ask-hdr" data-testid="ask-header">${esc(q.header)}</span> ` : '');
+  const own = (i, q) => `<label class="ask-own"><span class="ask-own-l">${q.multiSelect ? 'Also, in your words' : 'Other'}</span><input type="text" class="ask-own-in" maxlength="2000" placeholder="Type your own answer" aria-label="Your own answer to: ${esc(q.question)}" data-testid="ask-other"></label>`;
+  const q0 = qs[0];
+  if (qs.length === 1 && !q0.multiSelect && (q0.options || []).length && !q0.options.some((o) => o.preview)) {
+    return `<p class="${c.q || ''}" data-testid="ask-question">${hdr(q0)}${esc(q0.question)}</p><div class="${c.opts || ''}">${q0.options.map((o) => `<button type="button" class="btn" data-act="home-answer" data-id="${id}" data-v="${esc(o.label)}" ${o.description ? `title="${esc(o.description)}"` : ''} data-testid="ask-opt">${esc(o.label)}</button>`).join('')}<button type="button" class="btn quiet" data-act="ask-other" aria-expanded="false" title="Answer in your own words" data-testid="ask-other-open">Other…</button>${c.extra || ''}</div>
+      <div class="ask ask-ownrow" data-q="0" hidden>${own(0, q0)}<button type="button" class="btn tonal" data-act="ask-send" data-id="${id}" data-testid="ask-send">Send</button></div>`;
+  }
+  const prev = (q, i) => { const first = (q.options || []).find((o) => o.preview); return first ? `<pre class="ask-prev mono" data-q="${i}" tabindex="0" aria-live="polite" data-testid="ask-preview">${esc(first.preview)}</pre>` : ''; };
+  return `<div class="ask ${c.form || ''}">${qs.map((q, i) => `<fieldset class="ask-q ${(q.options || []).some((o) => o.preview) ? 'has-prev' : ''}" data-q="${i}"><legend>${hdr(q)}${esc(q.question)}</legend><div class="ask-ch">${(q.options || []).map((o) => `<label class="chk"><input type="${q.multiSelect ? 'checkbox' : 'radio'}" class="ask-o" name="ask-${id}-${i}" value="${esc(o.label)}" ${o.preview ? `data-prev="${esc(o.preview)}"` : ''}> <span><b>${esc(o.label)}</b>${o.description ? ` <span class="muted">${esc(o.description)}</span>` : ''}</span></label>`).join('')}${own(i, q)}</div>${prev(q, i)}</fieldset>`).join('')}
+    <div class="${c.opts || ''}"><button type="button" class="btn tonal" data-act="ask-send" data-id="${id}" data-testid="ask-send">Send answer</button>${c.extra || ''}</div></div>`;
+}

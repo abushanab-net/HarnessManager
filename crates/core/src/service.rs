@@ -537,6 +537,10 @@ pub struct SessionFilter {
     pub per: Option<i64>,
     #[serde(default)]
     pub page: Option<i64>,
+    /// Related sessions: "nested" (each under the session that started it, paged by the top ones), "flat" (every
+    /// row as before) or "hidden" (only the sessions no other started). None: nested while `related_group` is on, else flat.
+    #[serde(default)]
+    pub subagents: Option<String>,
 }
 
 /// The SQL that keeps a usage query to this computer when `scope` is "here", as parameter `?n`.
@@ -563,11 +567,12 @@ pub struct ProjectGroup {
 /// The index as the pages read it: this computer's rows (the scans' cache rows), the other computers' (merged
 /// journal rows) and the archived ones, with the promoted columns. `rid` is the rowid the search table knows.
 /// Parameter 1 is this computer's id.
-const ROWS: &str = "select rowid as rid, key, device, profile, harness, id, title, cwd, started_at, last_active_at, tokens, project_key, project_name, open, 0 as archived, json
+const ROWS: &str = "select rowid as rid, key, device, profile, harness, id, title, cwd, started_at, last_active_at, tokens, project_key, project_name, open, 0 as archived, json_extract(json, '$.link') as link, json
       from sessions where device <> ?1 or instr(key, '|') > 0
     union all
     select 0, key, device, profile, harness, id, coalesce(json_extract(json, '$.title'), ''), coalesce(json_extract(json, '$.cwd'), ''), coalesce(json_extract(json, '$.started_at'), 0),
-      coalesce(json_extract(json, '$.last_active_at'), 0), coalesce(json_extract(json, '$.tokens'), 0), coalesce(json_extract(json, '$.project_key'), ''), coalesce(json_extract(json, '$.project_name'), ''), 0, 1, json
+      coalesce(json_extract(json, '$.last_active_at'), 0), coalesce(json_extract(json, '$.tokens'), 0), coalesce(json_extract(json, '$.project_key'), ''), coalesce(json_extract(json, '$.project_name'), ''), 0, 1,
+      json_extract(json, '$.link'), json
       from archived";
 
 /// The FTS5 query for a search string: each word as a prefix, all required; empty when there is no word.
@@ -600,6 +605,8 @@ fn filter_sql(ctx: &Ctx, f: &SessionFilter) -> (String, Vec<rusqlite::types::Val
         q.w.push(format!("((profile || '/' || id) in (select key from tags where kind = 'session' and tag = {a}) or project_key in (select key from tags where kind = 'project' and tag = {b}))"));
     }
     if let Some(d) = &f.day { let a = q.arg(d.clone()); q.w.push(format!("date(last_active_at / 1000, 'unixepoch', 'localtime') = {a}")); }
+    // with families off (and no choice in the filter), OpenCode's child sessions stay out, as they did before (KL-9)
+    if f.subagents.is_none() && !ctx.settings.related_group { q.w.push("not (harness = 'opencode' and coalesce(json_extract(link, '$.source'), '') = 'tool')".into()); }
     if let Some(s) = f.query.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
         let (a, b) = (q.arg(s.clone()), q.arg(s.clone()));
         let mut parts = vec![format!("instr(lower(title), {a}) > 0"), format!("instr(lower(id), {b}) > 0")];
@@ -610,13 +617,14 @@ fn filter_sql(ctx: &Ctx, f: &SessionFilter) -> (String, Vec<rusqlite::types::Val
     (if q.w.is_empty() { "1".into() } else { q.w.join(" and ") }, q.p)
 }
 
-/// A row of the index without its JSON: enough to group, count and sum.
+/// A row of the index without its JSON: enough to group, count, sum and tie to its parent. `key` is the row's own.
 #[derive(Debug, Clone)]
-struct Lite { device: String, profile: String, harness: String, id: String, project_key: String, project_name: String, tokens: i64, last_active_at: i64, open: bool, archived: bool }
+struct Lite { key: String, device: String, profile: String, harness: String, id: String, project_key: String, project_name: String, tokens: i64, started_at: i64, last_active_at: i64,
+    open: bool, archived: bool, link: Option<Link> }
 
-fn lite_of(m: &SessionMeta) -> Lite {
-    Lite { device: m.device.clone(), profile: m.profile.clone(), harness: m.harness.clone(), id: m.id.clone(), project_key: m.project_key.clone(), project_name: m.project_name.clone(),
-        tokens: m.tokens, last_active_at: m.last_active_at, open: m.open, archived: m.archived }
+impl Lite {
+    /// Its session key, as links name it.
+    fn skey(&self) -> String { format!("{}/{}/{}", self.harness, self.profile, self.id) }
 }
 
 /// The rows a filter matches, newest first, paged when the filter says so; the JSON only when asked for.
@@ -625,23 +633,127 @@ fn rows(ctx: &Ctx, f: &SessionFilter, with_json: bool) -> Result<Vec<(Lite, Stri
     let json = if with_json { "json" } else { "''" };
     let (limit, offset) = (f.per.unwrap_or(-1), f.per.map(|per| per * f.page.unwrap_or(0).max(0)).unwrap_or(0));
     ctx.db.read(|c| {
-        let mut st = c.prepare(&format!("select device, profile, harness, id, project_key, project_name, tokens, last_active_at, open, archived, {json} from ({ROWS}) where {w} order by last_active_at desc, archived, key limit {limit} offset {offset}"))?;
+        let mut st = c.prepare(&format!("select device, profile, harness, id, project_key, project_name, tokens, last_active_at, open, archived, {json}, key, started_at, link from ({ROWS}) where {w} order by last_active_at desc, archived, key limit {limit} offset {offset}"))?;
         let v = st.query_map(rusqlite::params_from_iter(p), |r| Ok((Lite { device: r.get(0)?, profile: r.get(1)?, harness: r.get(2)?, id: r.get(3)?, project_key: r.get(4)?, project_name: r.get(5)?,
-            tokens: r.get(6)?, last_active_at: r.get(7)?, open: r.get::<_, i64>(8)? != 0, archived: r.get::<_, i64>(9)? != 0 }, r.get::<_, String>(10)?)))?.collect::<rusqlite::Result<_>>()?;
+            tokens: r.get(6)?, last_active_at: r.get(7)?, open: r.get::<_, i64>(8)? != 0, archived: r.get::<_, i64>(9)? != 0, key: r.get(11)?, started_at: r.get(12)?,
+            link: r.get::<_, Option<String>>(13)?.and_then(|l| serde_json::from_str(&l).ok()) }, r.get::<_, String>(10)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })
 }
 
-/// How many sessions a filter matches (its paging apart).
-pub fn sessions_total(ctx: &Ctx, f: &SessionFilter) -> Result<i64> {
+/// How a filter lists related sessions: its own `subagents`, else nested while `related_group` is on.
+fn mode(ctx: &Ctx, f: &SessionFilter) -> Result<&'static str> {
+    Ok(match f.subagents.as_deref() {
+        None => if ctx.settings.related_group { "nested" } else { "flat" },
+        Some("nested") => "nested",
+        Some("flat") => "flat",
+        Some("hidden") => "hidden",
+        Some(m) => bail!("subagents is nested, flat or hidden, not {m}"),
+    })
+}
+
+/// Every session's link and family, over the whole index (whatever the filter: a family is counted whole).
+/// The family graph of the whole index, built once by a read that lists, counts and groups (the app's `sessions`).
+pub fn family_graph(ctx: &Ctx) -> Result<crate::links::Graph> { ensure_index(ctx)?; graph(ctx) }
+
+fn graph(ctx: &Ctx) -> Result<crate::links::Graph> {
+    let me = ctx.db.device.clone();
+    let all = rows(ctx, &SessionFilter::default(), false)?;
+    let open: std::collections::HashSet<String> = all.iter().filter(|(l, _)| l.open && !l.archived).map(|(l, _)| l.skey()).collect();
+    let nodes = all.into_iter().map(|(l, _)| crate::links::Node {
+        key: l.skey(), local: l.device == me && !l.archived, tokens: l.tokens, started: l.started_at,
+        open: !l.archived && (l.open || crate::links::sub_agent_running(&l.key, l.link.as_ref(), l.last_active_at, &open)), link: l.link }).collect();
+    Ok(crate::links::Graph::new(ctx, nodes))
+}
+
+/// The rows in the order a nested list shows them, each with the position of its family's top row (its own when it is
+/// one): a row whose parent is not among them is a top row, followed by the rows below it, depth first in start order.
+/// `hidden`: the rows that have no parent at all, each its own top.
+fn arrange(all: Vec<Lite>, hidden: bool, g: &crate::links::Graph) -> Vec<(Lite, usize)> {
+    if hidden { return all.into_iter().filter(|l| g.parent(&l.skey()).is_none()).enumerate().map(|(i, l)| (l, i)).collect(); }
+    let keys: Vec<String> = all.iter().map(|l| l.skey()).collect();
+    let at: HashMap<&str, usize> = keys.iter().enumerate().rev().map(|(i, k)| (k.as_str(), i)).collect();
+    let up = |i: usize| g.parent(&keys[i]).and_then(|p| at.get(p).copied()).filter(|&p| p != i);
+    let mut kids: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..all.len() { if let Some(p) = up(i) { kids.entry(p).or_default().push(i); } }
+    for v in kids.values_mut() { v.sort_by_key(|&i| (all[i].started_at, i)); }
+    let (mut done, mut order) = (vec![false; all.len()], Vec::with_capacity(all.len()));
+    for i in 0..all.len() {
+        if done[i] { continue; }
+        // a top row: none of its parents is listed, or its parents come round to it (a loop shows from its first row)
+        let (mut k, mut seen) = (i, std::collections::HashSet::new());
+        let top = loop {
+            match up(k) { None => break k == i, Some(p) if p == i => break true, Some(p) if !seen.insert(p) => break false, Some(p) => k = p }
+        };
+        if !top { continue; }
+        let (head, mut stack) = (order.len(), vec![i]);
+        while let Some(k) = stack.pop() {
+            if std::mem::replace(&mut done[k], true) { continue; }
+            order.push((k, head));
+            stack.extend(kids.get(&k).into_iter().flatten().rev().filter(|&&c| !done[c]));
+        }
+    }
+    let mut all: Vec<Option<Lite>> = all.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|(i, r)| Some((all[i].take()?, r))).collect()
+}
+
+/// The rows a filter lists, in order, each with the position of its family's top row in the list (its own when it is
+/// one), with the JSON when asked. Flat pages in SQL as before; nested and hidden page by the top rows, so a family is
+/// never cut and the rows below a top row do not count.
+fn listed(ctx: &Ctx, f: &SessionFilter, g: &crate::links::Graph, with_json: bool) -> Result<Vec<(Lite, String, usize)>> {
+    let m = mode(ctx, f)?;
+    if m == "flat" { return Ok(rows(ctx, f, with_json)?.into_iter().enumerate().map(|(i, (l, j))| (l, j, i)).collect()); }
+    let all: Vec<Lite> = rows(ctx, &SessionFilter { per: None, page: None, ..f.clone() }, false)?.into_iter().map(|(l, _)| l).collect();
+    let order = arrange(all, m == "hidden", g);
+    let tops: Vec<usize> = order.iter().enumerate().filter(|(i, (_, r))| i == r).map(|(i, _)| i).collect();
+    let (from, to) = match f.per {
+        Some(per) => {
+            let a = (per.max(0) * f.page.unwrap_or(0).max(0)) as usize;
+            (tops.get(a).copied().unwrap_or(order.len()), tops.get(a + per.max(0) as usize).copied().unwrap_or(order.len()))
+        }
+        None => (0, order.len()),
+    };
+    let page: Vec<(Lite, usize)> = order.into_iter().skip(from).take(to - from).map(|(l, r)| (l, r - from)).collect();
+    let mut json: HashMap<(String, bool), String> = HashMap::new();
+    if with_json && !page.is_empty() {
+        let keys = serde_json::to_string(&page.iter().map(|(l, _)| &l.key).collect::<Vec<_>>())?;
+        json = ctx.db.read(|c| {
+            let mut st = c.prepare(&format!("select key, archived, json from ({ROWS}) where key in (select value from json_each(?2))"))?;
+            let v = st.query_map(rusqlite::params![ctx.db.device, keys], |r| Ok(((r.get(0)?, r.get::<_, i64>(1)? != 0), r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+            Ok(v)
+        })?;
+    }
+    Ok(page.into_iter().map(|(l, r)| { let j = json.remove(&(l.key.clone(), l.archived)).unwrap_or_default(); (l, j, r) }).collect())
+}
+
+/// The top rows of a filter (its paging apart): what a nested or hidden list counts.
+fn top_rows(ctx: &Ctx, f: &SessionFilter, g: Option<&crate::links::Graph>) -> Result<Vec<Lite>> {
+    let own;
+    let g = match g { Some(g) => g, None => { own = graph(ctx)?; &own } };
+    Ok(listed(ctx, &SessionFilter { per: None, page: None, ..f.clone() }, g, false)?.into_iter().enumerate().filter(|(i, (_, _, r))| i == r).map(|(_, (l, _, _))| l).collect())
+}
+
+/// How many sessions a filter matches (its paging apart); nested and hidden count the top rows.
+pub fn sessions_total(ctx: &Ctx, f: &SessionFilter) -> Result<i64> { sessions_total_in(ctx, f, None) }
+/// `sessions_total` with the family graph a read already built (`family_graph`), so one read builds it once (KL-8).
+pub fn sessions_total_in(ctx: &Ctx, f: &SessionFilter, g: Option<&crate::links::Graph>) -> Result<i64> {
+    if mode(ctx, f)? != "flat" { return Ok(top_rows(ctx, f, g)?.len() as i64); }
     let (w, p) = filter_sql(ctx, f);
     ctx.db.read(|c| Ok(c.query_row(&format!("select count(*) from ({ROWS}) where {w}"), rusqlite::params_from_iter(p), |r| r.get(0))?))
 }
 
 /// How many sessions a filter matches for each tool, the filter's own tool apart: the counts beside the tools of
-/// Sessions' tool filter, which say what choosing another tool would list.
-pub fn sessions_by_tool(ctx: &Ctx, f: &SessionFilter) -> Result<std::collections::BTreeMap<String, i64>> {
-    let (w, p) = filter_sql(ctx, &SessionFilter { harness: None, per: None, page: None, ..f.clone() });
+/// Sessions' tool filter, which say what choosing another tool would list. Nested and hidden count the top rows.
+pub fn sessions_by_tool(ctx: &Ctx, f: &SessionFilter) -> Result<std::collections::BTreeMap<String, i64>> { sessions_by_tool_in(ctx, f, None) }
+/// `sessions_by_tool` with the family graph a read already built.
+pub fn sessions_by_tool_in(ctx: &Ctx, f: &SessionFilter, g: Option<&crate::links::Graph>) -> Result<std::collections::BTreeMap<String, i64>> {
+    let f = SessionFilter { harness: None, per: None, page: None, ..f.clone() };
+    if mode(ctx, &f)? != "flat" {
+        let mut by = BTreeMap::new();
+        for l in top_rows(ctx, &f, g)? { *by.entry(l.harness).or_insert(0) += 1; }
+        return Ok(by);
+    }
+    let (w, p) = filter_sql(ctx, &f);
     ctx.db.read(|c| {
         let mut st = c.prepare(&format!("select harness, count(*) from ({ROWS}) where {w} group by harness"))?;
         let v = st.query_map(rusqlite::params_from_iter(p), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -666,8 +778,9 @@ fn project_index(ctx: &Ctx) -> Result<ProjectIndex> {
 }
 
 /// The rows as the pages show them: tags, the computer's name, what is open here or elsewhere, whether a session
-/// from another computer can be resumed here, and the archived mark.
-fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>) -> Result<Vec<SessionMeta>> {
+/// from another computer can be resumed here, the archived mark, and the link and family that hold. A row whose JSON
+/// does not read is None, so the rows keep their places.
+fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>, g: &crate::links::Graph) -> Result<Vec<Option<SessionMeta>>> {
     let stags = ctx.db.tags_of("session").unwrap_or_default();
     let peers = crate::journal::peers(ctx).unwrap_or_default();
     let elsewhere = crate::journal::open_elsewhere(&peers, now_ms());
@@ -677,12 +790,15 @@ fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>) -> Result<Vec<
     let roots = if list.iter().any(|(l, _)| l.device != *me && !l.archived) { crate::transcripts::roots_here(ctx).unwrap_or_default() } else { Default::default() };
     let mut out = Vec::with_capacity(list.len());
     for (l, json) in list {
-        let Ok(mut m) = serde_json::from_str::<SessionMeta>(&json) else { continue };
+        let Ok(mut m) = serde_json::from_str::<SessionMeta>(&json) else { out.push(None); continue };
+        let key = l.skey();
+        m.link = g.link(&key);
+        m.children = g.children(&key);
         m.device = l.device;
         m.device_name = names.get(&m.device).cloned().unwrap_or_else(|| m.device.clone());
         if !l.project_key.is_empty() { m.project_key = l.project_key; m.project_name = l.project_name; }
         m.tags = stags.get(&format!("{}/{}", m.profile, m.id)).cloned().unwrap_or_default();
-        m.open = l.open && !l.archived;
+        m.open = (l.open || g.is_open(&key)) && !l.archived;
         m.open_elsewhere = !l.archived && elsewhere.contains(&m.id);
         if l.archived {
             m.archived = true;
@@ -697,18 +813,68 @@ fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>) -> Result<Vec<
                 None => names.get(d).cloned(),
             });
         }
-        out.push(m);
+        // a Claude Code sub-agent runs inside its parent's session and has none of its own to resume
+        if m.harness == "claude" && m.id.contains(".agent-") { m.resumable = Some(serde_json::json!(false)); }
+        out.push(Some(m));
     }
     Ok(out)
 }
 
-/// The sessions a filter matches, newest first (the page's when the filter pages).
+/// The sessions a filter matches, newest first (the page's when the filter pages); nested, each family together.
 pub fn sessions(ctx: &Ctx, f: &SessionFilter) -> Result<Vec<SessionMeta>> {
     ensure_index(ctx)?;
     let reg = ctx.registry()?;
-    let list = rows(ctx, f, true)?;
-    let r = decorate(ctx, &reg, list);
-    r
+    let g = graph(ctx)?;
+    let list = listed(ctx, f, &g, true)?.into_iter().map(|(l, j, _)| (l, j)).collect();
+    Ok(decorate(ctx, &reg, list, &g)?.into_iter().flatten().collect())
+}
+
+/// A session's whole family, for the timeline: `{root, members: [...]}`, the top session first and then everything
+/// below it, depth first in start order. `key`: any session of the family, `<harness>/<profile>/<id>`.
+pub fn session_family(ctx: &Ctx, key: &str) -> Result<serde_json::Value> {
+    ensure_index(ctx)?;
+    let g = graph(ctx)?;
+    if !g.knows(key) { bail!("no session {key} in the index"); }
+    let root = g.root(key);
+    let members: Vec<(String, u32)> = std::iter::once((root.clone(), 0)).chain(g.below(&root)).collect();
+    let keys = serde_json::to_string(&members.iter().map(|(k, _)| k).collect::<Vec<_>>())?;
+    // a session archived and here again has two rows: the one here wins
+    let rows: HashMap<String, serde_json::Value> = ctx.db.read(|c| {
+        let mut st = c.prepare(&format!("select harness || '/' || profile || '/' || id, title, harness, profile, started_at, last_active_at, open and not archived, tokens,
+            coalesce(json_extract(json, '$.messages'), 0) from ({ROWS}) where (harness || '/' || profile || '/' || id) in (select value from json_each(?2)) order by archived desc"))?;
+        let v = st.query_map(rusqlite::params![ctx.db.device, keys], |r| Ok((r.get::<_, String>(0)?, serde_json::json!({"title": r.get::<_, String>(1)?, "harness": r.get::<_, String>(2)?,
+            "profile": r.get::<_, String>(3)?, "started_at": r.get::<_, i64>(4)?, "last_active_at": r.get::<_, i64>(5)?, "open": r.get::<_, i64>(6)? != 0, "tokens": r.get::<_, i64>(7)?,
+            "messages": r.get::<_, i64>(8)?}))))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    })?;
+    let members: Vec<serde_json::Value> = members.into_iter().filter_map(|(k, depth)| {
+        let mut m = rows.get(&k)?.clone();
+        let l = g.link(&k);
+        for (f, v) in [("kind", l.as_ref().map(|l| serde_json::json!(l.kind))), ("source", l.as_ref().map(|l| serde_json::json!(l.source))), ("label", l.as_ref().and_then(|l| l.label.clone()).map(serde_json::Value::from)),
+            ("task", l.as_ref().and_then(|l| l.task.clone()).map(serde_json::Value::from)), ("parent", l.as_ref().map(|l| serde_json::json!(l.parent))),
+            ("tool_use_id", l.as_ref().and_then(|l| l.tool_use_id.clone()).map(serde_json::Value::from))] {
+            m[f] = v.unwrap_or(serde_json::Value::Null);
+        }
+        if g.is_open(&k) { m["open"] = serde_json::json!(true); }
+        m["key"] = serde_json::json!(k);
+        m["depth"] = serde_json::json!(depth);
+        Some(m)
+    }).collect();
+    Ok(serde_json::json!({"root": root, "members": members}))
+}
+
+/// Tie one session to another by your hand (`<harness>/<profile>/<id>` both): refused for itself, a session not in
+/// the index, or one below it (a loop). It holds over what the tools and Harness Manager say.
+pub fn session_link_set(ctx: &Ctx, child: &str, parent: &str) -> Result<()> {
+    ensure_index(ctx)?;
+    graph(ctx)?.set(ctx, child, parent)
+}
+
+/// Untie a session by your hand: it stands alone whatever the tools and Harness Manager say, until tied again.
+pub fn session_link_clear(ctx: &Ctx, child: &str) -> Result<()> {
+    ensure_index(ctx)?;
+    if !graph(ctx)?.knows(child) { bail!("no session {child} in the index"); }
+    crate::links::clear(ctx, child)
 }
 
 /// The group keys of a row: one, or one per tag (its own and its project's; none is "untagged").
@@ -736,28 +902,38 @@ fn group_keys(by: &str, l: &Lite, stags: &HashMap<String, Vec<String>>, ptags: &
 
 /// Sessions grouped by "project" (default), "date", "account", "tool" or "tag", most recently active group first.
 /// With paging, the groups of the page's rows, each with the whole filter's count and tokens in `total`/`tokens`.
-pub fn grouped_sessions(ctx: &Ctx, f: &SessionFilter, by: &str) -> Result<Vec<ProjectGroup>> {
-    let list = sessions(ctx, f)?;
+/// Nested, a row below another goes in its top row's groups, and `total` counts the top rows.
+pub fn grouped_sessions(ctx: &Ctx, f: &SessionFilter, by: &str) -> Result<Vec<ProjectGroup>> { grouped_sessions_in(ctx, f, by, None) }
+/// `grouped_sessions` with the family graph a read already built.
+pub fn grouped_sessions_in(ctx: &Ctx, f: &SessionFilter, by: &str, g: Option<&crate::links::Graph>) -> Result<Vec<ProjectGroup>> {
+    ensure_index(ctx)?;
+    let reg = ctx.registry()?;
+    let own;
+    let graph = match g { Some(g) => g, None => { own = graph(ctx)?; &own } };
+    let page = listed(ctx, f, &graph, true)?;
     let pindex = project_index(ctx)?;
     let (stags, ptags) = (ctx.db.tags_of("session").unwrap_or_default(), ctx.db.tags_of("project").unwrap_or_default());
     // the whole filter's rows for the groups' totals; without paging the page is the whole filter
-    let whole: Vec<Lite> = match f.per {
-        Some(_) => rows(ctx, &SessionFilter { per: None, page: None, ..f.clone() }, false)?.into_iter().map(|(l, _)| l).collect(),
-        None => list.iter().map(lite_of).collect(),
+    let whole: Vec<(Lite, usize)> = match f.per {
+        Some(_) => listed(ctx, &SessionFilter { per: None, page: None, ..f.clone() }, &graph, false)?.into_iter().map(|(l, _, r)| (l, r)).collect(),
+        None => page.iter().map(|(l, _, r)| (l.clone(), *r)).collect(),
     };
     let mut groups: Vec<ProjectGroup> = vec![];
     let mut index: HashMap<String, usize> = HashMap::new();
-    for l in &whole {
-        for (key, name, root, remote) in group_keys(by, l, &stags, &ptags, &pindex) {
+    for (i, (l, top)) in whole.iter().enumerate() {
+        for (key, name, root, remote) in group_keys(by, &whole[*top].0, &stags, &ptags, &pindex) {
             let gi = *index.entry(key.clone()).or_insert_with(|| { groups.push(ProjectGroup { key, name, root, remote, tokens: 0, last_active_at: 0, sessions: vec![], total: 0 }); groups.len() - 1 });
             let g = &mut groups[gi];
             g.tokens += l.tokens;
             g.last_active_at = g.last_active_at.max(l.last_active_at);
-            g.total += 1;
+            g.total += (i == *top) as usize;
         }
     }
-    for s in list {
-        for (key, ..) in group_keys(by, &lite_of(&s), &stags, &ptags, &pindex) {
+    let keys: Vec<_> = page.iter().map(|(_, _, top)| group_keys(by, &page[*top].0, &stags, &ptags, &pindex)).collect();
+    let list = decorate(ctx, &reg, page.into_iter().map(|(l, j, _)| (l, j)).collect(), &graph)?;
+    for (s, keys) in list.into_iter().zip(keys) {
+        let Some(s) = s else { continue };
+        for (key, ..) in keys {
             if let Some(&gi) = index.get(&key) { groups[gi].sessions.push(s.clone()); }
         }
     }
@@ -1339,6 +1515,10 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
     fresh.save_settings()?;
     // the block goes into every prompt file, or out of it, with the switch
     if key == "agent_hint" { crate::items::apply_hint(&fresh, &fresh.registry()?)?; }
+    // Claude Code's sub-agent logs come into the list, or leave it, with the switch: the index is read again at once (KL-12)
+    if key == "related_claude_subagents" && fresh.settings.related_claude_subagents != ctx.settings.related_claude_subagents {
+        crate::index::refresh(&fresh, crate::index::Scope::All)?;
+    }
     Ok(fresh)
 }
 

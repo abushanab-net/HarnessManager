@@ -10,6 +10,7 @@ pub mod index;
 pub mod items;
 pub mod journal;
 pub mod launch;
+pub mod links;
 pub mod cli_path;
 pub mod terminal;
 pub mod model;

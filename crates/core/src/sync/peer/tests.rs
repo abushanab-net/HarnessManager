@@ -610,3 +610,43 @@ fn the_phone_qr_code_carries_every_address_and_the_owners_host_alone_when_given(
     assert_eq!(v["hosts"], json!([format!("pc.tailnet.example:{}", v["port"])]));
     assert!(!v["qr"].as_str().unwrap().contains("&a="), "{}", v["qr"]);
 }
+
+fn acct(name: &str) -> crate::registry::Profile {
+    crate::registry::Profile { name: name.into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: false, base_url: None,
+        model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }
+}
+
+#[test]
+fn a_shared_account_reaches_a_paired_computer_offered_and_comes_only_when_brought() {
+    use crate::sync::accounts;
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    pair(&a, &b);
+    let mut reg = a.ctx.registry().unwrap();
+    for n in ["acct-shared", "acct-mine"] { reg.add_profile(acct(n)).unwrap(); }
+    a.ctx.save_registry(&reg).unwrap();
+    accounts::choose(&a.ctx, &["acct-shared".into()]).unwrap();
+    b.rt.tick(&b.ctx);
+    let o = accounts::offered(&b.ctx).unwrap();
+    let names: Vec<&str> = o["accounts"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["acct-shared"], "the account A keeps to itself is not offered: {o}");
+    assert_eq!((o["accounts"][0]["from"]["name"].as_str(), o["accounts"][0]["state"].as_str()), (Some("A"), Some("new")), "{o}");
+    assert!(b.ctx.registry().unwrap().profile("acct-shared").is_none(), "nothing is created on arrival");
+    let r = accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default(), &[]).unwrap();
+    assert_eq!(r["brought"], json!(["acct-shared"]), "{r}");
+    let made = |c: &Ctx| c.registry().unwrap().profile("acct-shared").unwrap().created_at;
+    assert_eq!(made(&b.ctx), made(&a.ctx), "the same account on both: its keys find it");
+    assert_eq!(accounts::offered(&b.ctx).unwrap()["accounts"], json!([]));
+    // changed on A: offered to B as defined otherwise, and brought as an update
+    let mut reg = a.ctx.registry().unwrap();
+    reg.profiles.iter_mut().find(|p| p.name == "acct-shared").unwrap().model = Some("claude-opus-5-5".into());
+    a.ctx.save_registry(&reg).unwrap();
+    b.rt.tick(&b.ctx);
+    let o = accounts::offered(&b.ctx).unwrap();
+    assert_eq!((o["accounts"][0]["state"].as_str(), &o["accounts"][0]["differs"]), (Some("differs"), &json!(["model"])), "{o}");
+    // dismissed, it is not counted until it changes again
+    accounts::dismiss(&b.ctx, &["acct-shared".into()]).unwrap();
+    assert_eq!(accounts::summary(&b.ctx).unwrap()["offered"], 0);
+    assert_eq!(accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default(), &[]).unwrap()["updated"], json!(["acct-shared"]));
+    assert_eq!(b.ctx.registry().unwrap().profile("acct-shared").unwrap().model.as_deref(), Some("claude-opus-5-5"));
+}

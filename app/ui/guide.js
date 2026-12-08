@@ -45,7 +45,12 @@ export const TOURS = {
     ['[data-testid=by-account]', 'By account', 'Each account\'s share, its tokens and ≈ cost, and its days as a line. An account opens its page.'],
     ['[data-testid=models-panel]', 'By model', 'The models that answered, by their share of the tokens.'],
   ],
+  pinned: [
+    ['[data-testid=pj-tabs]', 'Pinned, or every project', 'Pinned shows the projects you keep on your shelf as cards; All projects is every project with its tokens and cost.'],
+    ['[data-testid=pinned-projects]', 'A card per pinned project', 'Its sessions, tokens and cost in the range, its accounts with their next reset, and its latest sessions. New session starts the account best placed for it in its folder; the arrow picks another.'],
+  ],
   projects: [
+    ['[data-testid=pj-tabs]', 'Pinned, or every project', 'Pinned shows the projects you keep on your shelf as cards; All projects is every project with its tokens and cost.'],
     ['[data-testid=project-tiles]', 'Every project at a glance', 'Tokens, cost at API list prices, how many run now, and the busiest one. A project is a folder your tools ran in.'],
     ['[data-testid=project-cards]', 'One row per project', 'Its share of the tokens, the cost or the sessions, then its numbers. Click a row for its sessions; start a new one, pin it to your shelf, rename or merge it from the row\'s buttons. Sessions, in the line above, goes back to the list of sessions.'],
   ],
