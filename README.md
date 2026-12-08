@@ -287,6 +287,8 @@ Sessions and projects
   hrm resume <account> <id> --as <other>     continue it with another account of the same tool
   hrm tag session|project <key> [<tags>…]    set the tags (none clears them)
   hrm tags                                   every tag and how often it is used
+  hrm link <child> <parent>                  show a session under another (keys <tool>/<account>/<id>)
+  hrm unlink <child>                         show a session on its own, whatever its tool says
   hrm projects list|rename|merge|reset       the projects and their names
   hrm index status|refresh [--all]           the session index the pages read
 
@@ -381,6 +383,12 @@ asks it to send. The shared folder, the direct connection and the hub carry data
 your own MCP servers, skills or settings.
 
 **I used the old `claude-accounts.ps1` launcher.** Its accounts are imported on first start.
+
+## Known limits
+
+What Harness Manager does not do yet, or cannot do, is tracked in [docs/known-limits.md](docs/known-limits.md). Each
+open limit has an id (`KL-n`), the reason, and a verdict: fixable, a workaround, or not possible. A fixed limit leaves
+the list in the pull request that fixes it.
 
 ## How it works
 

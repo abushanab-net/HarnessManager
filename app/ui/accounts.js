@@ -6,7 +6,7 @@
 
 import { S, call, view, go, toast, attempt, mutate, changed, acctName, refreshText, shownTools, listedTools, openDialog, closeDialog, dlgHead, openMenu, action, loadState, render, pickFolder, saveFile, patch, keyStore, rectOf, windowSize, confirmDialog } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells } from './lib.js';
-import { TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft } from './limits.js';
+import { TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft, weekWin, resetLane, resetAt, laneAxis } from './limits.js';
 import './sessions.js'; // nothing of it is used here: kept so the window's modules still load in the order they did
 import { syncOn, nameOf } from './computers.js';
 import { pageHead, detailHead, seg, plural } from './parts.js';
@@ -19,6 +19,8 @@ const agoText = (t, now) => (t == null ? 'never' : now - t < 60000 ? 'just now' 
 // usage drawn into the rows: the range and each account's breakdown
 const au = { days: 7, by: {}, all: {}, accounts: [], today: {}, models: [], days_list: null };
 let acctTool = '';
+/** The roster's order: by tool (its groups, the default) or every account by its next weekly reset; remembered. */
+let acctOrder = (() => { try { return localStorage.getItem('hm.acctOrder') || 'tool'; } catch { return 'tool'; } })();
 const folded = new Set();
 /** fmt() without the zeros it pads with: "168M", "285.5M", "9.5M". */
 const fmtTrim = (n) => fmt(n).replace(/(\.\d*?)0+(?=\D*$)/, '$1').replace(/\.(?=\D*$)/, '');
@@ -105,13 +107,47 @@ function accountRow(a, c) {
   const [tone, ico, word] = acctState(a, m), [expect, why] = expectOf(a, now, today(a.id));
   const blocked = blockedWhy(a, now, (st.harnesses.find((h) => h.id === a.tool) || { installed: true }).installed);
   const row = `<div class="acct-row ${paned ? 'paned' : ''} ${a.needsLogin || lockOf(a) ? 'is-off' : ''}" tabindex="0" role="button" ${rowAttrs(a.id, '#account?name=' + encodeURIComponent(a.id), a.id === sel)} data-name="${esc(a.id)}" data-key="${esc(a.id)}" data-testid="row-${esc(a.id)}">
-    <div class="who" title="${esc([a.folder, a.added ? 'added ' + a.added : ''].filter(Boolean).join(' · '))}"><span class="badge">${toolIcon(a.tool, 20)}</span><div class="grow"><div class="nm"><a class="a-name trunc" href="#account?name=${encodeURIComponent(a.id)}" title="Open ${esc(a.name)}: its limits, sessions and settings" data-testid="open-${esc(a.id)}">${esc(a.name)}</a>${openNow ? `<span class="dot live" role="img" title="${esc(openNow)}" aria-label="${esc(openNow)}"></span>` : ''}${a.isMain ? `<span class="a-main" title="Main tool profile (${esc(a.folder)}): can be hidden, not deleted">main</span>` : ''}${a.mismatch ? '<span class="pill bad" title="Logged in as a different email than you entered">email differs</span>' : ''}${paned ? '' : staleTag(a, now)}</div><div class="meta trunc" title="${esc(meta)}" data-testid="plan-${esc(a.id)}">${esc(meta)}</div></div></div>
-    ${limsCells(a, best, used, now, today(a.id))}
+    <div class="who" title="${esc([a.folder, a.added ? 'added ' + a.added : ''].filter(Boolean).join(' · '))}"><span class="badge">${toolIcon(a.tool, 20)}</span><div class="grow"><div class="nm"><a class="a-name trunc" href="#account?name=${encodeURIComponent(a.id)}" title="Open ${esc(a.name)}: its limits, sessions and settings" data-testid="open-${esc(a.id)}">${esc(a.name)}</a>${openNow ? `<span class="dot live" role="img" title="${esc(openNow)}" aria-label="${esc(openNow)}"></span>` : ''}${a.isMain ? `<span class="a-main" title="Main tool profile (${esc(a.folder)}): can be hidden, not deleted">main</span>` : ''}${a.mismatch ? '<span class="pill bad" title="Logged in as a different email than you entered">email differs</span>' : ''}${syncMarks(a)}${paned ? '' : staleTag(a, now)}</div><div class="meta trunc" title="${esc(meta)}" data-testid="plan-${esc(a.id)}">${esc(meta)}</div></div></div>
+    ${limsCells(a, best, used, now, today(a.id))}${paned ? '' : resetCell(a, now)}
     <div class="state" title="${esc(why)}" data-testid="state-${esc(a.id)}"><span class="pill ${tone}" data-testid="tag-${esc(a.id)}">${icon(ico, true)}${esc(word)}</span><span class="v" data-testid="expect-${esc(a.id)}">${esc(expect)}</span></div>`;
   if (paned) return row + '</div>';
   return `${row}
     <div class="acts">${a.needsLogin ? `<button class="btn tonal login" data-act="login" data-name="${esc(a.id)}" title="${p.identity.logged_in ? 'Its login has expired' : 'Not logged in yet'}: sign in to start it" data-testid="login-${esc(a.id)}">${icon('key', true)}Log in</button>`
       : `<button class="btn ${rec && !blocked && !lockOf(a) ? 'tonal' : ''}" data-act="start" data-name="${esc(a.id)}" ${blocked ? 'disabled' : ''} title="${esc(blocked || usedWhy(a, now) || 'Start a new session with ' + a.name)}" data-testid="start-${esc(a.id)}">Start</button>`}<button class="btn icon" data-act="account-menu" data-name="${esc(a.id)}" data-home="${esc(a.folder)}" data-main="${a.isMain ? 1 : ''}" title="More actions" aria-label="More actions for ${esc(a.name)}" aria-haspopup="menu" data-testid="menu-${esc(a.id)}">${icon('more')}</button></div></div>`;
+}
+
+/** An account's page opens with its week's reset: the time to it in large and its day, the seven days of the window
+ * with today marked, a lane per weekly limit (the week and each model's own) on one 7-day axis with the forecast, the
+ * 5-hour window in one line under them, and, when a limit runs out before the reset, the account of the same tool
+ * with the most room, to start instead. Nothing for an account without an open week. */
+function resetHero(a, now, x, pcs, used) {
+  const w = weekWin(a);
+  if (!w) return '';
+  const DAY = 864e5, start = w.resetsAt - 7 * DAY, today = Math.min(6, Math.max(0, Math.floor((now - start) / DAY)));
+  const dayOf = (i) => new Date(start + i * DAY + 1), wd = (d) => d.toLocaleDateString('en-US', { weekday: 'short' });
+  const weekly = a.windows.filter((v) => v.kind !== '5h' && v.open), w5 = w5of(a), shown = (v) => (used ? `${v.used}% used` : `${v.left}% left`);
+  const lane = (v) => `<div class="rh-ln" data-testid="rh-lane-${esc(v.id)}"><span class="lt">${esc(v.kind === 'week' ? 'Week' : modelName(v))}</span>${resetLane(v, now)}<span class="lv"><b class="${v.left === 0 ? 'negT' : v.outAt ? 'warnT' : ''}">${esc(shown(v))}</b><span>${v.left === 0 ? 'used up' : v.outAt ? '≈ out ' + esc(resetAt(v.outAt, now)) : 'lasts until the reset'}</span></span></div>`;
+  const first = weekly.filter((v) => v.outAt && v.left > 0).sort((p, q) => p.outAt - q.outAt)[0];
+  const mates = S.state ? accountViews(S.state, x, now, pcs).filter((o) => o.id !== a.id && o.tool === a.tool) : [];
+  const alt = first ? metricsOf(mates).bestRoomAcct : null;
+  const fore = first ? `<div class="rh-fore well" data-testid="rh-forecast">${icon('alert')}<span class="grow">At this pace <b class="warnT">${esc(first.kind === 'week' ? 'the week' : modelName(first))} runs out ${esc(resetAt(first.outAt, now))}</b>, about ${esc(fmtDuration(first.resetMs - first.outMs))} before the reset.${alt ? ` ${esc(alt.name)} has ${wkof(alt).left}% of its week left.` : ''}</span>${alt ? `<button class="btn sm" data-act="start" data-name="${esc(alt.id)}" data-testid="rh-start-alt">${toolIcon(alt.tool, 14)}Start ${esc(alt.name)}</button>` : ''}</div>` : '';
+  return `<section class="panel-card rh" aria-label="The week's reset" data-testid="reset-hero">
+    <div class="rh-when"><span class="muted">The week resets in</span><b class="rh-big" data-testid="rh-in">${esc(fmtDuration(w.resetMs))}</b><span class="rh-date">${esc(new Date(w.resetsAt).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }))}, ${esc(new Date(w.resetsAt).toTimeString().slice(0, 5))}</span>
+      <span class="muted small">Window opened ${esc(wd(dayOf(0)))} ${dayOf(0).getDate()} ${esc(dayOf(0).toLocaleDateString('en-US', { month: 'short' }))}</span>
+      <ol class="rh-days" aria-label="Day ${today + 1} of 7 of the window">${Array.from({ length: 7 }, (_, i) => `<li class="${i < today ? 'gone' : i === today ? 'now' : ''}"><span class="n">${i + 1}</span><span class="d">${i === today ? 'Today' : esc(wd(dayOf(i)))}</span></li>`).join('')}</ol>
+      <span class="small"><b>Day ${today + 1} of 7</b><span class="muted"> · ${w.used}% of the week used</span></span></div>
+    <div class="rh-run"><div class="panel-head"><h2 class="panel-title">Reset runway</h2><span class="muted small">weekly limits, now to +7 d</span></div>
+      <div class="rh-ln ax"><span></span>${laneAxis(now)}<span></span></div>${weekly.map(lane).join('')}
+      ${w5 && w5.open ? `<div class="rh-ln h5" data-testid="rh-5h"><span class="lt">5-hour</span><span class="small">${blockCells(w5.left, w5.left === 0 ? 'out' : w5.left < 50 ? 'low' : 'room', 10)} <b>${esc(shown(w5))}</b> · resets <b>${esc(new Date(w5.resetsAt).toTimeString().slice(0, 5))}</b>, in ${esc(fmtDuration(w5.resetMs))}</span><span></span></div>` : ''}
+      ${fore}</div></section>`;
+}
+
+/** The week's reset in a row of the roster: the time to it, its day and a 7-day lane with its tick; the reason there
+ * is none for an account without an open week. */
+function resetCell(a, now) {
+  const w = weekWin(a);
+  if (!w) return `<div class="a-rs none" data-testid="resets-${esc(a.id)}">— ${a.needsLogin ? 'not read' : a.kind !== 'subscription' || a.noPlan ? 'no weekly reset' : a.measured ? 'no window open' : 'not read yet'}</div>`;
+  return `<div class="a-rs ${w.resetMs < 86400e3 ? 'soon' : ''}" title="${esc(`${w.label} resets ${resetAt(w.resetsAt, now)}, in ${fmtDuration(w.resetMs)}`)}" data-testid="resets-${esc(a.id)}"><span class="t2"><b>${esc(fmtDuration(w.resetMs))}</b><span>${esc(fmtAbsoluteReset(w.resetsAt, now))}</span></span>${resetLane(w, now, true)}</div>`;
 }
 
 /** What the meters' marks mean, under the roster: the state of a limit is never said by colour alone. */
@@ -238,7 +274,9 @@ function draw(sheet) {
   const tools = listedTools(st), groups = tools.filter((h) => !acctTool || h.id === acctTool);
   // the status sentence: how many are ready to start, how many are used up until a reset, how many need a login
   const nLogin = accts.filter((a) => a.needsLogin).length, nOut = accts.filter((a) => !a.needsLogin && lockOf(a)).length, nReady = accts.length - nLogin - nOut;
-  const status = accts.length ? [[nReady, 'ready'], [nOut, 'used up'], [nLogin, nLogin === 1 ? 'needs a login' : 'need a login']].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ') + '.' : 'No account yet.';
+  // ...and the next weekly reset, of any account
+  const soon = accts.filter(weekWin).sort((a, b) => weekWin(a).resetMs - weekWin(b).resetMs)[0];
+  const status = accts.length ? [[nReady, 'ready'], [nOut, 'used up'], [nLogin, nLogin === 1 ? 'needs a login' : 'need a login']].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ') + '.' + (soon ? ` Next reset: ${soon.name}, ${fmtDuration(weekWin(soon).resetMs)}.` : '') : 'No account yet.';
   // a tool's chip: its icon, its name and how many accounts it has; with more than four tools (or little room: the
   // style sheet) the name leaves the chip and is said on hover and to a screen reader
   const brief = tools.length > 4;
@@ -246,9 +284,9 @@ function draw(sheet) {
   const c = { best, now, used, pcs, sel, paned, m, today: (id) => (au.today ? (id in au.today ? au.today[id] : 0) : null), st };
   drawWithPane(sheet, `<div class="page-body a-accounts">
     ${pageHead('accounts', status, `<div class="seg a-tools ${brief ? 'brief' : ''}" role="group" aria-label="Tool" data-testid="tool-filter">${chip('', 'All', accts.length, 'chip-all')}${tools.map((h) => chip(h.id, `${toolIcon(h.id, 16)}<span class="lbl">${esc(h.label)}</span>`, accts.filter((a) => a.tool === h.id).length, 'chip-' + h.id, h.label)).join('')}</div>${first && !paned ? `<button class="btn" data-act="start-in-folder" data-name="${esc(first.id)}" title="Start ${esc(first.name)} in a folder you pick, with its options" data-testid="start-best">${icon('folder')}<span class="lbl">Start in a folder…</span></button>` : ''}<button class="btn tonal" data-act="add-account" data-testid="add-account">${icon('plus')}Add account</button>`)}
-    <section class="card a-table ${paned ? 'paned' : ''}" aria-label="Accounts, by tool" data-testid="accounts-table">
-      <div class="acct-cols" data-testid="acct-cols"><span>Account</span><span>Limits, <span ${used ? 'data-testid="used-note"' : ''}>% ${used ? 'used' : 'left'}</span>: week, model, 5 h</span><span>What to expect</span>${paned ? '' : '<span class="b-sr">Action</span>'}</div>
-      ${groups.map((h) => {
+    ${syncBanners(st)}<section class="card a-table ${paned ? 'paned' : ''}" aria-label="Accounts, by tool" data-testid="accounts-table">
+      <div class="acct-cols" data-testid="acct-cols"><span>Account</span><span>Limits, <span ${used ? 'data-testid="used-note"' : ''}>% ${used ? 'used' : 'left'}</span>: week, model, 5 h</span>${paned ? '' : '<span class="a-rs-h">Week resets</span>'}<span>What to expect</span>${paned ? '' : `<span class="a-order"><span class="b-sr">Action. </span>${seg('Order', [['tool', 'By tool'], ['reset', 'Soonest']], acctOrder, (v) => `data-act="acct-order" data-v="${v}" title="${v === 'tool' ? 'Group the accounts by tool' : 'Every account by its next weekly reset'}" data-testid="order-${v}"`)}</span>`}</div>
+      ${acctOrder === 'reset' && !paned ? soonest(shown, c) : groups.map((h) => {
       const list = shown.filter((a) => a.tool === h.id).sort((a, b) => (eligible(b) - eligible(a)) || (b.measured - a.measured) || ((b.measured && a.measured) ? (wkof(b).left - wkof(a).left) : 0));
       const open = !folded.has(h.id), on = list.filter((a) => a.p.identity.logged_in).length, consoles = list.reduce((s, a) => s + a.openSessions, 0);
       const next = Math.min(...list.flatMap((a) => a.windows.filter((w) => w.open).map((w) => w.resetMs)).concat([Infinity]));
@@ -263,6 +301,12 @@ function draw(sheet) {
   if (paned) { readDetail(sel, pa.stale); pa.stale = false; }
 }
 paneOf('accounts', show);
+/** Resets soonest: every account shown, one list, the next weekly reset first; those with none after them by name. */
+function soonest(shown, c) {
+  const r = (a) => (weekWin(a) ? weekWin(a).resetMs : Infinity), list = [...shown].sort((a, b) => (r(a) - r(b)) || a.name.localeCompare(b.name));
+  return `<section class="tool-group-card" data-key="g-soonest" data-testid="group-soonest"><div class="tool-group-header static"><span class="ic-slot">${icon('refresh', true)}</span><h2>Soonest reset first</h2><span class="cnt">${plural(list.length, 'account')}</span></div>${list.map((a) => accountRow(a, c)).join('') || '<div class="group-empty"><span>No account matches the search.</span></div>'}</section>`;
+}
+action('acct-order', (el) => { acctOrder = el.dataset.v; try { localStorage.setItem('hm.acctOrder', acctOrder); } catch { /* the choice lasts this visit */ } show(); });
 
 // ---------- the pane: the selected account beside the list (zone 3 of b-accounts.html and b-now.html) ----------
 // what the pane last read of the selected account (`detail`: its sessions, its projects), and the tab it shows
@@ -337,7 +381,7 @@ function acctPane(a, c) {
     const latest = d && d.sessions[0], recent = d ? d.sessions.slice(0, 3) : [];
     const mini = (s) => `<a class="pane-mini" href="#session?profile=${encodeURIComponent(s.profile)}&id=${encodeURIComponent(s.id)}" data-key="ps-${esc(s.id)}"><i class="dot ${s.open ? 'live' : s.failed ? 'bad' : ''}"></i><div><b class="trunc">${esc(s.title || 'Untitled session')}</b><div class="small muted trunc">${esc([s.project_name || (s.cwd || '').split(/[\\/]/).pop(), syncOn(pcs) && s.device ? s.device_name || nameOf(pcs, s.device) : '', fmt(s.tokens) + ' tokens', s.failed ? s.failed + ' failed' : ''].filter(Boolean).join(' · '))}</div></div><span class="small ${s.open ? 'acT strong' : 'muted'}">${s.open ? 'live · ' + esc(dur(now - s.started_at)) : esc(when(s.last_active_at))}</span></a>`;
     body = `<div class="pane-sec"><div class="pane-sub"><span>Limits, % ${used ? 'used' : 'left'}</span><span title="${a.readAt ? esc(new Date(a.readAt).toLocaleString()) : ''}">read ${agoText(a.readAt, now)}</span></div><div class="pn-limits" data-testid="pane-limits">${wins}</div></div>
-      ${runway(a, now)}
+      ${runway(a, now)}${sharingSec(a)}
       <div class="pane-sec"><div class="pane-sub"><span>Last ${au.days} days</span>${latest && !latest.open ? `<span>last session ${esc(when(latest.last_active_at))}</span>` : ''}</div>
         <div class="pane-tiles"><div class="pane-tile"><b>${fmtTrim(b ? b.tokens : 0)}</b><span class="label">tokens</span></div><div class="pane-tile"><b>${b && b.cost != null ? '≈ ' + usd(b.cost) : '—'}</b><span class="label">at API list prices</span></div></div></div>
       <div class="pane-sec" data-testid="pane-recent"><div class="pane-sub"><span>Recent sessions</span>${d && d.sessions.length ? '<button type="button" class="pane-more" data-act="pane-tab" data-v="sessions" data-testid="pane-all">All sessions</button>' : ''}</div>
@@ -462,7 +506,7 @@ view('account', async (sheet, params) => {
       : p.kind !== 'subscription' ? ['An API key is billed per token and has no plan limits.', '']
       : !PLAN_TOOLS.includes(p.harness) ? [esc(p.harness_label) + ' has no plan limits to read: usage only.', '']
       : ['— Not read yet: limits show up after this account runs on this computer.', `<button class="btn" data-act="limits-refresh" data-name="${esc(name)}" data-testid="limits-fix">Refresh limits</button>`];
-    body = `<section class="account-stats" aria-label="Account readouts">${stat('Tokens · 7 days', w ? fmt(w.tokens) : '—', w ? Math.round(w.hit * 100) + '% read from cache' : 'Cache share not read')}${stat('At list prices', w ? money(w.cost) : '—', p.kind === 'subscription' ? 'Subscription: not billed per token' : 'Billed per token')}${stat('First reply p95', w && w.p95 != null ? secs(w.p95) : '—', w && w.replies ? `p50 ${secs(w.p50)} · ${w.replies.toLocaleString()} replies` : 'No timed replies')}${stat('Sessions · 7 days', week.length, running ? `${running} running now` : 'None running now')}${stat('Busiest project', w && w.top_project ? Math.round(w.top_project.share * 100) + '%' : '—', w && w.top_project ? esc(w.top_project.name) : 'No usage this week')}</section>
+    body = `${resetHero(a, now, x, pcs, used)}<section class="account-stats" aria-label="Account readouts">${stat('Tokens · 7 days', w ? fmt(w.tokens) : '—', w ? Math.round(w.hit * 100) + '% read from cache' : 'Cache share not read')}${stat('At list prices', w ? money(w.cost) : '—', p.kind === 'subscription' ? 'Subscription: not billed per token' : 'Billed per token')}${stat('First reply p95', w && w.p95 != null ? secs(w.p95) : '—', w && w.replies ? `p50 ${secs(w.p50)} · ${w.replies.toLocaleString()} replies` : 'No timed replies')}${stat('Sessions · 7 days', week.length, running ? `${running} running now` : 'None running now')}${stat('Busiest project', w && w.top_project ? Math.round(w.top_project.share * 100) + '%' : '—', w && w.top_project ? esc(w.top_project.name) : 'No usage this week')}</section>
       <div class="account-columns ${a.windows.length ? '' : 'solo'}"><section class="panel-card" data-testid="limits-card">${a.windows.length ? `<div class="panel-head"><h2 class="panel-title">Limits</h2><span class="muted">${p.quota && quotaSource(p.quota.source) ? esc(quotaSource(p.quota.source)) + ' · ' : ''}read ${agoText(a.readAt, now)}</span></div>
           <div class="account-limits">${orderedWindows(a).map(lim).join('')}</div><span class="muted small">The cells fill with what is left${used ? '; the figures say what is used' : ''}. Striped: under half left. Outlined: used up.</span>` : `<div class="a-unread"><h2 class="panel-title">Limits</h2><span class="muted grow">${unread[0]}</span>${unread[1]}</div>`}${quotaDetails(a, now, tool.installed)}</section>
         <section class="panel-card"><h2 class="panel-title">Login and folder</h2><dl class="facts-grid">${facts.map(([t, v]) => `<dt>${t}</dt><dd>${v}</dd>`).join('')}</dl>${p.kind === 'subscription' && !a.needsLogin ? `<div><button class="btn-secondary" data-act="login" data-name="${esc(name)}">Log in again</button></div>` : ''}</section></div>
@@ -573,6 +617,8 @@ function newInProject(dir, project, preferred) {
 }
 action('project-new', (el) => newInProject(el.dataset.dir, el.dataset.name, el.dataset.profile));
 action('session-new', () => newInProject('', ''));
+// Projects' More options…: the same dialog, for the project's folder (projects.js cannot call into this module)
+document.addEventListener('hm:new-in', (e) => newInProject(e.detail.dir, e.detail.name));
 // a session that reported its state (hooks.rs): its console window, which hrm run recorded
 action('show-run', async (el) => {
   const r = (S.needs || []).find((x) => x.run === el.dataset.run);
@@ -643,6 +689,7 @@ action('account-menu', (el) => {
     { html: mi('tag', 'Rename'), testid: 'am-rename', run: () => fieldDialog('Rename ' + (p.label || name), `<label for="fd-in">Name</label><input id="fd-in" value="${esc(p.label || '')}" placeholder="${esc(name)}" maxlength="60" data-testid="fd-in">`,
       `How this account is shown. Its folder and the command line keep the id <span class="mono">${esc(name)}</span>.`, (v) => call('set_label', { name, label: v })) },
     { html: mi('settings', 'Edit'), testid: 'am-edit', run: () => go('account', { name, tab: 'settings' }) },
+    ...(syncHere() ? [{ html: mi('refresh', shareOf(name).shared ? 'Stop sharing with my other computers' : 'Share with my other computers'), testid: 'am-share', run: () => setShared(name, !shareOf(name).shared) }] : []),
     { html: mi('folder', 'Open folder'), testid: 'am-open', run: () => call('open_folder', { path: el.dataset.home }) },
     ...(sub && !needsLogin ? [{ html: mi('key', 'Log in again'), testid: 'am-login', run: () => startLogin(name) }] : []),
     ...(p.kind === 'routed' ? [{ html: mi('coin', 'Daily spend cap…'), testid: 'am-cap', run: () => fieldDialog('Daily spend cap of ' + (p.label || name), `<label for="fd-in">Cap in USD</label><input id="fd-in" type="number" min="0" step="0.5" value="${esc(p.daily_cap_usd ?? '')}" placeholder="no cap" data-testid="fd-in">`,
@@ -789,3 +836,87 @@ async function startLogin(name) {
   }, 1000);
 }
 action('login-done', () => { closeDialog(); changed(); });
+
+// ---------- account sync (sync/accounts.rs): which accounts this computer shares, and the ones others offer ----------
+// The owner picks the accounts to share; another computer is offered them and brings the ones it wants. Logins and keys
+// never travel with an account: a brought account starts "not logged in here" and joins the Log in to each queue.
+const syncInfo = () => (S.state && S.state.account_sync) || null;
+/** Whether this computer syncs with another at all: only then are sharing and bringing said anywhere. */
+const syncHere = () => { const c = S.cache.computers; return !!syncInfo() && !!c && (c.mode !== 'off' || (c.peers || []).length > 0); };
+const shareOf = (name) => ((syncInfo() || {}).accounts || {})[name] || { shared: false, from: null, elsewhere: [] };
+/** On a row: where the account came from, and that it is shared. */
+function syncMarks(a) {
+  if (!syncHere()) return '';
+  const x = shareOf(a.id);
+  return `${x.from ? `<span class="a-from" title="Brought from ${esc(x.from.name)}" data-testid="from-${esc(a.id)}">${icon('monitor', true)}${esc(x.from.name)}</span>` : ''}${x.shared ? `<span class="a-shared" title="Shared with your other computers" data-testid="shared-${esc(a.id)}">${icon('refresh', true)}<span class="b-sr">Shared</span></span>` : ''}`;
+}
+async function setShared(name, on) { if (await mutate(() => call('account_share', { name, on }), on ? 'Shared. Your other computers can bring it.' : 'No longer shared.')) render(); }
+action('acct-share', (el) => setShared(el.dataset.name, el.checked));
+/** In the pane: the account on each of your computers (logged in there or not), and its Shared switch. */
+function sharingSec(a) {
+  if (!syncHere()) return '';
+  const x = shareOf(a.id), rows = (x.elsewhere || []).map((e) => `<div class="pane-pc" data-testid="pc-login-${esc(e.name)}">${icon('monitor', true)}<span class="grow">${esc(e.name)}</span><span class="${e.logged_in ? 'ok' : 'muted'}">${e.logged_in ? 'logged in' + (e.plan ? ' · ' + esc(e.plan) : '') : 'not logged in'}</span></div>`).join('');
+  return `<div class="pane-sec" data-testid="pane-sharing"><div class="pane-sub"><span>On your computers</span><label class="sw" title="Share with my other computers"><input type="checkbox" role="switch" aria-label="Share ${esc(a.name)} with my other computers" data-act="acct-share" data-name="${esc(a.id)}" ${x.shared ? 'checked' : ''} data-testid="share-${esc(a.id)}"><i></i></label></div>
+    <div class="pane-pc">${icon('monitor', true)}<span class="grow">This computer</span><span class="${a.needsLogin ? 'muted' : 'ok'}">${a.needsLogin ? 'not logged in' : 'logged in'}</span></div>${rows}
+    <p class="small muted">${x.shared ? 'Shared: your other computers can bring it. Its login and key never travel; each computer logs in itself.' : 'Not shared: your other computers are not offered it.'}${x.from ? ` Brought from ${esc(x.from.name)}.` : ''}</p></div>`;
+}
+/** Over the roster: accounts your other computers offer, and (once) the choice of which accounts to share. */
+function syncBanners(st) {
+  const i = syncInfo();
+  if (!i || !syncHere()) return '';
+  const offered = i.offered || 0;
+  return `${offered ? `<div class="a-syncban" data-testid="offered-banner">${icon('monitor')}<span class="grow"><b>${plural(offered, 'account')} on your other computers ${offered === 1 ? 'is' : 'are'} not here.</b> Pick the ones to bring; each logs in here itself.</span><button class="btn tonal" data-act="accounts-bring" data-testid="bring-open">Bring accounts…</button></div>` : ''}
+    ${!i.share_chosen && st.profiles.length ? `<div class="a-syncban" data-testid="share-banner">${icon('refresh')}<span class="grow"><b>Choose which accounts your other computers may bring.</b> Nothing is shared until you pick.</span><button class="btn" data-act="accounts-share-choose" data-testid="share-choose-open">Choose…</button></div>` : ''}`;
+}
+// the one-time choice: every account with a box; what is ticked is shared, the rest is not
+action('accounts-share-choose', () => {
+  const ps = S.state.profiles || [];
+  openDialog(`${dlgHead('Share accounts with your other computers')}<p class="small">Ticked accounts are offered to your other computers, which bring the ones they want. Logins and keys never travel. You can change this per account later, in its ⋯ menu or its pane.</p>
+    <div class="a-picklist" data-testid="share-list">${ps.map((p) => `<label class="chk"><input type="checkbox" value="${esc(p.name)}" ${shareOf(p.name).shared ? 'checked' : ''}> ${toolIcon(p.harness, 14)} <b>${esc(p.label || p.name)}</b><span class="muted"> ${esc(p.identity.plan || (p.kind === 'api_key' ? 'API key' : ''))}</span></label>`).join('')}</div>
+    <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Later</button><button class="btn primary" id="share-ok" data-testid="share-ok">Share the ticked ones</button></span></div>`, { size: 'sm', label: 'Share accounts' });
+  document.getElementById('share-ok').onclick = async () => {
+    const names = [...document.querySelectorAll('[data-testid=share-list] input:checked')].map((x) => x.value);
+    if (await mutate(() => call('accounts_share_choose', { names }), names.length ? `${plural(names.length, 'account')} shared` : 'Nothing shared')) { closeDialog(); render(); }
+  };
+});
+/** Bring your accounts: what your other computers share and this one lacks, by computer, each with a box; a name that
+ * is taken here is brought under another name, or linked when it is the same account; then Log in to each. */
+export async function bringDialog() {
+  const r = await call('accounts_offered', {}).catch(() => null);
+  const list = r ? r.accounts.filter((a) => !a.dismissed) : [];
+  const lib = r ? [['mcp', 'MCP servers', r.mcp], ['prompts', 'System prompts', r.prompts], ['skills', 'Skills', r.skills]].map(([k, t, l]) => [k, t, (l || []).filter((x) => !x.dismissed)]).filter(([, , l]) => l.length) : [];
+  if (!list.length && !lib.length) return toast('Your other computers offer nothing that is not here.');
+  const by = [...new Set(list.map((a) => a.from.name))];
+  const row = (a) => `<div class="a-bring" data-name="${esc(a.name)}" data-testid="bring-${esc(a.name)}"><label class="chk"><input type="checkbox" value="${esc(a.name)}" ${a.state === 'new' ? 'checked' : ''}> ${toolIcon(a.tool, 14)} <b>${esc(a.label || a.name)}</b><span class="muted"> ${esc([a.tool_label, a.plan, a.email].filter(Boolean).join(' · '))}${a.logged_in_there ? '' : ' · not logged in there'}</span></label>
+    ${a.state === 'same_name' ? `<div class="a-bring-same small"><span class="warnT">${esc(a.name)} is already here.</span> Bring it as <input class="a-rename-in" value="${esc(a.name + '-' + a.from.name.toLowerCase())}" aria-label="New name for ${esc(a.name)}"> or <button type="button" class="td-lnk" data-act="account-link" data-name="${esc(a.name)}" data-from="${esc(a.from.id)}">it is the same account: link them</button></div>` : a.state === 'differs' ? `<div class="small muted">Changed there: ${esc((a.differs || []).join(', '))}. Bringing it updates this one.</div>` : ''}</div>`;
+  openDialog(`${dlgHead('Bring your accounts')}<p class="small">These accounts are shared by your other computers and are not here yet. Each one you bring starts not logged in; log in to each here afterwards. Logins and keys never travel.</p>
+    ${by.map((c) => `<div class="a-bring-pc"><div class="label">${icon('monitor', true)} From ${esc(c)}</div>${list.filter((a) => a.from.name === c).map(row).join('')}</div>`).join('')}
+    ${lib.map(([k, t, l]) => `<div class="a-bring-pc"><div class="label">${icon('library', true)} ${esc(t)}</div>${l.map((x) => { const v = k === 'prompts' ? x.id : x.name, ok = k !== 'skills' || x.installable !== false;
+      return `<div class="a-bring" data-lib="${k}" data-testid="bring-${k}-${esc(v)}"><label class="chk"><input type="checkbox" class="lib-in" data-kind="${k}" value="${esc(v)}" ${x.state === 'new' && ok ? 'checked' : ''} ${ok ? '' : 'disabled'}> <b>${esc(x.title || x.name)}</b><span class="muted"> from ${esc(x.from.name)}${k === 'mcp' ? ` · ${esc(x.transport || '')}${(x.secret_keys || []).length ? (x.values_via_vault ? ' · its keys come through key sync' : ' · its keys stay empty here: key sync is off') : ''}` : k === 'skills' ? ` · ${x.files} files${ok ? '' : ' · too big to travel and no source to install from'}` : ' · arrives turned off'}${x.state === 'differs' ? ' · changed there' : ''}</span></label></div>`; }).join('')}</div>`).join('')}
+    <div class="modal-foot"><button class="btn quiet" id="bring-dismiss" data-testid="bring-dismiss">Not these</button><span class="acts"><button class="btn" data-act="dialog-close">Later</button><button class="btn primary" id="bring-ok" data-testid="bring-ok">Bring the ticked ones</button></span></div>`, { label: 'Bring your accounts' });
+  const picked = () => [...document.querySelectorAll('.a-bring:not([data-lib]) input[type=checkbox]:checked')].map((x) => x.value);
+  const libPicked = (k) => [...document.querySelectorAll(`.a-bring[data-lib="${k}"] input:checked`)].map((x) => x.value);
+  document.getElementById('bring-dismiss').onclick = async () => { const names = [...document.querySelectorAll('.a-bring input[type=checkbox]:not(:checked)')].map((x) => x.value); if (await mutate(() => call('accounts_dismiss', { names }), 'Not offered again until they change')) closeDialog(); };
+  document.getElementById('bring-ok').onclick = async () => {
+    const names = picked(), more = { mcp: libPicked('mcp'), prompts: libPicked('prompts'), skills: libPicked('skills') };
+    if (!names.length && !more.mcp.length && !more.prompts.length && !more.skills.length) return toast('Tick what to bring.', true);
+    const rename = Object.fromEntries(names.map((n) => [n, document.querySelector(`.a-bring[data-name="${CSS.escape(n)}"] .a-rename-in`)]).filter(([, el]) => el).map(([n, el]) => [n, el.value.trim()]));
+    const res = await attempt(() => call('accounts_bring', { names, rename, ...more }));
+    if (!res) return;
+    closeDialog(); await changed();
+    loginQueue([...(res.brought || []), ...(res.updated || [])], res.skipped || [], res);
+  };
+}
+action('accounts-bring', () => bringDialog());
+action('account-link', async (el) => { if (await mutate(() => call('account_link', { name: el.dataset.name, from: el.dataset.from }), 'Linked: one account on both computers')) { closeDialog(); render(); } });
+/** Log in to each: the accounts just brought that are not logged in here, each with its Log in, done as they go. */
+function loginQueue(names, skipped, res = {}) {
+  const libN = ['mcp', 'prompts', 'skills'].reduce((n, k) => n + (((res.library || {})[k]) || []).length, 0);
+  const ps = (S.state.profiles || []).filter((p) => names.includes(p.name));
+  const todo = ps.filter((p) => p.kind === 'subscription' && !p.identity.logged_in);
+  openDialog(`${dlgHead('Log in to each')}${ps.length ? `<p class="small">${plural(ps.length, 'account')} brought.${todo.length ? ' Log in to each here; the others are ready.' : ' Each is ready.'}</p>` : ''}
+    <div class="a-queue" data-testid="login-queue">${ps.map((p) => { const need = todo.includes(p); return `<div class="a-qrow">${toolIcon(p.harness, 16)}<b class="grow">${esc(p.label || p.name)}</b>${need ? `<button class="btn sm tonal" data-act="login" data-name="${esc(p.name)}" data-testid="queue-login-${esc(p.name)}">${icon('key', true)}Log in</button>` : `<span class="ok small">${icon('check', true)}ready</span>`}</div>`; }).join('')}</div>
+    ${libN ? `<p class="small">${plural(libN, 'Library item')} brought too.${(res.mcp_empty || []).length ? ` <span class="warnT">${esc(res.mcp_empty.map((m) => m.name).join(', '))}: fill in ${res.mcp_empty.length === 1 ? 'its' : 'their'} keys in Library › MCP servers; they did not travel.</span>` : ''}</p>` : ''}
+    ${skipped.length ? `<p class="small muted">Not brought: ${skipped.map((x) => `${esc(x.name)} (${esc(x.why)})`).join(', ')}.</p>` : ''}
+    <div class="modal-foot"><span class="acts"><button class="btn primary" data-act="dialog-close" data-testid="queue-done">Done</button></span></div>`, { size: 'sm', label: 'Log in to each' });
+}

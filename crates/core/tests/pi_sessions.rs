@@ -72,6 +72,9 @@ fn session_facts_and_the_transcript() {
     assert_eq!((m.started_at, m.last_active_at), (1793697120000, 1793697180000));
     assert_eq!(s[1].title, "Retry upload (fork)", "a forked session is named by its session_info");
     assert_eq!(s[1].id, "0193a7f0-2222-7f00-8c5e-1a2b3c4d5e6f");
+    // the header's parentSession (a path of the computer that wrote it) ties the fork to its source
+    assert_eq!(s[1].link, Some(hrm_core::Link::new("fork", "tool", "pi/pi-main/0193a7e2-5b1c-7f00-8c5e-1a2b3c4d5e6f".into())));
+    assert_eq!(m.link, None);
     assert_eq!(h.resume_args(&m.id), vec!["--session", m.id.as_str()]);
 
     let t = h.transcript(&ctx, &pi_main, m).unwrap();

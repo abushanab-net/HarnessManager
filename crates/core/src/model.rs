@@ -160,10 +160,61 @@ pub struct SessionMeta {
     /// The transcript moved to the archive (`source_path` is the archived copy): readable, not resumable.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// The session that started this one (a sub-agent's, a fork's source, the session it was started inside), or
+    /// null. A scan stores the tool's own; the session service puts the one that holds (`links::Graph`) in its place.
+    #[serde(default)]
+    pub link: Option<Link>,
+    /// Its family below it, every depth (set by the session service on the sessions that have one), or null.
+    #[serde(default)]
+    pub children: Option<Children>,
     /// A scan's stand-in for a file that changed and is parsed later: the last cached record, with the file's
     /// time here. Its numbers are the old file's, so it is never stored as the session's record.
     #[serde(skip)]
     pub placeholder: Option<i64>,
+}
+
+/// How a session is tied to the one that started it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    /// "subagent", "fork", "inside" (started from inside the parent's session) or "manual".
+    pub kind: String,
+    /// Who says so: "tool" (its own logs), "hrm" (Harness Manager started it so), "seen" (seen running inside it) or "you".
+    pub source: String,
+    /// The parent's session key, `<harness>/<profile>/<id>` (`db::session_key`).
+    pub parent: String,
+    /// The sub-agent's type (Claude Code), or its nickname and role (Codex).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// The task it was given, when the tool records it.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Steps below the top of its family: 1 for a direct child.
+    #[serde(default)]
+    pub depth: u32,
+    /// The parent's tool call that started it (Claude Code's `toolUseId`): the parent's transcript step with this `id`.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+}
+
+impl Link {
+    pub fn new(kind: &str, source: &str, parent: String) -> Link { Link { kind: kind.into(), source: source.into(), parent, label: None, task: None, depth: 1, tool_use_id: None } }
+}
+
+/// A session's family below it: how many, how many are open now, their tokens, and how many of each kind of link.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Children {
+    pub n: u32,
+    pub running: u32,
+    pub tokens: i64,
+    pub kinds: Kinds,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Kinds {
+    pub subagent: u32,
+    pub fork: u32,
+    pub inside: u32,
+    pub manual: u32,
 }
 
 /// A transcript as typed blocks, grouped into turns (one user prompt and the answer to it).
@@ -208,6 +259,9 @@ pub struct Step {
     pub status: String,
     pub error: String,
     pub duration_ms: Option<i64>,
+    /// The tool call's own id where the tool logs one (Claude Code's `tool_use` id), "" otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     /// For edits: file path and unified-ish diff text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<Change>,

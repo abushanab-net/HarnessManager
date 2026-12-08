@@ -158,18 +158,24 @@ impl Claude {
         Ok(())
     }
 
+    /// The session files, and with `related_claude_subagents` the sub-agents' logs in `<id>/subagents/` beside them.
     fn session_files(&self, ctx: &Ctx, p: &Profile) -> Vec<(PathBuf, i64, u64)> {
         let mut out = vec![];
         let root = self.home(ctx, p).join("projects");
         let Ok(rd) = std::fs::read_dir(&root) else { return out };
+        let push = |out: &mut Vec<_>, f: std::fs::DirEntry| if let Ok(m) = f.metadata() {
+            let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
+            out.push((f.path(), mtime, m.len()));
+        };
+        let jsonl = |p: &Path| p.extension().map(|e| e == "jsonl").unwrap_or(false);
         for d in rd.flatten() {
             if let Ok(files) = std::fs::read_dir(d.path()) {
                 for f in files.flatten() {
                     let path = f.path();
-                    if !path.extension().map(|e| e == "jsonl").unwrap_or(false) { continue; }
-                    if let Ok(m) = f.metadata() {
-                        let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
-                        out.push((path, mtime, m.len()));
+                    if jsonl(&path) { push(&mut out, f); continue; }
+                    if !ctx.settings.related_claude_subagents || !f.file_type().is_ok_and(|t| t.is_dir()) { continue; }
+                    for s in std::fs::read_dir(path.join("subagents")).into_iter().flatten().flatten() {
+                        if jsonl(&s.path()) && sub_agent(&s.path()).is_some() { push(&mut out, s); }
                     }
                 }
             }
@@ -439,7 +445,12 @@ impl Harness for Claude {
                     ts: first,
                     model: model.into(),
                     project: v["cwd"].as_str().unwrap_or("").into(),
-                    session_id: v["sessionId"].as_str().unwrap_or("").into(),
+                    // a sub-agent's line names its parent's session and its own agent: its spend is the sub-agent's
+                    // session's (`<parent id>.agent-<agentId>`, as the index lists it), not the parent's (KL-11)
+                    session_id: match v["agentId"].as_str().filter(|a| v["isSidechain"] == true && !a.is_empty()) {
+                        Some(a) => format!("{}.agent-{a}", v["sessionId"].as_str().unwrap_or("")),
+                        None => v["sessionId"].as_str().unwrap_or("").into(),
+                    },
                     input: u["input_tokens"].as_i64().unwrap_or(0),
                     output: u["output_tokens"].as_i64().unwrap_or(0),
                     cache_read: u["cache_read_input_tokens"].as_i64().unwrap_or(0),
@@ -452,6 +463,14 @@ impl Harness for Claude {
         }, |r: Result<(Vec<UsageRow>, Option<crate::harness::parse::NewCursor>)>| {
             match r {
                 Ok((rows, cursor)) => {
+                    // a sub-agent's request stored before under its parent's id (an earlier version) is filed under its own;
+                    // only the session id moves, so the account, project and day totals stay as they are
+                    if rows.iter().any(|r| r.session_id.contains(".agent-")) { ctx.db.with(|c| {
+                        for r in rows.iter().filter(|r| r.session_id.contains(".agent-")) {
+                            c.prepare_cached("update usage set session_id = ?1 where request_id = ?2 and session_id <> ?1")?.execute(rusqlite::params![r.session_id, r.request_id])?;
+                        }
+                        Ok(())
+                    })?; }
                     stored += ctx.db.insert_usage(&rows, &prices)?;
                     if let Some(c) = cursor { c.save(ctx)?; }
                 }
@@ -470,9 +489,12 @@ impl Harness for Claude {
     }
 
     fn sessions_in(&self, ctx: &Ctx, p: &Profile, files: &[PathBuf]) -> Option<Result<Vec<SessionMeta>>> {
-        // a session's file sits in a folder of `projects`; what lies deeper (its sub-agents' logs, tool results) is not one
+        // a session's file sits in a folder of `projects`; what lies deeper is none (tool results), but a sub-agent's log
+        // at `<folder>/<id>/subagents/` is one of its own while `related_claude_subagents` is on
         let root = self.home(ctx, p).join("projects");
-        let keep = |f: &Path| f.extension().map(|e| e == "jsonl").unwrap_or(false) && f.parent().and_then(|d| d.parent()) == Some(root.as_path());
+        let subs = ctx.settings.related_claude_subagents;
+        let keep = |f: &Path| f.extension().map(|e| e == "jsonl").unwrap_or(false)
+            && (f.parent().and_then(|d| d.parent()) == Some(root.as_path()) || (subs && sub_agent(f).is_some() && f.ancestors().nth(4) == Some(root.as_path())));
         changed(ctx, "claude", &p.name, files, keep).transpose().map(|r| r.and_then(|(files, cached)| self.scan(ctx, p, files, cached, 0)))
     }
 
@@ -531,15 +553,31 @@ pub fn project_dir_name(cwd: &Path) -> String {
     cwd.display().to_string().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// A sub-agent's log, `<parent id>/subagents/agent-<agentId>.jsonl`: (the parent session's id, `agent-<agentId>`).
+pub fn sub_agent(path: &Path) -> Option<(String, String)> {
+    let stem = path.file_stem()?.to_str().filter(|s| s.starts_with("agent-"))?;
+    let dir = path.parent().filter(|d| d.file_name().is_some_and(|n| n == "subagents"))?;
+    Some((dir.parent()?.file_name()?.to_str()?.to_string(), stem.to_string()))
+}
+
 /// Parse a Claude Code session log. `full` also builds the turns (the reading view needs them; the list does not).
+/// A sub-agent's log is a session of its own: `<parent id>.agent-<agentId>` (a plain name, as the journal's keys
+/// need), every line of it (all are its sidechain), tied to its parent with the type and task its `.meta.json` gives.
 pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Transcript {
+    let sub = sub_agent(path);
     let mut meta = SessionMeta {
         harness: "claude".into(),
         profile: profile.into(),
-        id: path.file_stem().and_then(|s| s.to_str()).unwrap_or("").into(),
+        id: match &sub { Some((parent, agent)) => format!("{parent}.{agent}"), None => path.file_stem().and_then(|s| s.to_str()).unwrap_or("").into() },
         source_path: path.display().to_string(),
         ..Default::default()
     };
+    if let Some((parent, _)) = &sub {
+        let m = read_json(&path.with_extension("meta.json")).unwrap_or(Value::Null);
+        let s = |k: &str| m[k].as_str().filter(|s| !s.is_empty()).map(String::from);
+        meta.link = Some(Link { label: s("agentType"), task: s("description"), depth: m["spawnDepth"].as_u64().unwrap_or(1) as u32, tool_use_id: s("toolUseId"), ..Link::new("subagent", "tool", format!("claude/{profile}/{parent}")) });
+    }
+    let side = sub.is_some();
     let mut turns: Vec<Turn> = vec![];
     let mut tool_index: HashMap<String, (usize, usize, i64)> = HashMap::new();
     let mut seen_usage: HashSet<String> = HashSet::new();
@@ -558,7 +596,7 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
         match v["type"].as_str().unwrap_or("") {
             "ai-title" => if let Some(t) = v["aiTitle"].as_str() { title = t.into() },
             "summary" => if title.is_empty() { if let Some(t) = v["summary"].as_str() { title = t.into() } },
-            "user" if v["isSidechain"] != true => {
+            "user" if side || v["isSidechain"] != true => {
                 meta.messages += 1;
                 let content = &v["message"]["content"];
                 let results: Vec<&Value> = content.as_array().map(|a| a.iter().filter(|b| b["type"] == "tool_result").collect()).unwrap_or_default();
@@ -603,7 +641,7 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
                 if first_prompt.is_empty() { first_prompt = prompt.clone(); }
                 if full { turns.push(Turn { prompt, prompt_at: ts, ..Default::default() }); }
             }
-            "assistant" if v["isSidechain"] != true => {
+            "assistant" if side || v["isSidechain"] != true => {
                 meta.messages += 1;
                 let m = &v["message"];
                 if let Some(model) = m["model"].as_str() {
@@ -631,7 +669,7 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
                         "tool_use" => {
                             let tool = b["name"].as_str().unwrap_or("tool").to_string();
                             let input = summarize_input(&tool, &b["input"]);
-                            let mut step = Step { kind: "tool".into(), tool: tool.clone(), input, ..Default::default() };
+                            let mut step = Step { kind: "tool".into(), tool: tool.clone(), input, id: b["id"].as_str().unwrap_or("").into(), ..Default::default() };
                             if matches!(tool.as_str(), "Edit" | "MultiEdit") {
                                 // the result carries the real patch; until then show the requested edit
                                 let old = b["input"]["old_string"].as_str().unwrap_or("");
@@ -650,7 +688,8 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
             _ => {}
         }
     }
-    meta.title = if !title.is_empty() { title } else { truncate(&first_prompt, 80) };
+    let task = meta.link.as_ref().and_then(|l| l.task.clone());
+    meta.title = if !title.is_empty() { title } else { task.unwrap_or_else(|| truncate(&first_prompt, 80)) };
     Transcript { meta, turns }
 }
 

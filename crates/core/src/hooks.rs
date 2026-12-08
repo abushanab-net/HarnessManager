@@ -245,7 +245,8 @@ fn hook_is_live(pid: u32, started: i64) -> bool {
 }
 
 /// The app's answer to request `id`: `{"behavior": "allow" | "deny"}` for a permission, `{"answers": {question:
-/// [label, ...]}}` for a question, with one of each question's own options (several where it allows several).
+/// [label, ...]}, "other": {question: "text"}}` for a question: one of each question's own options (several where it
+/// allows several), and/or the person's own words in place of an option, as the tool's own "Other" takes them.
 /// False when the request is no longer open (the terminal answered, or it expired): the answer is dropped.
 pub fn answer(ctx: &Ctx, id: &str, a: &Value) -> Result<bool> { answer_guarded(ctx, id, a, None) }
 
@@ -262,11 +263,13 @@ pub fn answer_guarded(ctx: &Ctx, id: &str, a: &Value, guard: Option<&Guard>) -> 
         let mut out = Map::new();
         for q in input["questions"].as_array().into_iter().flatten() {
             let text = q["question"].as_str().unwrap_or("");
-            let picked: Vec<&str> = a["answers"][text].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+            let mut picked: Vec<&str> = a["answers"][text].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
             let options: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str()).collect();
+            if let Some(l) = picked.iter().find(|l| !options.contains(l)) { bail!("'{l}' is not one of the question's options"); }
+            // "Other": the person's own words, taken as the tool takes them from its own prompt
+            if let Some(own) = a["other"][text].as_str().map(str::trim).filter(|t| !t.is_empty()) { picked.push(own); }
             if picked.is_empty() { bail!("answer every question"); }
             if picked.len() > 1 && q["multiSelect"] != true { bail!("that question takes one answer"); }
-            if let Some(l) = picked.iter().find(|l| !options.contains(l)) { bail!("'{l}' is not one of the question's options"); }
             out.insert(text.into(), json!(picked.join(", ")));
         }
         Value::Object(out).to_string()
@@ -309,8 +312,10 @@ pub fn start_run(ctx: &Ctx, p: &Profile, env: &mut Vec<(String, String)>) -> Opt
     let pid = std::process::id();
     let started = crate::procs::start_ms(pid).unwrap_or(0);
     let run = format!("{pid}:{started}");
-    let r = ctx.db.with(|c| Ok(c.execute("insert or replace into run_state(run, pid, started, hwnd, profile, harness, ts) values(?,?,?,?,?,?,?)",
-        params![run, pid, started, console_window(), p.name, p.harness, now_ms()])?));
+    // started from inside another hrm run's session: that run's variable is still in this environment
+    let parent = std::env::var(RUN_VAR).ok().filter(|r| ctx.settings.related_inside && r != &run).unwrap_or_default();
+    let r = ctx.db.with(|c| Ok(c.execute("insert or replace into run_state(run, pid, started, hwnd, profile, harness, ts, parent_run) values(?,?,?,?,?,?,?,?)",
+        params![run, pid, started, console_window(), p.name, p.harness, now_ms(), parent])?));
     if let Err(e) = r { crate::log::info(&format!("run state for {}: {e:#}", p.name)); return None; }
     env.push((RUN_VAR.into(), run.clone()));
     env.push((WAIT_VAR.into(), ctx.settings.request_seconds.to_string()));
@@ -318,9 +323,9 @@ pub fn start_run(ctx: &Ctx, p: &Profile, env: &mut Vec<(String, String)>) -> Opt
     Some(run)
 }
 
-/// `hrm run`, after the tool exited: its rows go.
+/// `hrm run`, after the tool exited: its rows go, once a session it was started inside (or one started inside it) is kept.
 pub fn end_run(ctx: &Ctx, run: &str) {
-    let _ = ctx.db.with(|c| { c.execute("delete from run_state where run = ?", [run])?; c.execute("delete from run_ask where run = ?", [run])?; Ok(()) });
+    let _ = ctx.db.with(|c| { let _ = crate::links::settle_runs(c); c.execute("delete from run_state where run = ?", [run])?; c.execute("delete from run_ask where run = ?", [run])?; Ok(()) });
 }
 
 #[cfg(windows)]
@@ -642,6 +647,24 @@ mod tests {
             "updatedInput": {"questions": questions, "answers": {"Which colour?": "Blue", "Which sizes?": "S, L"}}}})));
         // another tool's PreToolUse is no request
         assert_eq!(handle(&conn(&ctx), &run, &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {}}), std::time::Duration::from_secs(5)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_question_takes_the_persons_own_words_as_other() {
+        let (_d, ctx, run) = live_run();
+        let questions = json!([
+            {"question": "Which colour?", "header": "Colour", "multiSelect": false, "options": [{"label": "Blue", "description": "calm"}, {"label": "Red", "description": "loud"}]},
+            {"question": "Which sizes?", "header": "Sizes", "multiSelect": true, "options": [{"label": "S", "description": ""}, {"label": "M", "description": ""}]}]);
+        let ev = json!({"hook_event_name": "PreToolUse", "session_id": "s-1", "tool_name": "AskUserQuestion", "tool_input": {"questions": questions}}).to_string();
+        let (h, a) = hold(&ctx, &run, &ev, 20_000);
+        // a single choice takes an option or the person's words, never both; blank words are no answer
+        for bad in [json!({"answers": {"Which colour?": ["Blue"], "Which sizes?": ["S"]}, "other": {"Which colour?": "Teal"}}),
+                    json!({"answers": {"Which sizes?": ["S"]}, "other": {"Which colour?": "  "}})] {
+            assert!(answer(&ctx, &a.id, &bad).is_err(), "{bad}");
+        }
+        assert!(answer(&ctx, &a.id, &json!({"answers": {"Which sizes?": ["S"]}, "other": {"Which colour?": " Teal ", "Which sizes?": "XL"}})).unwrap());
+        assert_eq!(h.join().unwrap(), Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+            "updatedInput": {"questions": questions, "answers": {"Which colour?": "Teal", "Which sizes?": "S, XL"}}}})));
     }
 
     #[test]

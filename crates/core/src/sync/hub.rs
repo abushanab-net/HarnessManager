@@ -493,6 +493,7 @@ pub fn round(ctx: &Ctx) -> Result<()> {
     }
     journal::take_presence(ctx, &src)?;
     if ctx.settings.sync_keys { if let Err(e) = vault_round(ctx, &hub) { crate::log::warn(&format!("key sync: the hub: {e:#}")); } }
+    if let Err(e) = accounts_round(ctx, &hub, &key) { crate::log::warn(&format!("accounts: the hub: {e:#}")); }
     // rendezvous: where this computer can be reached, and where the others can
     if ctx.settings.direct_connection {
         let mine = my_addresses(ctx);
@@ -522,6 +523,27 @@ fn vault_round(ctx: &Ctx, hub: &Hub) -> Result<()> {
     for (id, v) in all.as_object().into_iter().flatten().filter(|(id, _)| *id != me) {
         let Some(blob) = v["blob"].as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()) else { continue };
         if let Err(e) = crate::sync::vault::take(ctx, id, &blob) { crate::log::warn(&format!("key sync: {id} on the hub: {e:#}")); }
+    }
+    Ok(())
+}
+
+/// Account sync on the hub: this computer's offer up, sealed with the ring key, when it changed; every other one's
+/// down. A hub of a version before account sync answers 404 and is left alone.
+fn accounts_round(ctx: &Ctx, hub: &Hub, key: &[u8; 32]) -> Result<()> {
+    let Some(all) = hub.get_json("/v1/accounts")? else {
+        crate::log::info("accounts: this hub does not carry accounts yet; update it to share accounts through it");
+        return Ok(());
+    };
+    let me = &ctx.settings.device_id;
+    let mine = crate::sync::accounts::offer_bytes(ctx)?;
+    let sha = crate::util::sha256_hex(&mine);
+    if ctx.db.kv_get("hub:accounts_sent")?.as_deref() != Some(&sha) || all.get(me).is_none() {
+        hub.put("/v1/accounts", encrypt(key, &mine, &bound(me, "accounts", ""))?, &[])?;
+        ctx.db.kv_set("hub:accounts_sent", &sha)?;
+    }
+    for (id, v) in all.as_object().into_iter().flatten().filter(|(id, _)| *id != me) {
+        let Some(blob) = v["blob"].as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()) else { continue };
+        if let Err(e) = decrypt(key, &blob, &bound(id, "accounts", "")).and_then(|b| crate::sync::accounts::take(ctx, id, &b)) { crate::log::warn(&format!("accounts: {id} on the hub: {e:#}")); }
     }
     Ok(())
 }

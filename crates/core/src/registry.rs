@@ -217,6 +217,20 @@ pub struct ProjectAlias {
     pub merge_into: Option<String>,
 }
 
+/// Account sync, per account: whether this computer offers it to the owner's other computers, and the computer it
+/// was brought from. Kept beside the accounts, not in them: it never travels, and a list without it shares nothing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Sharing {
+    /// Offered to the other computers (`sync::accounts`). Off until the owner picks it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    /// The computer (device id) it was brought from, and that computer's name then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
+}
+
 /// The file's format. 2: an MCP env or header value may be `null` (see `Registry::file_text`).
 const VERSION: u32 = 2;
 
@@ -243,6 +257,16 @@ pub struct Registry {
     pub targets: Vec<Target>,
     #[serde(default)]
     pub projects: Vec<ProjectAlias>,
+    /// Account sync: each account's `Sharing`, by account name. An account not in it is not shared.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sharing: std::collections::BTreeMap<String, Sharing>,
+    /// The owner has answered "which accounts to share" once (`sync::accounts::choose`); until then the window asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share_chosen: bool,
+    /// Account sync's library: the MCP servers, prompts and skills this computer offers to the others, as
+    /// `mcp:<name>`, `prompt:<id>` and `skill:<name>`. Off until the owner picks one; never travels itself.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub library_shared: std::collections::BTreeSet<String>,
 }
 
 impl Registry {
@@ -322,6 +346,9 @@ impl Registry {
             bail!("{} was written by a newer Harness Manager (format {v}, this version writes {VERSION}); update Harness Manager on this computer to change the account list", path.display());
         }
         let mut file = self.clone();
+        // a removed item's choice goes with it: one added again later under its name is not shared by surprise
+        let gone: Vec<String> = file.library_shared.iter().filter(|k| !k.split_once(':').is_some_and(|(kind, n)| self.has_item(kind, n))).cloned().collect();
+        for k in gone { file.library_shared.remove(&k); }
         let mut live = std::collections::BTreeSet::new();
         for (t, v) in file.mcp.iter_mut().flat_map(McpServer::values) {
             // of two values whose names give one credential (Windows ignores letter case there), the first takes it
@@ -361,6 +388,17 @@ impl Registry {
     }
 
     pub fn profile(&self, name: &str) -> Option<&Profile> { self.profiles.iter().find(|p| p.name == name) }
+
+    /// Whether this MCP server (`mcp`), prompt (`prompt`, by id) or skill (`skill`) is offered to the other computers.
+    pub fn item_shared(&self, kind: &str, name: &str) -> bool { self.library_shared.contains(&format!("{kind}:{name}")) }
+
+    /// Whether the library item `kind:name` is in the list.
+    pub fn has_item(&self, kind: &str, name: &str) -> bool {
+        match kind { "mcp" => self.mcp.iter().any(|m| m.name == name), "prompt" => self.prompts.iter().any(|p| p.id == name), "skill" => self.skills.iter().any(|s| s.name == name), _ => false }
+    }
+
+    /// Whether this account is offered to the other computers.
+    pub fn shared(&self, name: &str) -> bool { self.sharing.get(name).is_some_and(|s| s.shared) }
 
     pub fn get(&self, name: &str) -> Result<&Profile> {
         match self.profile(name) {
@@ -407,6 +445,7 @@ impl Registry {
     pub fn remove_profile(&mut self, name: &str) -> Result<Profile> {
         let i = self.profiles.iter().position(|p| p.name == name).ok_or_else(|| anyhow::anyhow!("no profile named '{name}'"))?;
         self.targets.retain(|t| t.profile.as_deref() != Some(name));
+        self.sharing.remove(name);
         Ok(self.profiles.remove(i))
     }
 }

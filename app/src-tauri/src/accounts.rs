@@ -30,8 +30,63 @@ pub fn state(state: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "first_run": state.first_run.lock().unwrap_or_else(|e| e.into_inner()).take(),
         "now": hrm_core::util::now_ms(),
+        // account sync: per account shared or not, where it came from, the computers that offer it; offers waiting
+        "account_sync": hrm_core::sync::accounts::summary(ctx)?,
     }))
 }
+
+// ---------- account sync: what this computer shares, and what the others offer ----------
+
+fn names(a: &Value) -> Result<Vec<String>> {
+    let v = a["names"].as_array().ok_or_else(|| anyhow::anyhow!("names: a list of account names"))?;
+    Ok(v.iter().filter_map(|n| n.as_str().map(String::from)).collect())
+}
+
+/// `{name, on}`: share one account with the other computers, or stop. Answers `summary`.
+pub fn account_share(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    hrm_core::sync::accounts::set_shared(ctx, &s(a, "name")?, a["on"].as_bool().unwrap_or(false))?;
+    hrm_core::sync::accounts::summary(ctx)
+}
+
+/// `{names}`: the one-time choice, exactly these shared and the others not. Answers `summary`.
+pub fn accounts_share_choose(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    hrm_core::sync::accounts::choose(ctx, &names(a)?)?;
+    hrm_core::sync::accounts::summary(ctx)
+}
+
+/// What the other computers offer that is not here as they have it.
+pub fn accounts_offered(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_core::sync::accounts::offered(ctx) }
+
+fn list(a: &Value, k: &str) -> Vec<String> { a[k].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect() }
+
+/// `{names?, rename?: {offered name: name here}, mcp?: [name], prompts?: [id], skills?: [name]}`: bring the picked
+/// accounts here, not logged in, and the picked MCP servers, prompts and skills.
+pub fn accounts_bring(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    let rename = a["rename"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
+    let library = [("mcp", list(a, "mcp")), ("prompt", list(a, "prompts")), ("skill", list(a, "skills"))];
+    hrm_core::sync::accounts::bring(ctx, &list(a, "names"), &rename, &library)
+}
+
+/// `{kind: mcp|prompt|skill, name, on}`: share one MCP server, prompt (its id) or skill with the other computers, or stop.
+/// Answers `summary`.
+pub fn library_share(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    hrm_core::sync::library::set_shared(ctx, &s(a, "kind")?, &s(a, "name")?, a["on"].as_bool().unwrap_or(false))?;
+    hrm_core::sync::accounts::summary(ctx)
+}
+
+/// `{kind, names}`: stop offering these MCP servers, prompts or skills until they change. Answers `{dismissed: n}`.
+pub fn library_dismiss(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    Ok(json!({"dismissed": hrm_core::sync::accounts::dismiss_items(ctx, &s(a, "kind")?, &names(a)?)?}))
+}
+
+/// `{name, from}`: the account here by that name and the one `from` offers are one account.
+pub fn account_link(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    hrm_core::sync::accounts::link(ctx, &s(a, "name")?, &s(a, "from")?)?;
+    hrm_core::sync::accounts::summary(ctx)
+}
+
+/// `{names}`: stop offering these until they change where they come from. Answers `{dismissed: n}`.
+pub fn accounts_dismiss(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { Ok(json!({"dismissed": hrm_core::sync::accounts::dismiss(ctx, &names(a)?)?})) }
 
 pub fn detail(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let name = s(a, "name")?;

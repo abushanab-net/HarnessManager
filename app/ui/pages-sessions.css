@@ -306,6 +306,20 @@ button.a-fold:active { background: var(--bg-well); box-shadow: var(--inset-sm); 
 .a-ask .ask-q legend { padding: 0 0 2px; font-weight: 700; white-space: normal; }
 .a-ask .ask-q .chk { align-items: flex-start; }
 .a-ask .row-actions { margin-top: 0; flex-wrap: wrap; }
+/* a tool's question (parts.js askBody), on a session's page and on Today: the header as a chip before the question, a
+   line for one's own words (the tool's "Other"), and the preview of the option in focus beside the options */
+.ask-hdr { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-right: 8px; border-radius: var(--radius-pill); background: var(--ac-soft); color: var(--ac-ink); font-family: var(--font-text); font-size: var(--fs-tiny); font-weight: 700; vertical-align: 2px; }
+.ask-ch { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ask-q.has-prev { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 4px 14px; align-items: start; }
+.ask-q.has-prev legend { grid-column: 1 / -1; }
+.ask-prev { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--bg-well); box-shadow: var(--inset-sm); font-size: var(--fs-small); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.ask-own { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 4px; font-size: 13px; font-weight: 600; }
+.ask-own-l { flex: none; color: var(--ink-secondary); }
+.ask-own-in { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-control); background: var(--bg-well); box-shadow: var(--inset-sm); color: var(--ink-primary); font: inherit; font-weight: 400; }
+.ask-own-in:focus-visible { outline: 2px solid var(--line-focus); outline-offset: 1px; }
+.ask-ownrow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ask-ownrow .ask-own { flex: 1; }
+@container sheet (max-width: 720px) { .ask-q.has-prev { grid-template-columns: minmax(0, 1fr); } }
 .a-msg.pending .a-tx { opacity: 0.65; outline: 1.5px dashed var(--line-strong); outline-offset: -1px; }
 .a-reply { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .a-reply-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
@@ -418,3 +432,78 @@ svg.a-track rect { fill: var(--ac); }
 @media (prefers-reduced-motion: reduce) {
   .a-srow, .a-sb, .a-chipx, .a-tag, .td-chip, .a-pcard, .a-flash { transition: none; animation: none; }
 }
+/* Projects › Pinned (projects.js): a card per pinned project; Pin a project as the last, dashed card */
+.pc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+.pcard { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.pc-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pc-name { font-family: var(--font-display); font-size: 18px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink-primary); text-decoration: none; min-width: 0; }
+.pc-name:hover { color: var(--ac-ink); text-decoration: underline; }
+.pc-path { margin-top: -8px; font-size: var(--fs-tiny); color: var(--ink-secondary); }
+.pc-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 10px 4px; border-radius: 14px; }
+.pc-stats > div { display: flex; flex-direction: column; padding: 0 12px; border-left: 1px solid var(--line-default); min-width: 0; }
+.pc-stats > div:first-child { border-left: 0; }
+.pc-stats b { font-size: 18px; font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-stats span { font-size: var(--fs-tiny); color: var(--ink-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-mid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.pc-mid svg.a-area { display: block; width: 100%; height: 40px; margin-top: 4px; }
+.pc-accts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pc-acct { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: var(--radius-pill); background: var(--bg-well); font-size: var(--fs-small); font-weight: 600; white-space: nowrap; }
+.pc-list { list-style: none; margin: 0; padding: 0; }
+.pc-s { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line-default); min-width: 0; }
+.pc-s .t { display: block; font-weight: 600; color: var(--ink-primary); text-decoration: none; }
+.pc-s .t:hover { text-decoration: underline; color: var(--ac-ink); }
+.pc-s .sub { display: block; font-size: var(--fs-tiny); color: var(--ink-secondary); }
+.pc-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pc-foot > .btn { flex: none; }
+.pc-split { display: inline-flex; min-width: 0; flex: 0 1 auto; }
+.pc-split .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; min-width: 0; }
+.pc-split .btn.icon { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid var(--gloss); }
+.pcard-add { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 220px; padding: 24px; border: 2px dashed var(--line-strong); border-radius: var(--radius-card); text-align: center; color: var(--ink-secondary); }
+.pcard-add b { color: var(--ink-primary); }
+.pj-page .page-head .actions { gap: 10px; }
+@container sheet (max-width: 1000px) { .pc-grid { grid-template-columns: minmax(0, 1fr); } }
+/* a project's Start here (sessions.js startHere): its new session at once, and its accounts with their week's reset */
+.a-pstart { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; padding-top: 4px; }
+.a-pstart .label { font-weight: 700; color: var(--ink-secondary); }
+.pc-acct.on { background: var(--ac-soft); color: var(--ac-ink); }
+.pj-empty .pcard-add { border: 0; min-height: 180px; }
+/* families (sessions.js): a child row indented under its parent on a connector, with its kind as a tag; the family's
+   pill on the parent folds it */
+.a-srow.a-kid { background: color-mix(in srgb, var(--bg-well) 45%, transparent); }
+.a-srow.a-kid .a-tcell { position: relative; padding-left: calc(var(--depth, 1) * 22px); }
+.a-srow.a-kid .a-tcell::before { content: ""; position: absolute; left: calc(var(--depth, 1) * 22px - 14px); top: -12px; width: 9px; height: calc(50% + 12px); border-left: 2px solid var(--line-strong); border-bottom: 2px solid var(--line-strong); border-bottom-left-radius: 7px; }
+.a-kind { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; margin-right: 6px; border-radius: var(--radius-pill); font-size: var(--fs-tiny); font-weight: 700; white-space: nowrap; flex: none; background: var(--ac-soft); color: var(--ac-ink); }
+.a-kind.k-fork { background: var(--warn-soft); color: var(--warn); }
+.a-kind.k-inside { background: color-mix(in srgb, var(--r2) 16%, transparent); color: var(--r2); }
+.a-kind.k-manual { background: var(--bg-well); color: var(--ink-secondary); }
+.a-fam { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 8px 0 4px; margin-left: 6px; border-radius: var(--radius-pill); background: var(--ac-soft); color: var(--ac-ink); font-size: var(--fs-tiny); font-weight: 700; white-space: nowrap; flex: none; }
+.a-fam:hover { background: var(--ac-soft-2); }
+.a-fam:active { box-shadow: var(--inset-sm); }
+/* a session's family (sessions.js famBlock): the timeline on the parent's page, the banner on a member's */
+.a-family { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.a-faxis { display: flex; justify-content: space-between; margin-left: calc(36% + 10px); margin-right: 130px; font-size: var(--fs-tiny); color: var(--ink-dim); }
+.a-frow { display: grid; grid-template-columns: 16px minmax(0, 36%) minmax(0, 1fr) 64px 56px; gap: 10px; align-items: center; min-height: 28px; padding: 2px 6px; border-radius: 8px; color: var(--ink-primary); text-decoration: none; }
+.a-frow:hover { background: var(--bg-panel-hi); }
+.a-frow .nm { padding-left: calc(var(--d, 0) * 14px); font-size: 13px; }
+.a-frow.root .nm { font-weight: 700; }
+.a-frow .tl { position: relative; height: 14px; border-radius: 5px; background: var(--track-bg); box-shadow: var(--inset-sm); }
+.a-frow .tl i { position: absolute; top: 2px; bottom: 2px; min-width: 5px; border-radius: 4px; background: var(--ink-dim); }
+.a-frow .tl i.k-subagent { background: var(--ac); } .a-frow .tl i.k-inside { background: var(--r2); } .a-frow .tl i.k-fork { background: var(--sand); } .a-frow .tl i.k-manual { background: var(--ac-mid); }
+.a-frow .tl i.live { background-image: linear-gradient(90deg, transparent 55%, var(--gloss)); }
+.a-frow .num { text-align: right; font-size: var(--fs-small); }
+.a-frow .st { font-size: var(--fs-tiny); color: var(--ink-dim); } .a-frow .st.ok { color: var(--pos); }
+.a-famban { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 12px; border-radius: var(--radius-tile); background: var(--tint-panel); box-shadow: var(--inset-sm); }
+.a-famban .row { display: inline-flex; gap: 6px; }
+.a-mlist { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }
+.a-mopt { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px; border-radius: 10px; cursor: pointer; min-width: 0; }
+.a-mopt:hover { background: var(--bg-panel-hi); }
+.a-mopt:has(input:checked) { background: var(--bg-well); box-shadow: var(--inset-sm); }
+.a-mopt .grow { display: flex; flex-direction: column; min-width: 0; }
+.pj-quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+/* where the session started one under it (sessions.js spawnCard): a dashed card in the conversation */
+.a-spawn { display: flex; align-items: center; gap: 10px; margin: 6px 0; padding: 9px 12px; border-radius: var(--radius-tile); border: 1.5px dashed var(--ac-mid); background: var(--tint-panel); min-width: 0; }
+.a-spawn.k-inside { border-color: var(--r2); } .a-spawn.k-fork { border-color: var(--warn-fill); }
+.a-spawn .grow { display: flex; flex-direction: column; min-width: 0; }
+.a-spawn .t { font-weight: 700; color: var(--ink-primary); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-spawn .t:hover { color: var(--ac-ink); text-decoration: underline; }
+.a-spawn .sub { font-size: var(--fs-tiny); color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

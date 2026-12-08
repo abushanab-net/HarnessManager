@@ -144,8 +144,8 @@ impl Harness for OpenCode {
             "select s.id, s.title, s.directory, s.time_created, s.time_updated, coalesce(s.tokens_input,0)+coalesce(s.tokens_output,0), coalesce(s.model,''),
              (select count(*) from message m where m.session_id=s.id),
              (select count(*) from message m where m.session_id=s.id and json_extract(m.data,'$.role')='user'),
-             (select count(*) from part x where x.session_id=s.id and json_extract(x.data,'$.type')='tool')
-             from session s where s.parent_id is null and s.time_archived is null and s.time_updated >= ?1")?;
+             (select count(*) from part x where x.session_id=s.id and json_extract(x.data,'$.type')='tool'), s.parent_id
+             from session s where s.time_archived is null and s.time_updated >= ?1")?;
         let rows = st.query_map([since], |r| {
             Ok(SessionMeta {
                 harness: "opencode".into(),
@@ -160,6 +160,8 @@ impl Harness for OpenCode {
                 messages: r.get::<_, i64>(7)? as u32,
                 prompts: r.get::<_, i64>(8)? as u32,
                 tool_calls: r.get::<_, i64>(9)? as u32,
+                // a child session is a sub-agent's (the task tool): listed, tied to the session that started it
+                link: r.get::<_, Option<String>>(10)?.filter(|id| !id.is_empty()).map(|id| Link::new("subagent", "tool", format!("opencode/{}/{id}", p.name))),
                 source_path: path.clone(),
                 ..Default::default()
             })
@@ -291,6 +293,14 @@ mod tests {
         let dir = file.parent().unwrap();
         assert!(OpenCode.watches(&file) && OpenCode.watches(&dir.join("opencode.db-wal")));
         assert!(!OpenCode.watches(&dir.join("opencode.db-shm")) && !OpenCode.watches(&dir.join("snapshot").join("pack-1.idx")) && !OpenCode.watches(&dir.join("log").join("2026-11-01.log")));
+        // a sub-agent's child session is listed, tied to the session that started it
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch("insert into session values('ses_2', 'ses_1', 'Look for the flaky test (@general subagent)', 'C:\\work', 8, 10, null, 20, 5, '');").unwrap();
+        drop(db);
+        let list = OpenCode.sessions(&ctx, &p, 0).unwrap();
+        let child = list.iter().find(|s| s.id == "ses_2").unwrap();
+        assert_eq!(child.link, Some(Link::new("subagent", "tool", "opencode/opencode-main/ses_1".into())));
+        assert_eq!(list.iter().find(|s| s.id == "ses_1").unwrap().link, None);
     }
 }
 

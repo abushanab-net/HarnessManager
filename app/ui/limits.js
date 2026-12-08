@@ -157,3 +157,29 @@ export async function drawTray(root) {
   const x = await call('limits_extra').catch(() => null);
   if (x) { S.cache.extra = x; patch(root, html(x)); }
 }
+
+// ---------- the week's reset (Today's roster and runway, Accounts' column, an account's page) ----------
+const DAY = 864e5;
+/** The open weekly window an account's reset is told by: a countdown that does not jump every five hours. */
+export const weekWin = (a) => (a.measured && !a.needsLogin ? a.windows.find((w) => w.kind === 'week' && w.open) || null : null);
+/** ↻ and the time to the week's reset, violet inside a day; nothing for an account without an open week. */
+export const resetChip = (a, now = Date.now()) => {
+  const w = weekWin(a);
+  return w ? `<span class="rs-chip ${w.resetMs < DAY ? 'soon' : ''}" title="The week resets ${esc(fmtAbsoluteReset(w.resetsAt, now))}, in ${esc(fmtDuration(w.resetMs))}" data-testid="reset-in-${esc(a.id)}">${icon('refresh', true)}<span class="b-sr">Week resets in </span>${esc(fmtDuration(w.resetMs))}</span>` : '';
+};
+/** The local midnights from now to +7 d, as ms from now: the lane's day lines and the axis's days. */
+const midnights = (now) => { const out = [], d = new Date(now); d.setHours(24, 0, 0, 0); while (d.getTime() < now + 7 * DAY) { out.push(d.getTime() - now); d.setDate(d.getDate() + 1); } return out; };
+const at7 = (ms) => (Math.min(100, Math.max(0, (ms / (7 * DAY)) * 100))).toFixed(2) + '%';
+/** A window from now to +7 d as one lane (the old Overview's runway): filled to the reset's tick while it lasts, amber
+ * up to the estimated run-out and striped from there to the reset, striped alone when used up. `sm`: the thin form. */
+export function resetLane(w, now = Date.now(), sm = false) {
+  const gate = at7(w.resetMs), grid = midnights(now).map((m) => `<i class="g" style="left:${at7(m)}"></i>`).join('');
+  const body = w.left === 0 ? `<i class="x" style="left:0;width:max(8px, ${gate})"></i>`
+    : w.outMs != null ? `<i class="f warn" style="width:${at7(w.outMs)}"></i><i class="x" style="left:${at7(w.outMs)};width:calc(${gate} - ${at7(w.outMs)})"></i>`
+    : `<i class="f" style="width:${gate}"></i>`;
+  return `<span class="rs-lane ${sm ? 'sm' : ''}" aria-hidden="true">${grid}${body}<i class="t" style="left:${gate}"></i></span>`;
+}
+/** The days over a set of lanes: Now, then each day's name at its noon. */
+export const laneAxis = (now = Date.now()) => `<span class="rs-axis" aria-hidden="true"><span class="now">Now</span>${midnights(now).slice(0, 6).map((m) => `<span style="left:${at7(m + DAY / 2)}">${new Date(now + m + 1).toLocaleDateString('en-US', { weekday: 'short' })} ${new Date(now + m + 1).getDate()}</span>`).join('')}</span>`;
+/** "today 16:28", "Thu 10 Dec 09:20": a reset's moment in words. */
+export const resetAt = (at, now = Date.now()) => { const t = new Date(at), hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`; return new Date(now).toDateString() === t.toDateString() ? `today ${hm}` : `${t.toLocaleDateString('en-US', { weekday: 'short' })} ${t.getDate()} ${t.toLocaleDateString('en-US', { month: 'short' })} ${hm}`; };

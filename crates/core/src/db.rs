@@ -59,6 +59,7 @@ create table if not exists phone_mail_seen(generation text not null, mailbox tex
   primary key(generation, mailbox, seq));
 create table if not exists phone_mail_lease(generation text not null, mailbox text not null, owner text not null, expires_at integer not null, primary key(generation, mailbox));
 create table if not exists phone_hub_invites(hub_url text not null, mailbox text primary key, expires_at integer not null);
+create table if not exists session_link(child text primary key, parent text not null, kind text not null, source text not null, at integer not null);
 "#;
 
 /// A usage row's insert: the same request from two logs (a resumed session repeats earlier messages) keeps the
@@ -262,7 +263,7 @@ pub(crate) fn add_column(conn: &Connection, table: &str, col: &str, ty: &str) ->
 /// `hrm run` started before an update keeps running, and its hooks run the updated `hrm` before anything migrates.
 pub(crate) fn hook_columns(conn: &Connection) -> rusqlite::Result<()> {
     // the newest column is added last: when it is there, so are the others (one probe per hook, not eight)
-    if conn.prepare("select 1 from pragma_table_info('run_ask') where name = 'turn'")?.exists([])? { return Ok(()); }
+    if conn.prepare("select 1 from pragma_table_info('run_state') where name = 'parent_run'")?.exists([])? { return Ok(()); }
     for (table, col, ty) in [
         ("run_state", "terminal_port", "integer"),
         ("run_state", "terminal_token", "blob"),
@@ -273,6 +274,8 @@ pub(crate) fn hook_columns(conn: &Connection) -> rusqlite::Result<()> {
         // the turn a session is in (a submitted prompt starts one), and the turn a request was opened in
         ("run_state", "turn", "integer not null default 0"),
         ("run_ask", "turn", "integer not null default 0"),
+        // the `hrm run` whose session this one was started inside (its HRM_RUN was already set)
+        ("run_state", "parent_run", "text not null default ''"),
     ] {
         if !conn.prepare("select 1 from pragma_table_info(?1) where name = ?2")?.exists([table, col])? {
             add_column(conn, table, col, ty)?;
@@ -309,6 +312,8 @@ impl Db {
             ("phones", "push_needs_reregistering", "integer not null default 0"),
             ("phone_actions", "generation", "text not null default ''"),
             ("run_ask", "push_claimed", "integer not null default 0"),
+            // the computer a tie or untie of yours was made on: it decides between two made at the same moment (links.rs)
+            ("session_link", "device", "text not null default ''"),
         ] {
             if !conn.prepare("select 1 from pragma_table_info(?1) where name = ?2")?.exists([table, col])? {
                 add_column(&conn, table, col, ty)?;
@@ -327,6 +332,17 @@ impl Db {
         // sessions learned their failed tool calls later: read each one again
         let done: bool = conn.prepare("select 1 from kv where k = 'migrated:session-failed'")?.exists([])?;
         if !done { conn.execute_batch("delete from sessions; insert or replace into kv values('migrated:session-failed', '1');")?; }
+        // Codex and Pi sessions learned the session that started them: this computer's rows are read again, at the next page open
+        if !conn.prepare("select 1 from kv where k = 'migrated:session-links'")?.exists([])? {
+            conn.execute_batch("delete from sessions where instr(key, '|') > 0 and harness in ('codex', 'pi', 'omp'); delete from kv where k = 'index:refreshed_at';
+                insert or replace into kv values('migrated:session-links', '1');")?;
+        }
+        // Claude Code sub-agents learned the tool call that started them, and their spend moves to their own session id
+        // (KL-1, KL-11): their logs are read again, for the index and for usage (a request already stored is only re-filed)
+        if !conn.prepare("select 1 from kv where k = 'migrated:subagent-usage'")?.exists([])? {
+            conn.execute_batch("delete from sessions where instr(key, '|') > 0 and harness = 'claude' and key like '%subagents%'; delete from cursors where path like '%subagents%';
+                delete from kv where k = 'index:refreshed_at'; insert or replace into kv values('migrated:subagent-usage', '1');")?;
+        }
         // each reading once: they used to be copied back and forth between computers (see `quota_known`). Only a
         // tidy-up: should it fail (another process writing), the next start does it
         if !conn.prepare("select 1 from kv where k = 'migrated:quota-once'")?.exists([])?
