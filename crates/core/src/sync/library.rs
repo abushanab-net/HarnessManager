@@ -224,7 +224,8 @@ fn write_skill(dir: &Path, files: &[Value]) -> Result<()> {
     for f in files {
         let rel = f["path"].as_str().context("a skill file without a path")?;
         let p = Path::new(rel);
-        if rel.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) { bail!("the skill file {rel} is not a plain path inside the skill"); }
+        // a drive or a backslash is a Windows path: refused on every system, where Unix would read it as a name
+        if rel.is_empty() || rel.contains([':', '\\']) || !p.components().all(|c| matches!(c, Component::Normal(_))) { bail!("the skill file {rel} is not a plain path inside the skill"); }
         let to = dir.join(p);
         if let Some(d) = to.parent() { std::fs::create_dir_all(d)?; }
         std::fs::write(&to, b64().decode(f["b64"].as_str().unwrap_or("")).context("a skill file that does not decode")?)?;
@@ -315,7 +316,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = t.path().join("s");
         let f = |p: &str| json!({"path": p, "b64": b64().encode(b"x")});
-        for bad in ["../up.txt", "a/../../up.txt", "/abs.txt", "C:/abs.txt", ""] {
+        for bad in ["../up.txt", "a/../../up.txt", "/abs.txt", "C:/abs.txt", "a\\..\\..\\up.txt", ""] {
             assert!(write_skill(&d, &[f(bad)]).is_err(), "{bad}");
         }
         assert!(!t.path().join("up.txt").exists());
