@@ -5,7 +5,7 @@
 // the drawing's zone 3); its page stays one step away. The tags shared with Projects and Accounts live here too.
 // Every redraw goes through patch(), so a live arrival keeps the reader's scroll, focus and open folds.
 
-import { S, call, view, go, toast, attempt, mutate, changed, pickFolder, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
+import { S, pinsOf, call, view, go, toast, attempt, mutate, changed, pickFolder, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, ic, md, icon, blockMeter } from './lib.js';
 import { computersStatus, syncOn, nameOf, cdot } from './computers.js';
 import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets } from './resume.js';
@@ -247,7 +247,7 @@ function draw(sheet) {
   // with what waits or runs in it, New and its unpin; a project shown that is not pinned stands after them, and the list
   // of every project with its numbers is one step away at the end.
   const waitingIn = (p) => (S.needs || []).filter((r) => r.state === 'waiting' && p.root && (r.cwd || '').toLowerCase().startsWith(p.root.toLowerCase())).length;
-  const pins = [...plist.filter((p) => p.pinned), ...(S.pins || []).filter((p) => !plist.some((x) => x.key === p.key))].slice(0, 5);
+  const pins = pinsOf([...plist, ...(S.pins || []).filter((p) => !plist.some((x) => x.key === p.key))]).slice(0, 5);
   const shelf = shelfHtml(pins, { cur: project, opens: 'Shows only its sessions.', to: (p) => href('sessions', { ...keep, project: p.key }),
     sub: (p) => { const w = waitingIn(p); return w ? `${w} waiting` : p.live ? `${p.live} running` : ''; },
     lead: `<a class="td-chip ${project ? '' : 'on'}" href="${href('sessions', keep)}" ${project ? '' : 'aria-current="true"'} title="Sessions of every project" data-testid="shelf-all">${project ? '' : icon('check', true)}All sessions${project ? '' : `<span class="sub">${total.toLocaleString()}</span>`}</a>`,
@@ -326,7 +326,7 @@ const pk = (dot, name, count, cls = '') => `<span class="a-pk ${cls}">${dot || '
 const cnt = (v, live = false) => `<span class="a-cnt ${live ? 'live' : ''}">${v}</span>`;
 action('s-pick-project', (el) => {
   const { plist, keep, live, liveN } = pick, apart = tellApart(plist);
-  const pinned = plist.filter((p) => p.pinned), rest = plist.filter((p) => !p.pinned), some = pickMore ? rest : rest.slice(0, 8);
+  const pinned = pinsOf(plist), rest = plist.filter((p) => !p.pinned), some = pickMore ? rest : rest.slice(0, 8);
   // a pinned project carries the pin; two projects of one name carry what tells them apart
   const item = (p, i) => ({ html: pk(`<i class="a-dot ${p.live ? 'live' : ''}"></i>`, `${p.pinned ? ic.pin : ''}<span class="trunc">${esc(p.name)}</span>${apart.get(p.key).dup ? `<small class="trunc">${esc(apart.get(p.key).hint)}</small>` : ''}`, cnt(p.live ? p.live + ' live' : p.sessions, p.live), i ? '' : 'sep'),
     testid: 'pick-' + p.key, run: () => go('sessions', { ...keep, project: p.key }) });

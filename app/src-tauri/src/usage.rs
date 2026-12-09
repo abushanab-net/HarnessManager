@@ -35,16 +35,18 @@ pub fn requests(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
 pub fn today(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { Ok(json!(service::overview(ctx, Some(1), None, None)?.today_cost)) }
 
 pub fn usage(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
-    let days = a["days"].as_i64().unwrap_or(7);
-    Ok(json!({"summary": service::usage_summary(ctx, days, a["profile"].as_str())?, "route_log": ctx.db.route_log(30)?,
-              "accounts": service::breakdown(ctx, "profile", Some(days), None)?, "models": service::breakdown_of(ctx, "model", Some(days), None, a["profile"].as_str())?}))
+    // days: 0 is all time; scope: every computer (the default), "here", or one computer's id
+    let (days, scope) = (a["days"].as_i64().unwrap_or(7), a["scope"].as_str());
+    let since = (days > 0).then_some(days);
+    Ok(json!({"summary": service::usage_summary_in(ctx, days, a["profile"].as_str(), scope)?, "route_log": ctx.db.route_log(30)?,
+              "accounts": service::breakdown_in(ctx, "profile", since, None, None, scope)?, "models": service::breakdown_in(ctx, "model", since, None, a["profile"].as_str(), scope)?}))
 }
 
 // Usage > Export CSV: one line per account, to the file the user picked
 pub fn usage_csv(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let days = a["days"].as_i64().unwrap_or(7);
     let mut out = String::from("account,tool,tokens,input,output,cache_read,requests,list_price_usd\n");
-    for b in service::breakdown(ctx, "profile", Some(days), None)? {
+    for b in service::breakdown_in(ctx, "profile", (days > 0).then_some(days), None, None, a["scope"].as_str())? {
         out.push_str(&format!("{},{},{},{},{},{},{},{}\n", b.key, b.harness, b.tokens, b.input, b.output, b.cache_read, b.requests, b.cost.map(|c| format!("{c:.4}")).unwrap_or_default()));
     }
     // whole or not at all: a reader (or a test) never sees it half written

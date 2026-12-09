@@ -107,7 +107,7 @@
 .b-page[data-b-page=routing] .replies-table td { height: 44px; padding: 4px 12px 4px 0; }
 .b-page[data-b-page=routing] .replies-table tr:last-child td { border-bottom: 0; }
 .b-page[data-b-page=routing] .replies-table :is(th, td):last-child { padding-right: 0; }
-.b-providers th:last-child { width: 96px; }
+.b-providers th:last-child { width: 150px; }
 .b-providers .b-actions-cell { text-align: right; }
 .b-page[data-b-page=routing] .panel-card > .b-toolbar { min-height: 30px; }
 

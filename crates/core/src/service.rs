@@ -457,27 +457,37 @@ pub struct UsageSummary {
     pub cache_write: i64,
 }
 
-pub fn usage_summary(ctx: &Ctx, days_back: i64, profile: Option<&str>) -> Result<UsageSummary> {
+pub fn usage_summary(ctx: &Ctx, days_back: i64, profile: Option<&str>) -> Result<UsageSummary> { usage_summary_in(ctx, days_back, profile, None) }
+
+/// `usage_summary` of one computer (`scope`: "here" or its id; none or "all" for every computer). `days_back` of 0 or
+/// less is all time: every day from the first with usage to today.
+pub fn usage_summary_in(ctx: &Ctx, days_back: i64, profile: Option<&str>, scope: Option<&str>) -> Result<UsageSummary> {
+    let dv = scope_device(ctx, scope).unwrap_or("").to_string();
+    let days_back = if days_back > 0 { days_back } else {
+        let first: Option<String> = ctx.db.read(|c| Ok(c.query_row("select min(day) from usage_day where (?1 is null or profile = ?1) and (?2 = '' or device = ?2)", rusqlite::params![profile, dv], |r| r.get(0))?))?;
+        let today = chrono::Local::now().date_naive();
+        first.and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()).map(|d| (today - d).num_days() + 1).unwrap_or(1).clamp(1, 3660)
+    };
     let days = last_days(days_back);
     let from = days[0].clone();
     ctx.db.read(|c| {
         let pf = profile; // NULL means every profile; an exact match, so `dev_1` never counts `dev-1`
         let mut by_profile: BTreeMap<String, Vec<i64>> = BTreeMap::new();
         let mut all_by_profile: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-        let mut st = c.prepare("select profile, day, sum(input+output), sum(input+output+cache_read+cache_write) from usage_day where day>=?1 and (?2 is null or profile = ?2) group by profile, day")?;
-        for r in st.query_map(rusqlite::params![from, pf], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?.flatten() {
+        let mut st = c.prepare("select profile, day, sum(input+output), sum(input+output+cache_read+cache_write) from usage_day where day>=?1 and (?2 is null or profile = ?2) and (?3 = '' or device = ?3) group by profile, day")?;
+        for r in st.query_map(rusqlite::params![from, pf, dv], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?.flatten() {
             let Some(i) = days.iter().position(|d| *d == r.1) else { continue };
             by_profile.entry(r.0.clone()).or_insert_with(|| vec![0; days.len()])[i] += r.2;
             all_by_profile.entry(r.0).or_insert_with(|| vec![0; days.len()])[i] += r.3;
         }
         let pairs = |sql: &str| -> rusqlite::Result<Vec<(String, i64)>> {
             let mut st = c.prepare(sql)?;
-            let v = st.query_map(rusqlite::params![from, pf], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+            let v = st.query_map(rusqlite::params![from, pf, dv], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
             v
         };
-        let by_model = pairs("select model, sum(input+output) t from usage_day where day>=?1 and (?2 is null or profile = ?2) group by model order by t desc")?;
-        let by_project = pairs("select project, sum(input+output) t from usage_day where day>=?1 and (?2 is null or profile = ?2) group by project order by t desc limit 20")?;
-        let (total, cr, cw): (i64, i64, i64) = c.query_row("select coalesce(sum(input+output),0), coalesce(sum(cache_read),0), coalesce(sum(cache_write),0) from usage_day where day>=?1 and (?2 is null or profile = ?2)", rusqlite::params![from, pf], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let by_model = pairs("select model, sum(input+output) t from usage_day where day>=?1 and (?2 is null or profile = ?2) and (?3 = '' or device = ?3) group by model order by t desc")?;
+        let by_project = pairs("select project, sum(input+output) t from usage_day where day>=?1 and (?2 is null or profile = ?2) and (?3 = '' or device = ?3) group by project order by t desc limit 20")?;
+        let (total, cr, cw): (i64, i64, i64) = c.query_row("select coalesce(sum(input+output),0), coalesce(sum(cache_read),0), coalesce(sum(cache_write),0) from usage_day where day>=?1 and (?2 is null or profile = ?2) and (?3 = '' or device = ?3)", rusqlite::params![from, pf, dv], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(UsageSummary { days: days.clone(), by_profile, all_by_profile, by_model, by_project, total, cache_read: cr, cache_write: cw })
     })
 }
@@ -520,7 +530,7 @@ pub struct SessionFilter {
     /// Only sessions carrying this tag, their own or their project's.
     #[serde(default)]
     pub tag: Option<String>,
-    /// "all" (every computer, the default) or "here" (sessions that ran on this one).
+    /// "all" (every computer, the default), "here" (sessions that ran on this one) or one computer's id.
     #[serde(default)]
     pub scope: Option<String>,
     /// One other computer, by its id.
@@ -543,11 +553,21 @@ pub struct SessionFilter {
     pub subagents: Option<String>,
 }
 
-/// The SQL that keeps a usage query to this computer when `scope` is "here", as parameter `?n`.
-fn device_clause(ctx: &Ctx, scope: Option<&str>, n: usize) -> (String, String) {
+/// The computer a `scope` keeps to: none for every computer ("all", or no scope), this one for "here", else the
+/// computer whose id it is.
+pub fn scope_device<'a>(ctx: &'a Ctx, scope: Option<&'a str>) -> Option<&'a str> {
     match scope {
-        Some("here") => (format!("device = ?{n}"), ctx.db.device.clone()),
-        _ => (format!("?{n} = ?{n}"), String::new()),
+        None | Some("") | Some("all") => None,
+        Some("here") => Some(ctx.db.device.as_str()),
+        Some(id) => Some(id),
+    }
+}
+
+/// The SQL that keeps a usage query to the computer of `scope` (`scope_device`), as parameter `?n`.
+fn device_clause(ctx: &Ctx, scope: Option<&str>, n: usize) -> (String, String) {
+    match scope_device(ctx, scope) {
+        Some(d) => (format!("device = ?{n}"), d.to_string()),
+        None => (format!("?{n} = ?{n}"), String::new()),
     }
 }
 
@@ -592,7 +612,7 @@ fn filter_sql(ctx: &Ctx, f: &SessionFilter) -> (String, Vec<rusqlite::types::Val
     for (col, v) in [("harness", &f.harness), ("profile", &f.profile), ("project_key", &f.project), ("id", &f.id)] {
         if let Some(v) = v { let a = q.arg(v.clone()); q.w.push(format!("{col} = {a}")); }
     }
-    if f.scope.as_deref() == Some("here") { q.w.push("device = ?1".into()); }
+    if let Some(d) = scope_device(ctx, f.scope.as_deref()) { let a = q.arg(d.to_string()); q.w.push(format!("device = {a}")); }
     else if let Some(d) = &f.device { let a = q.arg(d.clone()); q.w.push(format!("device = {a}")); }
     // open here by the column, open on another computer by its presence (its rows never carry the column)
     if f.open == Some(true) {
@@ -829,6 +849,20 @@ pub fn sessions(ctx: &Ctx, f: &SessionFilter) -> Result<Vec<SessionMeta>> {
     Ok(decorate(ctx, &reg, list, &g)?.into_iter().flatten().collect())
 }
 
+/// The latest `per` sessions of each pinned project, of every computer, by the project's key: what the Projects page
+/// lists on its cards. One read of the family graph serves them all (a `sessions` call per card built it each time).
+pub fn pinned_recent(ctx: &Ctx, per: i64) -> Result<HashMap<String, Vec<SessionMeta>>> {
+    ensure_index(ctx)?;
+    let g = graph(ctx)?;
+    let mut out = HashMap::new();
+    for key in &ctx.settings.pinned_projects {
+        let f = SessionFilter { project: Some(key.clone()), per: Some(per), page: Some(0), ..Default::default() };
+        let rows: Vec<SessionMeta> = grouped_sessions_in(ctx, &f, "date", Some(&g))?.into_iter().flat_map(|g| g.sessions).take(per.max(0) as usize).collect();
+        out.insert(key.clone(), rows);
+    }
+    Ok(out)
+}
+
 /// A session's whole family, for the timeline: `{root, members: [...]}`, the top session first and then everything
 /// below it, depth first in start order. `key`: any session of the family, `<harness>/<profile>/<id>`.
 pub fn session_family(ctx: &Ctx, key: &str) -> Result<serde_json::Value> {
@@ -959,9 +993,14 @@ pub struct ProjectStat {
     pub accounts: Vec<String>,
     pub last_active_at: i64,
     pub live: usize,
-    /// Request tokens per calendar day, oldest first, for the range.
+    /// Request tokens per calendar day, oldest first, for the range (all time: its last 30 days).
     pub series: Vec<i64>,
+    /// Every token of its requests in the range, cache reads and writes included: what Usage shares out.
+    pub used: i64,
     pub pinned: bool,
+    /// Its place among the pinned projects, in the order they were pinned: the shelf and the cards keep this order,
+    /// whatever ran last.
+    pub pin: Option<usize>,
     pub tags: Vec<String>,
     /// The computers its sessions ran on: `{id, name, sessions, tokens}` each.
     pub devices: Vec<serde_json::Value>,
@@ -969,7 +1008,7 @@ pub struct ProjectStat {
     pub here: bool,
 }
 
-/// Every project with sessions in the last `days` days (None: all time), busiest first; `scope` "here" keeps to this computer.
+/// Every project with sessions in the last `days` days (None: all time), busiest first; `scope` "here" keeps to this computer, a computer's id to that one.
 pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec<ProjectStat>> {
     ensure_index(ctx)?;
     let reg = ctx.registry()?;
@@ -989,13 +1028,14 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
     let span = days.unwrap_or(30).clamp(1, 53 * 7);
     let day_list = last_days(span);
     let from = from_day(days);
+    let dev = scope_device(ctx, scope);
     // (another computer's project, this computer's folder, day, tokens, cost, priced tokens)
     type Used = (Option<String>, String, String, i64, Option<f64>, i64);
     let rows: Vec<Used> = ctx.db.read(|c| {
         let used = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?));
         let mut st = c.prepare("select null, project, day, sum(input + output + cache_read + cache_write), sum(cost), coalesce(sum(priced_tokens), 0) from usage_day where day >= ?1 and device = ?2 group by project, day")?;
-        let mut v: Vec<Used> = st.query_map(rusqlite::params![from, ctx.db.device], used)?.collect::<rusqlite::Result<_>>()?;
-        if scope != Some("here") {
+        let mut v: Vec<Used> = if dev.is_none() || dev == Some(ctx.db.device.as_str()) { st.query_map(rusqlite::params![from, ctx.db.device], used)?.collect::<rusqlite::Result<_>>()? } else { vec![] };
+        if dev != Some(ctx.db.device.as_str()) {
             // another computer's folder is not on this disk, or is another repository here: its requests go by the project
             // its session row carries (the journal key). Only computers with usage are read, from two days before the range
             // (the index's start; the day decides, and it was this computer's local day when the row arrived)
@@ -1003,8 +1043,8 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
             let mut st = c.prepare("select s.project_key, '', u.day, sum(u.input + u.output + u.cache_read + u.cache_write), sum(u.cost_usd),
                 coalesce(sum(case when u.cost_usd is null then 0 else u.input + u.output + u.cache_read + u.cache_write end), 0)
                 from usage u join sessions s on s.key = u.harness || '/' || u.profile || '/' || u.session_id
-                where u.day >= ?1 and u.ts >= ?3 and u.device in (select device from usage_day where device <> ?2) group by s.project_key, u.day")?;
-            for r in st.query_map(rusqlite::params![from, ctx.db.device, since], used)? { v.push(r?); }
+                where u.day >= ?1 and u.ts >= ?3 and u.device in (select device from usage_day where device <> ?2) and (?4 = '' or u.device = ?4) group by s.project_key, u.day")?;
+            for r in st.query_map(rusqlite::params![from, ctx.db.device, since, dev.unwrap_or("")], used)? { v.push(r?); }
         }
         Ok(v)
     })?;
@@ -1034,8 +1074,8 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
         }
         let here = devices.iter().any(|d| d.0 == ctx.db.device);
         let devices = devices.into_iter().map(|(id, sessions, tokens)| serde_json::json!({"id": id, "name": names.get(&id).cloned().unwrap_or_else(|| id.clone()), "sessions": sessions, "tokens": tokens})).collect();
-        ProjectStat { pinned: pins.contains(&key), tags: ptags.get(&key).cloned().unwrap_or_default(), name, root, remote, sessions: ss.len(), tokens: ss.iter().map(|s| s.tokens).sum(), cost,
-            priced_share: if all > 0 { priced as f64 / all as f64 } else { 0.0 }, accounts, last_active_at: ss.iter().map(|s| s.last_active_at).max().unwrap_or(0),
+        ProjectStat { pinned: pins.contains(&key), pin: pins.iter().position(|k| k == &key), tags: ptags.get(&key).cloned().unwrap_or_default(), name, root, remote, sessions: ss.len(), tokens: ss.iter().map(|s| s.tokens).sum(), cost,
+            priced_share: if all > 0 { priced as f64 / all as f64 } else { 0.0 }, used: all, accounts, last_active_at: ss.iter().map(|s| s.last_active_at).max().unwrap_or(0),
             live: ss.iter().filter(|s| !s.archived && (s.open || elsewhere.contains(&s.id))).count(), series, devices, here, key }
     }).collect();
     out.sort_by_key(|p| std::cmp::Reverse(p.last_active_at));
@@ -1305,11 +1345,43 @@ pub fn endpoint_context(p: &Profile) -> Option<u64> {
     let (base, model) = (p.base_url.as_deref()?, p.model.as_deref()?);
     let key = crate::secrets::get_key(&crate::secrets::key_target(&p.name))?;
     // Claude Code's base URL stops before /v1, Codex's has it
-    let url = format!("{}{}/models", base.trim_end_matches('/'), if p.harness == "codex" { "" } else { "/v1" });
+    context_at(&format!("{}{}/models", base.trim_end_matches('/'), if p.harness == "codex" { "" } else { "/v1" }), &key, model)
+}
+
+/// The context window a model list at `url` gives for `model`, when it answers in three seconds and says.
+fn context_at(url: &str, key: &str, model: &str) -> Option<u64> {
     let v: serde_json::Value = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).build().ok()?
-        .get(url).bearer_auth(&key).header("x-api-key", &key).send().ok()?.error_for_status().ok()?.json().ok()?;
+        .get(url).bearer_auth(key).header("x-api-key", key).send().ok()?.error_for_status().ok()?.json().ok()?;
     let m = v["data"].as_array()?.iter().find(|m| m["id"] == model)?;
     ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m[*k].as_u64())
+}
+
+/// What a routed account's requests reach first: the provider, the model it is sent, and the name the tool asks
+/// by. As the router picks them: the account's own model when the provider serves it (or `hm-<provider>--<model>`
+/// on a route with one model list), else the provider's first model.
+fn route_model(ctx: &Ctx, p: &Profile) -> Option<(Provider, String, String)> {
+    let reg = ctx.registry().ok()?;
+    let route = reg.routes.iter().find(|r| Some(&r.id) == p.route.as_ref())?;
+    let find = |id: &str| reg.providers.iter().find(|x| x.id == id).cloned();
+    let asked = p.model.clone().filter(|m| !m.is_empty());
+    let aggregate = route.mode == "aggregate";
+    if let Some((pid, m)) = asked.as_deref().filter(|_| aggregate).and_then(|m| m.strip_prefix("hm-")).and_then(|r| r.split_once("--")) {
+        return Some((find(pid)?, m.to_string(), asked.clone()?));
+    }
+    let prov = find(route.default_provider.as_ref().filter(|_| aggregate).or(route.providers.first())?)?;
+    let sent = match &asked { Some(m) if prov.models.is_empty() || prov.models.contains(m) => m.clone(), _ => prov.models.first()?.clone() };
+    Some((prov, sent.clone(), asked.unwrap_or(sent)))
+}
+
+/// The model a tool is started with through the router, and that model's context window when its endpoint says.
+/// A routed account with no model of its own is given the one its route serves first: the tool then names the
+/// model that answers, where it would name its own default and assume that one's window.
+pub fn launch_model(ctx: &Ctx, p: &Profile) -> (Option<String>, Option<u64>) {
+    if p.kind != Kind::Routed { return (p.model.clone(), endpoint_context(p)); }
+    let Some((prov, sent, named)) = route_model(ctx, p) else { return (p.model.clone(), None) };
+    let window = crate::secrets::get_key(&crate::secrets::provider_target(&prov.id))
+        .and_then(|key| context_at(&format!("{}{}/models", prov.base_url.trim_end_matches('/'), if prov.format == "anthropic" { "/v1" } else { "" }), &key, &sent));
+    (Some(named), window)
 }
 
 pub fn router_token(ctx: &Ctx) -> Result<String> {
@@ -1432,6 +1504,38 @@ pub fn provider_check(id: &str, format: &str, base_url: &str) -> Result<()> {
     if !matches!(format, "anthropic" | "openai") { bail!("format must be anthropic or openai"); }
     if !base_url.starts_with("http") { bail!("the base URL must start with http:// or https://"); }
     Ok(())
+}
+
+/// Ask a provider for a few tokens the way the router would (same address, same headers), so a wrong address, key
+/// or model name shows before an account depends on it. With no model named it asks for the model list instead.
+/// `key` is the one typed; without it the saved one is used. Answers what replied and how fast.
+pub fn provider_test(p: &Provider, key: Option<&str>) -> Result<String> {
+    provider_check(&p.id, &p.format, &p.base_url)?;
+    let key = key.map(str::trim).filter(|k| !k.is_empty()).map(String::from)
+        .or_else(|| crate::secrets::get_key(&crate::secrets::provider_target(&p.id))).context("enter the provider's key")?;
+    let (base, anthropic) = (p.base_url.trim_end_matches('/'), p.format == "anthropic");
+    let model = p.models.iter().map(|m| m.trim()).find(|m| !m.is_empty());
+    // a local server may load the model on the first request, so the answer is given time; the connection is not
+    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(60)).build()?;
+    let url = format!("{base}{}", match (anthropic, model.is_some()) { (true, true) => "/v1/messages", (true, false) => "/v1/models", (false, true) => "/chat/completions", (false, false) => "/models" });
+    let mut req = match model {
+        Some(m) => http.post(&url).json(&serde_json::json!({"model": m, "max_tokens": 16, "messages": [{"role": "user", "content": "Reply with: ok"}]})),
+        None => http.get(&url),
+    };
+    if anthropic { req = req.header("x-api-key", &key).header("anthropic-version", "2023-06-01"); }
+    // as the router sends it: Anthropic takes a bearer for a login, never for a key
+    if !anthropic || !base.contains("anthropic.com") { req = req.bearer_auth(&key); }
+    let t = std::time::Instant::now();
+    let r = req.send().map_err(|e| anyhow::anyhow!("could not reach {url}: {}", if e.is_timeout() { "no answer in time" } else if e.is_connect() { "the connection failed" } else { "the request failed" }))?;
+    let status = r.status();
+    if !status.is_success() {
+        let body: String = r.text().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
+        bail!("{url} answered {}{}", status.as_u16(), if body.is_empty() { String::new() } else { format!(": {body}") });
+    }
+    Ok(match model {
+        Some(m) => format!("{m} answered in {:.1} s", t.elapsed().as_secs_f32()),
+        None => "The endpoint answered; no model was tried, since none is listed".into(),
+    })
 }
 
 /// Add a router provider, or replace the one with its id. `key` goes to the credential store; without one the key
@@ -1712,16 +1816,20 @@ pub struct Breakdown {
 pub fn breakdown(ctx: &Ctx, by: &str, days: Option<i64>, harness: Option<&str>) -> Result<Vec<Breakdown>> { breakdown_of(ctx, by, days, harness, None) }
 
 /// `breakdown`, kept to one account when `profile` is given.
-pub fn breakdown_of(ctx: &Ctx, by: &str, days: Option<i64>, harness: Option<&str>, profile: Option<&str>) -> Result<Vec<Breakdown>> {
+pub fn breakdown_of(ctx: &Ctx, by: &str, days: Option<i64>, harness: Option<&str>, profile: Option<&str>) -> Result<Vec<Breakdown>> { breakdown_in(ctx, by, days, harness, profile, None) }
+
+/// `breakdown_of` of one computer (`scope`: "here" or its id; none or "all" for every computer).
+pub fn breakdown_in(ctx: &Ctx, by: &str, days: Option<i64>, harness: Option<&str>, profile: Option<&str>, scope: Option<&str>) -> Result<Vec<Breakdown>> {
     let since = from_day(days);
+    let (dc, dv) = device_clause(ctx, scope, 4);
     let (hc, hv) = harness_clause(harness);
     let (pc, pv) = match profile { Some(p) if !p.is_empty() => ("profile = ?3", p.to_string()), _ => ("?3 = ?3", String::new()) };
     let key = if by == "model" { "model" } else { "profile" };
     ctx.db.read(|c| {
-        let mut st = c.prepare(&format!("select {key}, max(harness), sum(requests), sum(input), sum(output), sum(cache_read), sum(cache_write), sum(cost) from usage_day where day >= ?1 and {hc} and {pc} group by {key}"))?;
+        let mut st = c.prepare(&format!("select {key}, max(harness), sum(requests), sum(input), sum(output), sum(cache_read), sum(cache_write), sum(cost) from usage_day where day >= ?1 and {hc} and {pc} and {dc} group by {key}"))?;
         let mut map: BTreeMap<String, Breakdown> = BTreeMap::new();
         let mut prompt: HashMap<String, (i64, i64)> = HashMap::new();
-        for r in st.query_map(rusqlite::params![since, hv, pv], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<f64>>(7)?)))?.flatten() {
+        for r in st.query_map(rusqlite::params![since, hv, pv, dv], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<f64>>(7)?)))?.flatten() {
             let (k, h, n, i, o, cr, cw, cost) = r;
             let e = map.entry(k.clone()).or_insert(Breakdown { key: k.clone(), harness: h, requests: 0, tokens: 0, input: 0, output: 0, cache_read: 0, cost: None, cache_hit_rate: 0.0 });
             e.requests += n;
@@ -1779,6 +1887,14 @@ mod tests {
         let cost = |scope: Option<&str>| { let mut v: Vec<(String, Option<f64>, i64)> = projects(&ctx, None, scope).unwrap().into_iter().map(|p| (p.key, p.cost, p.series.iter().sum())).collect(); v.sort_by(|a, b| a.0.cmp(&b.0)); v };
         assert_eq!(cost(None), vec![("github.com/example/app".to_string(), Some(1.625), 330), ("github.com/example/billing".to_string(), Some(2.0), 110), ("github.com/example/docs".to_string(), Some(0.25), 110)]);
         assert_eq!(cost(Some("here")), vec![("github.com/example/app".to_string(), Some(1.0), 110), ("github.com/example/billing".to_string(), Some(2.0), 110)]);
+        // one other computer, by its id: its sessions and its requests alone, in Projects and in Usage
+        assert_eq!(cost(Some(other)), vec![("github.com/example/app".to_string(), Some(0.625), 220), ("github.com/example/docs".to_string(), Some(0.25), 110)]);
+        assert!(projects(&ctx, None, None).unwrap().iter().all(|p| p.used == p.series.iter().sum::<i64>()), "every token of the range beside the series");
+        let tokens = |scope: Option<&str>| breakdown_in(&ctx, "profile", None, None, None, scope).unwrap().iter().map(|b| b.tokens).sum::<i64>();
+        assert_eq!([tokens(None), tokens(Some("all")), tokens(Some("here")), tokens(Some(other))], [550, 550, 220, 330]);
+        // all time (0 days) starts at the first day with usage: here it is today
+        let all = usage_summary_in(&ctx, 0, None, Some(other)).unwrap();
+        assert_eq!((all.days.len(), all.total), (1, 330));
     }
 
     #[test]
@@ -1834,6 +1950,47 @@ mod tests {
         // refused before its key is looked for or saved
         let p = Provider { id: "two".into(), name: "Two".into(), base_url: "ftp://two.example".into(), format: "openai".into(), models: vec![] };
         assert!(refused(provider_add(&ctx, p, Some("k"))).contains("http://"));
+
+        // tried as the router would ask it: the address and headers of its format, the first model, the key typed
+        let serve = |status: &'static str| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            let t = std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let (mut s, _) = l.accept().unwrap();
+                let (mut got, mut buf) = (String::new(), [0u8; 4096]);
+                // the head, then the body its content-length names
+                loop {
+                    let n = s.read(&mut buf).unwrap();
+                    got.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    let Some(end) = got.find("\r\n\r\n") else { continue };
+                    let len = got.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    if n == 0 || got.len() >= end + 4 + len { break; }
+                }
+                let body = r#"{"error": "said  no"}"#;
+                write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+                got.to_lowercase()
+            });
+            (port, t)
+        };
+        let prov = |format: &str, port: u16, tail: &str, models: &[&str]| Provider { id: "t".into(), name: "T".into(), base_url: format!("http://127.0.0.1:{port}{tail}"), format: format.into(), models: models.iter().map(|m| m.to_string()).collect() };
+        let (port, t) = serve("200 OK");
+        assert!(provider_test(&prov("anthropic", port, "", &[" m-one ", "m-two"]), Some("sk-typed")).unwrap().starts_with("m-one answered in "));
+        let got = t.join().unwrap();
+        assert!(got.starts_with("post /v1/messages ") && got.contains("x-api-key: sk-typed") && got.contains("anthropic-version: 2023-06-01") && got.contains(r#""model":"m-one""#), "{got}");
+        let (port, t) = serve("401 Unauthorized");
+        let said = refused(provider_test(&prov("openai", port, "/v1/", &["gpt"]), Some("sk-typed")));
+        assert_eq!(said, format!(r#"http://127.0.0.1:{port}/v1/chat/completions answered 401: {{"error": "said no"}}"#));
+        let got = t.join().unwrap();
+        assert!(got.starts_with("post /v1/chat/completions ") && got.contains("authorization: bearer sk-typed") && !got.contains("x-api-key"), "{got}");
+        // no model listed: the model list is asked for, and the answer says no model was tried
+        let (port, t) = serve("200 OK");
+        assert!(provider_test(&prov("openai", port, "/v1", &[]), Some("k")).unwrap().contains("no model was tried"));
+        assert!(t.join().unwrap().starts_with("get /v1/models "));
+        // nothing listening there, and no key typed or saved
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert!(refused(provider_test(&prov("openai", dead, "/v1", &["gpt"]), Some("k"))).contains("the connection failed"));
+        assert!(refused(provider_test(&prov("openai", dead, "/v1", &["gpt"]), None)).contains("enter the provider's key"));
         assert_eq!(ctx.registry().unwrap().providers.len(), 1);
     }
 

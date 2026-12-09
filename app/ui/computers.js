@@ -46,10 +46,18 @@ export function transportLine(c, d) {
 export const colorIdx = (c, id) => Math.max(0, computers(c).findIndex((d) => d.id === id)) % 4;
 export const cdot = (c, id, title, cls = '') => `<i class="cdot c${colorIdx(c, id)} ${cls}" title="${esc(title || nameOf(c, id))}"></i>`;
 
-// ---------- All computers · This computer, remembered on this computer ----------
+// ---------- All computers · This computer · one other computer, remembered on this computer ----------
 const SCOPE_KEY = 'hm.scope';
-export const scope = () => { try { return localStorage.getItem(SCOPE_KEY) === 'here' ? 'here' : 'all'; } catch { return 'all'; } };
+/** Whose numbers Today shows: 'all', 'here', or the id of one other computer. */
+export const scope = () => { try { return localStorage.getItem(SCOPE_KEY) || 'all'; } catch { return 'all'; } };
 export const setScope = (v) => { try { localStorage.setItem(SCOPE_KEY, v); } catch {} };
+/** A scope as the backend reads it and as the page names it: `v` is 'all', 'here' or another computer's id. A
+ * computer that was forgotten since it was chosen reads as every computer. */
+export const scopeOf = (c, v) => (v === 'here' || (c && (c.peers || []).some((d) => d.id === v)) ? v : 'all');
+export const scopeName = (c, v) => (scopeOf(c, v) === 'all' ? 'All computers' : v === 'here' ? 'This computer' : nameOf(c, v));
+/** The menu that picks a scope: every computer, this one, then each other computer by its name. */
+export const scopeItems = (c, cur, set) => [['all', `All computers (${computers(c).length})`], ['here', `This computer (${(c && c.this && c.this.name) || (S.state && S.state.computer) || 'this computer'})`], ...((c && c.peers) || []).map((d) => [d.id, d.name || d.id])]
+  .map(([v, label]) => ({ label, on: scopeOf(c, cur) === v, testid: 'scope-' + v, run: () => set(v) }));
 action('scope', (el) => { setScope(el.dataset.v); render(); });
 
 // ---------- the computer switcher in the top bar ----------

@@ -135,6 +135,8 @@ pub fn tag_list(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
 }
 
 pub fn projects(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { Ok(json!(service::projects(ctx, a["days"].as_i64(), a["scope"].as_str())?)) }
+/// The latest sessions of every pinned project at once (the cards of Projects): `{key: [session…]}`.
+pub fn pinned_recent(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { Ok(json!(service::pinned_recent(ctx, a["per"].as_i64().unwrap_or(3))?)) }
 
 pub fn project_alias(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { service::alias_project(ctx, &s(a, "key")?, opt(a, "name"), opt(a, "merge_into"))?; Ok(json!(true)) }
 
