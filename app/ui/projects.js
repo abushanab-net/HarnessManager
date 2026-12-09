@@ -4,7 +4,7 @@
 // `project_pin`, `project_alias`. The page's state is in the hash (#projects?days=30&sort=cost&metric=cost&per=25&page=2)
 // through replaceState; every choice redraws through patch(), so the tiles stay the same nodes.
 
-import { S, call, go, view, attempt, mutate, changed, openDialog, closeDialog, dlgHead, openMenu, action, drawPins, patch, render, editing, loadState, acctName } from './core.js';
+import { S, pinsOf, call, go, view, attempt, mutate, changed, openDialog, closeDialog, dlgHead, openMenu, action, drawPins, patch, render, editing, loadState, acctName } from './core.js';
 import { esc, fmt, when, ic, icon, toolIcon } from './lib.js';
 import { accountViews, eligible, metricsOf, wkof, resetChip } from './limits.js';
 import { pinBtn as pinOf } from './shelf.js';
@@ -216,16 +216,26 @@ export function bestFor(p, accts) {
   const ok = accts.filter(eligible), mine = ok.filter((a) => (p.accounts || []).includes(a.id));
   return metricsOf(mine).bestRoomAcct || metricsOf(ok).bestRoomAcct || accts.find((a) => !a.needsLogin) || null;
 }
-const pv = { days: '30' };
+const pv = { days: '30', last: null };
 view('projects', async (sheet, params) => {
   pv.days = params.days || '30';
   sheet.className = 'sheet';
-  if (!sheet.querySelector('[data-testid=pinned-projects]')) sheet.innerHTML = `<div class="page-body">${pageHead('projects', 'Reading projects…')}</div>`;
-  const [list, st, pcs, x] = await Promise.all([call('projects', { days: pv.days === 'all' ? null : +pv.days }), loadState(), computersStatus().catch(() => null), call('limits_extra').catch(() => ({}))]);
+  // what was last read for this range is drawn at once; the fresh read follows and draws over it
+  if (pv.last && pv.last.days === pv.days) drawPinned(sheet, pv.last);
+  else if (!sheet.querySelector('[data-testid=pinned-projects]')) sheet.innerHTML = `<div class="page-body">${pageHead('projects', 'Reading projects…')}</div>`;
+  // one read each, side by side: the projects, the state, the computers, the limits, and every card's latest three
+  // sessions of every computer (one call for all the cards)
+  const days = pv.days;
+  const [list, st, pcs, x, recent] = await Promise.all([call('projects', { days: days === 'all' ? null : +days }), loadState(), computersStatus().catch(() => null), call('limits_extra').catch(() => ({})), call('pinned_recent', { per: 3 }).catch(() => ({}))]);
   drawPins(list);
-  const pins = list.filter((p) => p.pinned);
-  // each pinned project's latest three sessions, of every computer
-  const recent = await Promise.all(pins.map((p) => call('sessions', { filter: { project: p.key, per: 3, page: 0 }, group: 'date', scope: 'all' }).then((r) => ((r && r.groups) || []).flatMap((g) => g.sessions).slice(0, 3)).catch(() => [])));
+  pv.last = { days, list, st, pcs, x, recent };
+  if (S.route.view === 'projects' && pv.days === days) drawPinned(sheet, pv.last);
+});
+// an unpin shows in what was last read too, so the card does not come back for a moment on the next visit
+document.addEventListener('hm:unpinned', (e) => { if (pv.last) for (const p of pv.last.list) if (p.key === e.detail) p.pinned = false; });
+/** The pinned projects as cards, from one read ({ list, st, pcs, x, recent }). */
+function drawPinned(sheet, { list, st, pcs, x, recent: byKey }) {
+  const pins = pinsOf(list), recent = pins.map((p) => byKey[p.key] || []);
   const now = Date.now(), accts = accountViews(st, x, now, pcs), apart = tellApart(list), range = pv.days === 'all' ? 'all time' : pv.days + ' d';
   const live = pins.reduce((a, p) => a + (p.live || 0), 0), rest = list.filter((p) => !p.pinned);
   const status = pins.length ? `${plural(pins.length, 'pinned project')}${live ? `, ${plural(live, 'session')} running in them` : ''}; ${plural(list.length, 'project')} ran in ${pv.days === 'all' ? 'all' : 'the last ' + pv.days + ' days'}.` : 'Nothing pinned yet.';
@@ -254,7 +264,7 @@ view('projects', async (sheet, params) => {
   S.pageFind = (v) => { const q = (v || '').trim().toLowerCase(); for (const c of sheet.querySelectorAll('.pcard')) c.hidden = !!q && !c.dataset.find.includes(q); };
   const f = document.getElementById('find');
   if (f && f.value) S.pageFind(f.value);
-});
+}
 const pseg2 = (cur) => seg('Range', [['7', '7 d'], ['30', '30 d'], ['all', 'All']], cur, (v) => `data-act="pj-days" data-v="${v}" data-testid="pj-days-${v}"`);
 action('pj-pin-one', async (el) => { if (await attempt(() => call('project_pin', { key: el.dataset.key, on: true }), 'Pinned. It is on your shelf.')) render(); });
 action('pj-days', (el) => go('projects', el.dataset.v === '30' ? {} : { days: el.dataset.v }));

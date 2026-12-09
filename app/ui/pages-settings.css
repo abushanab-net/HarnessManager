@@ -56,6 +56,12 @@
 .chk:active { background: var(--bg-well); }
 .b-page .chk input[type=checkbox] { width: 16px; height: 16px; }
 .chk:has(input:disabled) { cursor: not-allowed; color: var(--ink-secondary); }
+/* many boxes in one row (the accounts left out of the archive): even columns from the left, a long name cut with … */
+.srow:has(.chk-grid) { grid-template-columns: minmax(220px, 1fr) minmax(0, 560px); align-items: start; }
+.srow .ctl:has(.chk-grid) { max-width: none; justify-content: stretch; }
+.chk-grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 12px; min-width: 0; }
+.chk-grid .chk { min-width: 0; padding: 0 6px; }
+.chk-grid .chk input { flex: none; margin: 0; }
 /* a switch: the box itself is invisible over the track, so a click and the keyboard reach it; the word follows its state */
 .sw { position: relative; min-height: 32px; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--ink-secondary); cursor: pointer; white-space: nowrap; }
 .b-page .sw input[type=checkbox] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }

@@ -420,6 +420,8 @@ enum ProviderCmd {
     List { #[command(flatten)] j: Json },
     /// Add an endpoint; the key is prompted (or HRM_API_KEY)
     Add { id: String, #[arg(long)] base_url: String, #[arg(long, default_value = "anthropic")] format: String, #[arg(long, value_delimiter = ',')] models: Vec<String>, #[arg(long)] name: Option<String> },
+    /// Ask a saved provider for a few tokens, to see that its address, key and first model work
+    Test { id: String },
     Remove { id: String },
 }
 
@@ -891,6 +893,10 @@ fn real_main(cli: Cli) -> Result<i32> {
                     let key = secret_input(&format!("Key for {id}: "))?;
                     service::provider_add(&ctx, Provider { name: name.unwrap_or_else(|| id.clone()), id: id.clone(), base_url, format, models }, Some(&key))?;
                     println!("Added provider {id}");
+                }
+                ProviderCmd::Test { id } => {
+                    let p = ctx.registry()?.providers.into_iter().find(|p| p.id == id).with_context(|| format!("no provider '{id}'"))?;
+                    println!("{}", service::provider_test(&p, None)?);
                 }
                 ProviderCmd::Remove { id } => {
                     service::provider_remove(&ctx, &id)?;
