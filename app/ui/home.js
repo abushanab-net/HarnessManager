@@ -5,11 +5,11 @@
 // 53-week year clock and the latest replies with the request log behind a button.
 // Measured numbers are plain; estimates carry ≈; — means not read. No tokens-per-second on this page.
 
-import { S, call, view, render, attempt, loadState, action, acctName, shownTools, warmPage, keepPage, patch, openDialog, dlgHead, dialogOpen, mutate, openMenu, needsMark, pickFolder, toast } from './core.js';
+import { S, pinsOf, call, view, render, attempt, loadState, action, acctName, shownTools, warmPage, keepPage, patch, openDialog, dlgHead, dialogOpen, mutate, openMenu, needsMark, pickFolder, toast } from './core.js';
 import { esc, fmt, hm, dur, when, toolIcon, brandMark, icon, blockCells } from './lib.js';
 import { accountViews, metricsOf, fmtDuration, fmtAbsoluteReset, money, TOOL, w5of, wkof, showUsed } from './accounts.js';
 import { creditText, freshCredits, freshReset, resetHint, modelName, lockOf, acctState as stateOf, limitMeter, resetChip, weekWin, resetLane, laneAxis, resetAt } from './limits.js';
-import { computersStatus, syncOn, computers, nameOf, scope, setScope } from './computers.js';
+import { computersStatus, syncOn, computers, nameOf, scope, setScope, scopeOf, scopeName, scopeItems } from './computers.js';
 import { plural, askBody } from './parts.js';
 import { resumeData, canResume, reasonShort } from './resume.js';
 import { sendAnswer } from './sessions.js';
@@ -238,7 +238,7 @@ function figures(k, heat, nWait, nRun, nPcs, peers) {
   const fig = (key, n, label, title) => `<div class="td-fig" title="${esc(title)}" data-testid="fig-${key}"><b>${n}</b><span class="l">${label}</span></div>`;
   return `<div class="td-figs">${fig('waiting', nWait, 'waiting for you', 'Sessions started here that stopped for a permission or a question')}${fig('running', nRun, 'running now', `Sessions open now${nPcs > 1 ? `, on ${nPcs} computers` : ''}`)}
     <div class="td-fig td-tok"><b data-testid="kpi-tokens" title="${esc(`${plural(c.requests, 'request')} ${RANGE_LABEL[st.range].toLowerCase()}${nPcs > 1 ? `, ${nPcs} computers combined` : ''}${vs(c.tokens, p.tokens, 'pct')}`)}">${fmt(c.tokens)} tokens</b><span class="l">${RANGE_WORD[st.range]}, <span data-testid="kpi-cost" title="${esc(`What these tokens would cost at API list prices; subscriptions are not billed per token${vs(c.cost, p.cost, 'money')}`)}">${c.cost == null ? '—' : '≈ ' + money(c.cost, c.cost >= 100 ? 0 : 2)} at list prices</span><span class="td-hit" data-testid="kpi-hit" title="${esc(`The share of input read from the cache${vs(c.hit, p.hit, 'pt')}`)}">, ${Math.round(c.hit * 100)}% cached</span>. <a class="td-lnk" href="#usage" data-testid="usage-link">Usage</a></span></div>${spark}
-    <div class="td-picks">${pick('home-range-menu', 'The range of the tokens and the replies', RANGE_LABEL[st.range], 'range-pick', 'quiet')}${peers ? pick('home-scope-menu', 'Computers', scope() === 'here' ? 'This computer' : 'All computers', 'scope', 'quiet') : ''}</div></div>`;
+    <div class="td-picks">${pick('home-range-menu', 'The range of the tokens and the replies', RANGE_LABEL[st.range], 'range-pick', 'quiet')}${peers ? pick('home-scope-menu', 'Computers', scopeName(S.cache.computers, scope()), 'scope', 'quiet') : ''}</div></div>`;
 }
 
 /** Waiting for you: each session started here whose hook holds a request, oldest first, answered in place exactly as
@@ -350,9 +350,11 @@ view('home', async (sheet) => {
     statep.then((s) => (s.profiles.some((p) => p.kind !== 'subscription') ? call('usage', { days: 1 }).catch(() => null) : null)),
     Promise.all([statep, pcsp]).then(([s, c]) => (s.profiles.some((p) => p.running.length) || (syncOn(c) && (c.peers || []).some((p) => (p.running || []).length)) ? call('sessions', { filter: { open: true, per: 60 }, group: 'project', scope: 'all' }).catch(() => null) : null)),
     call('projects', { days: 30 }).catch(() => []), call('sessions', { filter: { per: 12, page: 0 }, group: 'date', scope: scope() }).catch(() => null)]);
+  // the computer chosen was forgotten since: every computer again
+  if (pcs && scopeOf(pcs, scope()) !== scope()) { setScope('all'); return render(); }
   st.rows = d.requests.rows; st.total = d.requests.total; st.preferExpiring = !!d.five_hour_first;
   last = { state, d, pcs, wk, today: Object.fromEntries(((cost && cost.accounts) || []).map((b) => [b.key, b.cost])), titles: Object.fromEntries(((open && open.groups) || []).flatMap((g) => g.sessions).map((s) => [s.profile + '/' + s.id, s])),
-    pins: (projects || []).filter((p) => p.pinned).slice(0, 5),
+    pins: pinsOf(projects || []).slice(0, 5),
     recent: ((recent && recent.groups) || []).flatMap((g) => g.sessions).filter((s) => !s.open && !s.open_elsewhere && !s.archived).sort((a, b) => (b.last_active_at || 0) - (a.last_active_at || 0)).slice(0, 5) };
   readApps(state.app_updates || 0);
   draw(sheet);
@@ -464,7 +466,7 @@ action('home-answer', (el) => {
   return sendAnswer(r.ask.id, { answers: { [q.question]: [el.dataset.v] } }, 'Answer sent.');
 });
 action('home-used-menu', (el) => openMenu(el, [['left', '% left'], ['used', '% used']].map(([v, label]) => ({ label, on: showUsed() === (v === 'used'), testid: 'used-' + v, run: () => mutate(() => call('settings_set', { key: 'quota_display', value: v })) }))));
-action('home-scope-menu', (el) => openMenu(el, [['all', `All computers (${computers(S.cache.computers).length})`], ['here', `This computer (${(S.state && S.state.computer) || 'this computer'})`]].map(([v, label]) => ({ label, on: scope() === v, testid: 'scope-' + v, run: () => { setScope(v); render(); } }))));
+action('home-scope-menu', (el) => openMenu(el, scopeItems(S.cache.computers, scope(), (v) => { setScope(v); render(); })));
 action('home-log', () => openRequestLog());
 action('home-more', async (el) => {
   if (el.disabled) return;

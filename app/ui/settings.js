@@ -304,7 +304,7 @@ function excludeRow(s) {
   const out = s.archive_exclude || [];
   const accts = ((S.state && S.state.profiles) || []).filter((p) => ['claude', 'codex', 'pi', 'omp'].includes(p.harness));
   if (!accts.length) return '';
-  const boxes = accts.map((p) => `<label class="chk"><input type="checkbox" data-act="archive-exclude" data-name="${esc(p.name)}" ${out.includes(p.name) ? 'checked' : ''} data-testid="st-exclude-${esc(p.name)}"> ${esc(p.label || p.name)}</label>`).join('');
+  const boxes = `<div class="chk-grid" role="group" aria-label="Accounts left out of the archive and backups">${accts.map((p) => `<label class="chk" title="${esc(p.label || p.name)}"><input type="checkbox" data-act="archive-exclude" data-name="${esc(p.name)}" ${out.includes(p.name) ? 'checked' : ''} data-testid="st-exclude-${esc(p.name)}"><span class="trunc">${esc(p.label || p.name)}</span></label>`).join('')}</div>`;
   return row('archexcl', 'Leave out accounts', info('archexcl', 'The sessions of a ticked account are never archived and never put into a backup: they stay only where the tool keeps them, as for a work account whose conversations must not go to a personal folder or cloud.<br><b>Default: none.</b>'), 'Keep the sessions of these accounts out of the archive and backups.', boxes);
 }
 

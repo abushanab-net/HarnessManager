@@ -74,7 +74,7 @@ pub fn dashboard(ctx: &Ctx, hours: i64, harness: Option<&str>, scope: Option<&st
     let billed: HashSet<&str> = reg.profiles.iter().filter(|p| p.kind != Kind::Subscription).map(|p| p.name.as_str()).collect();
     let caps = caps(ctx, &reg);
     let h = harness.unwrap_or("");
-    let dev = if scope == Some("here") { ctx.db.device.as_str() } else { "" };
+    let dev = crate::service::scope_device(ctx, scope).unwrap_or("");
     type Row = (i64, String, i64, i64, i64, i64, Option<i64>, Option<f64>, String);
     let rows: Vec<Row> = ctx.db.read(|c| {
         let mut st = c.prepare("select ts, profile, input, output, cache_read, cache_write, ttft_ms, cost_usd, device from usage where ts >= ?1 and (?2 = '' or harness = ?2) and (?3 = '' or device = ?3)")?;

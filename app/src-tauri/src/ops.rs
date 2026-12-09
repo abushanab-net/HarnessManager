@@ -95,6 +95,7 @@ pub static OPS: &[Op] = &[
     op("session_link_clear", sessions::session_link_clear, NO_LOCK),
     op("session_family", sessions::session_family, NO_LOCK | NO_CHANGE),
     op("projects", sessions::projects, NO_LOCK | NO_CHANGE | PAGE),
+    op("pinned_recent", sessions::pinned_recent, NO_LOCK | NO_CHANGE | PAGE),
     op("project_alias", sessions::project_alias, 0),
     op("project_pin", sessions::project_pin, 0),
     // computers
@@ -154,6 +155,7 @@ pub static OPS: &[Op] = &[
     op("prompt_live", setup::prompt_live, NO_LOCK | NO_CHANGE),
     op("routing", setup::routing, NO_LOCK | NO_CHANGE),
     op("provider_add", setup::provider_add, 0),
+    op("provider_test", setup::provider_test, NO_LOCK | NO_CHANGE),
     op("provider_remove", setup::provider_remove, 0),
     op("route_add", setup::route_add, 0),
     op("route_remove", setup::route_remove, 0),
@@ -242,7 +244,7 @@ mod tests {
 
     #[test]
     fn slow_operations_that_only_read_the_registry_run_without_its_lock() {
-        for name in ["quota_live", "computers_set", "computers_now", "hub_join", "ring_key_enter", "keys_on", "refresh"] {
+        for name in ["quota_live", "computers_set", "computers_now", "hub_join", "ring_key_enter", "keys_on", "refresh", "provider_test"] {
             assert!(flags(name) & NO_LOCK != 0, "{name} would hold the registry lock through a web request or a sync round");
         }
     }
