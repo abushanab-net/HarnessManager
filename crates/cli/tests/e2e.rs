@@ -949,6 +949,17 @@ fn an_api_key_account_with_its_own_endpoint_or_an_intro_goes_through_the_router(
     assert_eq!(run["env"]["ANTHROPIC_BASE_URL"], format!("http://127.0.0.1:{port}/r/~/gw"));
     assert_eq!(run["env"]["ANTHROPIC_MODEL"], "local-m");
     assert!(run["env"].get("ANTHROPIC_API_KEY").is_none() && run["env"]["ANTHROPIC_AUTH_TOKEN"].as_str().unwrap().len() == 64, "{run}");
+    // a routed account with no model of its own: started with the model its route serves first, and that model's
+    // window, asked of the provider with the provider's key
+    let (gateway, asked) = mock_once(MODELS);
+    e.ok(&["provider", "add", "local", "--base-url", &gateway, "--format", "openai", "--models", "local-m,other"]);
+    e.ok(&["route", "add", "mine", "--providers", "local"]);
+    e.ok(&["add", "routed-plain", "--route", "mine"]);
+    e.ok(&["run", "routed-plain"]);
+    let asked = asked.join().unwrap().to_lowercase();
+    assert!(asked.starts_with("get /api/oauth/usage/models ") && asked.contains("authorization: bearer sk-own"), "{asked}");
+    let run = e.runs().pop().unwrap();
+    assert_eq!((&run["env"]["ANTHROPIC_MODEL"], &run["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]), (&json!("local-m"), &json!("262144")));
     // Codex: the router is its provider for this launch, named before the tool's own arguments
     e.ok(&["add", "cx-gw", "--harness", "codex", "--api-key", "--intro", ""]);
     assert_eq!(e.profile("cx-gw")["intro"], "", "removed, which is not the same as unset");

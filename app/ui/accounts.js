@@ -8,7 +8,7 @@ import { S, call, view, go, toast, attempt, mutate, changed, acctName, refreshTe
 import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells } from './lib.js';
 import { TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft, weekWin, resetLane, resetAt, laneAxis } from './limits.js';
 import './sessions.js'; // nothing of it is used here: kept so the window's modules still load in the order they did
-import { syncOn, nameOf } from './computers.js';
+import { syncOn, nameOf, scopeOf, scopeName, scopeItems } from './computers.js';
 import { pageHead, detailHead, seg, plural } from './parts.js';
 import { paneOf, selected, paneOpen, rowAttrs, paneHtml, patchPane, drawWithPane } from './pane.js';
 
@@ -17,7 +17,10 @@ export { TOOL, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, account
 const agoText = (t, now) => (t == null ? 'never' : now - t < 60000 ? 'just now' : dur(now - t) + ' ago');
 // ---------- the Accounts page (1.10, Option A: docs/project-review-2026-11/mockups/a-accounts.html) ----------
 // usage drawn into the rows: the range and each account's breakdown
-const au = { days: 7, by: {}, all: {}, accounts: [], today: {}, models: [], days_list: null };
+// days: 7, 14 or 30, or 0 for all time; scope: whose usage ('all', 'here' or another computer's id; Usage picks it, Accounts reads every computer)
+const au = { days: 7, scope: 'all', by: {}, all: {}, accounts: [], today: {}, models: [], days_list: null };
+/** The period in words: "7 days" or "all time", and "last 7 days" or "all time". */
+const spanText = () => (au.days ? `${au.days} days` : 'all time'), lastText = () => (au.days ? `last ${au.days} days` : 'all time');
 let acctTool = '';
 /** The roster's order: by tool (its groups, the default) or every account by its next weekly reset; remembered. */
 let acctOrder = (() => { try { return localStorage.getItem('hm.acctOrder') || 'tool'; } catch { return 'tool'; } })();
@@ -29,7 +32,7 @@ const usd = (c) => money(c, c >= 100 ? 0 : 2);
 /** The range's tokens per day as a line, scaled to its own peak (a shape, not a comparison). */
 function sparkLine(vals) {
   const v = vals.length > 1 ? vals : [vals[0] || 0, vals[0] || 0], m = Math.max(1, ...v), w = 96, h = 20;
-  return `<svg width="${w}" height="${h}" role="img" aria-label="Tokens per day, last ${au.days} days"><polyline points="${v.map((x, i) => `${((i * w) / (v.length - 1)).toFixed(1)},${(h - 2 - (x / m) * (h - 4)).toFixed(1)}`).join(' ')}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+  return `<svg width="${w}" height="${h}" role="img" aria-label="Tokens per day, ${lastText()}"><polyline points="${v.map((x, i) => `${((i * w) / (v.length - 1)).toFixed(1)},${(h - 2 - (x / m) * (h - 4)).toFixed(1)}`).join(' ')}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 
 /** A Claude account whose limits were last read over an hour ago: use elsewhere (claude.ai, another computer) is not in them. */
@@ -157,7 +160,7 @@ const LEGEND = () => `<div class="a-legend" data-testid="legend"><span>${blockCe
  * limits' extras. Beside them, today's list price per account, asked only when an account pays per use. */
 async function readUsage() {
   const stp = loadState();
-  const [st, u, x, t] = await Promise.all([stp, call('usage', { days: au.days }).catch(() => null), call('limits_extra').catch(() => ({})),
+  const [st, u, x, t] = await Promise.all([stp, call('usage', { days: au.days, scope: au.scope }).catch(() => null), call('limits_extra').catch(() => ({})),
     stp.then((s) => (s.profiles.some((p) => p.kind !== 'subscription') ? call('usage', { days: 1 }).catch(() => null) : null))]);
   S.cache.extra = x;
   if (u) {
@@ -171,8 +174,8 @@ async function readUsage() {
   au.today = t ? Object.fromEntries(t.accounts.map((b) => [b.key, b.cost])) : null;
   return [st, x];
 }
-/** The range's choice, 7, 14 or 30 days: Usage's period, which the Accounts groups' totals follow (acct-days reads again). */
-const rangeSeg = () => seg('Period', [[7, '7 d'], [14, '14 d'], [30, '30 d']], au.days, (d) => `data-act="acct-days" data-v="${d}" data-testid="u-days-${d}"`);
+/** The range's choice, 7, 14 or 30 days or all time (0): Usage's period, which the Accounts groups' totals follow (acct-days reads again). */
+const rangeSeg = () => seg('Period', [[7, '7 d'], [14, '14 d'], [30, '30 d'], [0, 'All']], au.days, (d) => `data-act="acct-days" data-v="${d}" data-testid="u-days-${d}"`);
 
 // ---------- Usage (Daybook): the period, its totals, the days as columns, and where the tokens went ----------
 /** A count of tokens with one decimal, as a headline says it ("238.0M"); `trim` drops a ".0" (an axis: "20M"). */
@@ -181,11 +184,35 @@ const big = (n, trim = false) => { const s = n >= 1e9 ? (n / 1e9).toFixed(2) + '
 const niceStep = (x) => { if (!(x > 0)) return 1; const p = 10 ** Math.floor(Math.log10(x)), f = x / p; return Math.ceil((f <= 1 ? 1 : f <= 1.5 ? 1.5 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p); };
 const dateOf = (d) => new Date(d + 'T12:00');
 const dayMonth = (d) => dateOf(d).toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+/** Past 45 days the days are drawn as weeks (counted back from today), past half a year as months: the columns as
+ * { from, to } (indexes into `days`), each with the name under it (`label`, '' where names would crowd) and in full. */
+function buckets(days) {
+  const n = days.length, byMonth = n > 183, out = [];
+  days.forEach((d, i) => { const k = byMonth ? d.slice(0, 7) : Math.floor((n - 1 - i) / 7), b = out[out.length - 1]; if (b && b.k === k) b.to = i; else out.push({ k, from: i, to: i }); });
+  const every = Math.ceil(out.length / 13);
+  out.forEach((b, j) => {
+    const a = dateOf(days[b.from]), last = j === out.length - 1;
+    b.full = byMonth ? a.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) + (b.from === 0 && days[0].slice(8) !== '01' ? `, from ${dayMonth(days[0])}` : '') : `${dayMonth(days[b.from])} to ${dayMonth(days[b.to])}`;
+    b.label = (out.length - 1 - j) % every ? '' : byMonth ? a.toLocaleDateString('en-US', { month: 'short' }) + (a.getMonth() === 0 || j < every ? ' ' + a.getFullYear() : '') : last ? 'This week' : dayMonth(days[b.from]);
+  });
+  return { list: out, unit: byMonth ? 'month' : 'week' };
+}
+/** dayChart for weeks or months (`named` of buckets()): `vals` and `tip(i)` are per column. */
+function barChart(days, vals, tip, testid, named) {
+  const n = vals.length, step = niceStep(Math.max(0, ...vals) / 3), top = step * 3, w = 100 / n, bw = w * (n > 14 ? 0.7 : 0.6), bs = named.list;
+  const bars = vals.map((v, i) => { const h = v ? Math.max(1.2, (v / top) * 100) : 0, x = i * w + (w - bw) / 2, extra = tip(i);
+    return `<g class="${i === n - 1 ? 'now' : ''}" data-day="${esc(days[bs[i].from])}"><rect x="${x.toFixed(2)}%" y="${(100 - h).toFixed(2)}%" width="${bw.toFixed(2)}%" height="${h.toFixed(2)}%" rx="${n > 14 ? 3 : 6}"><title>${esc(`${bs[i].full}: ${v.toLocaleString('en-US')} tokens${extra ? '. ' + extra : ''}`)}</title></rect>${n <= 14 && v ? `<text class="v" x="${(x + bw / 2).toFixed(2)}%" y="${(100 - h).toFixed(2)}%" dy="-6" text-anchor="middle">${big(v)}</text>` : ''}</g>`; }).join('');
+  const busiest = vals.indexOf(Math.max(...vals));
+  return `<div class="u-chart" data-testid="${testid}"><div class="u-yax" aria-hidden="true">${[3, 2, 1, 0].map((k) => `<span>${k ? big(step * k, true) : '0'}</span>`).join('')}</div>
+    <svg class="u-plot" role="img" aria-label="${esc(`Tokens per ${named.unit}, ${n} ${named.unit}s. ${vals.some(Boolean) ? `The busiest: ${bs[busiest].full}, ${fmt(vals[busiest])} tokens.` : 'No usage.'}`)}">${[0, 33.33, 66.67, 100].map((g) => `<line class="grid" x1="0" x2="100%" y1="${g}%" y2="${g}%"/>`).join('')}${bars}</svg>
+    <div class="u-days" aria-hidden="true">${bs.map((b, i) => `<span class="${i === n - 1 ? 'now' : ''}">${esc(b.label)}</span>`).join('')}</div></div>`;
+}
 /** Tokens per day as columns: each day's figure over its bar and its name under it, the last day (today) in the
  * accent, on an axis that ends on a round figure. Past 14 days the figures leave the bars (they are in each bar's
  * title and on the axis) and every fifth day is named. `tip(i)` is what a bar's title adds (the accounts of that day).
  * The bars are an SVG whose sizes are attributes, so nothing here needs an inline style. */
-function dayChart(days, vals, tip = () => '', testid = 'usage-ledger') {
+function dayChart(days, vals, tip = () => '', testid = 'usage-ledger', named = null) {
+  if (named) return barChart(days, vals, tip, testid, named);
   const n = days.length, step = niceStep(Math.max(0, ...vals) / 3), top = step * 3, w = 100 / n, bw = w * (n > 14 ? 0.7 : n > 7 ? 0.66 : 0.6);
   const full = (d) => dateOf(d).toLocaleDateString('en-US', { weekday: 'long', day: 'numeric', month: 'short' });
   const name = (d, i) => (i === n - 1 ? (n > 14 ? 'Today' : dateOf(d).toLocaleDateString('en-US', { weekday: 'short' }) + ', today')
@@ -217,29 +244,37 @@ action('usage-all', (el) => { const k = el.dataset.k; if (whole.has(k)) whole.de
 view('usage', async (sheet) => {
   sheet.className = 'sheet';
   // the projects come from the Sessions index (the same list the projects page draws), with every token of their requests per day
-  const [[st], projects] = await Promise.all([readUsage(), call('projects', { days: au.days }).catch(() => [])]);
+  // the computer chosen was forgotten since: every computer again
+  if (S.cache.computers) au.scope = scopeOf(S.cache.computers, au.scope);
+  const [[st], projects] = await Promise.all([readUsage(), call('projects', { days: au.days || null, scope: au.scope }).catch(() => [])]);
   const pcs = S.cache.computers, rows = au.accounts || [], days = au.days_list || [], listed = new Map(accountViews(st, {}, st.now, pcs).map((a) => [a.id, a]));
   const tok = rows.reduce((s, b) => s + b.tokens, 0), cst = rows.some((b) => b.cost != null) ? rows.reduce((s, b) => s + (b.cost || 0), 0) : null;
   // the share read from cache, of everything sent as a prompt: input, cache reads and cache writes (a breakdown's tokens are those and the output)
   const read = rows.reduce((s, b) => s + b.cache_read, 0), prompt = rows.reduce((s, b) => s + b.tokens - b.output, 0);
   const perDay = days.map((_, i) => Object.values(au.all).reduce((s, v) => s + (v[i] || 0), 0)), busy = perDay.indexOf(Math.max(0, ...perDay));
   const tip = (i) => Object.entries(au.all).filter(([, v]) => v[i]).sort((x, y) => y[1][i] - x[1][i]).map(([k, v]) => `${acctName(k)} ${fmt(v[i])}`).join(', ');
-  const span = days.length ? `${dateOf(days[0]).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' })} to ${dateOf(days[days.length - 1]).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' })}` : `${au.days} days`;
+  // a long period is drawn as weeks or months: each column's tokens, and its accounts on hover
+  const bk = days.length > 45 ? buckets(days) : null, sumOf = (v, b) => { let t = 0; for (let i = b.from; i <= b.to; i++) t += v[i] || 0; return t; };
+  const cols = bk ? bk.list.map((b) => sumOf(perDay, b)) : perDay;
+  const colTip = bk ? (j) => Object.entries(au.all).map(([k, v]) => [k, sumOf(v, bk.list[j])]).filter(([, t]) => t).sort((x, y) => y[1] - x[1]).map(([k, t]) => `${acctName(k)} ${fmt(t)}`).join(', ') : tip;
+  const one = scopeOf(pcs, au.scope) === 'all' ? '' : ` on ${au.scope === 'here' ? 'this computer' : nameOf(pcs, au.scope)}`;
+  const period = `${au.days ? `in the last ${au.days} days` : days.length ? `since ${dateOf(days[0]).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}` : 'so far'}${one}`;
+  const span = days.length ? `${dateOf(days[0]).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' })} to ${dateOf(days[days.length - 1]).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' })}` : spanText();
   const fig = (v, label, testid) => `<div data-testid="${testid}"><b>${v}</b><span>${label}</span></div>`;
-  const totals = `<div class="u-totals" data-testid="usage-totals">${fig(big(tok), `tokens, ${esc(span)}`, 'u-tokens')}${fig(cst == null ? '—' : '≈ ' + usd(cst), 'at list prices', 'u-cost')}${fig(prompt ? Math.round((read / prompt) * 100) + '%' : '—', 'read from cache', 'u-cache')}${tok ? fig(big(perDay[busy]), `busiest day, ${esc(au.days > 7 ? dayMonth(days[busy]) : dateOf(days[busy]).toLocaleDateString('en-US', { weekday: 'long' }))}`, 'u-busiest') : ''}
+  const totals = `<div class="u-totals" data-testid="usage-totals">${fig(big(tok), `tokens, ${esc(span)}`, 'u-tokens')}${fig(cst == null ? '—' : '≈ ' + usd(cst), 'at list prices', 'u-cost')}${fig(prompt ? Math.round((read / prompt) * 100) + '%' : '—', 'read from cache', 'u-cache')}${tok ? fig(big(perDay[busy]), `busiest day, ${esc(days.length > 7 ? dayMonth(days[busy]) : dateOf(days[busy]).toLocaleDateString('en-US', { weekday: 'long' }))}`, 'u-busiest') : ''}
       <p class="aside">Subscriptions are not billed per token. The dollar figure is what the same use would cost at API list prices.</p></div>`;
   // by project: every token of its requests in the period; what no listed project carries is said as one row, not left out
-  const byProject = projects.map((p) => ({ id: p.key, name: p.name, tokens: (p.series || []).reduce((s, v) => s + v, 0), cost: p.cost, href: '#sessions?project=' + encodeURIComponent(p.key), title: `${p.name}${p.root ? ' (' + p.root + ')' : ''}` })).filter((r) => r.tokens > 0).sort((x, y) => y.tokens - x.tokens);
+  const byProject = projects.map((p) => ({ id: p.key, name: p.name, tokens: p.used ?? (p.series || []).reduce((s, v) => s + v, 0), cost: p.cost, href: '#sessions?project=' + encodeURIComponent(p.key), title: `${p.name}${p.root ? ' (' + p.root + ')' : ''}` })).filter((r) => r.tokens > 0).sort((x, y) => y.tokens - x.tokens);
   const inProjects = byProject.reduce((s, r) => s + r.tokens, 0);
   if (tok - inProjects > tok * 0.005) byProject.push({ id: '(other)', name: 'Not in a listed project', tokens: tok - inProjects, cost: null, title: 'Requests whose session is not among the projects of this period' });
   byProject.sort((x, y) => y.tokens - x.tokens);
   // by account: one that is listed opens its page; its days as a line beside its numbers
-  const byAccount = rows.map((b) => ({ id: b.key, name: acctName(b.key), tokens: b.tokens, cost: b.cost, href: listed.has(b.key) ? '#account?name=' + encodeURIComponent(b.key) : '', spark: `<span class="spark" title="${esc(`${au.days} days: ${(au.all[b.key] || []).map((v) => fmt(v)).join(' · ')}`)}">${sparkLine(au.all[b.key] || [])}</span>`, testid: 'cost-' + b.key,
+  const byAccount = rows.map((b) => ({ id: b.key, name: acctName(b.key), tokens: b.tokens, cost: b.cost, href: listed.has(b.key) ? '#account?name=' + encodeURIComponent(b.key) : '', spark: `<span class="spark" title="${esc(days.length > 30 ? `Tokens per day, ${spanText()}` : `${spanText()}: ${(au.all[b.key] || []).map((v) => fmt(v)).join(' · ')}`)}">${sparkLine(au.all[b.key] || [])}</span>`, testid: 'cost-' + b.key,
     title: `${acctName(b.key)}: input ${fmt(b.input)} · output ${fmt(b.output)} · cache read ${fmt(b.cache_read)} · ${b.requests.toLocaleString()} requests · ${Math.round(b.cache_hit_rate * 100)}% from cache · cost at API list prices` }));
   const byModel = au.models.map((m) => ({ id: m.key, name: m.key || 'Model not named', tokens: m.tokens, cost: m.cost }));
-  const status = tok ? `${plural(rows.length, 'account')} used tokens in the last ${au.days} days.` : `No usage in the last ${au.days} days.`;
-  patch(sheet, `<div class="page-body u-page">${pageHead('usage', status, `${syncOn(pcs) ? `<span class="pill" title="Usage of every computer that syncs here" data-testid="u-scope">${icon('monitor', true)}All computers</span>` : ''}${rangeSeg()}<button class="btn" data-act="acct-csv" title="One line per account for this period, as a CSV file" data-testid="u-csv">Export CSV</button>`)}
-    <section class="card u-panel" data-testid="usage-panel"><h2 class="b-sr">Tokens per day</h2>${totals}${tok ? dayChart(days, perDay, tip) : `<p class="u-empty" data-testid="usage-ledger">${icon('empty', true)}No usage in the last ${au.days} days. It shows up here after an account runs.</p>`}</section>
+  const status = tok ? `${plural(rows.length, 'account')} used tokens ${esc(period)}.` : `No usage ${esc(period)}.`;
+  patch(sheet, `<div class="page-body u-page">${pageHead('usage', status, `${syncOn(pcs) ? `<button type="button" class="btn" data-act="usage-scope-menu" aria-haspopup="menu" aria-label="Computers: ${esc(scopeName(pcs, au.scope))}" title="Whose usage this is: every computer that syncs here, or one of them" data-testid="u-scope">${icon('monitor')}${esc(scopeName(pcs, au.scope))}<span aria-hidden="true">▾</span></button>` : ''}${rangeSeg()}<button class="btn" data-act="acct-csv" title="One line per account for this period, as a CSV file" data-testid="u-csv">Export CSV</button>`)}
+    <section class="card u-panel" data-testid="usage-panel"><h2 class="b-sr">Tokens per ${bk ? bk.unit : 'day'}</h2>${totals}${tok ? dayChart(days, cols, colTip, 'usage-ledger', bk) : `<p class="u-empty" data-testid="usage-ledger">${icon('empty', true)}No usage ${esc(period)}. It shows up here after an account runs.</p>`}</section>
     <div class="u-breaks">${shareCard('project', 'By project', 'by-project', byProject, tok)}${shareCard('account', 'By account', 'by-account', byAccount, tok)}${shareCard('model', 'By model', 'models-panel', byModel, tok, true)}</div></div>`);
 });
 
@@ -250,6 +285,7 @@ view('accounts', async (sheet, params) => {
   sheet.className = 'sheet';
   // the list on screen, and only the selection moved: it is drawn from what was last read
   if (last && last.sel !== (params.sel || '') && sheet.querySelector('[data-testid=accounts-table]')) { last.sel = params.sel || ''; return draw(sheet); }
+  au.scope = 'all'; // the groups' totals are of every computer, whatever Usage last showed
   const [st, x] = await readUsage();
   last = { st, x, sel: params.sel || '' };
   pa.stale = true; // the pane's own read follows the list's
@@ -283,7 +319,7 @@ function draw(sheet) {
   const chip = (v, label, n, testid, name = '') => `<button type="button" class="${acctTool === v ? 'on' : ''}" aria-pressed="${acctTool === v}" data-act="acct-tool" data-v="${v}" ${name ? `title="${esc(name)}" aria-label="${esc(name)}: ${n}"` : ''} data-testid="${testid}">${label} <span class="n">${n}</span></button>`;
   const c = { best, now, used, pcs, sel, paned, m, today: (id) => (au.today ? (id in au.today ? au.today[id] : 0) : null), st };
   drawWithPane(sheet, `<div class="page-body a-accounts">
-    ${pageHead('accounts', status, `<div class="seg a-tools ${brief ? 'brief' : ''}" role="group" aria-label="Tool" data-testid="tool-filter">${chip('', 'All', accts.length, 'chip-all')}${tools.map((h) => chip(h.id, `${toolIcon(h.id, 16)}<span class="lbl">${esc(h.label)}</span>`, accts.filter((a) => a.tool === h.id).length, 'chip-' + h.id, h.label)).join('')}</div>${first && !paned ? `<button class="btn" data-act="start-in-folder" data-name="${esc(first.id)}" title="Start ${esc(first.name)} in a folder you pick, with its options" data-testid="start-best">${icon('folder')}<span class="lbl">Start in a folder…</span></button>` : ''}<button class="btn tonal" data-act="add-account" data-testid="add-account">${icon('plus')}Add account</button>`)}
+    ${pageHead('accounts', status, `<div class="seg a-tools ${brief ? 'brief' : ''}" role="group" aria-label="Tool" data-testid="tool-filter">${chip('', 'All', accts.length, 'chip-all')}${tools.map((h) => chip(h.id, `${toolIcon(h.id, 16)}<span class="lbl">${esc(h.label)}</span>`, accts.filter((a) => a.tool === h.id).length, 'chip-' + h.id, h.label)).join('')}</div>${first && !paned ? `<button class="btn" data-act="start-in-folder" data-name="${esc(first.id)}" title="Start ${esc(first.name)} in a folder you pick, with its options" data-testid="start-best">${icon('folder')}<span class="lbl">Start in a folder…</span></button>` : ''}${paned ? '' : `<a class="btn" href="#library?tab=routes" title="Providers and their API keys, routes, and the local router (in Library)" aria-label="API keys &amp; routing" data-testid="open-routing">${icon('key')}<span class="lbl">API keys &amp; routing</span></a>`}<button class="btn tonal" data-act="add-account" data-testid="add-account">${icon('plus')}Add account</button>`)}
     ${syncBanners(st)}<section class="card a-table ${paned ? 'paned' : ''}" aria-label="Accounts, by tool" data-testid="accounts-table">
       <div class="acct-cols" data-testid="acct-cols"><span>Account</span><span>Limits, <span ${used ? 'data-testid="used-note"' : ''}>% ${used ? 'used' : 'left'}</span>: week, model, 5 h</span>${paned ? '' : '<span class="a-rs-h">Week resets</span>'}<span>What to expect</span>${paned ? '' : `<span class="a-order"><span class="b-sr">Action. </span>${seg('Order', [['tool', 'By tool'], ['reset', 'Soonest']], acctOrder, (v) => `data-act="acct-order" data-v="${v}" title="${v === 'tool' ? 'Group the accounts by tool' : 'Every account by its next weekly reset'}" data-testid="order-${v}"`)}</span>`}</div>
       ${acctOrder === 'reset' && !paned ? soonest(shown, c) : groups.map((h) => {
@@ -293,7 +329,7 @@ function draw(sheet) {
       const tok = list.reduce((s, a) => s + (au.by[a.id] ? au.by[a.id].tokens : 0), 0), cst = list.some((a) => au.by[a.id] && au.by[a.id].cost != null) ? list.reduce((s, a) => s + ((au.by[a.id] || {}).cost || 0), 0) : null;
       return `<section class="tool-group-card" data-key="g-${h.id}" data-testid="group-${h.id}"><button class="tool-group-header" data-act="acct-fold" data-h="${h.id}" aria-expanded="${open}" title="${open ? 'Hide' : 'Show'} the ${esc(h.label)} accounts">
         ${toolIcon(h.id, 18)}<h2>${esc(h.label)}</h2>${list.length ? `<span class="cnt" title="${esc(`${on} logged in · ${plural(consoles, 'console')} open`)}">${plural(list.length, 'account')}</span>` : ''}<span class="chev" aria-hidden="true">${icon(open ? 'chev' : 'right', true)}</span>
-        ${list.length ? `<span class="sum"><span ${isFinite(next) ? '' : 'title="No limit window is open"'}>${isFinite(next) ? 'Next reset in ' + fmtDuration(next) : list.some((a) => !a.noPlan) ? 'Next reset —' : 'No plan limits'}</span><span class="use" title="Tokens and their cost at API list prices; Usage has each account's share"><b>${fmtTrim(tok)}</b> tokens · ${cst == null ? '—' : '≈ ' + usd(cst)} in ${au.days} days</span></span>` : ''}</button>
+        ${list.length ? `<span class="sum"><span ${isFinite(next) ? '' : 'title="No limit window is open"'}>${isFinite(next) ? 'Next reset in ' + fmtDuration(next) : list.some((a) => !a.noPlan) ? 'Next reset —' : 'No plan limits'}</span><span class="use" title="Tokens and their cost at API list prices; Usage has each account's share"><b>${fmtTrim(tok)}</b> tokens · ${cst == null ? '—' : '≈ ' + usd(cst)} ${au.days ? `in ${au.days} days` : 'all time'}</span></span>` : ''}</button>
         ${!open ? '' : list.length ? list.map((a) => accountRow(a, c)).join('') : `<div class="group-empty"><span>${q ? 'No account matches the search.' : `No ${esc(h.label)} account yet.`}</span>${q ? '' : `<button type="button" class="btn sm quiet" data-act="add-account-for" data-h="${h.id}" data-testid="add-for-${h.id}">${icon('plus', true)}Add one</button>`}</div>`}</section>`;
     }).join('')}
       ${LEGEND()}</section></div>${
@@ -382,7 +418,7 @@ function acctPane(a, c) {
     const mini = (s) => `<a class="pane-mini" href="#session?profile=${encodeURIComponent(s.profile)}&id=${encodeURIComponent(s.id)}" data-key="ps-${esc(s.id)}"><i class="dot ${s.open ? 'live' : s.failed ? 'bad' : ''}"></i><div><b class="trunc">${esc(s.title || 'Untitled session')}</b><div class="small muted trunc">${esc([s.project_name || (s.cwd || '').split(/[\\/]/).pop(), syncOn(pcs) && s.device ? s.device_name || nameOf(pcs, s.device) : '', fmt(s.tokens) + ' tokens', s.failed ? s.failed + ' failed' : ''].filter(Boolean).join(' · '))}</div></div><span class="small ${s.open ? 'acT strong' : 'muted'}">${s.open ? 'live · ' + esc(dur(now - s.started_at)) : esc(when(s.last_active_at))}</span></a>`;
     body = `<div class="pane-sec"><div class="pane-sub"><span>Limits, % ${used ? 'used' : 'left'}</span><span title="${a.readAt ? esc(new Date(a.readAt).toLocaleString()) : ''}">read ${agoText(a.readAt, now)}</span></div><div class="pn-limits" data-testid="pane-limits">${wins}</div></div>
       ${runway(a, now)}${sharingSec(a)}
-      <div class="pane-sec"><div class="pane-sub"><span>Last ${au.days} days</span>${latest && !latest.open ? `<span>last session ${esc(when(latest.last_active_at))}</span>` : ''}</div>
+      <div class="pane-sec"><div class="pane-sub"><span>${au.days ? `Last ${au.days} days` : 'All time'}</span>${latest && !latest.open ? `<span>last session ${esc(when(latest.last_active_at))}</span>` : ''}</div>
         <div class="pane-tiles"><div class="pane-tile"><b>${fmtTrim(b ? b.tokens : 0)}</b><span class="label">tokens</span></div><div class="pane-tile"><b>${b && b.cost != null ? '≈ ' + usd(b.cost) : '—'}</b><span class="label">at API list prices</span></div></div></div>
       <div class="pane-sec" data-testid="pane-recent"><div class="pane-sub"><span>Recent sessions</span>${d && d.sessions.length ? '<button type="button" class="pane-more" data-act="pane-tab" data-v="sessions" data-testid="pane-all">All sessions</button>' : ''}</div>
         ${recent.map(mini).join('') || `<p class="pane-note">${d ? 'No sessions in the last 30 days.' : pa.busy ? 'Reading…' : 'Could not be read.'}</p>`}</div>
@@ -395,9 +431,10 @@ function acctPane(a, c) {
 action('pane-tab', (el) => { pa.tab = el.dataset.v; if (last && last.pane) patchPane(...last.pane()); });
 action('pane-copy', async (el) => { await navigator.clipboard.writeText(el.dataset.text); toast('Copied'); });
 action('acct-days', (el) => { au.days = +el.dataset.v; render(); });
+action('usage-scope-menu', (el) => openMenu(el, scopeItems(S.cache.computers, au.scope, (v) => { au.scope = v; render(); })));
 action('acct-csv', async () => {
   const to = await saveFile(`Harness Manager usage ${new Date().toISOString().slice(0, 10)}.csv`, { name: 'CSV', extensions: ['csv'] });
-  if (to) attempt(() => call('usage_csv', { days: au.days, path: to }), 'Exported');
+  if (to) attempt(() => call('usage_csv', { days: au.days, scope: au.scope, path: to }), 'Exported');
 });
 action('acct-tool', (el) => { acctTool = el.dataset.v; show(); });
 action('acct-fold', (el) => {
@@ -739,7 +776,7 @@ function addDialog() {
     <div class="form-field"><label>Account kind for ${esc(h.label)}</label><div class="kind-pick-grid" role="group" aria-label="Account kind">${kinds.map(([k, l, ok]) => `<button type="button" class="kind-pick-card ${k === add.kind ? 'active' : ''} ${ok ? '' : 'disabled'}" aria-pressed="${k === add.kind}" data-act="add-kind" data-kind="${k}" ${ok ? '' : 'disabled'} data-testid="kind-${k}"><div class="kind-pick-head"><b>${l}</b><span class="plan-pill ${ok ? 'ac' : 'neg'}">${ok ? 'Supported ✓' : 'Unsupported'}</span></div><div class="tool-pick-sup">${ok ? esc(k === 'subscription' ? KIND_TEXT.subscription[h.id] || 'Sign in with the tool.' : KIND_TEXT[k].replace('{store}', esc(keyStore()))) : `${esc(h.label)} takes ${k === 'api_key' ? 'no API key' : 'no route'}.`}</div></button>`).join('')}</div></div>
     <div class="form-2col"><div class="form-field"><label for="ad-name">Name <span class="opt">(creates folder <span class="mono folder-preview" id="ad-folder">~\\${esc(prefix)}${esc(v.name || '<name>')}</span>)</span></label><input id="ad-name" value="${esc(v.name)}" placeholder="work-design" data-testid="add-name"></div>
       ${add.kind === 'subscription' ? `<div class="form-field"><label for="ad-email">Expected email <span class="opt">(optional · checked after sign-in)</span></label><input id="ad-email" type="email" value="${esc(v.email)}" placeholder="you@company.com" data-testid="add-email"></div>` : add.kind === 'api_key' ? `<div class="form-field"><label for="ad-key">API key</label><input id="ad-key" type="password" value="${esc(v.key)}" placeholder="sk-…" data-testid="add-key"></div>`
-        : `<div class="form-field"><label for="ad-route">Route</label>${routes.length ? `<select id="ad-route" data-testid="add-route">${routes.map((r) => `<option ${r.id === v.route ? 'selected' : ''}>${esc(r.id)}</option>`).join('')}</select>` : '<span class="muted">No routes yet. Create one under API keys &amp; routing.</span>'}</div>`}</div>
+        : `<div class="form-field"><label for="ad-route">Route</label>${routes.length ? `<select id="ad-route" data-testid="add-route">${routes.map((r) => `<option ${r.id === v.route ? 'selected' : ''}>${esc(r.id)}</option>`).join('')}</select>` : '<span class="muted">No routes yet. Add a provider and a route under <a href="#library?tab=routes" data-testid="add-route-link">API keys &amp; routing</a>.</span>'}</div>`}</div>
     ${add.kind !== 'subscription' ? `<div class="form-2col">${add.kind === 'api_key' ? `<div class="form-field"><label for="ad-url">Endpoint <span class="opt">(optional)</span></label><input id="ad-url" value="${esc(v.url)}" placeholder="The vendor's own API when empty"></div>` : ''}<div class="form-field"><label for="ad-model">Model <span class="opt">(optional)</span></label><input id="ad-model" value="${esc(v.model)}" placeholder="${add.kind === 'routed' ? 'e.g. hm-openrouter--z-ai/glm-5' : 'The vendor default when empty'}"></div></div>${INTRO_TOOLS.includes(h.id) ? `<div class="form-2col" title="${esc(INTRO_NOTE)}">${introFields('ad-intro', keep('ad-intro'), keep('ad-intro-mode') || 'keep')}</div>` : ''}` : ''}
     ${h.id === 'claude' && add.kind === 'subscription' ? `<div class="sync-facts-grid"><div><b class="ac">Kept in sync from the main profile</b><span>CLAUDE.md, rules, skills, plugins and MCP servers</span></div><div><b>Its own</b><span>Login, history and usage, so each account's numbers stay separate</span></div></div>` : ''}
     <div class="cli-box"><span class="lbl">CLI equivalent</span><code class="mono clibox" id="ad-cli" data-testid="add-cli">${esc(cliOf(v))}</code></div>

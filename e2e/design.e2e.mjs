@@ -74,7 +74,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
     await waitFor(() => exec("return import('./core.js').then((c) => c.S.drawn === location.hash)"), hash + ' drawn');
   };
 
-  await test('design: the shell is the Daybook drawing: an 84 px rail with its seven destinations in order (Projects after Sessions), a 60 px top bar, controls at least 28 px tall', async () => {
+  await test('design: the shell is the Daybook drawing: an 84 px rail with its seven destinations in order (Usage after Today, Projects after Sessions), a 60 px top bar, controls at least 28 px tall', async () => {
     await open('#accounts');
     await $('[data-testid=accounts-table]');
     await page.mouse.move(640, 600); // no hover colour on what is measured
@@ -114,7 +114,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
     assert.equal(d.brandSub, computer, 'the computer switcher says this computer\'s name');
     assert.deepEqual(d.switcher.slice(0, 4), [true, 36, '12px', 'menu'], 'the switcher: a 36 px button that opens a menu');
     assert.ok(d.switcher[4] <= 22, 'its name on one line: ' + d.switcher[4]);
-    assert.deepEqual(d.labels, ['Today', 'Sessions', 'Projects', 'Accounts', 'Usage', 'Library', 'Settings'], 'the destinations, in the drawing\'s order');
+    assert.deepEqual(d.labels, ['Today', 'Usage', 'Sessions', 'Projects', 'Accounts', 'Library', 'Settings'], 'the destinations, in the drawing\'s order');
     assert.deepEqual(d.item, [66, 58, '16px', '12px', '600', 'column', 20], 'an item: 66 × 58, radius 16, a 20 px icon over its name at 12 / 600');
     assert.ok(d.fits, 'no name in the rail is cut off');
     assert.deepEqual(d.active, ['rgb(219, 220, 231)', 'rgb(58, 44, 163)', '700', 'Accounts', 'page', true], 'the lit item: pressed into a well, bold, in the accent ink, and named to a screen reader');
@@ -460,7 +460,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
     assert.deepEqual(r.some, ['2 live', '3', '1 update', '2 live'], 'Sessions "2 live", Accounts 3 that need attention, Library "1 update" (the unit is there for a screen reader; the eye gets the number)');
     assert.deepEqual(r.titles, ['3 accounts need attention', true], 'the Accounts badge: the ▲ and, on hover, what the number counts');
     assert.equal(r.updates, '3 updates');
-    assert.deepEqual(r.rest, ['Today', 'Sessions', 'Projects', 'Accounts', 'Usage', 'Library', 'Settings'], 'no cost beside Today, no bare count beside a destination');
+    assert.deepEqual(r.rest, ['Today', 'Usage', 'Sessions', 'Projects', 'Accounts', 'Library', 'Settings'], 'no cost beside Today, no bare count beside a destination');
     assert.deepEqual(r.gone, [], 'the old counts are gone');
   });
 }

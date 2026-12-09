@@ -1690,7 +1690,7 @@ try {
     assert.equal(await exec("return document.querySelector('aside.rail a.active').dataset.testid"), 'nav-usage', 'its item is lit');
     await $('[data-testid=usage-panel] [data-testid=usage-ledger]');
     assert.ok(/used tokens in the last 7 days/.test(await text('[data-testid=page-status]')), 'the status counts the period: ' + (await text('[data-testid=page-status]')));
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.page-head .seg button')].map((b) => b.textContent.trim() + (b.getAttribute('aria-pressed') === 'true' ? '*' : ''))"), ['7 d*', '14 d', '30 d'], 'the period: the ranges the app reads');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.page-head .seg button')].map((b) => b.textContent.trim() + (b.getAttribute('aria-pressed') === 'true' ? '*' : ''))"), ['7 d*', '14 d', '30 d', 'All'], 'the period: the ranges the app reads, and all time');
     assert.ok(await exec("return !!document.querySelector('.page-head [data-testid=u-csv]')"), 'Export CSV in the head');
     // the totals: every token of the period, its ≈ cost at list prices, the share read from cache, the busiest day
     const facts = () => exec(`const t = (id) => document.querySelector('[data-testid=' + id + ']'), rows = (id) => [...t(id).querySelectorAll('.u-brow')];
@@ -1743,6 +1743,16 @@ try {
     const m = await facts();
     assert.ok(Math.abs(m.sum - m.total) <= m.total * 0.06 + 1, `30 days add up too: ${m.sum} of ${m.total}`);
     await shot('09c-usage-30d');
+    // all time: every day from the first with usage, the status says since when, and the columns still add up
+    await click('[data-testid=u-days-0]');
+    await hasText('[data-testid=page-status]', 'used tokens since ');
+    const all = await facts();
+    assert.ok(all.days >= 1 && Math.abs(all.sum - all.total) <= all.total * 0.06 + 1, `all time adds up too: ${all.sum} of ${all.total} in ${all.days} columns`);
+    await shot('09d-usage-all');
+    await click('[data-testid=u-days-30]');
+    await hasText('[data-testid=page-status]', 'in the last 30 days');
+    // the rail: Usage stands second, after Today
+    assert.deepEqual(await exec("return [...document.querySelectorAll('#nav-main a[data-nav]')].map((a) => a.dataset.nav)"), ['home', 'usage', 'sessions', 'projects', 'accounts', 'library']);
     await nav('#accounts');
     await hasText('[data-testid=group-codex] .tool-group-header', 'in 30 days');
     await nav('#usage');
@@ -1779,6 +1789,23 @@ try {
     await type('[data-testid=pv-url]', 'https://openrouter.ai/api/v1');
     await type('[data-testid=pv-models]', 'deepseek/deepseek-v4, z-ai/glm-5');
     await type('[data-testid=pv-key]', 'sk-or-e2e');
+    // tested before it is added: an address nothing answers at is refused, and the dialog stays to be corrected
+    assert.equal(await exec("return document.getElementById('pv-test').checked"), true);
+    const asked = [];
+    const gate = http.createServer((q, s) => { asked.push(`${q.method} ${q.url} ${q.headers.authorization}`); s.writeHead(401, { 'content-type': 'application/json' }); s.end('{"error":"no such key"}'); });
+    await new Promise((ok) => gate.listen(0, '127.0.0.1', ok));
+    try {
+      const at = `http://127.0.0.1:${gate.address().port}/v1`;
+      await type('[data-testid=pv-url]', at);
+      await click('[data-testid=pv-save]');
+      await waitFor(async () => (await exec("return document.getElementById('notice-text')?.textContent || ''")).includes(`${at}/chat/completions answered 401: {"error":"no such key"}`), 'the failed test is reported');
+      assert.deepEqual(asked, ['POST /v1/chat/completions Bearer sk-or-e2e'], 'asked as the router would ask');
+    } finally { gate.close(); }
+    assert.ok(await exec("return !!document.getElementById('pv-save')"), 'the dialog stays open');
+    assert.deepEqual(JSON.parse(hrm('provider', 'list', '--json')), [], 'a provider that failed its test is not saved');
+    await type('[data-testid=pv-url]', 'https://openrouter.ai/api/v1');
+    await click('[data-testid=pv-test]');
+    await waitFor(() => exec("return !document.getElementById('pv-save').disabled && !document.getElementById('pv-test').checked"), 'the test is off and the button is back');
     await click('[data-testid=pv-save]');
     await hasText('[data-testid=providers]', 'openrouter');
     await click('[data-testid=route-add]');
@@ -2640,7 +2667,7 @@ try {
         head: [...document.querySelectorAll('.page-head .actions .btn')].map((b) => b.textContent.trim() + (b.classList.contains('primary') ? ' (primary)' : b.classList.contains('tonal') ? ' (tonal)' : '')), cols: [...document.querySelectorAll('.acct-cols > *')].map((l) => l.textContent.replace(/\\s+/g, ' ').trim()) };`);
     const before = await rowOf();
     assert.deepEqual([before.cells, before.acts, before.spark, before.height, before.cols], [5, ['Start', '⋯'], false, true, ['Account', 'Limits, % left: week, model, 5 h', 'Week resets', 'What to expect', 'Action. By toolSoonest']], 'the roster\'s row: the account, its limits, what to expect, its actions: ' + JSON.stringify(before));
-    assert.deepEqual(before.head, ['Start in a folder…', 'Add account (tonal)'], 'the head: Start in a folder…, and Add account in the tonal form (the one primary is New session in the top bar)');
+    assert.deepEqual(before.head, ['Start in a folder…', 'API keys & routing', 'Add account (tonal)'], 'the head: Start in a folder…, the way to API keys & routing, and Add account in the tonal form (the one primary is New session in the top bar)');
     // the row's menu, to compare with the pane's
     await click('[data-testid=menu-codex-main]');
     await $('.menu.acct-menu');
@@ -3633,6 +3660,9 @@ description: Bulk skill ${i}
   await test('computers: the All computers · This computer choice is remembered on this computer, All by default', async () => {
     const r = await exec(`return import('./computers.js').then((m) => { localStorage.removeItem('hm.scope'); const a = m.scope(); m.setScope('here'); const b = m.scope(); const c = localStorage.getItem('hm.scope'); m.setScope('all'); return [a, b, c, m.scope()]; })`);
     assert.deepEqual(r, ['all', 'here', 'here', 'all']);
+    // one other computer by its id: kept while that computer is known, every computer again once it is forgotten
+    const one = await exec(`return import('./computers.js').then((m) => { const c = { this: { id: 'a', name: 'A' }, peers: [{ id: 'b', name: 'B' }] }; return [m.scopeOf(c, 'b'), m.scopeName(c, 'b'), m.scopeOf(c, 'gone'), m.scopeName(c, 'gone'), m.scopeName(c, 'here'), m.scopeItems(c, 'b', () => {}).map((i) => [i.label, i.on])]; })`);
+    assert.deepEqual(one, ['b', 'B', 'all', 'All computers', 'This computer', [['All computers (2)', false], ['This computer (A)', false], ['B', true]]]);
   });
 
   // ---- phones (WP-M2): Pair a phone… and the Phones list, as the S24 frames draw them ----
@@ -4720,7 +4750,7 @@ description: Bulk skill ${i}
     await page.mouse.move(640, 700);
     const lay = await exec(`const r = (s) => document.querySelector(s).getBoundingClientRect(), c = [...document.querySelectorAll('.pc')].map((e) => e.getBoundingClientRect());
       return { n: c.length, row: c.slice(0, 3).every((x) => x.top === c[0].top), widths: [...new Set(c.map((x) => Math.round(x.width)))], first: [document.querySelector('.pc .pc-n').textContent === arguments[0], document.querySelector('.pc .pill')?.textContent],
-        heads: [...document.querySelectorAll('.pc')].every((e) => e.querySelector('.pc-dot') && e.querySelector('[data-act=pc-menu]') && e.querySelector('[data-testid=transport]') && e.querySelector('.pc-run b') && e.children.length >= 7),
+        heads: [...document.querySelectorAll('.pc')].every((e) => e.querySelector('.pc-dot') && e.querySelector('[data-act=pc-menu]') && e.querySelector('[data-testid=transport]') && e.querySelector('.pc-run b') && [...e.children].filter((x) => !x.classList.contains('pc-note')).length === 7 && e.querySelector('[data-testid=transport]').parentElement.parentElement === e),
         cols: [...document.querySelectorAll('.pctab .thead, .pc')].map((e) => getComputedStyle(e).gridTemplateColumns), lefts: [...new Set([...document.querySelectorAll('.pc')].map((e) => Math.round(e.getBoundingClientRect().left)))].length,
         ways: [r('[data-testid=sync-folder]').bottom <= r('[data-testid=sync-hub]').top + 1, Math.round(r('[data-testid=sync-folder]').width) === Math.round(r('[data-testid=sync-hub]').width), !!document.querySelector('[data-testid=sync-folder] > svg') && !!document.querySelector('[data-testid=sync-hub] > svg'), !!document.querySelector('[data-testid=sync-folder].on .pill.ok svg')],
         order: r('[data-testid=computer-cards]').bottom <= r('[data-testid=computers]').top && r('.ways').bottom <= r('[data-key=setting-transcripts]').top,

@@ -226,6 +226,16 @@ pub fn provider_add(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     Ok(json!(true))
 }
 
+/// Try a provider before it is saved (its fields and the key typed), or a saved one by its id alone.
+pub fn provider_test(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    let id = s(a, "id")?;
+    let p = match opt(a, "base_url") {
+        Some(base_url) => Provider { name: id.clone(), id, base_url, format: s(a, "format")?, models: a["models"].as_str().unwrap_or("").split(',').map(String::from).collect() },
+        None => ctx.registry()?.providers.into_iter().find(|p| p.id == id).context("no such provider")?,
+    };
+    Ok(json!(service::provider_test(&p, a["key"].as_str())?))
+}
+
 pub fn provider_remove(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { service::provider_remove(ctx, &s(a, "id")?)?; Ok(json!(true)) }
 
 pub fn route_add(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {

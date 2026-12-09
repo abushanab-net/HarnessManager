@@ -2,7 +2,7 @@
 // errors and paused providers red, with the word beside the number), the routes as provider chains, the providers
 // table and the recent requests; Add provider / Add route as dialogs. The old usage address still redirects.
 
-import { call, view, attempt, mutate, changed, acctName, openDialog, closeDialog, dlgHead, confirmDialog, action, patch, loadState, keyStore } from './core.js';
+import { call, view, attempt, mutate, changed, acctName, openDialog, closeDialog, dlgHead, confirmDialog, action, patch, loadState, keyStore, toast } from './core.js';
 import { esc, fmt, hm, dur, icon } from './lib.js';
 import { libHead } from './parts.js';
 
@@ -41,7 +41,7 @@ view('routing', async (sheet) => {
         <div class="b-route-what"><div class="b-chain">${chain(x2)}<span class="muted">${users(x2.id).length ? 'used by ' + esc(users(x2.id).join(', ')) : 'no account yet'}</span></div>
           <span class="muted b-how">${x2.mode === 'aggregate' ? 'One model list from all its providers, converted between the Anthropic and OpenAI formats.' : 'Tries each provider in order; one that fails five times in a row is skipped for a while.'}</span></div>
         <span class="racts"><button class="btn sm quiet danger" data-act="route-remove" data-id="${esc(x2.id)}" data-users="${esc(users(x2.id).join(', '))}">Remove…</button></span></div>`).join('') || empty('No routes yet.', 'Add a provider, then a route that uses it.'), 'routes', r.routes.length)}
-    ${panel('Providers', r.providers.length ? `<div class="table-wrap"><table class="replies-table b-providers"><thead><tr><th>Provider</th><th>Format, endpoint</th><th>Key</th><th>Breaker</th><th>Requests, 24 h</th><th>First chunk p95</th><th><span class="b-sr">Actions</span></th></tr></thead><tbody>${r.providers.map((p) => { const b = r.breakers[p.id] || {}, ps = x.providers[p.id] || {}; return `<tr data-key="provider-${esc(p.id)}"><td><b>${esc(p.name)}</b>${p.name === p.id ? '' : `<div class="mono b-command">${esc(p.id)}</div>`}</td><td>${esc(FORMAT[p.format] || p.format)}<div class="mono b-command" title="${esc(p.base_url)}">${esc(p.base_url)}</div></td><td>${r.keys[p.id] ? pill('Saved', 'ok', 'check') : pill('Missing', 'bad', 'key')}</td><td>${paused(p.id) ? pill(`Open, ${b.failures} failures`, 'bad', 'alert') : pill('Closed', '')}</td><td>${(ps.requests || 0).toLocaleString()}</td><td>${secs(ps.p95_first)}</td><td class="b-actions-cell"><button class="btn sm quiet danger" data-act="provider-remove" data-id="${esc(p.id)}">Remove…</button></td></tr>`; }).join('')}</tbody></table></div>` : empty('No providers yet.', 'Add OpenRouter, DeepSeek or any Anthropic- or OpenAI-compatible endpoint.'), 'providers', r.providers.length)}
+    ${panel('Providers', r.providers.length ? `<div class="table-wrap"><table class="replies-table b-providers"><thead><tr><th>Provider</th><th>Format, endpoint</th><th>Key</th><th>Breaker</th><th>Requests, 24 h</th><th>First chunk p95</th><th><span class="b-sr">Actions</span></th></tr></thead><tbody>${r.providers.map((p) => { const b = r.breakers[p.id] || {}, ps = x.providers[p.id] || {}; return `<tr data-key="provider-${esc(p.id)}"><td><b>${esc(p.name)}</b>${p.name === p.id ? '' : `<div class="mono b-command">${esc(p.id)}</div>`}</td><td>${esc(FORMAT[p.format] || p.format)}<div class="mono b-command" title="${esc(p.base_url)}">${esc(p.base_url)}</div></td><td>${r.keys[p.id] ? pill('Saved', 'ok', 'check') : pill('Missing', 'bad', 'key')}</td><td>${paused(p.id) ? pill(`Open, ${b.failures} failures`, 'bad', 'alert') : pill('Closed', '')}</td><td>${(ps.requests || 0).toLocaleString()}</td><td>${secs(ps.p95_first)}</td><td class="b-actions-cell"><button class="btn sm quiet" data-act="provider-test" data-id="${esc(p.id)}" data-testid="provider-test-${esc(p.id)}">Test</button><button class="btn sm quiet danger" data-act="provider-remove" data-id="${esc(p.id)}">Remove…</button></td></tr>`; }).join('')}</tbody></table></div>` : empty('No providers yet.', 'Add OpenRouter, DeepSeek or any Anthropic- or OpenAI-compatible endpoint.'), 'providers', r.providers.length)}
     ${panel('Recent requests through the router', r.log.length ? `<div class="table-wrap"><table class="replies-table"><thead><tr><th>Time</th><th>Account</th><th>Route, provider</th><th>Model</th><th>Status</th><th class="num">First chunk</th><th class="num">Time</th><th class="num">Tokens</th></tr></thead><tbody>${r.log.map((l) => `<tr><td>${esc(hm(l.ts))}</td><td>${esc(acctName(l.profile))}</td><td>${esc(l.route)}, ${esc(pname(l.provider))}</td><td class="mono">${esc(l.model)}</td><td class="${l.status === 200 ? 'b-good' : 'b-danger'}">${l.status || 'failed'}</td><td class="num">${l.first_ms == null ? '—' : (l.first_ms / 1000).toFixed(1) + ' s'}</td><td class="num">${l.ms == null ? '—' : (l.ms / 1000).toFixed(1) + ' s'}</td><td class="num">${l.input + l.output ? fmt(l.input + l.output) : '—'}</td></tr>`).join('')}</tbody></table></div>` : empty('No requests yet.'))}
   </div>`);
 });
@@ -69,15 +69,30 @@ action('provider-add', () => {
     ${field('pv-url', 'Base URL', 'type="url" placeholder="https://openrouter.ai/api/v1" data-testid="pv-url"', 'Anthropic: the root (…/v1/messages is added). OpenAI: up to /v1 (…/chat/completions is added).')}
     ${field('pv-models', 'Models (comma separated)', 'placeholder="deepseek/deepseek-v4, z-ai/glm-5" data-testid="pv-models"', 'The first is used when a request names a model this provider lacks.')}
     ${field('pv-key', 'Key', 'type="password" autocomplete="off" data-testid="pv-key"', `Kept in ${esc(keyStore())}, never in the account list.`)}
+    <div class="form-field"><label class="b-switch"><input type="checkbox" id="pv-test" data-testid="pv-test" checked> Test the connection before adding</label><span class="muted">Asks the first model for a few tokens with this key; a provider that fails is not added.</span></div>
     ${foot('pv-save', 'Add provider')}`, { label: 'Add provider' });
-  document.getElementById('pv-save').onclick = async () => {
+  const save = document.getElementById('pv-save');
+  save.onclick = async () => {
     const g = (id) => document.getElementById(id).value.trim();
-    if (await attempt(() => call('provider_add', { id: g('pv-id'), name: g('pv-name'), format: g('pv-format'), base_url: g('pv-url'), models: g('pv-models'), key: g('pv-key') }), 'Provider added')) { closeDialog(); changed(); }
+    const p = { id: g('pv-id'), name: g('pv-name'), format: g('pv-format'), base_url: g('pv-url'), models: g('pv-models'), key: g('pv-key') };
+    save.disabled = true;
+    try {
+      if (document.getElementById('pv-test').checked) {
+        save.textContent = 'Testing…';
+        if (!await attempt(() => call('provider_test', p))) return;
+      }
+      if (await attempt(() => call('provider_add', p), 'Provider added')) { closeDialog(); changed(); }
+    } finally { if (save.isConnected) { save.disabled = false; save.textContent = 'Add provider'; } }
   };
 });
 action('pv-preset', (el) => {
   const [name, format, url] = PRESETS[el.value], set = (id, v) => { document.getElementById(id).value = v; };
   set('pv-id', el.value === 'custom' ? '' : el.value); set('pv-name', name); set('pv-format', format); set('pv-url', url);
+});
+action('provider-test', async (el) => {
+  el.disabled = true; el.textContent = 'Testing…';
+  try { const said = await attempt(() => call('provider_test', { id: el.dataset.id })); if (said) toast(`${el.dataset.id}: ${said}`); }
+  finally { if (el.isConnected) { el.disabled = false; el.textContent = 'Test'; } }
 });
 action('provider-remove', async (el) => { if (await confirmDialog('Remove provider', `Remove <b>${esc(el.dataset.id)}</b> and its saved key?`, 'Remove')) mutate(() => call('provider_remove', { id: el.dataset.id }), 'Removed'); });
 action('route-add', async () => {

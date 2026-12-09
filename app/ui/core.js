@@ -39,10 +39,13 @@ export function setAppUpdates(n) {
   badge('apps-count', n ? unit(n, 'update') : '', n ? `${n} ${n === 1 ? 'tool has' : 'tools have'} a newer version: Apps installs them` : '');
 }
 
+/** The pinned projects of `list`, in the order they were pinned: a session that runs in one does not move it. */
+export const pinsOf = (list) => list.filter((p) => p.pinned).sort((a, b) => (a.pin ?? 1e9) - (b.pin ?? 1e9));
+
 /** The pinned projects (at most five), kept in S.pins (the projects themselves, as the backend lists them) for the
  * shelf of Today and Sessions (shelf.js), which draws them again when `hm:pins` fires. */
 export function drawPins(list) {
-  const pins = S.pins = list.filter((p) => p.pinned).slice(0, 5);
+  const pins = S.pins = pinsOf(list).slice(0, 5);
   document.dispatchEvent(new CustomEvent('hm:pins', { detail: pins }));
 }
 
