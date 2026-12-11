@@ -91,7 +91,7 @@ fn rejected_key(p: &Profile) -> String { format!("login:refused:{}", p.name) }
 impl Claude {
 
     /// Live limits from Anthropic, using the access token Claude Code saved on this computer. Opt-in.
-    /// The token lasts about 8 hours; an expired one is renewed by Claude Code itself (`claude auth status`):
+    /// The token lasts about 8 hours; an expired one is renewed by Claude Code itself (`renew`):
     /// Harness Manager never refreshes, copies or stores it.
     pub fn live_quota(&self, ctx: &Ctx, p: &Profile) -> Result<Quota> {
         let account_uuid = self.account_doc(ctx, p).and_then(|doc| doc.uuid().map(str::to_owned));
@@ -140,9 +140,11 @@ impl Claude {
         Ok(q)
     }
 
-    /// `claude auth status` renews an expired access token with the saved refresh token; it starts no session and spends nothing.
+    /// Claude Code renews an expired access token with the saved refresh token when it starts: `-p /usage` is a local
+    /// command (no model turn, nothing spent) and `--no-session-persistence` leaves no session behind.
+    /// `claude auth status` only reports the login: it never renews the token.
     fn renew(&self, ctx: &Ctx, p: &Profile) -> Result<()> {
-        let args = vec!["auth".to_string(), "status".into()];
+        let args = vec!["-p".to_string(), "/usage".into(), "--no-session-persistence".into()];
         let mut spec = self.launch(ctx, p, &args)?;
         spec.args = args;
         let mut c = spec.command();
@@ -583,6 +585,8 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
     let mut tool_index: HashMap<String, (usize, usize, i64)> = HashMap::new();
     let mut seen_usage: HashSet<String> = HashSet::new();
     let mut title = String::new();
+    // the name given with /rename (or Harness Manager's Rename), over the title Claude Code made up
+    let mut custom = String::new();
     let mut first_prompt = String::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
@@ -595,6 +599,7 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
             if let Some(c) = v["cwd"].as_str() { meta.cwd = c.into(); }
         }
         match v["type"].as_str().unwrap_or("") {
+            "custom-title" => if let Some(t) = v["customTitle"].as_str().filter(|t| !t.trim().is_empty()) { custom = t.into() },
             "ai-title" => if let Some(t) = v["aiTitle"].as_str() { title = t.into() },
             "summary" => if title.is_empty() { if let Some(t) = v["summary"].as_str() { title = t.into() } },
             "user" if side || v["isSidechain"] != true => {
@@ -690,7 +695,7 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
         }
     }
     let task = meta.link.as_ref().and_then(|l| l.task.clone());
-    meta.title = if !title.is_empty() { title } else { task.unwrap_or_else(|| truncate(&first_prompt, 80)) };
+    meta.title = if !custom.is_empty() { custom } else if !title.is_empty() { title } else { task.unwrap_or_else(|| truncate(&first_prompt, 80)) };
     Transcript { meta, turns }
 }
 
@@ -716,6 +721,18 @@ fn clean_prompt(raw: &str) -> Option<String> {
 mod account_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_name_given_with_rename_is_the_title_whatever_claude_code_titled_it_after() {
+        let line = |v: Value| v.to_string() + "\n";
+        let named = line(json!({"type": "custom-title", "customTitle": "Mine", "sessionId": "s"}));
+        let ai = line(json!({"type": "ai-title", "aiTitle": "Made up", "sessionId": "s"}));
+        let title = |text: &str| parse_session(text, "p", Path::new("s.jsonl"), false).meta.title;
+        assert_eq!(title(&format!("{named}{ai}")), "Mine");
+        assert_eq!(title(&format!("{ai}{named}")), "Mine");
+        assert_eq!(title(&format!("{ai}{named}{}", line(json!({"type": "custom-title", "customTitle": "Renamed", "sessionId": "s"})))), "Renamed", "the last name holds");
+        assert_eq!(title(&ai), "Made up");
+    }
 
     #[test]
     fn usage_credit_status_comes_only_from_an_explicit_usage_boolean() {

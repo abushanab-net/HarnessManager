@@ -111,6 +111,9 @@ pub struct Settings {
     pub related_claude_subagents: bool,
     /// A session started from inside another (by `hrm run`, or a tool seen running under another's process) is tied to it.
     pub related_inside: bool,
+    /// Sessions started or resumed from Harness Manager skip the tool's permission prompts (Claude Code
+    /// `--dangerously-skip-permissions`, Codex `--dangerously-bypass-approvals-and-sandbox`); the owner's choice, on.
+    pub bypass_permissions: bool,
 }
 
 impl Default for Settings {
@@ -122,7 +125,7 @@ impl Default for Settings {
             device_id: String::new(), device_name: String::new(), incarnation: String::new(), sync_mode: "off".into(), sync_folder: String::new(),
             hub_url: String::new(), push_relay_url: String::new(), sync_transcripts: true, sync_presence: true, direct_connection: false, phones_via_hub: false, listen_port: 0, sync_keys: false, archive_days: 30, archive_on: false, archive_exclude: vec![], archive_big_mb: 0, archive_keep_days: 0, archive_seal: false, archive_dir: String::new(),
             archive_in_sync_folder: true, backup_in_sync_folder: true, backup_transcripts: false, agent_hint: false, session_hooks: true, request_seconds: 300, own_terminal: false,
-            related_group: true, related_claude_subagents: true, related_inside: true }
+            related_group: true, related_claude_subagents: true, related_inside: true, bypass_permissions: true }
     }
 }
 

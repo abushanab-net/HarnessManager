@@ -36,7 +36,8 @@ const pricing = path.join(sb, 'pricing.json');
 fs.writeFileSync(pricing, JSON.stringify({ anthropic: { models: { 'claude-opus-5-5': { cost: { input: 4, output: 20, cache_read: 0.2, cache_write: 5 } } } }, openai: { models: { 'gpt-6': { cost: { input: 1, output: 10, cache_read: 0.1 } } } } }));
 const write = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
 // the design checks are of the light theme, whatever Windows is set to
-write(path.join(data, 'settings.json'), JSON.stringify({ theme: 'light' }));
+// bypass off: the launches below are checked as the tools get them without it (the CLI's e2e checks the flags)
+write(path.join(data, 'settings.json'), JSON.stringify({ theme: 'light', bypass_permissions: false }));
 // GitHub's archive downloads (Discover, installs from a link) answer with this sample repository
 const repoDir = path.join(sb, 'repo-src', 'demo-skills-main');
 write(path.join(repoDir, 'skills', 'hello', 'SKILL.md'), '---\nname: hello\ndescription: Says hello in every language\n---\nHello.');
@@ -1555,7 +1556,7 @@ try {
       await hasText('#sheet .a-pill.live', 'Live');
       assert.ok(await exec("return !!document.querySelector('#sheet .a-pill.live svg')"), 'said with an icon and a word, not a colour alone');
       await click('[data-testid=session-menu]');
-      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …')).filter((x) => !x.startsWith('Resume as '))"),
+      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].filter((b) => !(b.dataset.testid || '').startsWith('resume-as-')).map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …'))"),
         ['Resume in …', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the tags, the terminal and the log folder behind ⋯ (with Resume as …, checked where a session is read)');
       await page.keyboard.press('Escape');
     } finally { await exec('window.__TAURI__.core = window.__core'); await nav('#sessions'); }
@@ -1670,8 +1671,8 @@ try {
       assert.equal(says, `${rows} settings`, `${id}: the head counts its rows`);
       counts.push(rows);
     }
-    assert.deepEqual(counts, [5, 7, 3, 2, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
-    assert.equal(counts.reduce((a, b) => a + b, 0), 38, 'as many settings as before the archive became a section of its own, and the three of Sessions');
+    assert.deepEqual(counts, [5, 7, 4, 2, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches and Skip permission prompts, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
+    assert.equal(counts.reduce((a, b) => a + b, 0), 39, 'as many settings as before the archive became a section of its own, and the four of Sessions');
     assert.deepEqual(listed, counts, 'the list of sections says how many settings each holds');
   });
 
@@ -2289,7 +2290,7 @@ try {
     assert.deepEqual(await paneRules(), { small: [], low: [], wide: false, above: [] }, 'nothing under 12 px, no control under 28 px, nothing wider than the inspector');
     // ⋯ holds what the session page's ⋯ holds, with Export and the tags; Esc closes the menu, not the inspector
     await click('[data-testid=pane-menu]');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim()).filter((x) => !x.startsWith('Resume as '))"), ['Export as Markdown', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Export, the tags, the terminal and the log folder behind ⋯');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].filter((b) => !(b.dataset.testid || '').startsWith('resume-as-')).map((b) => b.textContent.trim())"), ['Export as Markdown', 'Rename…', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Export, the tags, the terminal and the log folder behind ⋯');
     await page.keyboard.press('Escape');
     await waitFor(async () => !(await exec("return !!document.querySelector('.menu')")), 'the menu closed');
     assert.ok((await inspFacts()).pane, 'and the inspector stayed');
@@ -2385,7 +2386,7 @@ try {
       assert.deepEqual([(await inspFacts()).primaries, (await inspFacts()).tonal], [[], ['pane:Follow']], 'one action for the state');
       assert.equal(await exec("return document.querySelector('[data-testid=pane-primary]').getAttribute('href')"), '#session?profile=claude-main&id=s-main-1', 'which opens its page, following');
       await click('[data-testid=pane-menu]');
-      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …')).filter((x) => !x.startsWith('Resume as '))"),
+      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].filter((b) => !(b.dataset.testid || '').startsWith('resume-as-')).map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …'))"),
         ['Resume in …', 'Export as Markdown', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, Export, the tags, the terminal and the log folder behind ⋯, as on its page');
       await page.keyboard.press('Escape');
       // from another computer, resumable here: Resume here; what the index knows is shown, the rest is said to be there, and nothing is fetched
@@ -2592,6 +2593,17 @@ try {
       await click('[data-testid=mv-ok]');
       await hasText('#toast', 'Moved under it.');
       await $('[data-testid=fam-banner] [data-testid=fam-parent]');
+      // Rename: not for a sub-agent; the parent takes Claude Code's own /rename record, and its page the name
+      assert.equal(await exec("return document.querySelector('[data-testid=session-menu]').dataset.rename"), '', 'a sub-agent has no name of its own in Claude Code');
+      await nav(`#session?profile=claude-main&id=${id}`);
+      await click('[data-testid=session-menu]');
+      await click('[data-testid=menu-rename]');
+      await page.fill('[data-testid=rn-in]', 'Family plan');
+      await click('[data-testid=rn-ok]');
+      await hasText('#toast', 'Renamed');
+      await hasText('[data-testid=session-title]', 'Family plan');
+      const last = JSON.parse(fs.readFileSync(path.join(dir, id + '.jsonl'), 'utf8').trim().split('\n').pop());
+      assert.deepEqual(last, { type: 'custom-title', customTitle: 'Family plan', sessionId: id });
     } finally {
       fs.rmSync(path.join(dir, id), { recursive: true, force: true });
       fs.rmSync(path.join(dir, id + '.jsonl'), { force: true });
@@ -5373,8 +5385,10 @@ description: Bulk skill ${i}
     const items = await waitFor(() => exec("const b = [...document.querySelectorAll('.menu [data-testid^=resume-as-]')]; return b.length ? b.map((x) => [x.dataset.testid.slice(10), x.textContent.trim()]) : null"), 'Resume as items');
     const names = items.map((x) => x[0]);
     assert.ok(!names.includes('claude-main'), 'not the account it is in');
-    assert.ok(names.every((n) => !n.startsWith('codex') && !n.startsWith('agy')), 'only accounts of its tool: ' + names);
-    assert.ok(items.every((x) => x[1].startsWith('Resume as ')), 'each says so');
+    const same = items.filter((x) => x[1].startsWith('Resume as ')), cross = items.filter((x) => !x[1].startsWith('Resume as '));
+    assert.ok(same.every((x) => !x[0].startsWith('codex') && !x[0].startsWith('agy')), 'Resume as: only accounts of its tool: ' + names);
+    assert.ok(cross.every((x) => x[1].startsWith('Codex as ')), 'then Codex, which a Claude Code session can be handed to: ' + JSON.stringify(cross));
+    assert.deepEqual(items.slice(0, same.length), same, 'its own tool first');
     await shot('08b-session-resume-as');
     const to = names[0];
     await click(`[data-testid=resume-as-${to}]`);
