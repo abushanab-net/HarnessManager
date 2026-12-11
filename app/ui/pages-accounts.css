@@ -58,6 +58,8 @@
 
 /* the state as a tagged word (an icon and the word, never the colour alone), and what to expect under it */
 .acct-row .state { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+/* the state and, when they are old, the limits' age: beside it, never over the account's name */
+.acct-row .state .tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .acct-row .state .v { font-size: var(--fs-small); line-height: 16px; color: var(--ink-secondary); font-weight: 400; overflow-wrap: anywhere; }
 /* ONE button for the account's state, then ⋯ */
 .acct-row .acts { display: flex; gap: 6px; justify-content: flex-end; }

@@ -243,11 +243,7 @@ pub fn prepare_resume_as(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, c
     if crate::archive::is_archived(ctx, profile, id) { bail!("{}", crate::archive::REFUSAL); }
     let f = crate::service::SessionFilter { profile: Some(profile.into()), ..Default::default() };
     let s = crate::service::sessions(ctx, &f)?.into_iter().find(|s| s.id == id && s.device == ctx.db.device).context("session not found")?;
-    let root = match cwd {
-        Some(c) if c.is_dir() => c.to_path_buf(),
-        Some(c) => bail!("{} is not a folder on this computer", c.display()),
-        None => Some(PathBuf::from(&s.cwd)).filter(|c| !s.cwd.is_empty() && c.is_dir()).with_context(|| format!("the session's folder {} is not here any more: choose a folder", s.cwd))?,
-    };
+    let root = open_in(cwd, &s.cwd)?;
     // a plain copy in this computer's data folder: the tool's own file is only read
     let (bytes, ext, source_rel) = crate::sync::transcripts::own_plain(ctx, h, from, &s)?;
     let path = ctx.data.join("transcripts").join("accounts").join(h.id()).join(profile).join(format!("{id}.{ext}"));
@@ -256,13 +252,61 @@ pub fn prepare_resume_as(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, c
     h.materialize(ctx, to, &root, &t)
 }
 
-/// Resume one of this computer's sessions with another account of the same tool, in a new terminal: copied into
-/// that account's folder and continued there (as a fork where the tool can); the original stays as it is.
-/// Returns `{ok, profile, cwd, args, note}`.
+/// Where a session continued here opens: `cwd`, which must be a folder here; else the session's own folder.
+fn open_in(cwd: Option<&Path>, session_cwd: &str) -> Result<PathBuf> {
+    match cwd {
+        Some(c) if c.is_dir() => Ok(c.to_path_buf()),
+        Some(c) => bail!("{} is not a folder on this computer", c.display()),
+        None => Some(PathBuf::from(session_cwd)).filter(|c| !session_cwd.is_empty() && c.is_dir()).with_context(|| format!("the session's folder {session_cwd} is not here any more: choose a folder")),
+    }
+}
+
+/// Tools a session of another tool can be handed to: each takes a first prompt on its command line.
+pub const HANDOFF_TO: [&str; 2] = ["claude", "codex"];
+
+/// A transcript as Markdown: each prompt, the tool steps, the answers (Export as Markdown, and a handoff's file).
+pub fn markdown(t: &Transcript) -> String {
+    let mut out = format!("# {}\n\n{} · {} · {}\n\n", t.meta.title, t.meta.harness, t.meta.profile, t.meta.cwd);
+    for turn in &t.turns {
+        if !turn.prompt.is_empty() { out.push_str(&format!("## You\n\n{}\n\n", turn.prompt)); }
+        for st in turn.steps.iter().filter(|x| x.kind == "tool") {
+            out.push_str(&format!("- `{}` {} {}\n", st.tool, st.input, if st.status == "error" { "(failed)" } else { "" }));
+        }
+        for a in &turn.answer { out.push_str(&format!("\n{a}\n\n")); }
+    }
+    out
+}
+
+/// Hand one of this computer's sessions to an account of another tool (Claude Code to Codex, say): the tools keep
+/// their sessions in formats the other cannot resume, so the conversation is written out as Markdown and the other
+/// tool starts in the session's folder, told to read it and carry on. A new session; the original stays as it is.
+fn handoff(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, cwd: Option<&Path>) -> Result<Value> {
+    let reg = ctx.registry()?;
+    let (from, to) = (reg.get(profile)?, reg.get(as_profile)?);
+    if !HANDOFF_TO.contains(&to.harness.as_str()) { bail!("a session continues in another tool only with a Claude Code or Codex account; {as_profile} is a {} account", harness::of(to).label()); }
+    if crate::archive::is_archived(ctx, profile, id) { bail!("{}", crate::archive::REFUSAL); }
+    let t = crate::service::transcript(ctx, profile, id)?;
+    if t.meta.device != ctx.db.device { bail!("session not found"); }
+    let root = open_in(cwd, &t.meta.cwd)?;
+    let stem: String = format!("{}-{profile}-{id}", from.harness).chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    let path = ctx.data.join("transcripts").join("handoff").join(format!("{stem}.md"));
+    write_atomic(&path, markdown(&t).as_bytes())?;
+    // one argument, plain words: it crosses a terminal's command line
+    let prompt = format!("You are continuing a {} session that ran in this folder. Its conversation so far is in the file {} so read all of it first, then carry on from where it stopped.", harness::of(from).label(), path.display());
+    let args = vec![prompt];
+    crate::service::start(ctx, as_profile, Some(root.clone()), &args)?;
+    crate::log::info(&format!("transcripts: {profile}/{id} handed to {as_profile}"));
+    Ok(json!({"ok": true, "profile": as_profile, "cwd": root, "args": args, "note": format!("{} reads the conversation from {}", harness::of(to).label(), path.display())}))
+}
+
+/// Resume one of this computer's sessions with another account, in a new terminal. Of the same tool: copied into
+/// that account's folder and continued there (as a fork where the tool can). Of another tool: handed over (`handoff`).
+/// The original stays as it is. Returns `{ok, profile, cwd, args, note}`.
 pub fn resume_as(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, cwd: Option<&Path>) -> Result<Value> {
+    let reg = ctx.registry()?;
+    if reg.get(as_profile)?.harness != reg.get(profile)?.harness { return handoff(ctx, profile, id, as_profile, cwd); }
     let m = prepare_resume_as(ctx, profile, id, as_profile, cwd)?;
     crate::service::start(ctx, as_profile, Some(m.cwd.clone()), &m.launch_args)?;
-    let reg = ctx.registry()?;
     if let Err(e) = crate::index::refresh_profiles(ctx, &reg, &[as_profile.to_string()], false, None) { crate::log::warn(&format!("index after resume as: {e:#}")); }
     record_account_fork(ctx, &reg.get(as_profile)?.harness, profile, as_profile, id)?;
     crate::log::info(&format!("transcripts: {profile}/{id} resumed as {as_profile}"));
@@ -540,7 +584,7 @@ mod tests {
         let r = resume_here(&b, &dev, "claude", "claude-main", "s1", None).unwrap();
         let rec: Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap();
         let copy = b.home.join(".claude").join("projects").join(harness::claude::project_dir_name(&cwd_b)).join("s1.jsonl");
-        assert_eq!(rec["args"], json!(["run", "claude-main", "--", "--resume", copy.display().to_string(), "--fork-session"]));
+        assert_eq!(rec["args"], json!(["run", "claude-main", "--", "--dangerously-skip-permissions", "--resume", copy.display().to_string(), "--fork-session"]));
         assert_eq!(rec["cwd"], json!(cwd_b.display().to_string()));
         assert_eq!(r["cwd"], json!(cwd_b.display().to_string()));
         assert_eq!(b.db.kv_get("forked:claude/claude-main/s1").unwrap().map(|v| serde_json::from_str::<Value>(&v).unwrap()["from"].clone()), Some(json!(dev)));

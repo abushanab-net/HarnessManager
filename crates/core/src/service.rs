@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -201,7 +201,11 @@ pub fn refresh_quotas(ctx: &Ctx, force: bool) -> Vec<(String, String)> {
         let fresh = c.quota(ctx, p).and_then(|q| q.fetched_at).map(|t| now_ms() - t < max_age).unwrap_or(false);
         if fresh && !force { continue; }
         if !force && !ctx.db.kv_get("live_quota").ok().flatten().map(|v| v == "1").unwrap_or(false) { continue; }
-        if let Err(e) = c.live_quota(ctx, p) { errors.push((p.name.clone(), format!("{e:#}"))); }
+        if let Err(e) = c.live_quota(ctx, p) {
+            // the background round drops what this returns: the log is where a stale account says why
+            crate::log::warn(&format!("Claude limits for {}: {e:#}", p.name));
+            errors.push((p.name.clone(), format!("{e:#}")));
+        }
     }
     // Antigravity answers /usage itself, locally and at no cost, so it needs no opt-in; only the signed-in account can be
     // read. It runs a program that can take seconds, so on its own thread, one at a time: the refresh round never waits.
@@ -410,13 +414,24 @@ pub fn start(ctx: &Ctx, name: &str, cwd: Option<PathBuf>, extra: &[String]) -> R
     let p = reg.get(name)?;
     // say so here, not in the terminal that `hrm run` would open and fail in
     if p.harness == "agy" { harness::agy::Agy.check_switch(ctx, p)?; }
+    let mut extra = extra.to_vec();
+    if let Some(f) = bypass_flag(&p.harness).filter(|f| ctx.settings.bypass_permissions && !extra.iter().any(|a| a == f)) { extra.insert(0, f.into()); }
     let mut args = vec!["run".to_string(), name.to_string()];
     if !extra.is_empty() {
         args.push("--".into());
-        args.extend(extra.iter().cloned());
+        args.extend(extra);
     }
     let title = format!("{} · {}", harness::of(p).label(), name);
     crate::launch::open_terminal(&ctx.settings.terminal, &title, &args, cwd.as_deref())
+}
+
+/// The tool's own flag that skips its permission prompts, for `Settings::bypass_permissions`; None: the tool has none.
+pub fn bypass_flag(harness: &str) -> Option<&'static str> {
+    match harness {
+        "claude" => Some("--dangerously-skip-permissions"),
+        "codex" => Some("--dangerously-bypass-approvals-and-sandbox"),
+        _ => None,
+    }
 }
 
 /// Reopen a session in a new terminal, in its own account, in the folder `resume_cwd` gives.
@@ -521,6 +536,9 @@ pub struct SessionFilter {
     pub days: Option<i64>,
     #[serde(default)]
     pub query: Option<String>,
+    /// The query is also looked for in what was said: the session files of this computer are read (`text_hits`).
+    #[serde(default)]
+    pub text: Option<bool>,
     /// Only sessions a console is working in now.
     #[serde(default)]
     pub open: Option<bool>,
@@ -632,9 +650,73 @@ fn filter_sql(ctx: &Ctx, f: &SessionFilter) -> (String, Vec<rusqlite::types::Val
         let mut parts = vec![format!("instr(lower(title), {a}) > 0"), format!("instr(lower(id), {b}) > 0")];
         let fts = fts_query(&s);
         if !fts.is_empty() { let c = q.arg(fts); parts.push(format!("rid in (select rowid from sessions_fts where sessions_fts match {c})")); }
+        if f.text == Some(true) {
+            let d = q.arg(serde_json::to_string(&text_hits(ctx, f, &s)).unwrap_or_default());
+            parts.push(format!("key in (select value from json_each({d}))"));
+        }
         q.w.push(format!("({})", parts.join(" or ")));
     }
     (if q.w.is_empty() { "1".into() } else { q.w.join(" and ") }, q.p)
+}
+
+/// Tools whose sessions are one text file each, which the conversation search reads.
+const TEXT_TOOLS: &str = "'claude', 'codex', 'pi', 'omp'";
+
+/// What the conversation search found for the text last searched: index key -> its file holds it. One search reads
+/// the sessions a few times (its rows, its total, each tool's count): each file is read once, and again after a minute.
+static TEXT_SEEN: std::sync::Mutex<Option<(String, std::time::Instant, HashMap<String, bool>)>> = std::sync::Mutex::new(None);
+
+/// The index keys of this computer's sessions, among those the filter's other choices leave, whose file holds
+/// `needle` (lower case). The tools' files are only read, and nothing they say is kept beyond the search: no copy of
+/// a conversation (a password typed in one, say) goes into the index.
+fn text_hits(ctx: &Ctx, f: &SessionFilter, needle: &str) -> Vec<String> {
+    let rest = SessionFilter { query: None, text: None, per: None, page: None, ..f.clone() };
+    let (w, p) = filter_sql(ctx, &rest);
+    let keys: Vec<String> = ctx.db.read(|c| {
+        let mut st = c.prepare(&format!("select key from ({ROWS}) where {w} and device = ?1 and archived = 0 and instr(key, '|') > 0 and harness in ({TEXT_TOOLS})"))?;
+        let v = st.query_map(rusqlite::params_from_iter(p), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }).unwrap_or_default();
+    let mut seen = TEXT_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !matches!(&*seen, Some((n, at, _)) if n == needle && at.elapsed() < std::time::Duration::from_secs(60)) { *seen = Some((needle.into(), std::time::Instant::now(), HashMap::new())); }
+    let Some((_, _, known)) = seen.as_mut() else { return vec![] };
+    // `<harness>|<profile>|<path>`: the file is the key's third part
+    let todo: HashMap<PathBuf, String> = keys.iter().filter(|k| !known.contains_key(*k)).filter_map(|k| Some((PathBuf::from(k.splitn(3, '|').nth(2)?), k.clone()))).collect();
+    let files: Vec<PathBuf> = todo.keys().cloned().collect();
+    let found = files_holding(&files, needle);
+    for (f, k) in todo { known.insert(k, found.contains(&f)); }
+    keys.into_iter().filter(|k| known.get(k) == Some(&true)).collect()
+}
+
+/// The files that hold `needle` (lower case), ASCII letters in any case, as typed or as JSON writes it (quotes,
+/// backslashes and line breaks escaped). Read in parallel, in blocks: a session file can be hundreds of MB; a `.zst`
+/// one is read through zstd.
+fn files_holding(files: &[PathBuf], needle: &str) -> std::collections::HashSet<PathBuf> {
+    use std::io::Read;
+    let json = serde_json::to_string(needle).unwrap_or_default();
+    let mut forms = vec![needle.as_bytes().to_vec()];
+    if let Some(j) = json.get(1..json.len().saturating_sub(1)).filter(|j| *j != needle) { forms.push(j.as_bytes().to_vec()); }
+    let finders: Vec<memchr::memmem::Finder> = forms.iter().map(|n| memchr::memmem::Finder::new(n)).collect();
+    let longest = forms.iter().map(Vec::len).max().unwrap_or(0);
+    let holds = |path: &Path| -> bool {
+        let Ok(file) = std::fs::File::open(path) else { return false };
+        // Codex compresses its older rollouts
+        let mut file: Box<dyn Read> = if path.extension().is_some_and(|x| x == "zst") { match zstd::Decoder::new(file) { Ok(d) => Box::new(d), Err(_) => return false } } else { Box::new(file) };
+        let mut buf = vec![0u8; (4 << 20).max(longest * 2)];
+        let mut keep = 0;
+        loop {
+            let n = match file.read(&mut buf[keep..]) { Ok(0) | Err(_) => return false, Ok(n) => n };
+            let end = keep + n;
+            buf[keep..end].make_ascii_lowercase();
+            if finders.iter().any(|x| x.find(&buf[..end]).is_some()) { return true; }
+            // a match across two blocks: the tail of this one starts the next
+            keep = longest.saturating_sub(1).min(end);
+            buf.copy_within(end - keep..end, 0);
+        }
+    };
+    let mut out = std::collections::HashSet::new();
+    let _ = crate::harness::parse::each_file_parallel(files, |f| holds(f).then(|| f.to_path_buf()), |hit| { out.extend(hit); Ok(()) });
+    out
 }
 
 /// A row of the index without its JSON: enough to group, count, sum and tie to its parent. `key` is the row's own.
@@ -902,6 +984,43 @@ pub fn session_family(ctx: &Ctx, key: &str) -> Result<serde_json::Value> {
 pub fn session_link_set(ctx: &Ctx, child: &str, parent: &str) -> Result<()> {
     ensure_index(ctx)?;
     graph(ctx)?.set(ctx, child, parent)
+}
+
+/// Rename one of this computer's Claude Code or Codex sessions with the record its tool's own rename writes, so the
+/// tool's resume list shows the name too: Claude Code's `/rename` line at the end of the session's log, Codex's line
+/// in `session_index.jsonl` of its home. Refused while the session is open (its tool is writing that log).
+pub fn rename_session(ctx: &Ctx, profile: &str, session_id: &str, name: &str) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() { bail!("the name is empty"); }
+    if name.chars().count() > 200 { bail!("the name is longer than 200 characters"); }
+    let reg = ctx.registry()?;
+    let p = reg.get(profile)?;
+    let s = session_row(ctx, &reg, profile, session_id)?;
+    if s.device != ctx.db.device || s.archived { bail!("only a session of this computer that is not archived can be renamed"); }
+    // by its file: a link moved by hand no longer says sub-agent
+    if p.harness == "claude" && crate::harness::claude::sub_agent(Path::new(&s.source_path)).is_some() { bail!("a sub-agent has no name of its own in its tool; rename the session that started it"); }
+    if s.open { bail!("the session is open: rename it once it is closed, or with /rename inside it"); }
+    let (file, line) = match p.harness.as_str() {
+        "claude" => (PathBuf::from(&s.source_path), serde_json::json!({"type": "custom-title", "customTitle": name, "sessionId": s.id})),
+        "codex" => (harness::of(p).home(ctx, p).join("session_index.jsonl"),
+            serde_json::json!({"id": s.id, "thread_name": name, "updated_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)})),
+        _ => bail!("{} sessions cannot be renamed; Claude Code and Codex ones can", harness::of(p).label()),
+    };
+    // appended, as the tools do: a last line without its end gets one first
+    let mut f = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&file).with_context(|| format!("open {}", file.display()))?;
+    let mut last = [b'\n'];
+    if f.metadata()?.len() > 0 { f.seek(SeekFrom::End(-1))?; f.read_exact(&mut last)?; }
+    let ends = last[0] == b'\n';
+    f.write_all(format!("{}{line}\n", if ends { "" } else { "\n" }).as_bytes())?;
+    // the index row now; the next scan reads the same name from the tool's record
+    let key = format!("{}|{profile}|{}", p.harness, s.source_path);
+    if let Some((mtime, len, mut meta)) = ctx.db.sessions_cached_for(&key)?.remove(&key) {
+        meta.title = name.clone();
+        ctx.db.put_session(&key, &meta, mtime, len)?;
+    }
+    crate::log::info(&format!("sessions: {profile}/{session_id} renamed"));
+    Ok(())
 }
 
 /// Untie a session by your hand: it stands alone whatever the tools and Harness Manager say, until tied again.
@@ -2146,5 +2265,27 @@ mod tests {
         let st = computers_round(&fresh).unwrap();
         let _ = crate::secrets::delete(&crate::sync::peer::identity::target(&fresh.settings.device_id));
         assert!(st["last_run"].is_i64() && st["error"].is_null(), "{st}");
+    }
+}
+
+#[cfg(test)]
+mod text_search_tests {
+    #[test]
+    fn a_file_holds_the_text_in_any_case_as_json_writes_it_and_across_blocks() {
+        let t = tempfile::tempdir().unwrap();
+        let w = |n: &str, b: &[u8]| { let p = t.path().join(n); std::fs::write(&p, b).unwrap(); p };
+        let case = w("case.jsonl", br#"{"message":"My name is Samy KABU"}"#);
+        let quoted = w("quoted.jsonl", br#"{"message":"say \"hi there\" now"}"#);
+        let mut big = vec![b'x'; (4 << 20) - 3];
+        big.extend_from_slice(b"secret-word");
+        let across = w("across.jsonl", &big);
+        let none = w("none.jsonl", b"nothing here");
+        let packed = w("packed.jsonl.zst", &zstd::encode_all(&br#"{"text":"Bumped."}"#[..], 3).unwrap());
+        assert_eq!(super::files_holding(&[packed.clone(), none.clone()], "bumped"), [packed].into(), "a compressed rollout");
+        let found = |needle: &str| super::files_holding(&[case.clone(), quoted.clone(), across.clone(), none.clone()], needle);
+        assert_eq!(found("samy kabu"), [case.clone()].into(), "any case");
+        assert_eq!(found("\"hi there\""), [quoted.clone()].into(), "quotes as JSON escapes them");
+        assert_eq!(found("secret-word"), [across.clone()].into(), "a match across two blocks");
+        assert!(found("absent").is_empty());
     }
 }

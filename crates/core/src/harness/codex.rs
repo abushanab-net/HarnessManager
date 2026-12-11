@@ -30,16 +30,25 @@ impl Codex {
     fn scan(&self, ctx: &Ctx, p: &Profile, files: Vec<(PathBuf, i64, u64)>, cached: HashMap<String, (i64, i64, SessionMeta)>, since: i64) -> Result<Vec<SessionMeta>> {
         let mut out = vec![];
         let mut todo = vec![];
+        let names = thread_names(&self.home(ctx, p));
+        // a name given in Codex (or with Harness Manager's Rename) leaves the rollout as it was: a cached row takes it here
+        let named = |meta: &mut SessionMeta| match names.get(&meta.id) { Some(n) if *n != meta.title => { meta.title = n.clone(); true } _ => false };
         for (f, mtime, len) in files {
             if mtime < since { continue; }
             let key = format!("codex|{}|{}", p.name, f.display());
             match cached.get(&key) {
-                Some((m, l, meta)) if *m == mtime && *l == len as i64 => out.push(meta.clone()),
+                Some((m, l, meta)) if *m == mtime && *l == len as i64 => {
+                    let mut meta = meta.clone();
+                    if named(&mut meta) { ctx.db.put_session(&key, &meta, mtime, len as i64)?; }
+                    out.push(meta);
+                }
                 // a rollout still being written: its last record now, the file parsed again in the background
                 Some((_, _, meta)) if !parse_now() => {
-                    out.push(stale(meta, mtime));
-                    let name = p.name.clone();
-                    refresh_session_later(ctx, key, f, mtime, len, move |f| parse_rollout_file(f, &name, false).ok().map(|t| t.meta));
+                    let mut shown = stale(meta, mtime);
+                    named(&mut shown);
+                    out.push(shown);
+                    let (name, title) = (p.name.clone(), names.get(&meta.id).cloned());
+                    refresh_session_later(ctx, key, f, mtime, len, move |f| parse_rollout_file(f, &name, false).ok().map(|t| SessionMeta { title: title.clone().unwrap_or(t.meta.title.clone()), ..t.meta }));
                 }
                 _ => todo.push((f, mtime, len)),
             }
@@ -47,13 +56,23 @@ impl Codex {
         each_file_parallel_sig(&todo, |f, mtime, len| {
             Some((mtime, len, parse_rollout_file(f, &p.name, false).ok()?.meta))
         }, |r| {
-            let Some((mtime, len, meta)) = r.filter(|(_, _, m)| !m.id.is_empty()) else { return Ok(()) };
+            let Some((mtime, len, mut meta)) = r.filter(|(_, _, m)| !m.id.is_empty()) else { return Ok(()) };
+            named(&mut meta);
             ctx.db.put_session(&format!("codex|{}|{}", p.name, meta.source_path), &meta, mtime, len as i64)?;
             out.push(meta);
             Ok(())
         })?;
         Ok(out)
     }
+}
+
+/// The names of a Codex home's threads, from its `session_index.jsonl` (`{id, thread_name, updated_at}` lines,
+/// appended at each rename): the last line of an id holds. None there: the session's first prompt names it.
+pub fn thread_names(home: &Path) -> HashMap<String, String> {
+    let text = std::fs::read_to_string(home.join("session_index.jsonl")).unwrap_or_default();
+    text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| Some((v["id"].as_str()?.to_string(), v["thread_name"].as_str().map(str::trim).filter(|n| !n.is_empty())?.to_string())))
+        .collect()
 }
 
 /// A rollout by its name: `rollout-….jsonl`, compressed or not.
@@ -586,6 +605,17 @@ fn exit_code(raw: &str) -> Option<i64> {
 mod rollout_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_threads_name_is_its_last_line_in_the_session_index() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(thread_names(t.path()).is_empty(), "no index: no names");
+        let rec = |id: &str, name: &str| json!({"id": id, "thread_name": name, "updated_at": "2026-12-01T10:00:00Z"}).to_string();
+        std::fs::write(t.path().join("session_index.jsonl"), [rec("a", "First"), rec("b", "Other"), "not json".into(), rec("a", "Second"), rec("b", "  ")].join("\n")).unwrap();
+        let names = thread_names(t.path());
+        assert_eq!(names.get("a").map(String::as_str), Some("Second"));
+        assert_eq!(names.get("b").map(String::as_str), Some("Other"), "a blank name leaves the one before");
+    }
 
     #[test]
     fn a_rollout_read_a_line_at_a_time_is_what_its_text_parses_to() {
