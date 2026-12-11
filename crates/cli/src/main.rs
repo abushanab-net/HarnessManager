@@ -87,6 +87,8 @@ enum Cmd {
         #[arg(long)] profile: Option<String>,
         #[arg(long)] days: Option<i64>,
         #[arg(long)] search: Option<String>,
+        /// --search also looks in what was said: this computer's session files are read
+        #[arg(long)] text: bool,
         /// Only sessions a console is working in now
         #[arg(long)] open: bool,
         /// Only one project, by its key
@@ -105,10 +107,12 @@ enum Cmd {
     Tags { #[command(flatten)] j: Json },
     /// Print one session as a transcript
     Session { profile: String, id: String, #[command(flatten)] j: Json },
-    /// Reopen a session in a new terminal, in its own account, or with another account of the same tool (--as)
+    /// Reopen a session in a new terminal, in its own account, or with another account (--as; of another tool, the conversation is handed over)
     Resume { profile: String, id: String, #[arg(long)] cwd: Option<PathBuf>,
         /// Continue it with this account instead: a copy goes into that account's folder, the original stays as it is
         #[arg(long = "as", value_name = "ACCOUNT")] as_account: Option<String> },
+    /// Rename a session of Claude Code or Codex, as the tool's own rename does, so the tool shows the name too
+    Rename { profile: String, id: String, name: String },
     /// Projects: list, rename or merge
     Projects { #[command(subcommand)] cmd: ProjectCmd },
     /// Bring every account in step: shared Claude settings, MCP servers and skills
@@ -802,9 +806,9 @@ fn real_main(cli: Cli) -> Result<i32> {
             }
             if !notes.is_empty() { println!("{notes}"); }
         }
-        Cmd::Sessions { group, harness: h, profile, days, search, open, project, tag, j } => {
+        Cmd::Sessions { group, harness: h, profile, days, search, text, open, project, tag, j } => {
             fresh_index(&ctx)?;
-            let f = SessionFilter { harness: h, profile, days, query: search, open: open.then_some(true), project, tag, ..Default::default() };
+            let f = SessionFilter { harness: h, profile, days, query: search, text: text.then_some(true), open: open.then_some(true), project, tag, ..Default::default() };
             let groups = service::grouped_sessions(&ctx, &f, &group)?;
             if j.json { return print_json(&groups).map(|_| 0); }
             for g in groups {
@@ -848,6 +852,10 @@ fn real_main(cli: Cli) -> Result<i32> {
         Cmd::Resume { profile, id, cwd, as_account: None } => {
             service::resume(&ctx, &profile, &id, cwd)?;
             println!("Resumed {id} in a new terminal");
+        }
+        Cmd::Rename { profile, id, name } => {
+            service::rename_session(&ctx, &profile, &id, &name)?;
+            println!("Renamed {id}");
         }
         Cmd::Projects { cmd } => match cmd {
             ProjectCmd::List { days, j } => {

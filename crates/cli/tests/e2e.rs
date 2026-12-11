@@ -191,10 +191,13 @@ fn claude_subscription_profile_login_identity_quota_and_launch() {
     assert_eq!(run["env"]["CLAUDE_CONFIG_DIR"], home.display().to_string());
     assert!(run["env"].get("ANTHROPIC_API_KEY").is_none(), "a subscription launch must not inherit an API key");
 
-    // start opens a terminal that runs `hrm run`
+    // start opens a terminal that runs `hrm run`, skipping permission prompts unless that is turned off
     e.ok(&["start", "team-alex"]);
     let t = e.terminals().pop().unwrap();
-    assert_eq!(t["args"], json!(["run", "team-alex"]));
+    assert_eq!(t["args"], json!(["run", "team-alex", "--", "--dangerously-skip-permissions"]));
+    e.ok(&["settings", "bypass_permissions", "false"]);
+    e.ok(&["start", "team-alex"]);
+    assert_eq!(e.terminals().pop().unwrap()["args"], json!(["run", "team-alex"]));
 }
 
 #[test]
@@ -393,9 +396,13 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     let u = e.json(&["usage", "--profile", "codex-main"]);
     assert_eq!(u["total"], 120, "input minus cached plus output");
 
+    // the search finds a session by its title; with --text by what was said in it too, in any case
+    let ids = |args: &[&str]| e.json(args).to_string().matches("\"id\":\"c1\"").count();
+    assert_eq!(ids(&["sessions", "--search", "BUMPED"]), 0, "the answer is not in the title");
+    assert!(ids(&["sessions", "--search", "BUMPED", "--text"]) > 0, "but it is in the conversation");
     // resume opens a terminal in the session's own account
     e.ok(&["resume", "codex-main", "c1"]);
-    assert_eq!(e.terminals().pop().unwrap()["args"], json!(["run", "codex-main", "--", "resume", "c1"]));
+    assert_eq!(e.terminals().pop().unwrap()["args"], json!(["run", "codex-main", "--", "--dangerously-bypass-approvals-and-sandbox", "resume", "c1"]));
     assert_eq!(e.terminals().pop().unwrap()["cwd"], json!(repo.join("apps").display().to_string()), "in the folder the session ran in");
     // a --cwd that is not a folder is refused before a terminal opens; one that is a folder is where it opens
     assert!(e.fail(&["resume", "codex-main", "c1", "--cwd", &e.home.join("not-here").display().to_string()]).contains("is not a folder on this computer"));
@@ -406,12 +413,31 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     e.ok(&["add", "codex-work", "--harness", "codex", "--no-login"]);
     let apps = repo.join("apps");
     e.ok(&["resume", "codex-main", "c1", "--as", "codex-work"]);
-    assert_eq!(e.terminals().pop().unwrap()["args"], json!(["run", "codex-work", "--", "-C", apps.display().to_string(), "resume", "c1"]));
+    assert_eq!(e.terminals().pop().unwrap()["args"], json!(["run", "codex-work", "--", "--dangerously-bypass-approvals-and-sandbox", "-C", apps.display().to_string(), "resume", "c1"]));
     let copy = e.home.join(".codex-codex-work").join("sessions").join("2026").join("11").join("01").join("rollout-2026-11-01T10-00-00-c1.jsonl");
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), rollout);
     assert!(dir.join("rollout-2026-11-01T10-00-00-c1.jsonl.zst").exists());
-    let err = e.fail(&["resume", "codex-main", "c1", "--as", "a1"]);
-    assert!(err.contains("a1 is a Claude Code account: a Codex session resumes only with another Codex account"), "{err}");
+    // with an account of another tool: handed over, the conversation in a file the new session is told to read
+    e.ok(&["resume", "codex-main", "c1", "--as", "a1"]);
+    let t = e.terminals().pop().unwrap();
+    let a = t["args"].as_array().unwrap();
+    assert_eq!(a[..4], [json!("run"), json!("a1"), json!("--"), json!("--dangerously-skip-permissions")]);
+    let file = e.data.join("transcripts").join("handoff").join("codex-codex-main-c1.md");
+    assert!(a[4].as_str().unwrap().contains(&file.display().to_string()), "{t}");
+    assert!(std::fs::read_to_string(&file).unwrap().starts_with("# "));
+    assert_eq!(t["cwd"], json!(apps.display().to_string()));
+
+    // a session renamed as its tool renames it (Claude Code's /rename line, Codex's session index), and read back
+    e.ok(&["rename", "a1", "s1", "  Backup  plan "]);
+    let log = std::fs::read_to_string(e.home.join(".claude-a1").join("projects").join("x").join("s1.jsonl")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(log.lines().last().unwrap()).unwrap(), json!({"type": "custom-title", "customTitle": "Backup plan", "sessionId": "s1"}));
+    assert_eq!(e.json(&["session", "a1", "s1"])["meta"]["title"], "Backup plan");
+    e.ok(&["rename", "codex-main", "c1", "Argo bump"]);
+    let rec: Value = serde_json::from_str(std::fs::read_to_string(e.home.join(".codex").join("session_index.jsonl")).unwrap().lines().last().unwrap()).unwrap();
+    assert_eq!((rec["id"].as_str(), rec["thread_name"].as_str(), rec["updated_at"].as_str().is_some()), (Some("c1"), Some("Argo bump"), true));
+    assert_eq!(e.json(&["session", "codex-main", "c1"])["meta"]["title"], "Argo bump");
+    assert!(ids(&["sessions", "--search", "argo bump"]) > 0, "the list finds it by its new name");
+    assert!(e.fail(&["rename", "codex-main", "c1", " "]).contains("the name is empty"));
 
     // projects can be renamed
     e.ok(&["projects", "rename", "github.com/example/platform-gitops", "Platform"]);
@@ -900,7 +926,7 @@ fn live_claude_limits_use_the_saved_login_while_valid() {
     let saved = std::fs::read_to_string(&creds).unwrap();
     std::fs::write(&creds, saved).unwrap();
     assert_eq!(e.profile("live1")["identity"]["needs_login"], false);
-    // an expired access token is renewed by Claude Code itself (`claude auth status`), then read
+    // an expired access token is renewed by Claude Code itself (a local `-p /usage` start), then read
     let mut c: Value = serde_json::from_str(&std::fs::read_to_string(&creds).unwrap()).unwrap();
     c["claudeAiOauth"]["expiresAt"] = json!(1);
     std::fs::write(&creds, c.to_string()).unwrap();
@@ -909,7 +935,7 @@ fn live_claude_limits_use_the_saved_login_while_valid() {
     e.extra.push(("HRM_ANTHROPIC_USAGE_URL".into(), url));
     assert_eq!(e.json(&["quota", "live1", "--live"])["tiers"][0]["used"], 20.0);
     h.join().unwrap();
-    assert!(e.runs().iter().any(|r| r["args"] == json!(["auth", "status"])), "Claude Code was asked to renew");
+    assert!(e.runs().iter().any(|r| r["args"] == json!(["-p", "/usage", "--no-session-persistence"])), "Claude Code was asked to renew");
     // without a refresh token Claude Code cannot renew it, and Harness Manager never does
     c["claudeAiOauth"].as_object_mut().unwrap().remove("refreshToken");
     std::fs::write(&creds, c.to_string()).unwrap();
