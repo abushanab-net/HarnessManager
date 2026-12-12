@@ -10,6 +10,7 @@ import { accountViews, eligible, metricsOf, wkof, resetChip } from './limits.js'
 import { pinBtn as pinOf } from './shelf.js';
 import { computersStatus, syncOn, computers, nameOf, cdot } from './computers.js';
 import { tagsHtml, href, money } from './sessions.js';
+import { resumeSplit } from './resume.js';
 import { detailHead, pageHead, seg, plural } from './parts.js';
 
 const pj = { list: null, fetched: '', days: '7', sort: 'active', metric: 'tokens', per: 10, page: 0, tiles: {}, q: '' };
@@ -239,7 +240,7 @@ function drawPinned(sheet, { list, st, pcs, x, recent: byKey }) {
   const now = Date.now(), accts = accountViews(st, x, now, pcs), apart = tellApart(list), range = pv.days === 'all' ? 'all time' : pv.days + ' d';
   const live = pins.reduce((a, p) => a + (p.live || 0), 0), rest = list.filter((p) => !p.pinned);
   const status = pins.length ? `${plural(pins.length, 'pinned project')}${live ? `, ${plural(live, 'session')} running in them` : ''}; ${plural(list.length, 'project')} ran in ${pv.days === 'all' ? 'all' : 'the last ' + pv.days + ' days'}.` : 'Nothing pinned yet.';
-  const row = (s) => { const go2 = s.open ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}">${icon('terminal', true)}Follow</button>` : `<button class="btn sm" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}">${icon('play', true)}Resume</button>`;
+  const row = (s) => { const go2 = s.open ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}">${icon('terminal', true)}Follow</button>` : pcs && pcs.this && s.device && s.device !== pcs.this.id ? `<button class="btn sm" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}">${icon('play', true)}Resume</button>` : resumeSplit(s);
     return `<li class="pc-s" data-testid="pc-session-${esc(s.id)}">${toolIcon(s.harness, 16)}<div class="grow"><a class="t trunc" href="#session?profile=${encodeURIComponent(s.profile)}&id=${encodeURIComponent(s.id)}">${esc(s.title || 'Untitled session')}</a><span class="sub trunc">${esc(acctName(s.profile))}${s.device_name ? ' · ' + esc(s.device_name) : ''}${s.messages ? ' · ' + plural(s.messages, 'message') : ''}</span></div><span class="pill ${s.open ? 'ok' : ''}">${s.open ? icon('play', true) + 'Running' : 'Ended ' + esc(when(s.last_active_at).replace(/^(Today|Yesterday)/, (m) => m.toLowerCase()))}</span>${go2}</li>`; };
   const card = (p, i) => {
     const rec = bestFor(p, accts), where = p.remote || p.root || apart.get(p.key).hint, away = !p.root;

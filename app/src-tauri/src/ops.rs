@@ -91,6 +91,7 @@ pub static OPS: &[Op] = &[
     op("transcripts_status", sessions::transcripts_status, NO_LOCK | NO_CHANGE),
     op("tag_set", sessions::tag_set, NO_LOCK),
     op("tag_list", sessions::tag_list, NO_LOCK | NO_CHANGE),
+    op("session_rename", sessions::session_rename, NO_LOCK),
     op("session_link_set", sessions::session_link_set, NO_LOCK),
     op("session_link_clear", sessions::session_link_clear, NO_LOCK),
     op("session_family", sessions::session_family, NO_LOCK | NO_CHANGE),

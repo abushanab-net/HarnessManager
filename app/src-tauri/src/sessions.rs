@@ -49,15 +49,7 @@ pub fn archive_restore(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
 }
 
 pub fn export_markdown(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
-    let t = service::transcript(ctx, &s(a, "profile")?, &s(a, "id")?)?;
-    let mut out = format!("# {}\n\n{} · {} · {}\n\n", t.meta.title, t.meta.harness, t.meta.profile, t.meta.cwd);
-    for turn in &t.turns {
-        if !turn.prompt.is_empty() { out.push_str(&format!("## You\n\n{}\n\n", turn.prompt)); }
-        for st in turn.steps.iter().filter(|x| x.kind == "tool") {
-            out.push_str(&format!("- `{}` {} {}\n", st.tool, st.input, if st.status == "error" { "(failed)" } else { "" }));
-        }
-        for a in &turn.answer { out.push_str(&format!("\n{a}\n\n")); }
-    }
+    let out = hrm_core::transcripts::markdown(&service::transcript(ctx, &s(a, "profile")?, &s(a, "id")?)?);
     // whole or not at all: a reader (or a test) never sees it half written
     hrm_core::util::write_atomic(std::path::Path::new(&s(a, "path")?), out.as_bytes())?;
     Ok(json!(true))
@@ -113,6 +105,9 @@ pub fn session_resume_here(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> 
 pub fn session_resume_as(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     hrm_core::transcripts::resume_as(ctx, &s(a, "profile")?, &s(a, "id")?, &s(a, "as")?, opt(a, "cwd").map(PathBuf::from).as_deref())
 }
+
+// a name in the tool's own record (Claude Code's /rename line, Codex's session index), so the tool shows it too
+pub fn session_rename(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { service::rename_session(ctx, &s(a, "profile")?, &s(a, "id")?, &s(a, "name")?)?; Ok(json!(true)) }
 
 pub fn transcripts_status(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_core::transcripts::status(ctx) }
 

@@ -1,8 +1,9 @@
 // Resume here: a session from another computer, read here and continued here as a fork in this computer's
 // clone of its repository. The dialog says what comes across and what does not; the core does the rest.
-// Resume as: one of this computer's sessions continued with another account of the same tool.
+// Resume as: one of this computer's sessions continued with another account of the same tool, or handed to Claude Code
+// or Codex (the other tool reads the conversation from a file and carries on).
 
-import { S, call, toast, notice, attempt, changed, acctName, openDialog, closeDialog, dlgHead, action, pickFolder } from './core.js';
+import { S, call, toast, notice, attempt, changed, acctName, openDialog, closeDialog, dlgHead, action, pickFolder, openMenu } from './core.js';
 import { esc, when, icon } from './lib.js';
 
 const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi' };
@@ -59,12 +60,16 @@ export const canResume = (r) => r === true || reasonShort(r) === 'not cloned her
 /** Tools whose sessions can be copied into another account (the core's `resumes_elsewhere`). */
 const RESUMES_AS = ['claude', 'codex', 'opencode', 'pi', 'omp'];
 
-/** The other accounts of a session's tool, most room first: `[{p, left}]` (`left`: % of the tightest limit, or null). */
+/** Tools a session of another tool can be handed to (the core's `transcripts::HANDOFF_TO`). */
+const HANDOFF_TO = ['claude', 'codex'];
+
+/** The other accounts of a session's tool, most room first, then the accounts of the tools it can be handed to:
+ * `[{p, left, cross}]` (`left`: % of the tightest limit, or null; `cross`: another tool's). */
 export function resumeAsTargets(profile, harness) {
   if (!RESUMES_AS.includes(harness)) return [];
   const left = (p) => { const ts = (p.quota && p.quota.tiers) || []; return ts.length ? Math.max(0, Math.round(100 - Math.max(...ts.map((t) => t.used || 0)))) : null; };
-  return ((S.state && S.state.profiles) || []).filter((p) => p.harness === harness && p.name !== profile)
-    .map((p) => ({ p, left: left(p) })).sort((a, b) => (b.left ?? -1) - (a.left ?? -1));
+  const of = (keep) => ((S.state && S.state.profiles) || []).filter(keep).map((p) => ({ p, left: left(p), cross: p.harness !== harness })).sort((a, b) => (b.left ?? -1) - (a.left ?? -1));
+  return [...of((p) => p.harness === harness && p.name !== profile), ...of((p) => p.harness !== harness && HANDOFF_TO.includes(p.harness))];
 }
 
 async function resumeAs(d, to) {
@@ -76,13 +81,23 @@ async function resumeAs(d, to) {
     const dir = await pickFolder();
     if (!dir || !(await attempt(() => go(dir)))) return;
   }
-  toast(`Resumed as ${to.label || to.name} in a new terminal`);
+  toast(`${to.harness === d.harness ? 'Resumed' : 'Continued in ' + (TOOL[to.harness] || to.harness)} as ${to.label || to.name} in a new terminal`);
   changed();
 }
 
-/** The ⋯ menu's items for a session of this computer (`d`: profile, id, harness): one per other account of its tool. */
-export const resumeAsItems = (d) => resumeAsTargets(d.profile, d.harness).map(({ p, left }) => ({
-  html: `Resume as ${esc(p.label || p.name)}${left != null ? ` <span class="muted">· ${left}% left</span>` : ''}${p.identity && p.identity.needs_login ? ' <span class="muted">· login expired</span>' : ''}`,
-  testid: `resume-as-${p.name}`,
-  run: () => resumeAs(d, p),
-}));
+/** The ⋯ menu's items for a session of this computer (`d`: profile, id, harness): one per other account of its tool,
+ * then, under their own head, the accounts of the other tools it can be handed to. */
+export const resumeAsItems = (d) => resumeAsTargets(d.profile, d.harness).flatMap(({ p, left, cross }, i, all) => [
+  ...(cross && !(all[i - 1] || {}).cross ? [{ head: 'Continue in another tool' }] : []),
+  { html: `${cross ? `${esc(TOOL[p.harness] || p.harness)} as` : 'Resume as'} ${esc(p.label || p.name)}${left != null ? ` <span class="muted">· ${left}% left</span>` : ''}${p.identity && p.identity.needs_login ? ' <span class="muted">· login expired</span>' : ''}`,
+    testid: `resume-as-${p.name}`,
+    run: () => resumeAs(d, p) },
+]);
+
+action('resume-as-menu', (el) => openMenu(el, [{ head: 'Resume with another account' }, ...resumeAsItems(el.dataset)]));
+
+/** A row's Resume, with ▾ beside it for another account or tool when there is one (`s`: a session of this computer). */
+export const resumeSplit = (s, label = 'Resume') => {
+  const go = `<button class="btn sm" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}">${icon('play', true)}${label}</button>`;
+  return resumeAsTargets(s.profile, s.harness).length ? `<span class="a-split">${go}<button class="btn sm" data-act="resume-as-menu" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-harness="${esc(s.harness)}" aria-label="Resume with another account" title="Resume with another account or tool" aria-haspopup="menu" data-testid="resume-as-${esc(s.id)}">${icon('chev', true)}</button></span>` : go;
+};
