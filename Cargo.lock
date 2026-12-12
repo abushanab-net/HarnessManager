@@ -2200,6 +2200,7 @@ dependencies = [
  "junction",
  "keyring",
  "mdns-sd",
+ "memchr",
  "notify",
  "rcgen",
  "reqwest",

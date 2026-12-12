@@ -107,10 +107,19 @@ you are on. The **?** button replays the page's tour.
   and cost at API list prices, each project's share, and what runs there now. Pin a project to the shelf on
   Today and Sessions; open one to see only its sessions.
 - **Sessions:** every tool's sessions in one place, with one filter line, the running ones on top, and groups by
-  project, date, account, tool or tag. Tag sessions and projects with your own labels. A reading view shows the
+  project, date, account, tool or tag. The search matches titles; **In conversations** also finds the sessions whose
+  prompts, answers or tool output hold the text (this computer's session files, read at each search; nothing of them
+  is stored). Tag sessions and projects with your own labels. **⋯ → Rename…** names a Claude Code or Codex session
+  the way the tool's own rename does (Claude Code's `/rename` line at the end of the session's log, Codex's line in
+  its `session_index.jsonl`), so the tool's resume list shows the name too; names given in the tools show here as
+  well. A session that is open is renamed once it closes, or with `/rename` inside it. A reading view shows the
   steps, failed commands, answers and changed files, and follows a running session live. Resume reopens a
-  session in its own account; **⋯ → Resume as** continues it with another account of the same tool (when the
-  first is out of room, say): a copy goes into that account's folder, and the original stays as it is.
+  session in its own account; **Resume ▾** or **⋯ → Resume as** continues it with another account of the same tool
+  (when the first is out of room, say): a copy goes into that account's folder, and the original stays as it is.
+  Under **Continue in another tool**, a Claude Code session goes to Codex and a Codex session to Claude Code: the
+  conversation is written out as Markdown and the other tool starts in the session's folder, told to read it and
+  carry on. Sessions start and resume without permission prompts (Claude Code `--dangerously-skip-permissions`,
+  Codex `--dangerously-bypass-approvals-and-sandbox`); `hrm settings bypass_permissions false` turns that off.
 - **Needs you:** a Claude Code session started from Harness Manager says whether it is working, waiting for you
   or done, through a hook it is started with (`hrm settings session_hooks false` turns it off). The hook comes
   from a file in Harness Manager's own folder: no account's files change, and sessions started elsewhere are not
@@ -281,10 +290,11 @@ Limits and usage
   hrm requests [--days N] [--limit 30]       every model response, newest first
 
 Sessions and projects
-  hrm sessions [--group project|date|account|tool] [--open] [--project <key>] [--tag <tag>] [--search <text>]
+  hrm sessions [--group project|date|account|tool] [--open] [--project <key>] [--tag <tag>] [--search <text> [--text]]
   hrm session <account> <id>                 one session as a transcript
   hrm resume <account> <id> [--cwd <folder>] reopen a session in a new terminal
-  hrm resume <account> <id> --as <other>     continue it with another account of the same tool
+  hrm resume <account> <id> --as <other>     continue it with another account (of another tool: handed over)
+  hrm rename <account> <id> <name>           rename a Claude Code or Codex session, as the tool does
   hrm tag session|project <key> [<tags>…]    set the tags (none clears them)
   hrm tags                                   every tag and how often it is used
   hrm link <child> <parent>                  show a session under another (keys <tool>/<account>/<id>)

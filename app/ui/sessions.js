@@ -8,7 +8,7 @@
 import { S, pinsOf, call, view, go, toast, attempt, mutate, changed, pickFolder, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, ic, md, icon, blockMeter } from './lib.js';
 import { computersStatus, syncOn, nameOf, cdot } from './computers.js';
-import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets } from './resume.js';
+import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets, resumeSplit } from './resume.js';
 import { nameEl, area, refreshProjects, tellApart, projectsPage, bestFor } from './projects.js';
 import { pinBtn as pinOf, shelfHtml } from './shelf.js';
 import './restore.js';
@@ -153,7 +153,7 @@ function sessionRow(s, pcs, running, sel = '', paned = false) {
   // archived: read only; open: follow; from another computer: resume here when its repository and account are here, else why not
   const act = s.archived ? (s.resumable ? '' : restoreBtn(s, 'btn sm', `arestore-${esc(s.id)}`)) : s.open || (remote && s.open_elsewhere) ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" ${remote ? `data-device="${esc(s.device)}"` : ''}>Follow</button>`
     : remote ? (canResume(s.resumable) ? `<button class="btn sm" data-act="resume-here" data-s="${resumeData(s)}" data-testid="resume-here-${esc(s.id)}">Resume here</button>` : `<span class="a-reason" title="${esc(s.resumable || '')}" data-testid="reason-${esc(s.id)}">${esc(reasonShort(s.resumable) || 'on ' + device)}</span>`)
-    : `<button class="btn sm" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}">Resume</button>`;
+    : resumeSplit(s);
   const [tone, ico, word] = stateOf(s, pcs), say = running && s.open ? `${word}, started ${low(when(s.started_at))}` : word;
   // nested: a child sits under its parent, indented by its depth
   const kid = s.link && subMode() === 'nested' ? ` a-kid" style="--depth:${Math.min(3, s.link.depth || 1)}` : '';
@@ -171,11 +171,11 @@ let last = null;
 const listKey = (params) => JSON.stringify(Object.entries(params).filter(([k]) => k !== 'sel').sort());
 /** The filters of the address, as the page reads them. pc: every computer (''), this one ('here'), or one other
  * computer (its id); all answered by the index. */
-const filtersOf = (params) => ({ group: params.group || 'project', days: params.days || '7', live: params.live === '1', project: params.project || '', q: params.q || '', tag: params.tag || '', pc: params.pc || '', page: +params.page || 0, sub: params.sub || '' });
+const filtersOf = (params) => ({ group: params.group || 'project', days: params.days || '7', live: params.live === '1', project: params.project || '', q: params.q || '', text: params.text === '1', tag: params.tag || '', pc: params.pc || '', page: +params.page || 0, sub: params.sub || '' });
 view('sessions', async (sheet, params) => {
   // the list of every project with its numbers is a view of this page (projects.js draws it)
   if (params.list === 'projects') return projectsPage(sheet, params);
-  const { group, days, live, project, q, tag, pc, page, sub } = filtersOf(params);
+  const { group, days, live, project, q, text, tag, pc, page, sub } = filtersOf(params);
   // the same list as the one last read: drawn from that at once. When the list is on screen and only the selection
   // moved, that is all; when the reader comes back to it (from a session's page), the fresh read follows
   if (last && last.key === listKey(params)) {
@@ -187,7 +187,7 @@ view('sessions', async (sheet, params) => {
   }
   if (!S.state) await loadState();
   const scope = pc === 'here' ? 'here' : 'all';
-  const filter = { harness: params.harness || null, profile: params.profile || null, days: days === 'all' || live ? null : +days, query: q || null, open: live || null, project: project || null, tag: tag || null, device: pc && pc !== 'here' ? pc : null, per: PER, page, subagents: sub || null };
+  const filter = { harness: params.harness || null, profile: params.profile || null, days: days === 'all' || live ? null : +days, query: q || null, text: (q && text) || null, open: live || null, project: project || null, tag: tag || null, device: pc && pc !== 'here' ? pc : null, per: PER, page, subagents: sub || null };
   sheet.className = 'sheet';
   // the list already on screen stays while the fresh one is read; from another page, a line says what is coming
   if (!sheet.querySelector('[data-tour=sessions]')) sheet.innerHTML = `<div class="page-body">${pageHead('sessions', 'Reading sessions…')}</div>`;
@@ -212,7 +212,7 @@ function show() {
 }
 function draw(sheet) {
   const { params, ans, plist, tlist, pcs } = last;
-  const { group, days, live, project, q, tag, pc, page, sub } = filtersOf(params);
+  const { group, days, live, project, q, text, tag, pc, page, sub } = filtersOf(params);
   let groups = ans.groups;
   const total = ans.total, sync = syncOn(pcs);
   const all = groups.flatMap((g) => g.sessions);
@@ -295,7 +295,7 @@ function draw(sheet) {
   const fbar = `<div class="a-fbar" data-tour="filters" data-testid="filters"><span class="label">Group by</span>${sseg('group', [['project', 'Project'], ['date', 'Date'], ['account', 'Account'], ['tool', 'Tool'], ['tag', 'Tag']].filter(([k]) => !(cur && k === 'project')), group, 'Group by', (v) => 'group-' + v)}<span class="label">Range</span>${sseg('days', [['7', '7 d'], ['30', '30 d'], ['all', 'All']], days, 'Range', (v) => 'days-' + v)}${famHere ? `<span class="label" title="Sub-agents, forks and sessions started inside another, under the session that started them">Sub-agents</span>${sseg('sub', [['nested', 'Nested'], ['flat', 'Flat'], ['hidden', 'Hidden']], subMode(), 'Sub-agents', (v) => 'sub-' + v)}` : ''}
       ${cur ? `${accts.length > 1 ? `<span class="label">Accounts</span>${sseg('profile', [['', 'All'], ...accts.map((a) => [a, acctName(a)])], params.profile || '', 'Accounts', (v) => 'pacct-' + (v || 'all'))}` : ''}${ptags.length ? `<span class="label">Tags</span>${sseg('tag', [['', 'All'], ...ptags.map((t) => [t, t])], tag, 'Tags', (v) => 'ptag-' + (v || 'all'))}` : ''}`
     : `<button class="btn sm" data-act="s-pick-project" aria-haspopup="menu" data-testid="pick-project">Project${icon('chev', true)}</button>${tlist.length ? `<button class="btn sm" data-act="s-pick-tag" aria-haspopup="menu" data-tour="tags" data-testid="pick-tag">Tag${icon('chev', true)}</button>` : ''}`}
-      ${live ? chipx('live', 'chip-live', 'Running now') : ''}${tag && !cur ? chipx('tag', 'chip-tag', `<span class="a-tag ${tagColor(tag)}">${esc(tag)}</span>`) : ''}${q ? chipx('q', 'chip-q', `“${esc(q)}”`, 'The search above searches every session') : ''}
+      ${live ? chipx('live', 'chip-live', 'Running now') : ''}${tag && !cur ? chipx('tag', 'chip-tag', `<span class="a-tag ${tagColor(tag)}">${esc(tag)}</span>`) : ''}${q ? chipx('q', 'chip-q', `“${esc(q)}”`, 'The search above searches every session') : ''}${q ? `<span class="seg"><button type="button" class="${text ? 'on' : ''}" aria-pressed="${text}" data-act="s-set" data-k="text" data-v="${text ? '' : '1'}" title="${esc(text ? 'Searching what was said too: the session files of this computer, in the range chosen. Click to search titles only.' : 'Also search what was said in each session (prompts, answers and tool output) on this computer, in the range chosen')}" data-testid="text-search">${icon('search', true)}In conversations</button></span>` : ''}
       ${sync ? `<span class="grow"></span><span class="label">Computer</span><div class="seg" role="group" aria-label="Computer" data-testid="pc-seg">${pcBtn('', 'All', 'All computers')}${pcBtn('here', 'This', 'This computer: ' + pcs.this.name, cdot(pcs, pcs.this.id, pcs.this.name, 'on'))}${pcs.peers.length <= 3 ? pcs.peers.map((x) => pcBtn(x.id, x.name, x.name, cdot(pcs, x.id, x.name, 'on'))).join('') : ''}</div>${pcs.peers.length > 3 ? `<button class="btn sm" data-act="s-pc-menu" aria-haspopup="menu" data-testid="pc-other">${esc(pc && pc !== 'here' ? nameOf(pcs, pc) : 'Elsewhere')}${icon('chev', true)}</button>` : ''}` : ''}</div>`;
   const here = running.filter((s) => !s.open_elsewhere).length;
   const body = `${running.length && !live ? `<div class="a-sec livegrp" data-key="grp:live" data-testid="group"><div class="a-gh"><span class="a-fold" aria-hidden="true">${icon('play', true)}</span><h2 class="a-gname">Running now</h2><span class="a-tot">${running.length}${sync ? ` · ${here} here, ${running.length - here} elsewhere` : ''}</span></div>${running.map((s) => sessionRow(s, pcs, true, sel, paned)).join('')}</div>` : ''}
@@ -368,8 +368,10 @@ const leftOf = (profile) => { const p = ((S.state && S.state.profiles) || []).fi
 /** The warning of an account that is low or used up, for a session that would resume with it. */
 const limitNote = (s, tid) => { const left = leftOf(s.profile), other = resumeAsTargets(s.profile, s.harness).length;
   return left == null || left > 15 ? '' : `<p class="a-note ${left ? 'warn' : 'bad'}" data-testid="${tid}">${icon('alert', true)}<span>${esc(acctName(s.profile))} ${left ? `has ${left}% left of its tightest limit` : 'has used up a limit'}.${other ? ' Resume with another account from the ⋯ menu.' : ''}</span></p>`; };
+// the tools whose own rename Harness Manager writes (service::rename_session)
+const RENAMES = ['claude', 'codex'];
 /** The ⋯ of a session: what its menu needs (session-menu). */
-const menuBtn = (s, { live, local, tid, exportTid = '' }) => `<button class="btn icon" data-act="session-menu" data-path="${esc(s.source_path)}" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" data-resume="${local && live ? 1 : ''}" data-terms="${s.archived ? '' : 1}" data-harness="${esc(s.harness)}" data-as="${local ? 1 : ''}" data-export="${esc(exportTid)}" data-title="${esc(s.title || 'Untitled session')}" data-tags="${esc(JSON.stringify(s.tags || []))}" data-skey="${esc(`${s.harness}/${s.profile}/${s.id}`)}" data-pkey="${esc(s.project_key || '')}" data-linked="${s.link || s.linked ? 1 : ''}" aria-label="More" title="More" aria-haspopup="menu" data-testid="${tid}">${icon('more', true)}</button>`;
+const menuBtn = (s, { live, local, tid, exportTid = '' }) => `<button class="btn icon" data-act="session-menu" data-path="${esc(s.source_path)}" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" data-resume="${local && live ? 1 : ''}" data-terms="${s.archived ? '' : 1}" data-harness="${esc(s.harness)}" data-as="${local ? 1 : ''}" data-rename="${local && !s.open && RENAMES.includes(s.harness) && !(s.harness === 'claude' && /[\\/]subagents[\\/]agent-/.test(s.source_path)) ? 1 : ''}" data-export="${esc(exportTid)}" data-title="${esc(s.title || 'Untitled session')}" data-tags="${esc(JSON.stringify(s.tags || []))}" data-skey="${esc(`${s.harness}/${s.profile}/${s.id}`)}" data-pkey="${esc(s.project_key || '')}" data-linked="${s.link || s.linked ? 1 : ''}" aria-label="More" title="More" aria-haspopup="menu" data-testid="${tid}">${icon('more', true)}</button>`;
 
 /** The inspector of a session, as [its name, its inside]: the state, the title, the action that fits the state with
  * Open transcript and the menu; then the facts, the numbers, and what its transcript adds when that is read (the last
@@ -593,7 +595,6 @@ function drawSession(sheet) {
 }
 // the session page's pin follows the shelf: pinned or unpinned from anywhere, its button says so
 document.addEventListener('hm:pins', () => { if (read && S.route.view === 'session' && S.drawn === location.hash) showSession(); });
-action('resume-as-menu', (el) => openMenu(el, [{ head: 'Resume with another account' }, ...resumeAsItems(el.dataset)]));
 
 // ---------- a session that waits for you, and the reply box (the run's hook and its own terminal) ----------
 /** How many of the transcript's prompts are this text. */
@@ -747,12 +748,24 @@ action('session-menu', (el) => { const d = el.dataset, win = !S.state || !S.stat
   ...(d.resume ? [{ label: 'Resume in ' + termName(), run: () => attempt(() => call('resume', { profile: d.profile, id: d.id, cwd: d.cwd }), 'Resumed in a new terminal') }] : []),
   ...(as.length ? [{ head: 'Resume with another account' }, ...as, { sep: true }] : []),
   ...(d.export ? [{ label: 'Export as Markdown', testid: d.export, run: () => exportMd(d) }] : []),
+  ...(d.rename ? [{ label: 'Rename…', testid: 'menu-rename', run: () => renameSession(d) }] : []),
   { label: 'Tags…', testid: 'menu-tags', run: () => editTags({ kind: 'session', key: d.profile + '/' + d.id, name: d.title || 'this session', tags: d.tags }) },
   { label: 'Move under a session…', testid: 'menu-move-under', run: () => moveUnder(d) },
   ...(d.linked ? [{ label: 'Detach from its parent', testid: 'menu-detach', run: () => mutate(() => call('session_link_clear', { child: d.skey }), 'Detached. It stands on its own.') }] : []),
   ...((d.resume || d.terms) && win ? terminals() : []),
   { label: 'Open the log file folder', run: () => call('open_folder', { path: d.path.replace(/[\\/][^\\/]*$/, '') }) },
 ]); });
+/** Rename a session in its tool's own record, so the tool's resume list shows the name too. Enter saves. */
+function renameSession(d) {
+  const tool = d.harness === 'codex' ? 'Codex' : 'Claude Code';
+  openDialog(`${dlgHead('Rename session')}<div class="form-field"><label for="rn-in">Name</label><input id="rn-in" maxlength="200" value="${esc(d.title)}" data-testid="rn-in"></div><span class="muted">${tool} shows this name too.</span>
+    <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="rn-ok" data-testid="rn-ok">Rename</button></span></div>`, { size: 'sm', label: 'Rename session' });
+  const input = document.getElementById('rn-in');
+  const ok = async () => { if (await attempt(() => call('session_rename', { profile: d.profile, id: d.id, name: input.value }), 'Renamed')) { closeDialog(); changed(); } };
+  document.getElementById('rn-ok').onclick = ok;
+  input.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
+  input.select();
+}
 /** Move a session under the one that started it, by hand: the sessions of its project first, those that ran when it
  * started at the top, then a search over every session. A link set here is the reader's, and no guess replaces it. */
 async function moveUnder(d) {
