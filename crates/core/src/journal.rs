@@ -598,6 +598,7 @@ pub fn configure(data: &Path, home: &Path, a: &Value) -> Result<Ctx> {
     if let Some(b) = a["sync_transcripts"].as_bool() { s.sync_transcripts = b; }
     if let Some(b) = a["sync_presence"].as_bool() { s.sync_presence = b; }
     if let Some(b) = a["direct_connection"].as_bool() { s.direct_connection = b; }
+    if let Some(b) = a["messages_from_computers"].as_bool() { s.messages_from_computers = b; }
     if let Some(b) = a["phones_via_hub"].as_bool() { s.phones_via_hub = b; }
     if let Some(b) = a["sync_keys"].as_bool() { s.sync_keys = b; }
     if let Some(p) = a["listen_port"].as_i64() {

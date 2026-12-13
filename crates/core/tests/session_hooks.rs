@@ -37,8 +37,8 @@ fn claude_code_gets_the_hooks_as_settings_from_the_data_folder_and_the_account_f
     let home = add(&ctx, "work", "claude", Kind::Subscription, None);
     let user = vec!["--resume".to_string(), "s-1".into()];
     let args = service::launch_spec(&ctx, "work", &user).unwrap().args;
-    let file = ctx.data.join("claude-hooks.json").display().to_string();
-    assert_eq!(args, ["--settings", file.as_str(), "--resume", "s-1"], "ours first, the user's after");
+    let (file, mcp) = (ctx.data.join("claude-hooks.json").display().to_string(), ctx.data.join("claude-mcp.json").display().to_string());
+    assert_eq!(args, ["--mcp-config", mcp.as_str(), "--settings", file.as_str(), "--resume", "s-1"], "ours first, the user's after");
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     for e in hooks::EVENTS { assert_eq!(v["hooks"][e][0]["hooks"][0]["command"], serde_json::json!(hooks::command()), "{e}"); }
     // nothing in the account's folder names the hook
@@ -63,14 +63,15 @@ fn remote_control_is_added_last_for_a_claude_subscription_account_only() {
     let (_dir, ctx) = ctx();
     add(&ctx, "sub", "claude", Kind::Subscription, None);
     let file = ctx.data.join("claude-hooks.json").display().to_string();
+    let mcp = ctx.data.join("claude-mcp.json").display().to_string();
     let args = |name: &str| service::launch_spec(&ctx, name, &["fix the bug".to_string()]).unwrap().args;
-    assert_eq!(args("sub"), ["--settings", file.as_str(), "fix the bug"]);
+    assert_eq!(args("sub"), ["--mcp-config", mcp.as_str(), "--settings", file.as_str(), "fix the bug"]);
     service::set_remote_control(&ctx, "sub", true).unwrap();
     assert!(service::profile_view(&ctx, ctx.registry().unwrap().get("sub").unwrap()).remote_control);
     // after the prompt: `--remote-control [name]` would take it as the session's name
-    assert_eq!(args("sub"), ["--settings", file.as_str(), "fix the bug", "--remote-control"]);
+    assert_eq!(args("sub"), ["--mcp-config", mcp.as_str(), "--settings", file.as_str(), "fix the bug", "--remote-control"]);
     service::set_remote_control(&ctx, "sub", false).unwrap();
-    assert_eq!(args("sub"), ["--settings", file.as_str(), "fix the bug"]);
+    assert_eq!(args("sub"), ["--mcp-config", mcp.as_str(), "--settings", file.as_str(), "fix the bug"]);
     add(&ctx, "keyed", "claude", Kind::ApiKey, Some("sk-ant-test"));
     assert!(service::set_remote_control(&ctx, "keyed", true).is_err());
     let _ = hrm_core::secrets::delete_prefix(&format!("HRMTEST-hooks-{}", std::process::id()));

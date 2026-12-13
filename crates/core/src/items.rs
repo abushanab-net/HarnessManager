@@ -797,7 +797,8 @@ const HINT_END: &str = "<!-- hrm:accounts:end -->";
 const HINT_BODY: &str = "<!-- Written by Harness Manager; `hrm settings agent_hint false` removes it. -->\n\
 ## Accounts (Harness Manager)\n\
 - When asked which account has room, run `hrm list --refresh --json` and compare the limit windows for the requested tool. The percentages are the share used, not left, and a missing limit means unknown, not free.\n\
-- Run work under another account only when the user has authorized that account for the task. See `hrm help run` for how to invoke it.";
+- Run work under another account only when the user has authorized that account for the task. See `hrm help run` for how to invoke it.\n\
+- Sessions Harness Manager starts have its `harness-manager` MCP tools: `family` shows how the related sessions (the one that started this one, the ones it started) are doing, `send` messages one of them, `inbox` and `ack` read the messages sent to you, `report` tells the family how far you got. Without them: `hrm family <session>` and `hrm tell <session> <text>`.";
 
 /// A prompt file's text without the hrm block: the text as its owner wrote it, to the byte. The block goes with
 /// the blank line put before it and the line end after it.
