@@ -453,7 +453,8 @@ fn transcripts_go_to_the_hub_sealed_and_are_fetched_on_demand() {
         project_key: "k".into(), project_name: "r".into(), source_path: f.display().to_string(), ..Default::default() }).unwrap();
     journal::round(&a.ctx).unwrap();
     assert_eq!(crate::transcripts::status(&a.ctx).unwrap()["carried"], 1);
-    let stored = hub.transcripts.lock().unwrap().clone();
+    // each computer's mail post sits beside the transcripts: those are the rest
+    let stored: HashMap<String, Vec<u8>> = hub.transcripts.lock().unwrap().iter().filter(|(k, _)| !k.ends_with("/hrm-mail")).map(|(k, v)| (k.clone(), v.clone())).collect();
     assert_eq!(stored.len(), 1);
     assert!(stored.keys().next().unwrap().ends_with("/claude/claude-main/s1"), "{:?}", stored.keys());
     assert!(zstd::decode_all(&stored.values().next().unwrap()[..]).is_err(), "sealed, not plain zstd");
@@ -782,4 +783,38 @@ fn a_removal_owed_on_one_hub_stays_when_another_hub_is_left_or_joined() {
     });
     assert_eq!((c1.db.kv_get(&owed_key("https://one.example")).unwrap().as_deref(), c1.db.kv_get(&owed_key("https://two.example")).unwrap().as_deref()), (Some("one 49"), Some("two 49")));
     assert_eq!(leave_owed(&back).as_deref(), Some(owed_a.as_str()), "hub A's untouched");
+}
+
+/// Two computers on the hub that never connect directly: a message for B's session goes up in A's post, sealed with
+/// the ring key in A's own space on the hub, reaches B once, and its receipt comes back to A the same way.
+#[test]
+fn a_message_between_computers_goes_through_the_hub_sealed_when_they_never_connect_directly() {
+    let rt = runtime();
+    let (url, hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (a, mut b) = joined(t.path(), &url);
+    let mut s = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
+    s.settings.messages_from_computers = true;
+    s.save_settings().unwrap();
+    b.ctx = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
+    let mut reg = b.ctx.registry().unwrap();
+    reg.add_profile(crate::registry::Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
+        base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+    b.ctx.save_registry(&reg).unwrap();
+    let cwd = t.path().join("app");
+    let f = b.ctx.home.join(".claude").join("projects").join(crate::harness::claude::project_dir_name(&cwd)).join("s-9.jsonl");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, format!("{}\n", json!({"type": "user", "sessionId": "s-9", "cwd": cwd, "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "build it"}}))).unwrap();
+    for c in [&a.ctx, &b.ctx, &a.ctx] { journal::round(c).unwrap(); }
+    let m = crate::mail::send(&a.ctx, &crate::mail::resolve(&a.ctx, "B/claude/work/s-9").unwrap(), "stop and commit", &crate::mail::Sender::you()).unwrap();
+    journal::presence_tick(&a.ctx).unwrap();
+    let up = hub.transcripts.lock().unwrap().get(&format!("{}/hrm-mail", a.ctx.settings.device_id)).cloned().expect("A's post on the hub");
+    assert!(!String::from_utf8_lossy(&up).contains("stop and commit"), "the hub holds ciphertext");
+    journal::presence_tick(&b.ctx).unwrap();
+    journal::presence_tick(&b.ctx).unwrap();
+    let on_b = crate::mail::get(&b.ctx, &m.id).unwrap().expect("kept on B");
+    assert_eq!((on_b.state.as_str(), on_b.from_label.as_str()), ("queued", "you, through Harness Manager on A"));
+    assert_eq!(count(&b.ctx, "select count(*) from mail"), 1, "kept once");
+    journal::presence_tick(&a.ctx).unwrap();
+    assert_eq!(crate::mail::get(&a.ctx, &m.id).unwrap().unwrap().route, "B: hook", "the receipt came back");
 }
