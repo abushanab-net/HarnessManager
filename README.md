@@ -128,6 +128,19 @@ you are on. The **?** button replays the page's tour.
   Today (approve once, deny, or one of the question's options) while the terminal prompt stays answerable;
   after `request_seconds` (5 minutes) only the terminal answers it. A Claude subscription account can also start with
   Claude Code's own Remote Control.
+- **Sessions that talk to each other:** a session and the ones it started may run under other accounts and tools.
+  **⋯ → Family status** shows each of them with its state (working, waiting for you, done, open or closed), what it
+  last asked and answered, what it reported, and the day's messages; `hrm family <session>` prints the same.
+  **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
+  Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
+  each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn; another tool
+  only while it waits at its prompt in a terminal Harness Manager owns. Sessions Harness Manager starts also get its
+  `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
+  unless `hrm settings messages_any_session true`), `inbox`, `ack` and `report`. A message always reads as coming
+  from a session or from you through Harness Manager, never as the user's prompt, and can never approve a permission.
+  A session on another of your computers is told over the direct connection, once that computer turns on **Take
+  messages from your other computers** (off by default); until it answers, the message waits here and is offered
+  again. Messages are kept a day; `hrm mail` lists them as queued, delivered, acknowledged, expired or failed.
 - **MCP servers, skills and prompts, kept once:** each MCP server is written into every tool you tick.
   Skills live once in `~/.agents/skills` and are linked into each tool; Discover installs skills from
   GitHub repositories. A ledger records what Harness Manager wrote, so it only ever removes its own entries.
@@ -295,6 +308,9 @@ Sessions and projects
   hrm resume <account> <id> [--cwd <folder>] reopen a session in a new terminal
   hrm resume <account> <id> --as <other>     continue it with another account (of another tool: handed over)
   hrm rename <account> <id> <name>           rename a Claude Code or Codex session, as the tool does
+  hrm family <session>                       how a session's family is doing (session: <account>/<id>, <tool>/<account>/<id> or the id)
+  hrm tell <session> <text>                  send a session a message (<computer>/<tool>/<account>/<id> for another computer)
+  hrm mail [--session <session>]             the day's messages and how each went
   hrm tag session|project <key> [<tags>…]    set the tags (none clears them)
   hrm tags                                   every tag and how often it is used
   hrm link <child> <parent>                  show a session under another (keys <tool>/<account>/<id>)

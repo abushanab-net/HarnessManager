@@ -122,6 +122,8 @@ pub fn start(ctx: Arc<Ctx>, rt: &tokio::runtime::Handle, bind: IpAddr, port: u16
         .route("/v1/transcript/{origin}/{harness}/{profile}/{id}", get(transcript))
         .route("/v1/vault", get(vault))
         .route("/v1/accounts", get(accounts))
+        .route("/v1/mail", axum::routing::post(mail_in))
+        .route("/v1/mail/{id}", get(mail_receipt))
         .route_layer(axum::middleware::from_fn(crate::companion::peers_only))
         .with_state(Served { ctx: ctx.clone(), record: Kept::default(), presence: Kept::default() })
         .merge(crate::companion::router(ctx.clone()));
@@ -232,6 +234,27 @@ async fn vault(State(ctx): State<Arc<Ctx>>) -> Response {
 async fn accounts(State(ctx): State<Arc<Ctx>>) -> Response {
     blocking(move || match crate::sync::accounts::offer_bytes(&ctx) {
         Ok(b) => (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], b).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }).await
+}
+
+/// A message for a session here from a paired computer, while this computer takes them (`messages_from_computers`).
+async fn mail_in(State(ctx): State<Arc<Ctx>>, Json(env): Json<Value>) -> Response {
+    blocking(move || {
+        if !switch(&ctx, "messages_from_computers", ctx.settings.messages_from_computers) {
+            return (StatusCode::FORBIDDEN, format!("{} does not take messages from your other computers: turn it on there in Computers", ctx.settings.device_name)).into_response();
+        }
+        match crate::mail::receive(&ctx, &env) {
+            Ok(r) => Json(r).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+        }
+    }).await
+}
+
+async fn mail_receipt(State(ctx): State<Arc<Ctx>>, Path(id): Path<String>) -> Response {
+    blocking(move || match crate::mail::receipt(&ctx, &id) {
+        Ok(Some(r)) => Json(r).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }).await
 }

@@ -33,6 +33,7 @@ pub mod watch;
 pub mod apps;
 pub mod backup;
 pub mod log;
+pub mod mail;
 pub mod archive;
 pub mod restore;
 

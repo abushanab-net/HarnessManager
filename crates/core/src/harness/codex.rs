@@ -195,6 +195,10 @@ impl Harness for Codex {
                 .ok_or_else(|| anyhow::anyhow!("no API key saved for '{}'. Run `hrm key set {}`.", p.name, p.name))?;
             spec.env_set.push(("OPENAI_API_KEY".into(), key));
         }
+        // the mailbox for agents (mail/mcp.rs), not for Codex's own commands that take no MCP servers
+        if !matches!(args.first().map(String::as_str), Some("queue" | "login" | "logout" | "mcp" | "completion" | "debug" | "apply" | "app-server" | "help")) {
+            spec.args.splice(0..0, crate::mail::mcp::codex_overrides(ctx).into_iter().flat_map(|o| ["-c".to_string(), o]));
+        }
         Ok(spec)
     }
 

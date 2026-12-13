@@ -353,8 +353,14 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// check leaves the count; the stored one follows, so the badge is right at the next launch too.
 pub fn recount(ctx: &crate::Ctx, apps: &[AppInfo], latest: &mut Option<serde_json::Value>) -> anyhow::Result<u64> {
     let Some(l) = latest else { return Ok(0) };
+    // a tool that updated itself since the check runs a newer version than the newest read then: the vendor has at least that
+    let mut stale = false;
+    for a in apps {
+        let (Some(v), Some(c)) = (l["versions"][a.id.as_str()].as_str().map(String::from), &a.version) else { continue };
+        if newer(c, &v) { l["versions"][a.id.as_str()] = c.clone().into(); stale = true; }
+    }
     let n = apps.iter().filter(|a| matches!((l["versions"][a.id.as_str()].as_str(), &a.version), (Some(v), Some(c)) if newer(v, c))).count() as u64;
-    if l["updates"].as_u64() != Some(n) { l["updates"] = n.into(); ctx.db.kv_set("apps:latest", &l.to_string())?; }
+    if stale || l["updates"].as_u64() != Some(n) { l["updates"] = n.into(); ctx.db.kv_set("apps:latest", &l.to_string())?; }
     Ok(n)
 }
 
@@ -471,6 +477,19 @@ mod tests {
         assert_eq!(version_in("rust-v0.166.0").as_deref(), None, "the prefix is stripped by the caller");
         assert_eq!(version_in("no version here"), None);
         assert!(newer("2.10.0", "2.9.3") && !newer("2.1.316", "2.1.316") && !newer("1.9", "1.10"));
+    }
+
+    #[test]
+    fn a_tool_that_updated_itself_since_the_check_is_the_newest_known() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = crate::Ctx::open_at(&d.path().join("data"), &d.path().join("home")).unwrap();
+        let app = |id: &str, v: &str| AppInfo { id: id.into(), label: id.into(), path: Some("x".into()), version: Some(v.into()), kind: None, package: None, download: None, auto_updates: true, copies: vec![], update: None, install: vec![] };
+        let mut l = Some(serde_json::json!({"at": 1, "versions": {"claude": "2.1.341", "opencode": "2.5.1"}, "updates": 1}));
+        assert_eq!(recount(&ctx, &[app("claude", "2.1.346"), app("opencode", "2.5.0")], &mut l).unwrap(), 1, "OpenCode still has an update");
+        assert_eq!(l.as_ref().unwrap()["versions"]["claude"], "2.1.346", "never a newest older than the installed one");
+        assert_eq!(l.as_ref().unwrap()["versions"]["opencode"], "2.5.1");
+        let kept: serde_json::Value = serde_json::from_str(&ctx.db.kv_get("apps:latest").unwrap().unwrap()).unwrap();
+        assert_eq!(kept["versions"]["claude"], "2.1.346", "kept for the next launch");
     }
 
     #[test]

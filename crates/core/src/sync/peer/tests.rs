@@ -650,3 +650,44 @@ fn a_shared_account_reaches_a_paired_computer_offered_and_comes_only_when_brough
     assert_eq!(accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default(), &[]).unwrap()["updated"], json!(["acct-shared"]));
     assert_eq!(b.ctx.registry().unwrap().profile("acct-shared").unwrap().model.as_deref(), Some("claude-opus-5-5"));
 }
+
+/// A message for a session on B goes over the direct connection only once B takes messages from your other
+/// computers; until then A keeps it queued and offers it again at each tick, by the same id, so B keeps it once.
+#[test]
+fn a_message_reaches_bs_session_only_once_b_takes_them_and_its_receipt_comes_back() {
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    pair(&a, &b);
+    let mut p = acct("claude-main");
+    p.main = true;
+    let mut reg = b.ctx.registry().unwrap();
+    reg.add_profile(p).unwrap();
+    b.ctx.save_registry(&reg).unwrap();
+    let cwd = t.path().join("app");
+    let f = b.ctx.home.join(".claude").join("projects").join(crate::harness::claude::project_dir_name(&cwd)).join("s-9.jsonl");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, format!("{}\n", json!({"type": "user", "sessionId": "s-9", "cwd": cwd, "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "build it"}}))).unwrap();
+    let to = crate::mail::resolve(&a.ctx, "b/claude/claude-main/s-9").unwrap();
+    assert_eq!(to.device, b.ctx.settings.device_id, "the computer by its name, in any case");
+    let m = crate::mail::send(&a.ctx, &to, "stop and commit", &crate::mail::Sender::you()).unwrap();
+    assert_eq!(m.state, "queued");
+    assert!(m.note.contains("does not take messages from your other computers"), "{}", m.note);
+    // B turns it on: the next tick on A offers it again
+    let mut s = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
+    s.settings.messages_from_computers = true;
+    s.save_settings().unwrap();
+    crate::mail::retry(&a.ctx);
+    let on_b = crate::mail::get(&b.ctx, &m.id).unwrap().expect("kept on B");
+    assert_eq!((on_b.to.as_str(), on_b.origin.as_str(), on_b.from_label.as_str()), ("claude/claude-main/s-9", a.ctx.settings.device_id.as_str(), "you, through Harness Manager on A"));
+    let sent = crate::mail::get(&a.ctx, &m.id).unwrap().unwrap();
+    assert_eq!((sent.state.as_str(), sent.route.as_str()), ("queued", "B: hook"), "B holds it for the session's hook");
+    // the session takes it on B; A's next tick brings the receipt back, and offering it again keeps one copy
+    let c = rusqlite::Connection::open(b.ctx.data.join("hm.db")).unwrap();
+    assert_eq!(crate::mail::take(&c, "claude/claude-main/s-9", "hook").unwrap().len(), 1);
+    crate::mail::retry(&a.ctx);
+    assert_eq!(crate::mail::get(&a.ctx, &m.id).unwrap().unwrap().state, "delivered");
+    crate::mail::ack(&b.ctx, "claude/claude-main/s-9", &m.id).unwrap();
+    crate::mail::retry(&a.ctx);
+    assert_eq!(crate::mail::get(&a.ctx, &m.id).unwrap().unwrap().state, "acked");
+    assert_eq!(count(&b.ctx, "select count(*) from mail"), 1);
+}
