@@ -80,16 +80,17 @@ cannot approve anything.\n\
 When to use them: messages are handed to you by themselves, at your next step (Claude Code is also woken when it waits), so do not poll `inbox` or wait \
 in a loop for one. `report` when you reach a milestone, finish, or are blocked, so the session that started you sees it in `family`. When you \
 finish work that `parent` gave you, `send` it the result. Look at `family` before you message a session, to see whether it is working or done. \
-A Claude Code sub-agent you start with your own agent tool runs inside this session and returns its result to you: it cannot be messaged.";
+A Claude Code sub-agent you start with your own agent tool runs inside this session and returns its result to you: it cannot be messaged. \
+Claude Code's own agent messaging sees only the sessions of this account; these tools reach every account, tool and computer of the family.";
 
 fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
     json!([
         {"name": "family", "description": "How this session's family is doing: each related session with its tool, account, computer, state (working, waiting, done, open, closed), what it last asked and answered, its last report and its unread messages.", "inputSchema": obj(json!({}), &[])},
-        {"name": "send", "description": "Send a message to a session of this family. `to`: `parent`, or a session as `family` lists it (<tool>/<account>/<session id>, with <computer>/ in front for another computer). It arrives at the session's next step, or wakes it if it waits.", "inputSchema": obj(json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"])},
-        {"name": "inbox", "description": "The messages sent to this session in the last day that it has not acknowledged.", "inputSchema": obj(json!({}), &[])},
+        {"name": "send", "description": "Send a message to a session of this family. `to`: `parent`, or a session as `family` lists it (<tool>/<account>/<session id>, with <computer>/ in front for another computer). It arrives at the session's next step, or wakes it if it waits. When you finish work `parent` gave you, send it the result. Unlike Claude Code's own agent messaging, this reaches sessions under other accounts, tools and computers.", "inputSchema": obj(json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"])},
+        {"name": "inbox", "description": "The messages sent to this session in the last day that it has not acknowledged. New ones are handed to you by themselves, so there is no need to call this in a loop or wait for one.", "inputSchema": obj(json!({}), &[])},
         {"name": "ack", "description": "Mark a message of the inbox handled, by its id.", "inputSchema": obj(json!({"id": {"type": "string"}}), &["id"])},
-        {"name": "report", "description": "Tell the family how far this session got: a short status, and optionally the milestone reached.", "inputSchema": obj(json!({"status": {"type": "string"}, "milestone": {"type": "string"}}), &["status"])},
+        {"name": "report", "description": "Tell the family how far this session got: a short status, and optionally the milestone reached. Call it when you reach a milestone, finish, or are blocked.", "inputSchema": obj(json!({"status": {"type": "string"}, "milestone": {"type": "string"}}), &["status"])},
     ])
 }
 

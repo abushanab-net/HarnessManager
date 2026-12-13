@@ -138,9 +138,9 @@ you are on. The **?** button replays the page's tour.
   `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
   unless `hrm settings messages_any_session true`), `inbox`, `ack` and `report`. A message always reads as coming
   from a session or from you through Harness Manager, never as the user's prompt, and can never approve a permission.
-  A session on another of your computers is told over the direct connection, once that computer turns on **Take
-  messages from your other computers** (off by default); until it answers, the message waits here and is offered
-  again. Messages are kept a day; `hrm mail` lists them as queued, delivered, acknowledged, expired or failed.
+  A session on another of your computers is told once that computer turns on **Take messages from your other
+  computers** (off by default): over the direct connection at once, or through the hub or the sync folder within a
+  minute (sealed with the ring key on a hub); until it is taken, the message waits here and is offered again. Messages are kept a day; `hrm mail` lists them as queued, delivered, acknowledged, expired or failed.
 - **MCP servers, skills and prompts, kept once:** each MCP server is written into every tool you tick.
   Skills live once in `~/.agents/skills` and are linked into each tool; Discover installs skills from
   GitHub repositories. A ledger records what Harness Manager wrote, so it only ever removes its own entries.

@@ -494,6 +494,7 @@ pub fn round(ctx: &Ctx) -> Result<()> {
     journal::take_presence(ctx, &src)?;
     if ctx.settings.sync_keys { if let Err(e) = vault_round(ctx, &hub) { crate::log::warn(&format!("key sync: the hub: {e:#}")); } }
     if let Err(e) = accounts_round(ctx, &hub, &key) { crate::log::warn(&format!("accounts: the hub: {e:#}")); }
+    if let Err(e) = mail_round(ctx, &hub, &key) { crate::log::warn(&format!("mail: the hub: {e:#}")); }
     // rendezvous: where this computer can be reached, and where the others can
     if ctx.settings.direct_connection {
         let mine = my_addresses(ctx);
@@ -546,6 +547,34 @@ fn accounts_round(ctx: &Ctx, hub: &Hub, key: &[u8; 32]) -> Result<()> {
         if let Err(e) = decrypt(key, &blob, &bound(id, "accounts", "")).and_then(|b| crate::sync::accounts::take(ctx, id, &b)) { crate::log::warn(&format!("accounts: {id} on the hub: {e:#}")); }
     }
     Ok(())
+}
+
+/// Messages between computers through the hub, with no route of their own: each computer's post is a blob in its
+/// own transcript space (`/v1/transcripts/<id>/hrm-mail`, which every hub version keeps), sealed with the ring key.
+/// Written when it changed; every other computer's read.
+const MAIL_KEY: &str = "hrm-mail";
+fn mail_round(ctx: &Ctx, hub: &Hub, key: &[u8; 32]) -> Result<()> {
+    let me = &ctx.settings.device_id;
+    let post = crate::mail::post(ctx)?.to_string().into_bytes();
+    let sha = crate::util::sha256_hex(&post);
+    if ctx.db.kv_get("hub:mail_sent")?.as_deref() != Some(&sha) {
+        hub.put(&transcript_path(me, MAIL_KEY), encrypt(key, &post, &bound(me, "mail", ""))?, &[("X-Sha256", sha.clone()), ("X-Bytes", post.len().to_string())])?;
+        ctx.db.kv_set("hub:mail_sent", &sha)?;
+    }
+    for id in journal::device_names(ctx).into_keys().filter(|id| id != me && !id.contains(['/', '\\'])) {
+        let Some(blob) = hub.get_opt_bytes(&transcript_path(&id, MAIL_KEY), journal::MAX_JSON_BYTES)? else { continue };
+        match decrypt(key, &blob, &bound(&id, "mail", "")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+            Some(p) => crate::mail::take_post(ctx, &id, &p),
+            None => crate::log::warn(&format!("mail: the post of {id} on the hub does not open with this ring key")),
+        }
+    }
+    Ok(())
+}
+
+/// The minute's tick: messages between computers through the hub.
+pub fn mail_tick(ctx: &Ctx) -> Result<()> {
+    let hub = Hub::open(ctx)?;
+    mail_round(ctx, &hub, &ring_key(ctx)?)
 }
 
 // ---------- transcripts ----------
