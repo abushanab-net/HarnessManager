@@ -371,7 +371,7 @@ const limitNote = (s, tid) => { const left = leftOf(s.profile), other = resumeAs
 // the tools whose own rename Harness Manager writes (service::rename_session)
 const RENAMES = ['claude', 'codex'];
 /** The ⋯ of a session: what its menu needs (session-menu). */
-const menuBtn = (s, { live, local, tid, exportTid = '' }) => `<button class="btn icon" data-act="session-menu" data-path="${esc(s.source_path)}" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" data-resume="${local && live ? 1 : ''}" data-terms="${s.archived ? '' : 1}" data-harness="${esc(s.harness)}" data-as="${local ? 1 : ''}" data-rename="${local && !s.open && RENAMES.includes(s.harness) && !(s.harness === 'claude' && /[\\/]subagents[\\/]agent-/.test(s.source_path)) ? 1 : ''}" data-export="${esc(exportTid)}" data-title="${esc(s.title || 'Untitled session')}" data-tags="${esc(JSON.stringify(s.tags || []))}" data-skey="${esc(`${s.harness}/${s.profile}/${s.id}`)}" data-pkey="${esc(s.project_key || '')}" data-linked="${s.link || s.linked ? 1 : ''}" aria-label="More" title="More" aria-haspopup="menu" data-testid="${tid}">${icon('more', true)}</button>`;
+const menuBtn = (s, { live, local, tid, exportTid = '' }) => `<button class="btn icon" data-act="session-menu" data-path="${esc(s.source_path)}" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" data-resume="${local && live ? 1 : ''}" data-terms="${s.archived ? '' : 1}" data-harness="${esc(s.harness)}" data-as="${local ? 1 : ''}" data-rename="${local && !s.open && RENAMES.includes(s.harness) && !(s.harness === 'claude' && /[\\/]subagents[\\/]agent-/.test(s.source_path)) ? 1 : ''}" data-export="${esc(exportTid)}" data-title="${esc(s.title || 'Untitled session')}" data-tags="${esc(JSON.stringify(s.tags || []))}" data-skey="${esc(`${s.harness}/${s.profile}/${s.id}`)}" data-device="${local ? '' : esc(s.device || '')}" data-tell="${s.archived || (s.harness === 'claude' && /[\\/]subagents[\\/]agent-/.test(s.source_path)) ? '' : 1}" data-fam="${s.archived ? '' : 1}" data-pkey="${esc(s.project_key || '')}" data-linked="${s.link || s.linked ? 1 : ''}" aria-label="More" title="More" aria-haspopup="menu" data-testid="${tid}">${icon('more', true)}</button>`;
 
 /** The inspector of a session, as [its name, its inside]: the state, the title, the action that fits the state with
  * Open transcript and the menu; then the facts, the numbers, and what its transcript adds when that is read (the last
@@ -749,6 +749,8 @@ action('session-menu', (el) => { const d = el.dataset, win = !S.state || !S.stat
   ...(as.length ? [{ head: 'Resume with another account' }, ...as, { sep: true }] : []),
   ...(d.export ? [{ label: 'Export as Markdown', testid: d.export, run: () => exportMd(d) }] : []),
   ...(d.rename ? [{ label: 'Rename…', testid: 'menu-rename', run: () => renameSession(d) }] : []),
+  ...(d.tell ? [{ label: 'Tell…', testid: 'menu-tell', run: () => tellSession(d.device ? `${d.device}/${d.skey}` : d.skey, d.title, d.harness) }] : []),
+  ...(d.fam ? [{ label: 'Family status', testid: 'menu-family', run: () => familyStatus(d.skey) }] : []),
   { label: 'Tags…', testid: 'menu-tags', run: () => editTags({ kind: 'session', key: d.profile + '/' + d.id, name: d.title || 'this session', tags: d.tags }) },
   { label: 'Move under a session…', testid: 'menu-move-under', run: () => moveUnder(d) },
   ...(d.linked ? [{ label: 'Detach from its parent', testid: 'menu-detach', run: () => mutate(() => call('session_link_clear', { child: d.skey }), 'Detached. It stands on its own.') }] : []),
@@ -766,6 +768,45 @@ function renameSession(d) {
   input.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
   input.select();
 }
+/** Tell a session something (`to`: <tool>/<account>/<id>, with <computer>/ in front for another computer). It is
+ * marked as coming through Harness Manager, so it can never approve a permission. Ctrl+Enter sends. */
+export function tellSession(to, title, harness) {
+  const how = harness === 'claude' ? 'Claude Code takes it at its next step, or wakes with it if it waits.' : harness === 'codex' ? 'Codex takes it at its next turn.'
+    : 'This tool takes it only while it waits at its prompt in a terminal Harness Manager owns.';
+  openDialog(`${dlgHead('Tell a session')}<p class="small">To <b>${esc(title || 'this session')}</b>. ${esc(how)} It reads as a message through Harness Manager, so it cannot approve anything.</p>
+    <div class="form-field"><label for="tl-in">Message</label><textarea id="tl-in" rows="4" maxlength="8000" data-testid="tl-in"></textarea></div>
+    <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="tl-ok" data-testid="tl-ok">Send</button></span></div>`, { size: 'sm', label: 'Tell a session' });
+  const input = document.getElementById('tl-in');
+  const ok = async () => {
+    const m = await attempt(() => call('session_tell', { to, text: input.value }));
+    if (!m) return;
+    closeDialog();
+    toast(m.state === 'failed' ? `Not sent: ${m.note}` : `${m.state === 'delivered' ? 'Delivered' : 'Queued'}${m.note ? `. ${m.note}` : ''}`, m.state === 'failed');
+  };
+  document.getElementById('tl-ok').onclick = ok;
+  input.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ok(); };
+  input.focus();
+}
+const STATE_WORDS = { working: 'Working', waiting: 'Waiting for you', done: 'Done', open: 'Open', closed: 'Closed' };
+/** How a session's family is doing: each member with its state, last report and last words, and the messages of the
+ * last day to and from the session. Each member can be told something from here. */
+export async function familyStatus(key) {
+  const r = await attempt(() => call('family_status', { key }));
+  if (!r) return;
+  const row = (m) => `<div class="fs-row" style="padding-left:${8 + 16 * (m.depth || 0)}px" data-testid="fs-row" data-key="${esc(m.key)}">
+    <div class="row">${toolIcon(m.tool, 14)}<b class="trunc grow">${esc(m.title || 'Untitled session')}${m.you ? ' <span class="muted">(this one)</span>' : ''}</b>
+      <span class="pill" data-testid="fs-state">${esc(STATE_WORDS[m.state] || m.state)}</span>${m.unread ? `<span class="pill" title="Messages not acknowledged yet">${m.unread} unread</span>` : ''}
+      ${m.tellable ? `<button class="btn sm" data-act="fs-tell" data-to="${esc(m.here ? m.key : `${m.computer}/${m.key}`)}" data-title="${esc(m.title || '')}" data-harness="${esc(m.tool)}" data-testid="fs-tell">Tell…</button>` : ''}</div>
+    <div class="muted small">${esc(acctName(m.account))}${m.here ? '' : ` · on ${esc(m.computer)}`}${m.last_active ? ` · ${esc(when(m.last_active))}` : ''}${m.reason ? ` · ${esc(m.reason)}` : ''}</div>
+    ${m.report && m.report.status ? `<div class="small" data-testid="fs-report">Reported: ${esc(m.report.status)}${m.report.milestone ? ` (${esc(m.report.milestone)})` : ''}</div>` : ''}
+    ${m.asked ? `<div class="small trunc" title="${esc(m.asked)}">Asked: ${esc(m.asked)}</div>` : ''}${m.answered ? `<div class="small trunc" title="${esc(m.answered)}">Answered: ${esc(m.answered)}</div>` : ''}</div>`;
+  const title = (k) => (r.family.members.find((m) => m.key === k) || {}).title || k;
+  const mail = (m) => `<div class="small" data-testid="fs-mail"><span class="pill">${esc(m.state)}</span> to ${esc(title(m.to))} from ${esc(m.from ? title(m.from) : 'you')}: ${esc(m.text.slice(0, 160))}${m.route ? ` <span class="muted">(${esc(m.route)})</span>` : ''}</div>`;
+  openDialog(`${dlgHead('Family status')}<div class="a-mlist" data-testid="fs-list">${r.family.members.map(row).join('')}</div>
+    ${r.mail.length ? `<h3 class="small">Messages in the last day</h3>${r.mail.map(mail).join('')}` : ''}
+    <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Close</button></span></div>`, { label: 'Family status' });
+}
+action('fs-tell', (el) => { const d = el.dataset; closeDialog(); tellSession(d.to, d.title, d.harness); });
 /** Move a session under the one that started it, by hand: the sessions of its project first, those that ran when it
  * started at the top, then a search over every session. A link set here is the reader's, and no guess replaces it. */
 async function moveUnder(d) {

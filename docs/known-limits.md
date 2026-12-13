@@ -29,6 +29,9 @@ issue with the label `known-limit`.
 | KL-19 | Account sync | A computer without key sync cannot read the account offer of one that has it | By design; workaround | — |
 | KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
 | KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
+| KL-22 | Messages | A message for another computer goes only over the direct connection, not through a hub | Fixable | — |
+| KL-23 | Messages | A Codex session takes a message only at its next turn: an idle one is not woken | Cannot today; workaround | — |
+| KL-24 | Messages | A Claude Code sub-agent takes no message of its own | Cannot; workaround | — |
 
 ## Sessions: sub-agents, forks and sessions started inside another
 
@@ -144,3 +147,37 @@ computer without key sync cannot open it, so it is offered nothing from that com
 
 **Workaround today.** Turn key sync on there too (Computers › Sync API keys, with the recovery key), or turn it off on
 the computer that shares.
+
+## Messages between sessions
+
+### KL-22. A message for another computer goes only over the direct connection, not through a hub
+
+**What happens.** `hrm tell <computer>/<tool>/<account>/<id>` and Tell on another computer's session reach it only
+when the two computers can connect directly (the same network, a VPN, or the addresses a hub hands out for that).
+Until then the message waits on this computer and is offered again every ten seconds, for a day.
+
+**Why.** The hub's mailboxes are made for phones: a mailbox between two computers needs a new route on the hub
+server, so every hub would have to be updated first.
+
+**What to do.** Fixable: a computer-to-computer mailbox on the hub, sealed with the ring key like the rest of what the
+hub keeps. Until then, turn on **Connect directly** on both computers.
+
+### KL-23. A Codex session takes a message only at its next turn: an idle one is not woken
+
+**What happens.** A message for a Codex session goes through `codex queue`, which Codex reads when the session next
+runs a turn. A Codex session that waits at its prompt does not start a turn by itself.
+
+**Why.** Codex has no hook that can wake a session, and Harness Manager does not start Codex with hooks yet. Its
+app-server can steer a running session, but it is marked experimental.
+
+**What to do.** Type anything in the session, or resume it, and it takes the message. The app-server route is the
+fix once Codex marks it stable.
+
+### KL-24. A Claude Code sub-agent takes no message of its own
+
+**What happens.** Tell is not offered on a Claude Code sub-agent, and `hrm tell` refuses one.
+
+**Why.** A sub-agent runs inside the process of the session that started it, and that session's hooks speak for
+both.
+
+**What to do.** Tell the session that started it; it can pass the message on to its sub-agent.

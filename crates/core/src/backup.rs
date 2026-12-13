@@ -510,6 +510,8 @@ pub fn restore_file(ctx: &Ctx, zip_path: &Path) -> Result<Value> {
         (b.device_id, b.device_name, b.incarnation, b.registry_path) = (here.device_id, here.device_name, here.incarnation, here.registry_path);
         (b.sync_mode, b.sync_folder, b.hub_url, b.sync_transcripts, b.sync_presence, b.direct_connection, b.listen_port, b.sync_keys) =
             (here.sync_mode, here.sync_folder, here.hub_url, here.sync_transcripts, here.sync_presence, here.direct_connection, here.listen_port, here.sync_keys);
+        // what this computer lets other computers do stays this computer's choice
+        b.messages_from_computers = here.messages_from_computers;
         write_atomic(&ctx.data.join("settings.json"), serde_json::to_string_pretty(&b)?.as_bytes())?;
     }
     ctx.db.with(|c| {

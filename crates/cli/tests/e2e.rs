@@ -186,8 +186,10 @@ fn claude_subscription_profile_login_identity_quota_and_launch() {
     assert!(c.status().unwrap().success());
     let run = e.runs().pop().unwrap();
     assert_eq!(run["tool"], "claude");
-    // the session-state hooks first (hooks.rs), then the user's arguments as given
-    assert_eq!(run["args"], json!(["--settings", e.data.join("claude-hooks.json").display().to_string(), "--resume", "abc"]));
+    // the mailbox's MCP server and the session-state hooks first (mail/mcp.rs, hooks.rs), then the user's arguments as given
+    assert_eq!(run["args"], json!(["--mcp-config", e.data.join("claude-mcp.json").display().to_string(), "--settings", e.data.join("claude-hooks.json").display().to_string(), "--resume", "abc"]));
+    let mcp: Value = serde_json::from_str(&std::fs::read_to_string(e.data.join("claude-mcp.json")).unwrap()).unwrap();
+    assert_eq!(mcp["mcpServers"]["harness-manager"]["args"], json!(["mcp", "serve"]));
     assert_eq!(run["env"]["CLAUDE_CONFIG_DIR"], home.display().to_string());
     assert!(run["env"].get("ANTHROPIC_API_KEY").is_none(), "a subscription launch must not inherit an API key");
 
@@ -438,6 +440,23 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     assert_eq!(e.json(&["session", "codex-main", "c1"])["meta"]["title"], "Argo bump");
     assert!(ids(&["sessions", "--search", "argo bump"]) > 0, "the list finds it by its new name");
     assert!(e.fail(&["rename", "codex-main", "c1", " "]).contains("the name is empty"));
+
+    // Tell: a Claude Code session keeps the message for its hook; a Codex one gets it through `codex queue`, marked
+    // as coming through Harness Manager. Then the family and the day's messages show it
+    let t = e.json(&["tell", "a1/s1", "use the v2 schema"]);
+    assert_eq!((t["state"].as_str(), t["route"].as_str(), t["to"].as_str(), t["from_label"].as_str()), (Some("queued"), Some("hook"), Some("claude/a1/s1"), Some("you, through Harness Manager")));
+    assert!(e.fail(&["tell", "c1", "hi"]).contains("several accounts have a session c1: give it as <account>/c1"));
+    let t = e.json(&["tell", "codex-main/c1", "bump argo to 3.1"]);
+    assert_eq!((t["state"].as_str(), t["route"].as_str()), (Some("delivered"), Some("codex queue")), "{t}");
+    let q = e.runs().pop().unwrap();
+    assert_eq!((q["tool"].as_str(), q["args"][0].as_str(), q["args"][1].as_str(), q["args"][2].as_str(), q["args"][3].as_str()), (Some("codex"), Some("queue"), Some("--thread"), Some("c1"), Some("--message")));
+    assert!(q["args"][4].as_str().unwrap().contains("bump argo to 3.1") && q["args"][4].as_str().unwrap().contains("cannot approve anything"), "{q}");
+    assert!(e.fail(&["tell", "a1/s1", "  "]).contains("the message is empty"));
+    assert!(e.fail(&["tell", "a1/nope", "hi"]).contains("no session nope under a1"));
+    let f = e.json(&["family", "claude/a1/s1"]);
+    assert_eq!((f["members"][0]["key"].as_str(), f["members"][0]["you"].as_bool(), f["members"][0]["unread"].as_u64()), (Some("claude/a1/s1"), Some(true), Some(1)), "{f}");
+    assert_eq!(e.json(&["mail"]).as_array().unwrap().len(), 2);
+    assert_eq!(e.json(&["mail", "--session", "codex-main/c1"]).as_array().unwrap().len(), 1);
 
     // projects can be renamed
     e.ok(&["projects", "rename", "github.com/example/platform-gitops", "Platform"]);
@@ -951,7 +970,10 @@ fn codex_api_key_profile_passes_the_key_in_the_environment() {
     let run = e.runs().pop().unwrap();
     assert_eq!(run["tool"], "codex");
     assert_eq!(run["env"]["OPENAI_API_KEY"], "sk-openai-test");
-    assert_eq!(run["args"], json!(["exec", "hi"]));
+    // the mailbox's MCP server for this launch only, given HRM_RUN; nothing goes into config.toml
+    let hrm = run["args"][1].as_str().unwrap().strip_prefix("mcp_servers.harness-manager.command=").unwrap().to_string();
+    assert!(hrm.ends_with(if cfg!(windows) { "hrm.exe" } else { "hrm" }), "{hrm}");
+    assert_eq!(run["args"].as_array().unwrap()[2..], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]", "exec", "hi"]).as_array().unwrap()[..]);
     assert!(e.fail(&["add", "oc-key", "--harness", "opencode", "--api-key"]).contains("does not take API keys"));
 }
 
@@ -1210,7 +1232,7 @@ fn a_session_hrm_run_started_reports_its_state_through_its_launch_hooks_and_one_
     assert!(rows().is_empty(), "gone with the hrm run that made it");
     // the tool was started with our settings file; nothing went into the account's folder
     let launch = e.runs().into_iter().find(|r| r["tool"] == "claude").unwrap();
-    assert_eq!(launch["args"], json!(["--settings", e.data.join("claude-hooks.json").display().to_string()]));
+    assert_eq!(launch["args"], json!(["--mcp-config", e.data.join("claude-mcp.json").display().to_string(), "--settings", e.data.join("claude-hooks.json").display().to_string()]));
     assert!(!home.join("settings.json").exists());
 
     // the same account's Claude Code started without hrm run has no hook to run
@@ -1303,13 +1325,13 @@ fn claude_subcommands_keep_their_args_and_a_hooks_file_error_does_not_block_laun
     let out = e.cmd(&["run", "work", "--", "Review this"]).output().unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("Claude Code hooks were skipped: replace"));
-    assert_eq!(e.runs().last().unwrap()["args"], json!(["Review this", "--remote-control"]));
+    assert_eq!(e.runs().last().unwrap()["args"], json!(["Review this", "--remote-control"]), "no hooks, no mailbox server: it could not tell its session");
     assert_eq!(std::fs::read_to_string(&hooks).unwrap(), "{}");
 
     drop(file);
     e.ok(&["run", "work", "--", "Review this"]);
     assert_eq!(e.runs().last().unwrap()["args"],
-        json!(["--settings", hooks.display().to_string(), "Review this", "--remote-control"]));
+        json!(["--mcp-config", e.data.join("claude-mcp.json").display().to_string(), "--settings", hooks.display().to_string(), "Review this", "--remote-control"]));
 }
 
 #[cfg(windows)]
@@ -1371,7 +1393,7 @@ fn owned_terminal_replies_and_interrupts_from_another_process() {
     inherited.0.stdin.take().unwrap().write_all(b"local input\n").unwrap();
     assert_eq!(until(|| inherited.0.try_wait().unwrap(), trace).code(), Some(19), "{}", trace());
     assert_eq!(out().replace("\r\n", "\n"), "fixture inherited\ninherited line=local input\n");
-    assert_eq!(e.runs().last().unwrap()["args"], json!(["--settings", e.data.join("claude-hooks.json"), "two words", ""]));
+    assert_eq!(e.runs().last().unwrap()["args"], json!(["--mcp-config", e.data.join("claude-mcp.json"), "--settings", e.data.join("claude-hooks.json"), "two words", ""]));
 
     e.ok(&["settings", "own_terminal", "true"]);
     for mode in ["paste", "plain", "win32"] {
@@ -1422,8 +1444,8 @@ fn owned_terminal_replies_and_interrupts_from_another_process() {
         let records = e.runs();
         let launch = records.last().unwrap();
         let passed = launch["args"].as_array().unwrap();
-        assert_eq!(passed[0], "--settings");
-        assert_eq!(passed[2..], args[3..].iter().map(|a| json!(a)).collect::<Vec<_>>());
+        assert_eq!((passed[0].as_str(), passed[2].as_str()), (Some("--mcp-config"), Some("--settings")));
+        assert_eq!(passed[4..], args[3..].iter().map(|a| json!(a)).collect::<Vec<_>>());
         assert_eq!(launch["cwd"], json!(project));
         assert!(launch["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
         assert_eq!(launch["env"]["CLAUDE_CONFIG_DIR"], json!(e.home.join(".claude-work")));

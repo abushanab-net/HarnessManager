@@ -522,13 +522,15 @@ fn main() {
             tray(app)?;
             watch_runs(app.handle().clone(), state.clone());
             watch_self_update(app.handle().clone());
-            // newer versions of the tools, when asked to look at launch: the Apps item shows how many
+            // newer versions of the tools, when asked to look: at launch and every hour, as for Harness Manager itself
             let (handle, st) = (app.handle().clone(), state.clone());
-            std::thread::spawn(move || {
+            std::thread::spawn(move || loop {
                 let ctx = st.ctx();
                 if ctx.settings.check_updates_at_launch {
                     if let Ok(v) = hrm_core::apps::check(&ctx) { let _ = handle.emit("app-updates", v["updates"].clone()); }
                 }
+                drop(ctx);
+                std::thread::sleep(std::time::Duration::from_secs(3600));
             });
             Ok(())
         })
