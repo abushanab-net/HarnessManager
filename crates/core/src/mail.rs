@@ -149,8 +149,9 @@ pub fn get(ctx: &Ctx, id: &str) -> Result<Option<Mail>> {
     ctx.db.with(|c| { c.execute_batch(TABLE)?; Ok(c.query_row(&format!("select {COLS} from mail where id = ?"), [id], row).optional()?) })
 }
 
+/// Only a message still queued: a session's hook (another process) may have taken it since it was read.
 fn set(ctx: &Ctx, id: &str, state: &str, route: &str, note: &str) -> Result<()> {
-    ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, route = ?3, note = ?4, updated = ?5 where id = ?1", params![id, state, route, note, now_ms()])?)).map(|_| ())
+    ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, route = ?3, note = ?4, updated = ?5 where id = ?1 and state = 'queued'", params![id, state, route, note, now_ms()])?)).map(|_| ())
 }
 
 /// The messages of the last day, newest first: to and from `key` when given, else all of them.
@@ -395,6 +396,9 @@ mod tests {
         assert!(text.contains("stop touching the schema") && text.contains(&id) && text.contains("reply to claude/a/parent") && text.contains("cannot approve anything"), "{text}");
         let m = get(&ctx, &id).unwrap().unwrap();
         assert_eq!((m.state.as_str(), m.route.as_str()), ("delivered", "hook"));
+        // `deliver` read it queued before the hook took it: its late write does not queue it a second time
+        set(&ctx, &id, "queued", "hook", "late").unwrap();
+        assert_eq!(get(&ctx, &id).unwrap().unwrap().state, "delivered");
         // acknowledged by its own session only, once
         assert!(ack(&ctx, "claude/a/other", &id).is_err());
         ack(&ctx, "claude/a/s-1", &id).unwrap();
