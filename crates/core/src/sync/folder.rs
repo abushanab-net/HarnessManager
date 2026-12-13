@@ -108,6 +108,18 @@ pub fn presence(ctx: &Ctx) -> Result<Value> {
     Ok(json!({"at": now, "app_version": env!("CARGO_PKG_VERSION"), "running": running, "accounts": accounts, "tps_5m": total as f64 / 300.0}))
 }
 
+/// Messages between computers through the folder: this computer's post (`mail.json`) written when it changed, every
+/// other computer's read.
+pub fn mail(ctx: &Ctx, root: &Path) -> Result<()> {
+    let file = mine(ctx, root).join("mail.json");
+    let post = crate::mail::post(ctx)?.to_string();
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(&post) { write_atomic(&file, post.as_bytes())?; }
+    for (id, dir) in others(ctx, root) {
+        if let Some(p) = read_json(&dir.join("mail.json")) { crate::mail::take_post(ctx, &id, &p); }
+    }
+    Ok(())
+}
+
 pub fn write_presence(ctx: &Ctx, root: &Path) -> Result<()> {
     if !ctx.settings.sync_presence { return Ok(()); }
     write_atomic(&mine(ctx, root).join("presence.json"), presence(ctx)?.to_string().as_bytes())

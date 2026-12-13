@@ -504,6 +504,7 @@ pub fn round(ctx: &Ctx) -> Result<Value> {
             merge(ctx, root)?;
             crate::sync::vault::folder(ctx, root);
             crate::sync::accounts::folder(ctx, root);
+            if let Err(e) = folder::mail(ctx, root) { crate::log::warn(&format!("mail: the folder: {e:#}")); }
         }
         if ctx.settings.sync_mode == "hub" { crate::sync::hub::round(ctx)?; }
         if ctx.settings.direct_connection { peer::pull_all(ctx); }
@@ -517,11 +518,19 @@ pub fn round(ctx: &Ctx) -> Result<Value> {
     status(ctx)
 }
 
-/// `presence.json` alone, once a minute while the app runs.
+/// `presence.json` and the messages between computers, once a minute while the app runs.
 pub fn presence_tick(ctx: &Ctx) -> Result<()> {
     match ctx.settings.sync_mode.as_str() {
-        "folder" => folder::write_presence(ctx, &folder::root(ctx)?),
-        "hub" => crate::sync::hub::push_presence(ctx),
+        // and the messages between computers the direct connection does not carry, within the minute
+        "folder" => {
+            let root = folder::root(ctx)?;
+            if let Err(e) = folder::mail(ctx, &root) { crate::log::warn(&format!("mail: the folder: {e:#}")); }
+            folder::write_presence(ctx, &root)
+        }
+        "hub" => {
+            if let Err(e) = crate::sync::hub::mail_tick(ctx) { crate::log::warn(&format!("mail: the hub: {e:#}")); }
+            crate::sync::hub::push_presence(ctx)
+        }
         _ => Ok(()),
     }
 }

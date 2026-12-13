@@ -150,17 +150,19 @@ the computer that shares.
 
 ## Messages between sessions
 
-### KL-22. A message for another computer goes only over the direct connection, not through a hub
+### KL-22. A message for another computer that is not connected directly takes up to a minute, while both apps run
 
-**What happens.** `hrm tell <computer>/<tool>/<account>/<id>` and Tell on another computer's session reach it only
-when the two computers can connect directly (the same network, a VPN, or the addresses a hub hands out for that).
-Until then the message waits on this computer and is offered again every ten seconds, for a day.
+**What happens.** `hrm tell <computer>/<tool>/<account>/<id>` and Tell on another computer's session go over the
+direct connection at once when the two computers can connect. Otherwise they go through the hub or the sync folder:
+each computer posts its waiting messages there once a minute (sealed with the ring key on a hub) and reads the
+others', so a message and its receipt each take up to a minute, and only while the Harness Manager app runs on both
+computers (or `hrm computers now` is run). Either way the receiving computer takes it only when **Take messages from
+your other computers** is on there.
 
-**Why.** The hub's mailboxes are made for phones: a mailbox between two computers needs a new route on the hub
-server, so every hub would have to be updated first.
+**Why.** The hub needed no new route: each computer's post rides in its own space on the hub, which every hub
+version keeps, and the hub only answers when asked, so the computers look once a minute.
 
-**What to do.** Fixable: a computer-to-computer mailbox on the hub, sealed with the ring key like the rest of what the
-hub keeps. Until then, turn on **Connect directly** on both computers.
+**What to do.** For delivery within seconds, turn on **Connect directly** on both computers.
 
 ### KL-23. A Codex session takes a message only at its next turn: an idle one is not woken
 
