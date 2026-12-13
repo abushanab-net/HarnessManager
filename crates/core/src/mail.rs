@@ -310,13 +310,60 @@ pub fn push(ctx: &Ctx, id: &str) {
     let Ok(Some(m)) = get(ctx, id) else { return };
     if m.device.is_empty() || m.state != "queued" { return; }
     let name = crate::journal::device_names(ctx).get(&m.device).cloned().unwrap_or_else(|| m.device.clone());
-    let env = json!({"id": m.id, "to": m.to, "text": m.text, "from": m.from, "from_label": m.from_label, "expires": m.expires,
-        "from_device": ctx.db.device, "from_name": ctx.settings.device_name});
-    let r = match crate::sync::peer::client::send_mail(ctx, &m.device, &env) {
+    let r = match crate::sync::peer::client::send_mail(ctx, &m.device, &envelope(ctx, &m)) {
         Ok(r) => set(ctx, id, r["state"].as_str().unwrap_or("queued"), &format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("")),
         Err(e) => set(ctx, id, "queued", &name, &crate::util::truncate(&format!("{name} did not take it yet: {e:#}"), 300)),
     };
     if let Err(e) = r { crate::log::warn(&format!("mail: {id}: {e:#}")); }
+}
+
+fn envelope(ctx: &Ctx, m: &Mail) -> Value {
+    json!({"id": m.id, "to": m.to, "to_device": m.device, "text": m.text, "from": m.from, "from_label": m.from_label, "expires": m.expires,
+        "from_device": ctx.db.device, "from_name": ctx.settings.device_name})
+}
+
+/// What this computer posts through the sync (the hub or the folder) for computers the direct connection does not
+/// reach: its outbound messages still queued, the receipts of the messages it took from others in the last day, and
+/// whether it takes messages at all.
+pub fn post(ctx: &Ctx) -> Result<Value> {
+    expire(ctx)?;
+    let (out, took): (Vec<Mail>, Vec<Mail>) = ctx.db.with(|c| {
+        c.execute_batch(TABLE)?;
+        let q = |sql: &str| -> rusqlite::Result<Vec<Mail>> { c.prepare(&format!("select {COLS} from mail where {sql} order by created"))?.query_map([now_ms()], row)?.collect() };
+        Ok((q("device <> '' and state = 'queued' and expires > ?1")?, q(&format!("origin <> '' and created > ?1 - {KEPT_MS}"))?))
+    })?;
+    let receipts: serde_json::Map<String, Value> = took.iter().map(|m| (m.id.clone(), json!({"to": m.origin, "state": m.state, "route": m.route, "note": m.note}))).collect();
+    Ok(json!({"mail": out.iter().map(|m| envelope(ctx, m)).collect::<Vec<_>>(), "receipts": receipts, "takes_mail": ctx.settings.messages_from_computers}))
+}
+
+/// Another computer's post (`from`, its device id): the messages for this computer kept and carried, once each, while
+/// it takes messages; the receipts of this computer's own messages to it brought back.
+pub fn take_post(ctx: &Ctx, from: &str, post: &Value) {
+    let me = &ctx.db.device;
+    for env in post["mail"].as_array().into_iter().flatten() {
+        if env["to_device"].as_str() != Some(me) || env["from_device"].as_str() != Some(from) || !ctx.settings.messages_from_computers { continue; }
+        // kept once by its id: a message seen again in a later post (or also come over the direct connection) is not carried twice
+        let id = env["id"].as_str().unwrap_or("");
+        if get(ctx, id).ok().flatten().is_some() { continue; }
+        if let Err(e) = receive(ctx, env) { crate::log::warn(&format!("mail: from {from}: {e:#}")); }
+    }
+    let name = crate::journal::device_names(ctx).get(from).cloned().unwrap_or_else(|| from.to_string());
+    let mine: Vec<Mail> = ctx.db.read(|c| {
+        let mut st = c.prepare(&format!("select {COLS} from mail where device = ?1 and state in ('queued', 'delivered') and origin = ''"))?;
+        let v = st.query_map([from], row)?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }).unwrap_or_default();
+    for m in mine {
+        let r = &post["receipts"][&m.id];
+        let (state, route, note) = match r["state"].as_str() {
+            Some(s) if r["to"].as_str() == Some(me) => (s.to_string(), format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("").to_string()),
+            _ if post["takes_mail"] == false && m.state == "queued" => (m.state.clone(), m.route.clone(), format!("{name} does not take messages from your other computers: turn it on there in Computers")),
+            _ => continue,
+        };
+        if (state.as_str(), route.as_str(), note.as_str()) != (m.state.as_str(), m.route.as_str(), m.note.as_str()) {
+            let _ = ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, route = ?3, note = ?4, updated = ?5 where id = ?1", params![m.id, state, route, note, now_ms()])?));
+        }
+    }
 }
 
 /// A message another computer offers (`/v1/mail`): kept once by its id, then carried here. Answers its receipt.
@@ -436,5 +483,63 @@ mod tests {
             assert!(receive(&ctx, &env).is_err(), "{env}");
         }
         assert!(receipt(&ctx, "m1").unwrap().is_none());
+    }
+
+    /// Two computers that share only the sync folder, never connected directly: a message for B's session waits in A's
+    /// post until B takes messages from your other computers, reaches B once, and its receipt comes back to A the same way.
+    #[test]
+    fn a_message_goes_through_the_sync_folder_when_the_computers_never_connect_directly() {
+        std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id()));
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let synced = |name: &str| {
+            let mut c = Ctx::open_at(&t.path().join(name), &t.path().join("home")).unwrap();
+            (c.settings.device_name, c.settings.sync_mode, c.settings.sync_folder) = (name.into(), "folder".into(), shared.display().to_string());
+            c.save_settings().unwrap();
+            Ctx::open_at(&t.path().join(name), &t.path().join("home")).unwrap()
+        };
+        let (a, mut b) = (synced("A"), synced("B"));
+        struct Keys(Vec<String>);
+        impl Drop for Keys { fn drop(&mut self) { for id in &self.0 { let _ = crate::secrets::delete(&crate::sync::peer::identity::target(id)); } } }
+        let _k = Keys(vec![a.settings.device_id.clone(), b.settings.device_id.clone()]);
+        let mut reg = b.registry().unwrap();
+        reg.add_profile(crate::registry::Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
+            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+        b.save_registry(&reg).unwrap();
+        let cwd = t.path().join("app");
+        let f = b.home.join(".claude").join("projects").join(crate::harness::claude::project_dir_name(&cwd)).join("s-9.jsonl");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, format!("{}\n", json!({"type": "user", "sessionId": "s-9", "cwd": cwd, "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "build it"}}))).unwrap();
+        let tick = |c: &Ctx| crate::journal::presence_tick(c).unwrap();
+        for c in [&a, &b, &a] { crate::journal::round(c).unwrap(); }
+        let m = send(&a, &resolve(&a, "B/claude/work/s-9").unwrap(), "stop and commit", &Sender::you()).unwrap();
+        assert_eq!(m.state, "queued");
+        tick(&a);
+        tick(&b);
+        assert!(get(&b, &m.id).unwrap().is_none(), "B does not take messages from your other computers yet");
+        tick(&a);
+        assert!(get(&a, &m.id).unwrap().unwrap().note.contains("does not take messages from your other computers"));
+        b.settings.messages_from_computers = true;
+        b.save_settings().unwrap();
+        let b = Ctx::open_at(&b.data, &b.home).unwrap();
+        tick(&b);
+        tick(&b);
+        let on_b = get(&b, &m.id).unwrap().expect("kept on B");
+        assert_eq!((on_b.state.as_str(), on_b.route.as_str(), on_b.from_label.as_str()), ("queued", "hook", "you, through Harness Manager on A"));
+        assert_eq!(b.db.with(|c| Ok(c.query_row("select count(*) from mail", [], |r| r.get::<_, i64>(0))?)).unwrap(), 1, "kept once");
+        tick(&a);
+        assert_eq!(get(&a, &m.id).unwrap().unwrap().route, "B: hook");
+        // the session takes it on B, then acknowledges it: A follows
+        let c = Connection::open(b.data.join("hm.db")).unwrap();
+        assert_eq!(take(&c, "claude/work/s-9", "hook").unwrap().len(), 1);
+        tick(&b);
+        tick(&a);
+        assert_eq!(get(&a, &m.id).unwrap().unwrap().state, "delivered");
+        ack(&b, "claude/work/s-9", &m.id).unwrap();
+        tick(&b);
+        tick(&a);
+        assert_eq!(get(&a, &m.id).unwrap().unwrap().state, "acked");
+        assert!(post(&a).unwrap()["mail"].as_array().unwrap().is_empty(), "no longer offered");
     }
 }
