@@ -1202,7 +1202,7 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
 }
 
 /// One session's row in the index.
-fn session_row(ctx: &Ctx, reg: &Registry, profile: &str, session_id: &str) -> Result<SessionMeta> {
+pub(crate) fn session_row(ctx: &Ctx, reg: &Registry, profile: &str, session_id: &str) -> Result<SessionMeta> {
     let f = SessionFilter { profile: Some(profile.into()), id: Some(session_id.into()), ..Default::default() };
     // this computer's own copy first: a session continued from another computer shares its id with the row from there
     let find = || -> Result<Option<SessionMeta>> { let list = sessions(ctx, &f)?; Ok(list.iter().find(|s| s.device == ctx.db.device).or_else(|| list.first()).cloned()) };
@@ -1746,14 +1746,14 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
 }
 
 /// The Computers settings changed and saved, for `hrm computers set` and the window: `{device_name?, sync_mode?,
-/// sync_folder?, sync_transcripts?, sync_presence?, direct_connection?, listen_port?}`; the context comes back with
+/// sync_folder?, sync_transcripts?, sync_presence?, direct_connection?, messages_from_computers?, listen_port?}`; the context comes back with
 /// them. Any other key (a hub's address is set by joining it) and a value of the wrong type are refused: the
 /// journal passes over both, and the change would be reported as saved.
 pub fn computers_set(ctx: &Ctx, a: &serde_json::Value) -> Result<Ctx> {
     for (k, v) in a.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
         let fits = match k.as_str() {
             "device_name" | "sync_mode" | "sync_folder" => v.is_string(),
-            "sync_transcripts" | "sync_presence" | "direct_connection" => v.is_boolean(),
+            "sync_transcripts" | "sync_presence" | "direct_connection" | "messages_from_computers" => v.is_boolean(),
             "listen_port" => v.is_i64(),
             _ => bail!("{k} is not one of the Computers settings"),
         };

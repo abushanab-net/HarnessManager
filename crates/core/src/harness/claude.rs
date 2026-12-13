@@ -311,7 +311,16 @@ impl Harness for Claude {
         ));
         if !subcommand {
             match crate::hooks::settings_args(ctx, args) {
-                Ok(Some(s)) => { spec.args.splice(0..0, s); }
+                Ok(Some(s)) => {
+                    spec.args.splice(0..0, s);
+                    // with the hooks only: they tell the server which session it serves. First: `--mcp-config` takes
+                    // every value up to the next option
+                    match crate::mail::mcp::claude_args(ctx) {
+                        Ok(Some(m)) => { spec.args.splice(0..0, m); }
+                        Ok(None) => {}
+                        Err(e) => crate::log::warn(&format!("{}: the Harness Manager MCP server was skipped: {e:#}", p.name)),
+                    }
+                }
                 Ok(None) => {}
                 Err(e) => crate::log::warn(&format!("{}: Claude Code hooks were skipped: {e:#}", p.name)),
             }

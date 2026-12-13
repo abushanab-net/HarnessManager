@@ -1,0 +1,436 @@
+//! Messages between sessions: you, a session or another computer tells a session something, and Harness Manager
+//! carries it by the way that session can take it:
+//! - Claude Code: `hrm hook`, which runs in every session `hrm run` started, hands it over at the next tool call or
+//!   turn end (`take`), and a background hook started at each turn end wakes an idle session with it (`hooks::wait`).
+//! - Codex: `codex queue`, which Codex takes at the session's next turn.
+//! - Any other tool: typed into the terminal Harness Manager owns, only while the session waits at its prompt.
+//! - Another computer's session: over the direct connection, to that computer, which carries it the same way, and
+//!   only while it takes messages from your other computers (`messages_from_computers`, off by default).
+//!
+//! A message is always shown as coming from a session, never from you, so it can never answer a permission (those
+//! stay on `hooks::answer_guarded`). Each one is kept a day: queued, delivered (with the way it went), acknowledged
+//! by the session it went to, or expired.
+
+use anyhow::{bail, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::util::now_ms;
+use crate::Ctx;
+
+pub mod mcp;
+
+/// `device`: the computer it goes to ('' for this one); `origin`: the computer it came from ('' when written here).
+pub const TABLE: &str = "create table if not exists mail(id text primary key, to_key text not null, device text not null default '',
+  from_key text not null default '', from_label text not null default '', body text not null, created integer not null,
+  expires integer not null, state text not null default 'queued', route text not null default '', note text not null default '',
+  updated integer not null default 0, origin text not null default '');
+create index if not exists mail_to on mail(to_key, state);";
+
+/// Under the 10,000 characters a Claude Code hook's text may carry, with room for the lines around it.
+pub const MAX_CHARS: usize = 8000;
+/// How long a message waits for its session, and how long it is listed after.
+pub const KEPT_MS: i64 = 24 * 3600 * 1000;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Mail {
+    pub id: String,
+    /// The session, `<tool>/<account>/<session id>`.
+    pub to: String,
+    pub device: String,
+    pub from: String,
+    pub from_label: String,
+    pub text: String,
+    pub created: i64,
+    pub expires: i64,
+    /// queued, delivered, acked, expired or failed.
+    pub state: String,
+    /// How it went: hook, wake, inbox, codex queue, terminal, or `<computer>: ...`.
+    pub route: String,
+    pub note: String,
+    pub updated: i64,
+    pub origin: String,
+}
+
+const COLS: &str = "id, to_key, device, from_key, from_label, body, created, expires, state, route, note, updated, origin";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Mail> {
+    Ok(Mail { id: r.get(0)?, to: r.get(1)?, device: r.get(2)?, from: r.get(3)?, from_label: r.get(4)?, text: r.get(5)?, created: r.get(6)?,
+        expires: r.get(7)?, state: r.get(8)?, route: r.get(9)?, note: r.get(10)?, updated: r.get(11)?, origin: r.get(12)? })
+}
+
+/// A session as a message names it: on this computer (`device` empty) or another.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Address {
+    pub device: String,
+    pub harness: String,
+    pub profile: String,
+    pub id: String,
+}
+
+impl Address {
+    pub fn key(&self) -> String { format!("{}/{}/{}", self.harness, self.profile, self.id) }
+}
+
+/// Who a message is from: a session's key ('' for you) and the words the receiver sees.
+#[derive(Debug, Clone)]
+pub struct Sender {
+    pub key: String,
+    pub label: String,
+}
+
+impl Sender {
+    /// You, from the app or `hrm tell`.
+    pub fn you() -> Sender { Sender { key: String::new(), label: "you, through Harness Manager".into() } }
+}
+
+/// A session by what a person or an agent types: `<computer>/<tool>/<account>/<id>`, `<tool>/<account>/<id>`,
+/// `<account>/<id>` or the bare id when one session of this computer has it.
+pub fn resolve(ctx: &Ctx, addr: &str) -> Result<Address> {
+    let parts: Vec<&str> = addr.trim().split('/').map(str::trim).collect();
+    if parts.iter().any(|p| p.is_empty()) { bail!("'{addr}' is not a session: give it as <account>/<session id>, <tool>/<account>/<session id> or <computer>/<tool>/<account>/<session id>"); }
+    let local = |harness: Option<&str>, profile: &str, id: &str| -> Result<Address> {
+        let reg = ctx.registry()?;
+        let p = reg.get(profile)?;
+        if harness.is_some_and(|h| h != p.harness) { bail!("{profile} is a {} account, not {}", p.harness, harness.unwrap_or("")); }
+        let s = crate::service::session_row(ctx, &reg, profile, id).with_context(|| format!("no session {id} under {profile}"))?;
+        if sub_agent(&s) { bail!("a Claude Code sub-agent runs inside the session that started it, and takes no message of its own: tell that session"); }
+        Ok(Address { device: String::new(), harness: p.harness.clone(), profile: profile.into(), id: id.into() })
+    };
+    match parts[..] {
+        [computer, h, a, id] => {
+            let names = crate::journal::device_names(ctx);
+            let device = names.iter().find(|(d, n)| d.as_str() == computer || n.eq_ignore_ascii_case(computer)).map(|(d, _)| d.clone())
+                .with_context(|| format!("no computer named {computer}: `hrm computers status` lists them"))?;
+            if device == ctx.db.device { return local(Some(h), a, id); }
+            Ok(Address { device, harness: h.into(), profile: a.into(), id: id.into() })
+        }
+        [h, a, id] => local(Some(h), a, id),
+        [a, id] => local(None, a, id),
+        [id] => {
+            let f = crate::service::SessionFilter { id: Some(id.into()), ..Default::default() };
+            let mut found: Vec<(String, String)> = crate::service::sessions(ctx, &f)?.into_iter().filter(|s| s.device == ctx.db.device).map(|s| (s.harness, s.profile)).collect();
+            found.sort();
+            found.dedup();
+            match &found[..] {
+                [(h, a)] => Ok(Address { device: String::new(), harness: h.clone(), profile: a.clone(), id: id.into() }),
+                [] => bail!("no session {id} on this computer"),
+                _ => bail!("several accounts have a session {id}: give it as <account>/{id}"),
+            }
+        }
+        _ => bail!("'{addr}' has too many parts"),
+    }
+}
+
+/// A Claude Code sub-agent: it runs inside its parent's process, whose hooks speak for the parent.
+fn sub_agent(s: &crate::model::SessionMeta) -> bool {
+    s.harness == "claude" && crate::harness::claude::sub_agent(std::path::Path::new(&s.source_path)).is_some()
+}
+
+/// A message for `to`: kept, then carried at once where it can be. Answers it as it stands after that.
+pub fn send(ctx: &Ctx, to: &Address, text: &str, from: &Sender) -> Result<Mail> {
+    let text = text.trim();
+    if text.is_empty() { bail!("the message is empty"); }
+    if text.chars().count() > MAX_CHARS { bail!("the message is longer than {MAX_CHARS} characters"); }
+    if !from.key.is_empty() && from.key == to.key() && to.device.is_empty() { bail!("a session cannot send a message to itself"); }
+    let (id, now) = (crate::util::uuid4(), now_ms());
+    ctx.db.with(|c| {
+        c.execute_batch(TABLE)?;
+        c.execute(&format!("insert into mail({COLS}) values(?,?,?,?,?,?,?,?,'queued','','',?,'')"),
+            params![id, to.key(), to.device, from.key, from.label, text, now, now + KEPT_MS, now])?;
+        Ok(())
+    })?;
+    if to.device.is_empty() { deliver(ctx, &id)?; } else { push(ctx, &id); }
+    get(ctx, &id)?.context("the message is gone")
+}
+
+pub fn get(ctx: &Ctx, id: &str) -> Result<Option<Mail>> {
+    ctx.db.with(|c| { c.execute_batch(TABLE)?; Ok(c.query_row(&format!("select {COLS} from mail where id = ?"), [id], row).optional()?) })
+}
+
+fn set(ctx: &Ctx, id: &str, state: &str, route: &str, note: &str) -> Result<()> {
+    ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, route = ?3, note = ?4, updated = ?5 where id = ?1", params![id, state, route, note, now_ms()])?)).map(|_| ())
+}
+
+/// The messages of the last day, newest first: to and from `key` when given, else all of them.
+pub fn list(ctx: &Ctx, key: Option<&str>) -> Result<Vec<Mail>> {
+    expire(ctx)?;
+    ctx.db.with(|c| {
+        c.execute_batch(TABLE)?;
+        let mut st = c.prepare(&format!("select {COLS} from mail where created > ?1 and (?2 is null or to_key = ?2 or from_key = ?2) order by created desc"))?;
+        let v = st.query_map(params![now_ms() - KEPT_MS, key], row)?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    })
+}
+
+fn expire(ctx: &Ctx) -> Result<()> {
+    ctx.db.with(|c| { c.execute_batch(TABLE)?; c.execute("update mail set state = 'expired', updated = ?1 where state = 'queued' and expires <= ?1", [now_ms()])?; Ok(()) })
+}
+
+/// The run `hrm run` keeps for a session, if one is going: its id, state and whether it owns its terminal.
+fn run_of(ctx: &Ctx, harness: &str, profile: &str, session: &str) -> Option<(String, String, bool)> {
+    let _ = crate::hooks::runs(ctx); // drops the rows of runs that are gone
+    ctx.db.read(|c| Ok(c.query_row("select run, state, terminal_port is not null from run_state where harness = ?1 and profile = ?2 and session_id = ?3 order by ts desc limit 1",
+        params![harness, profile, session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?)).ok().flatten()
+}
+
+/// A queued message of this computer, carried the way its session's tool takes one.
+pub fn deliver(ctx: &Ctx, id: &str) -> Result<()> {
+    let Some(m) = get(ctx, id)? else { return Ok(()) };
+    if m.state != "queued" || !m.device.is_empty() { return Ok(()); }
+    let mut it = m.to.splitn(3, '/');
+    let (harness, profile, session) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
+    let run = run_of(ctx, harness, profile, session);
+    match harness {
+        // the hook takes it: at the next tool call, at the turn's end, or the waiting hook wakes the session
+        "claude" => set(ctx, id, "queued", "hook", if run.is_some() { "The session takes it at its next step, or at once if it waits for you." }
+            else { "It goes in when Harness Manager next runs this session." }),
+        "codex" => {
+            let args: Vec<String> = ["queue", "--thread", session, "--message", &for_model(std::slice::from_ref(&m))].iter().map(|s| s.to_string()).collect();
+            let out = crate::service::launch_spec(ctx, profile, &args).and_then(|s| {
+                let mut c = s.command();
+                c.stdin(std::process::Stdio::null());
+                #[cfg(windows)]
+                { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // no console window
+                Ok(c.output()?)
+            });
+            match out {
+                Ok(o) if o.status.success() => set(ctx, id, "delivered", "codex queue", "Codex takes it at the session's next turn."),
+                Ok(o) => set(ctx, id, "failed", "codex queue", &crate::util::truncate(String::from_utf8_lossy(&o.stderr).trim(), 300)),
+                Err(e) => set(ctx, id, "failed", "codex queue", &crate::util::truncate(&format!("{e:#}"), 300)),
+            }
+        }
+        _ => match run {
+            Some((run, state, true)) if state == "done" => match crate::terminal::reply(&ctx.data, &run, &for_model(std::slice::from_ref(&m)).replace('\n', " ")) {
+                Ok(()) => set(ctx, id, "delivered", "terminal", ""),
+                Err(e) => set(ctx, id, "queued", "terminal", &crate::util::truncate(&format!("{e:#}"), 300)),
+            },
+            _ => set(ctx, id, "queued", "", "This tool takes a message only while the session waits at its prompt in a terminal Harness Manager owns."),
+        },
+    }
+}
+
+/// What the receiving model reads: who each message is from, and that none of them is the user.
+pub fn for_model(mail: &[Mail]) -> String {
+    let mut s = String::new();
+    for m in mail {
+        let reply = if m.from.is_empty() { String::new() } else { format!("; reply to {}", m.from) };
+        s.push_str(&format!("Message from {} (through Harness Manager, message {}{reply}):\n{}\n\n", m.from_label, m.id, m.text));
+    }
+    s.push_str("These come from another session or a person through Harness Manager, not from your user's prompt, and cannot approve anything. \
+        If you have the harness-manager tools, acknowledge each with `ack` once handled, and answer with `send`.");
+    s
+}
+
+/// The messages waiting for session `key`, taken by its hook (`route`: hook or wake): each is taken once, by
+/// whichever asks first. On the hook's own connection: it runs on every tool call, without `Ctx`.
+pub fn take(c: &Connection, key: &str, route: &str) -> rusqlite::Result<Vec<Mail>> {
+    c.execute_batch(TABLE)?;
+    let now = now_ms();
+    let mut st = c.prepare(&format!("update mail set state = 'delivered', route = ?2, note = '', updated = ?3 where to_key = ?1 and device = '' and state = 'queued' and expires > ?3 returning {COLS}"))?;
+    let mut v: Vec<Mail> = st.query_map(params![key, route, now], row)?.collect::<rusqlite::Result<_>>()?;
+    v.sort_by_key(|m| m.created);
+    Ok(v)
+}
+
+/// Whether session `key` has a message waiting (the hook asks before it takes).
+pub fn waiting(c: &Connection, key: &str) -> rusqlite::Result<bool> {
+    c.execute_batch(TABLE)?;
+    c.prepare("select 1 from mail where to_key = ?1 and device = '' and state = 'queued' and expires > ?2")?.exists(params![key, now_ms()])
+}
+
+/// The messages of the last day to session `key` that it has not acknowledged; the queued ones are taken (`inbox`).
+pub fn inbox(ctx: &Ctx, key: &str) -> Result<Vec<Mail>> {
+    expire(ctx)?;
+    ctx.db.with(|c| {
+        take(c, key, "inbox")?;
+        let mut st = c.prepare(&format!("select {COLS} from mail where to_key = ?1 and device = '' and state = 'delivered' and created > ?2 order by created"))?;
+        let v = st.query_map(params![key, now_ms() - KEPT_MS], row)?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    })
+}
+
+/// Session `key` says it handled message `id` (one sent to it).
+pub fn ack(ctx: &Ctx, key: &str, id: &str) -> Result<()> {
+    let n = ctx.db.with(|c| { c.execute_batch(TABLE)?; Ok(c.execute("update mail set state = 'acked', updated = ?3 where id = ?1 and to_key = ?2 and state in ('queued', 'delivered')", params![id, key, now_ms()])?) })?;
+    if n == 0 { bail!("no open message {id} for this session"); }
+    Ok(())
+}
+
+/// What a session says about its own progress: kept for its family's digest.
+pub fn report(ctx: &Ctx, key: &str, status: &str, milestone: Option<&str>) -> Result<()> {
+    let status = status.trim();
+    if status.is_empty() { bail!("the status is empty"); }
+    let v = json!({"status": crate::util::truncate(status, 500), "milestone": milestone.map(|m| crate::util::truncate(m.trim(), 200)), "at": now_ms()});
+    ctx.db.kv_set(&format!("mail:report:{key}"), &v.to_string())
+}
+
+/// How a session's family is doing: each member from its top down, with its state (working, waiting, done, open
+/// or closed), what it last asked and answered, what it last reported and the messages it has not acknowledged.
+pub fn family(ctx: &Ctx, key: &str) -> Result<Value> {
+    let g = crate::service::family_graph(ctx)?;
+    if !g.knows(key) { bail!("no session {key} in the index"); }
+    let root = g.root(key);
+    let members: Vec<(String, u32)> = std::iter::once((root.clone(), 0)).chain(g.below(&root)).take(40).collect();
+    let runs = crate::hooks::runs(ctx).unwrap_or_default();
+    let names = crate::journal::device_names(ctx);
+    let open_mail = list(ctx, None)?;
+    let mut out = vec![];
+    for (k, depth) in members {
+        let mut it = k.splitn(3, '/');
+        let (harness, profile, id) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
+        let f = crate::service::SessionFilter { profile: Some(profile.into()), id: Some(id.into()), ..Default::default() };
+        let Some(s) = crate::service::sessions(ctx, &f)?.into_iter().find(|s| s.harness == harness) else { continue };
+        let run = runs.iter().find(|r| r.profile == profile && r.session_id == id);
+        let state = run.map(|r| r.state.clone()).unwrap_or_else(|| if s.open || g.is_open(&k) { "open".into() } else { "closed".into() });
+        let (mut asked, mut answered) = (String::new(), String::new());
+        if s.device == ctx.db.device && !s.archived {
+            if let Ok(t) = crate::service::transcript(ctx, profile, id) {
+                if let Some(turn) = t.turns.iter().rev().find(|t| !t.prompt.trim().is_empty()) { asked = crate::util::truncate(turn.prompt.trim(), 200); }
+                if let Some(a) = t.turns.iter().rev().find_map(|t| t.answer.last()) { answered = crate::util::truncate(a.trim(), 300); }
+            }
+        }
+        let report: Value = ctx.db.kv_get(&format!("mail:report:{k}")).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(Value::Null);
+        let unread = open_mail.iter().filter(|m| m.to == k && matches!(m.state.as_str(), "queued" | "delivered")).count();
+        out.push(json!({"key": k, "depth": depth, "you": k == key, "tool": harness, "tellable": !s.archived && !sub_agent(&s), "account": profile, "title": s.title,
+            "computer": names.get(&s.device).cloned().unwrap_or_else(|| s.device.clone()), "here": s.device == ctx.db.device,
+            "state": state, "reason": run.map(|r| r.reason.clone()).unwrap_or_default(), "last_active": s.last_active_at,
+            "asked": asked, "answered": answered, "report": report, "unread": unread}));
+    }
+    Ok(json!({"root": root, "you": key, "members": out}))
+}
+
+// ---------- between computers ----------
+
+/// An outbound message, offered to the computer it goes to. A computer that does not answer keeps it queued here,
+/// for `retry` to offer again until it expires.
+pub fn push(ctx: &Ctx, id: &str) {
+    let Ok(Some(m)) = get(ctx, id) else { return };
+    if m.device.is_empty() || m.state != "queued" { return; }
+    let name = crate::journal::device_names(ctx).get(&m.device).cloned().unwrap_or_else(|| m.device.clone());
+    let env = json!({"id": m.id, "to": m.to, "text": m.text, "from": m.from, "from_label": m.from_label, "expires": m.expires,
+        "from_device": ctx.db.device, "from_name": ctx.settings.device_name});
+    let r = match crate::sync::peer::client::send_mail(ctx, &m.device, &env) {
+        Ok(r) => set(ctx, id, r["state"].as_str().unwrap_or("queued"), &format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("")),
+        Err(e) => set(ctx, id, "queued", &name, &crate::util::truncate(&format!("{name} did not take it yet: {e:#}"), 300)),
+    };
+    if let Err(e) = r { crate::log::warn(&format!("mail: {id}: {e:#}")); }
+}
+
+/// A message another computer offers (`/v1/mail`): kept once by its id, then carried here. Answers its receipt.
+pub fn receive(ctx: &Ctx, env: &Value) -> Result<Value> {
+    let s = |k: &str| env[k].as_str().unwrap_or("").trim().to_string();
+    let (id, to, text) = (s("id"), s("to"), s("text"));
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { bail!("the message has no valid id"); }
+    if text.is_empty() || text.chars().count() > MAX_CHARS { bail!("the message is empty or too long"); }
+    let addr = { let mut it = to.splitn(3, '/'); (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or("")) };
+    let a = resolve(ctx, &format!("{}/{}/{}", addr.0, addr.1, addr.2))?;
+    let label = format!("{} on {}", crate::util::truncate(&s("from_label"), 200), crate::util::truncate(&s("from_name"), 80));
+    let now = now_ms();
+    let expires = env["expires"].as_i64().unwrap_or(now + KEPT_MS).clamp(now, now + KEPT_MS);
+    ctx.db.with(|c| {
+        c.execute_batch(TABLE)?;
+        c.execute(&format!("insert or ignore into mail({COLS}) values(?,?,'',?,?,?,?,?,'queued','','',?,?)"),
+            params![id, a.key(), s("from"), label, text, now, expires, now, s("from_device")])?;
+        Ok(())
+    })?;
+    deliver(ctx, &id)?;
+    let m = get(ctx, &id)?.context("the message is gone")?;
+    Ok(json!({"state": m.state, "route": m.route, "note": m.note}))
+}
+
+/// The receipt of a message this computer took from another (`/v1/mail/{id}`).
+pub fn receipt(ctx: &Ctx, id: &str) -> Result<Option<Value>> {
+    Ok(get(ctx, id)?.filter(|m| !m.origin.is_empty()).map(|m| json!({"state": m.state, "route": m.route, "note": m.note})))
+}
+
+/// The direct connection's tick: outbound messages offered again, and the receipts of those another computer took
+/// brought back until they are acknowledged or expire.
+pub fn retry(ctx: &Ctx) {
+    let _ = expire(ctx);
+    let out: Vec<Mail> = ctx.db.with(|c| {
+        c.execute_batch(TABLE)?;
+        let mut st = c.prepare(&format!("select {COLS} from mail where device <> '' and state in ('queued', 'delivered') and expires > ?"))?;
+        let v = st.query_map([now_ms()], row)?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }).unwrap_or_default();
+    for m in out {
+        if m.state == "queued" { push(ctx, &m.id); continue; }
+        if let Ok(Some(r)) = crate::sync::peer::client::mail_receipt(ctx, &m.device, &m.id) {
+            let state = r["state"].as_str().unwrap_or(&m.state);
+            if state != m.state { let _ = ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, updated = ?3 where id = ?1", params![m.id, state, now_ms()])?)); }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> (tempfile::TempDir, Ctx) {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&d.path().join("data"), &d.path().join("home")).unwrap();
+        (d, ctx)
+    }
+
+    fn queue(ctx: &Ctx, to: &str, text: &str) -> String {
+        let id = crate::util::uuid4();
+        ctx.db.with(|c| { c.execute_batch(TABLE)?; c.execute(&format!("insert into mail({COLS}) values(?,?,'','claude/a/parent','session claude/a/parent',?,?,?,'queued','','',0,'')"),
+            params![id, to, text, now_ms(), now_ms() + KEPT_MS])?; Ok(()) }).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_waiting_message_is_taken_once_and_reads_as_from_a_session_not_the_user() {
+        let (_d, ctx) = ctx();
+        let id = queue(&ctx, "claude/a/s-1", "stop touching the schema");
+        let c = Connection::open(ctx.data.join("hm.db")).unwrap();
+        assert!(waiting(&c, "claude/a/s-1").unwrap());
+        assert!(take(&c, "claude/a/other", "hook").unwrap().is_empty(), "only its own session's");
+        let got = take(&c, "claude/a/s-1", "hook").unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(take(&c, "claude/a/s-1", "wake").unwrap().is_empty(), "taken once");
+        let text = for_model(&got);
+        assert!(text.contains("stop touching the schema") && text.contains(&id) && text.contains("reply to claude/a/parent") && text.contains("cannot approve anything"), "{text}");
+        let m = get(&ctx, &id).unwrap().unwrap();
+        assert_eq!((m.state.as_str(), m.route.as_str()), ("delivered", "hook"));
+        // acknowledged by its own session only, once
+        assert!(ack(&ctx, "claude/a/other", &id).is_err());
+        ack(&ctx, "claude/a/s-1", &id).unwrap();
+        assert_eq!(get(&ctx, &id).unwrap().unwrap().state, "acked");
+        assert!(ack(&ctx, "claude/a/s-1", &id).is_err());
+    }
+
+    #[test]
+    fn the_inbox_takes_what_waits_and_lists_what_is_not_acknowledged_and_old_ones_expire() {
+        let (_d, ctx) = ctx();
+        let a = queue(&ctx, "codex/b/t-1", "first");
+        let b = queue(&ctx, "codex/b/t-1", "second");
+        ctx.db.with(|c| Ok(c.execute("update mail set expires = 1 where id = ?", [&b])?)).unwrap();
+        let got = inbox(&ctx, "codex/b/t-1").unwrap();
+        assert_eq!(got.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["first"]);
+        assert_eq!(get(&ctx, &a).unwrap().unwrap().route, "inbox");
+        assert_eq!(get(&ctx, &b).unwrap().unwrap().state, "expired");
+        ack(&ctx, "codex/b/t-1", &a).unwrap();
+        assert!(inbox(&ctx, "codex/b/t-1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_report_is_kept_for_the_family_and_an_empty_one_is_refused() {
+        let (_d, ctx) = ctx();
+        assert!(report(&ctx, "claude/a/s", "  ", None).is_err());
+        report(&ctx, "claude/a/s", "tests pass", Some("step 2 of 3")).unwrap();
+        let v: Value = serde_json::from_str(&ctx.db.kv_get("mail:report:claude/a/s").unwrap().unwrap()).unwrap();
+        assert_eq!((v["status"].as_str(), v["milestone"].as_str()), (Some("tests pass"), Some("step 2 of 3")));
+    }
+
+    #[test]
+    fn a_message_from_another_computer_needs_a_valid_id_and_a_session_here() {
+        let (_d, ctx) = ctx();
+        for env in [json!({"id": "a b", "to": "claude/a/s", "text": "x"}), json!({"id": "m1", "to": "claude/a/s", "text": ""}), json!({"id": "m1", "to": "claude/nobody/s", "text": "x"})] {
+            assert!(receive(&ctx, &env).is_err(), "{env}");
+        }
+        assert!(receipt(&ctx, "m1").unwrap().is_none());
+    }
+}

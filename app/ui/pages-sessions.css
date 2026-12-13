@@ -507,3 +507,7 @@ svg.a-track rect { fill: var(--ac); }
 .a-spawn .t { font-weight: 700; color: var(--ink-primary); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-spawn .t:hover { color: var(--ac-ink); text-decoration: underline; }
 .a-spawn .sub { font-size: var(--fs-tiny); color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Family status: one block per related session, indented by its depth */
+.fs-row { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-radius: 10px; min-width: 0; }
+.fs-row + .fs-row { border-top: 1px solid var(--line-subtle); }
+.fs-row .row { display: flex; align-items: center; gap: 8px; min-width: 0; }

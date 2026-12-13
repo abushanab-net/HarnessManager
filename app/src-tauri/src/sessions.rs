@@ -111,6 +111,21 @@ pub fn session_rename(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { ser
 
 pub fn transcripts_status(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_core::transcripts::status(ctx) }
 
+// Tell: a message to a session from you (`to`: <tool>/<account>/<id>, with <computer>/ in front for another computer)
+pub fn session_tell(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    let to = hrm_core::mail::resolve(ctx, &s(a, "to")?)?;
+    Ok(json!(hrm_core::mail::send(ctx, &to, &s(a, "text")?, &hrm_core::mail::Sender::you())?))
+}
+
+// how a session's family is doing (`key`: <tool>/<account>/<id>), and the messages of the last day to and from it
+pub fn family_status(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    let f = hrm_core::mail::family(ctx, &s(a, "key")?)?;
+    let keys: Vec<&str> = f["members"].as_array().into_iter().flatten().filter_map(|m| m["key"].as_str()).collect();
+    // the family's messages: to or from any of its members
+    let mail: Vec<_> = hrm_core::mail::list(ctx, None)?.into_iter().filter(|m| keys.contains(&m.to.as_str()) || keys.contains(&m.from.as_str())).collect();
+    Ok(json!({"family": f, "mail": mail}))
+}
+
 // tags: free text on sessions ("session", key profile/id) and projects ("project", the project key)
 pub fn tag_set(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let tags: Vec<String> = a["tags"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();

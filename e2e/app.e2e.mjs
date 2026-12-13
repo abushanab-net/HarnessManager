@@ -1557,7 +1557,7 @@ try {
       assert.ok(await exec("return !!document.querySelector('#sheet .a-pill.live svg')"), 'said with an icon and a word, not a colour alone');
       await click('[data-testid=session-menu]');
       assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].filter((b) => !(b.dataset.testid || '').startsWith('resume-as-')).map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …'))"),
-        ['Resume in …', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the tags, the terminal and the log folder behind ⋯ (with Resume as …, checked where a session is read)');
+        ['Resume in …', 'Tell…', 'Family status', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, the tags, the terminal and the log folder behind ⋯ (with Resume as …, checked where a session is read)');
       await page.keyboard.press('Escape');
     } finally { await exec('window.__TAURI__.core = window.__core'); await nav('#sessions'); }
   });
@@ -2290,7 +2290,7 @@ try {
     assert.deepEqual(await paneRules(), { small: [], low: [], wide: false, above: [] }, 'nothing under 12 px, no control under 28 px, nothing wider than the inspector');
     // ⋯ holds what the session page's ⋯ holds, with Export and the tags; Esc closes the menu, not the inspector
     await click('[data-testid=pane-menu]');
-    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].filter((b) => !(b.dataset.testid || '').startsWith('resume-as-')).map((b) => b.textContent.trim())"), ['Export as Markdown', 'Rename…', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Export, the tags, the terminal and the log folder behind ⋯');
+    assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].filter((b) => !(b.dataset.testid || '').startsWith('resume-as-')).map((b) => b.textContent.trim())"), ['Export as Markdown', 'Rename…', 'Tell…', 'Family status', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Export, the tags, the terminal and the log folder behind ⋯');
     await page.keyboard.press('Escape');
     await waitFor(async () => !(await exec("return !!document.querySelector('.menu')")), 'the menu closed');
     assert.ok((await inspFacts()).pane, 'and the inspector stayed');
@@ -2387,7 +2387,7 @@ try {
       assert.equal(await exec("return document.querySelector('[data-testid=pane-primary]').getAttribute('href')"), '#session?profile=claude-main&id=s-main-1', 'which opens its page, following');
       await click('[data-testid=pane-menu]');
       assert.deepEqual(await exec("return [...document.querySelectorAll('.menu [role=menuitem]')].filter((b) => !(b.dataset.testid || '').startsWith('resume-as-')).map((b) => b.textContent.trim().replace(/Resume in .*/, 'Resume in …'))"),
-        ['Resume in …', 'Export as Markdown', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, Export, the tags, the terminal and the log folder behind ⋯, as on its page');
+        ['Resume in …', 'Export as Markdown', 'Tell…', 'Family status', 'Tags…', 'Move under a session…', 'Open sessions in Windows Terminal', 'Open sessions in a console window', 'Open the log file folder'], 'Resume, Export, the tags, the terminal and the log folder behind ⋯, as on its page');
       await page.keyboard.press('Escape');
       // from another computer, resumable here: Resume here; what the index knows is shown, the rest is said to be there, and nothing is fetched
       await pick('cx-1');
@@ -2604,6 +2604,21 @@ try {
       await hasText('[data-testid=session-title]', 'Family plan');
       const last = JSON.parse(fs.readFileSync(path.join(dir, id + '.jsonl'), 'utf8').trim().split('\n').pop());
       assert.deepEqual(last, { type: 'custom-title', customTitle: 'Family plan', sessionId: id });
+      // Family status: the parent (this one) and its sub-agent below it; Tell from a member's row queues it for that
+      // session's hook, and the dialog lists the message
+      await click('[data-testid=session-menu]');
+      await click('[data-testid=menu-family]');
+      await waitFor(async () => (await page.$$('[data-testid=fs-row]')).length === 3, 'the parent and its two sub-agents listed', 20000);
+      assert.equal(await exec("return document.querySelector('[data-testid=fs-row]').dataset.key"), `claude/claude-main/${id}`, 'the top of the family first');
+      assert.equal(await exec("return document.querySelectorAll('[data-testid=fs-tell]').length"), 1, 'a sub-agent takes no message of its own: its parent does');
+      await click(`[data-testid=fs-row][data-key="claude/claude-main/${id}"] [data-testid=fs-tell]`);
+      await page.fill('[data-testid=tl-in]', 'use the v2 schema');
+      await click('[data-testid=tl-ok]');
+      await hasText('#toast', 'Queued');
+      await click('[data-testid=session-menu]');
+      await click('[data-testid=menu-family]');
+      await hasText('[data-testid=fs-mail]', 'use the v2 schema');
+      await click('[data-act=dialog-close]');
     } finally {
       fs.rmSync(path.join(dir, id), { recursive: true, force: true });
       fs.rmSync(path.join(dir, id + '.jsonl'), { force: true });
@@ -3508,7 +3523,7 @@ description: Bulk skill ${i}
     assert.deepEqual(d.facts, ['Computer', 'System', 'App version', 'Last seen', 'Connection', 'Running'], 'the columns of the table of computers');
     assert.match(d.count, /^\d+ sessions? running$/, 'and the sessions running there, with its unit for a screen reader');
     assert.deepEqual(d.crumb, ['Settings #settings', 'Computers and sync'], 'the breadcrumb says where the page is reached from');
-    assert.deepEqual(d.switches, ['Carry transcripts', 'Share what runs here', 'Connect directly', 'Sync API keys'], 'four rows of switches');
+    assert.deepEqual(d.switches, ['Carry transcripts', 'Share what runs here', 'Connect directly', 'Take messages from your other computers', 'Sync API keys'], 'five rows of switches');
     assert.equal(d.syncNow, false, 'no Sync now and no last round while sync is off');
     assert.equal(d.chip, true, 'no computers chip while sync is off');
     assert.equal(d.status, 'Sync is off: only this computer.', 'the status says the plain fact');
@@ -4776,8 +4791,8 @@ description: Bulk skill ${i}
     assert.equal(new Set(lay.cols).size, 1, 'the head line and every row share the same columns: ' + lay.cols);
     assert.deepEqual(lay.ways, [true, true, true, true], 'the two ways a row each, the folder over the hub, each with its mark; the one in use says so with a tick');
     assert.ok(lay.order, 'the computers, then how they sync: the ways over the switches');
-    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 4, 'four switches in one column, at the right: ' + lay.ctl);
-    assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Connect directly,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
+    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 5, 'five switches in one column, at the right: ' + lay.ctl);
+    assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Connect directly,switch,true', 'Take messages from your other computers,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
     assert.deepEqual([lay.primary, lay.tonal], [[], ['Pair a computer…']], 'the page\'s main action is tonal: New session is the window\'s one primary');
     assert.deepEqual(lay.low, [], 'every control at least 28 px tall');
     assert.ok(lay.wide, 'nothing wider than the page');

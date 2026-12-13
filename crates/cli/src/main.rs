@@ -67,7 +67,8 @@ enum Cmd {
     /// Called by Claude Code's hooks: records whether a session hrm run started is working, waiting for you or done.
     /// Reads the event on standard input and always succeeds; a permission request or question waits for an answer
     /// from the app and prints it, else nothing is printed; outside hrm run it does nothing
-    Hook,
+    Hook { /// In the background at a turn's end: wait for a message for the session and wake it with it
+        #[arg(long)] wait: bool },
     /// Open a new terminal running the account
     Start { name: String, #[arg(long)] cwd: Option<PathBuf>, #[arg(last = true)] args: Vec<String> },
     /// API keys for API-key accounts (kept in this computer's credential store: see `hrm secrets check`)
@@ -113,6 +114,15 @@ enum Cmd {
         #[arg(long = "as", value_name = "ACCOUNT")] as_account: Option<String> },
     /// Rename a session of Claude Code or Codex, as the tool's own rename does, so the tool shows the name too
     Rename { profile: String, id: String, name: String },
+    /// How a session's family is doing: the session that started it, the ones it started, and theirs. Session:
+    /// <account>/<id>, <tool>/<account>/<id> or the bare id
+    Family { session: String, #[command(flatten)] j: Json },
+    /// Tell a session something: Claude Code takes it at its next step (or wakes with it), Codex at its next turn.
+    /// Session: <account>/<id>, <tool>/<account>/<id>, the bare id, or <computer>/<tool>/<account>/<id>
+    Tell { session: String, #[arg(allow_hyphen_values = true)] text: String, #[command(flatten)] j: Json },
+    /// The messages of the last day and how each went (queued, delivered, acked, expired, failed)
+    Mail { /// Only those to or from this session
+        #[arg(long)] session: Option<String>, #[command(flatten)] j: Json },
     /// Projects: list, rename or merge
     Projects { #[command(subcommand)] cmd: ProjectCmd },
     /// Bring every account in step: shared Claude settings, MCP servers and skills
@@ -395,6 +405,8 @@ enum McpCmd {
     Disable { name: String, harness: String, #[arg(long)] profile: Option<String> },
     /// Bring a tool's existing MCP servers under management
     Import { harness: String },
+    /// The mailbox for agents as an MCP server on standard input and output; Harness Manager adds it to the sessions it starts
+    Serve,
 }
 
 #[derive(Subcommand)]
@@ -455,12 +467,15 @@ fn main_body() {
     }));
     let cli = Cli::parse();
     // before Ctx::open: it runs on every tool call, and must never fail or slow the tool
-    if matches!(cli.cmd, Cmd::Hook) {
+    if let Cmd::Hook { wait } = cli.cmd {
         // outside hrm run there is nothing to record, and nothing is read
         if std::env::var_os(hrm_core::hooks::RUN_VAR).is_some() {
             let mut input = String::new();
-            let r = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).map_err(anyhow::Error::from).and_then(|_| hrm_core::hooks::hook(&input));
+            let r = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).map_err(anyhow::Error::from)
+                .and_then(|_| if wait { hrm_core::hooks::wait(&input) } else { hrm_core::hooks::hook(&input) });
             match r {
+                // the waiting hook: exit code 2 wakes the session, with what it wrote to stderr
+                Ok(Some(mail)) if wait => { eprintln!("{mail}"); std::process::exit(2); }
                 Ok(Some(decision)) => println!("{decision}"),
                 Ok(None) => {}
                 Err(e) => {
@@ -677,9 +692,11 @@ fn real_main(cli: Cli) -> Result<i32> {
         return Ok(0);
     }
     let ctx = Ctx::open()?;
+    // runs as long as its session: no lock, no first-run setup
+    if matches!(cli.cmd, Cmd::Mcp { cmd: McpCmd::Serve }) { return hrm_core::mail::mcp::serve(&ctx).map(|_| 0); }
     // commands that may change the registry hold its lock; ones that wait on the user or run long do not
     // (`add` takes the lock inside add_profile, before its sign-in)
-    let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. }))
+    let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. } | Cmd::Tell { .. } | Cmd::Family { .. } | Cmd::Mail { .. }))
         .then(|| ctx.lock_registry());
     if !matches!(cli.cmd, Cmd::Init { .. } | Cmd::Run { .. }) {
         let _l = ctx.lock_registry();
@@ -741,7 +758,7 @@ fn real_main(cli: Cli) -> Result<i32> {
         Cmd::Reply { .. } | Cmd::Stop { .. } => unreachable!("answered before opening the context"),
         #[cfg(windows)]
         Cmd::TerminalShim { .. } => unreachable!("answered before opening the context"),
-        Cmd::Hook => unreachable!("answered in main"),
+        Cmd::Hook { .. } => unreachable!("answered in main"),
         Cmd::Start { name, cwd, args } => {
             service::start(&ctx, &name, cwd, &args)?;
             println!("Opened a terminal for {name}");
@@ -856,6 +873,39 @@ fn real_main(cli: Cli) -> Result<i32> {
         Cmd::Rename { profile, id, name } => {
             service::rename_session(&ctx, &profile, &id, &name)?;
             println!("Renamed {id}");
+        }
+        Cmd::Family { session, j } => {
+            let a = hrm_core::mail::resolve(&ctx, &session)?;
+            let f = hrm_core::mail::family(&ctx, &a.key())?;
+            if j.json { return print_json(&f).map(|_| 0); }
+            for m in f["members"].as_array().into_iter().flatten() {
+                let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
+                let indent = "  ".repeat(m["depth"].as_u64().unwrap_or(0) as usize);
+                let here = if m["here"] == true { String::new() } else { format!(" on {}", s("computer")) };
+                println!("{indent}{}{} [{}] {}{here}{}", if m["you"] == true { "> " } else { "" }, s("key"), s("state"), hrm_core::util::truncate(&s("title"), 60),
+                    if m["unread"].as_u64().unwrap_or(0) > 0 { format!(" ({} unread)", m["unread"]) } else { String::new() });
+                if !s("reason").is_empty() { println!("{indent}    waiting: {}", s("reason")); }
+                if let Some(r) = m["report"]["status"].as_str() { println!("{indent}    reported: {r}{}", m["report"]["milestone"].as_str().map(|x| format!(" ({x})")).unwrap_or_default()); }
+                if !s("asked").is_empty() { println!("{indent}    asked: {}", hrm_core::util::truncate(&s("asked").replace('\n', " "), 120)); }
+                if !s("answered").is_empty() { println!("{indent}    answered: {}", hrm_core::util::truncate(&s("answered").replace('\n', " "), 160)); }
+            }
+        }
+        Cmd::Tell { session, text, j } => {
+            let a = hrm_core::mail::resolve(&ctx, &session)?;
+            let m = hrm_core::mail::send(&ctx, &a, &text, &hrm_core::mail::Sender::you())?;
+            if j.json { return print_json(&m).map(|_| 0); }
+            println!("{} {}{}{}", m.id, m.state, if m.route.is_empty() { String::new() } else { format!(" ({})", m.route) }, if m.note.is_empty() { String::new() } else { format!(": {}", m.note) });
+            if m.state == "failed" { return Ok(1); }
+        }
+        Cmd::Mail { session, j } => {
+            let key = session.map(|s| hrm_core::mail::resolve(&ctx, &s).map(|a| a.key())).transpose()?;
+            let list = hrm_core::mail::list(&ctx, key.as_deref())?;
+            if j.json { return print_json(&list).map(|_| 0); }
+            if list.is_empty() { println!("no messages in the last day"); }
+            for m in list {
+                println!("{} {:<9} {:<14} to {} from {}: {}", fmt_reset(Some(m.created)), m.state, hrm_core::util::truncate(&m.route, 14), m.to,
+                    if m.from_label.is_empty() { "you" } else { &m.from_label }, hrm_core::util::truncate(&m.text.replace('\n', " "), 80));
+            }
         }
         Cmd::Projects { cmd } => match cmd {
             ProjectCmd::List { days, j } => {
@@ -1374,6 +1424,7 @@ fn mcp(ctx: &Ctx, cmd: McpCmd) -> Result<i32> {
             println!("Imported {} server(s): {}", added.len(), added.join(", "));
             if !kept.is_empty() { println!("Left alone, the library has a different server with that name: {}", kept.join(", ")); }
         }
+        McpCmd::Serve => unreachable!("answered before the lock"),
     }
     ctx.save_registry(&reg)?;
     Ok(sync_notes(items::sync(ctx, &reg)?))

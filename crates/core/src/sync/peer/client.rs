@@ -116,6 +116,16 @@ impl Client {
         Ok(Some(serde_json::from_slice(&body_capped(r, journal::MAX_JSON_BYTES, path)?)?))
     }
 
+    /// A JSON body posted, its JSON answer; a refusal is an error with the peer's words.
+    pub fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
+        let r = self.http.post(format!("{}{path}", self.base)).json(body).send()?;
+        if !r.status().is_success() {
+            let status = r.status();
+            bail!("{status}: {}", crate::util::truncate(r.text().unwrap_or_default().trim(), 300));
+        }
+        Ok(serde_json::from_slice(&body_capped(r, journal::MAX_JSON_BYTES, path)?)?)
+    }
+
     /// An answer's bytes, when they are no more than `max`.
     pub fn bytes(&self, path: &str, max: u64) -> Result<Vec<u8>> {
         let r = self.http.get(format!("{}{path}", self.base)).send()?;
@@ -184,6 +194,19 @@ pub fn transcript_from_peers(ctx: &Ctx, origin: &str, harness: &str, profile: &s
     }
     None
 }
+
+/// A paired computer, greeted.
+fn reach_device(ctx: &Ctx, device: &str) -> Result<Client> {
+    let id = identity::load(ctx)?;
+    let p = journal::peers(ctx)?.into_iter().find(|p| p.id == device && !p.cert_pem.is_empty()).context("that computer is not paired over the direct connection")?;
+    reach(ctx, &id, &p).map(|(c, _, _)| c).with_context(|| format!("{} does not answer", p.name))
+}
+
+/// A message offered to a paired computer (`mail::push`): its receipt.
+pub fn send_mail(ctx: &Ctx, device: &str, env: &Value) -> Result<Value> { reach_device(ctx, device)?.post_json("/v1/mail", env) }
+
+/// The receipt of a message a paired computer took.
+pub fn mail_receipt(ctx: &Ctx, device: &str, id: &str) -> Result<Option<Value>> { reach_device(ctx, device)?.json(&format!("/v1/mail/{id}")) }
 
 /// A connected paired computer (`id`) as a source: what it holds of any origin, and its own presence.
 struct Via<'a> {
