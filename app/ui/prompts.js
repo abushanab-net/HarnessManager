@@ -7,7 +7,7 @@ import { esc, toolIcon, icon } from './lib.js';
 import { badge, shareItem } from './mcp.js';
 import { libHead, plural } from './parts.js';
 
-const FILE = { claude: 'CLAUDE.md', codex: 'AGENTS.md', opencode: 'AGENTS.md', agy: 'GEMINI.md', pi: 'AGENTS.md', omp: 'AGENTS.md' };
+const FILE = { claude: 'CLAUDE.md', codex: 'AGENTS.md', opencode: 'AGENTS.md', agy: 'AGENTS.md', pi: 'AGENTS.md', omp: 'AGENTS.md' };
 let promptTool = 'claude', promptSel = null;
 const drafts = {}; // what is typed into the title and body, by prompt id, so a redraw keeps it
 const first = (b) => (b || '').split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find(Boolean) || 'Empty';

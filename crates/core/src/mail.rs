@@ -4,8 +4,9 @@
 //!   turn end (`take`), and a background hook started at each turn end wakes an idle session with it (`hooks::wait`).
 //! - Codex: `codex queue`, which Codex takes at the session's next turn.
 //! - Any other tool: typed into the terminal Harness Manager owns, only while the session waits at its prompt.
-//! - Another computer's session: over the direct connection, to that computer, which carries it the same way, and
-//!   only while it takes messages from your other computers (`messages_from_computers`, off by default).
+//! - Another computer's session: to that computer, which carries it the same way: over the direct connection at once,
+//!   else through the hub or the sync folder within a minute (`post`/`take_post`), and only while it takes messages
+//!   from your other computers (`messages_from_computers`, off by default).
 //!
 //! A message is always shown as coming from a session, never from you, so it can never answer a permission (those
 //! stay on `hooks::answer_guarded`). Each one is kept a day: queued, delivered (with the way it went), acknowledged
@@ -92,11 +93,12 @@ pub fn resolve(ctx: &Ctx, addr: &str) -> Result<Address> {
     if parts.iter().any(|p| p.is_empty()) { bail!("'{addr}' is not a session: give it as <account>/<session id>, <tool>/<account>/<session id> or <computer>/<tool>/<account>/<session id>"); }
     let local = |harness: Option<&str>, profile: &str, id: &str| -> Result<Address> {
         let reg = ctx.registry()?;
-        let p = reg.get(profile)?;
-        if harness.is_some_and(|h| h != p.harness) { bail!("{profile} is a {} account, not {}", p.harness, harness.unwrap_or("")); }
         let s = crate::service::session_row(ctx, &reg, profile, id).with_context(|| format!("no session {id} under {profile}"))?;
+        if harness.is_some_and(|h| h != s.harness) { bail!("{profile} is a {} account, not {}", s.harness, harness.unwrap_or("")); }
         if sub_agent(&s) { bail!("a Claude Code sub-agent runs inside the session that started it, and takes no message of its own: tell that session"); }
-        Ok(Address { device: String::new(), harness: p.harness.clone(), profile: profile.into(), id: id.into() })
+        // the session may live on another computer (an account of the same name, or one only there): the message goes there
+        let device = if s.device.is_empty() || s.device == ctx.db.device { String::new() } else { s.device.clone() };
+        Ok(Address { device, harness: s.harness.clone(), profile: profile.into(), id: id.into() })
     };
     match parts[..] {
         [computer, h, a, id] => {
@@ -513,6 +515,17 @@ mod tests {
         std::fs::write(&f, format!("{}\n", json!({"type": "user", "sessionId": "s-9", "cwd": cwd, "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "build it"}}))).unwrap();
         let tick = |c: &Ctx| crate::journal::presence_tick(c).unwrap();
         for c in [&a, &b, &a] { crate::journal::round(c).unwrap(); }
+        // without the computer's name, and with an account of the same name here too (its own folder: the two share a
+        // home in this test): still addressed to B, where the session is
+        let mut ra = a.registry().unwrap();
+        ra.add_profile(crate::registry::Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: false,
+            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+        a.save_registry(&ra).unwrap();
+        // B's session row, as sync brings it (this test's computers sync no sessions)
+        let row = crate::service::sessions(&b, &crate::service::SessionFilter { id: Some("s-9".into()), ..Default::default() }).unwrap().remove(0);
+        a.db.with(|c| Ok(crate::db::upsert_session(c, &crate::db::session_key(&row), &row, &b.settings.device_id)?)).unwrap();
+        assert_eq!(resolve(&a, "claude/work/s-9").unwrap().device, b.settings.device_id);
+        assert_eq!(resolve(&a, "work/s-9").unwrap().device, b.settings.device_id);
         let m = send(&a, &resolve(&a, "B/claude/work/s-9").unwrap(), "stop and commit", &Sender::you()).unwrap();
         assert_eq!(m.state, "queued");
         tick(&a);

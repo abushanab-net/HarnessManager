@@ -359,7 +359,7 @@ enum PhonesCmd {
         #[arg(long)] summaries: Option<String>,
         /// on or off: what sessions said and did, and what a request asks
         #[arg(long)] transcripts: Option<String>,
-        /// on or off: answer requests (needs Transcripts too), reply and Stop
+        /// on or off: answer requests (needs Transcripts too); Reply and Stop from a phone are not available yet
         #[arg(long)] control: Option<String>,
         #[command(flatten)] j: Json,
     },
@@ -434,8 +434,8 @@ enum PromptCmd {
 #[derive(Subcommand)]
 enum ProviderCmd {
     List { #[command(flatten)] j: Json },
-    /// Add an endpoint; the key is prompted (or HRM_API_KEY)
-    Add { id: String, #[arg(long)] base_url: String, #[arg(long, default_value = "anthropic")] format: String, #[arg(long, value_delimiter = ',')] models: Vec<String>, #[arg(long)] name: Option<String> },
+    /// Add an endpoint; the key is prompted (or HRM_API_KEY). It is tried first, as the app does, and not saved when it fails; --no-test skips that
+    Add { id: String, #[arg(long)] base_url: String, #[arg(long, default_value = "anthropic")] format: String, #[arg(long, value_delimiter = ',')] models: Vec<String>, #[arg(long)] name: Option<String>, #[arg(long)] no_test: bool },
     /// Ask a saved provider for a few tokens, to see that its address, key and first model work
     Test { id: String },
     Remove { id: String },
@@ -945,11 +945,13 @@ fn real_main(cli: Cli) -> Result<i32> {
                         println!("{:<16} {:<10} {}  [{}]  preset: hrm provider add {} --base-url {} --format {} --models {}", p.id, p.format, p.base_url, p.models.join(", "), p.id, p.base_url, p.format, p.models.join(","));
                     }
                 }
-                ProviderCmd::Add { id, base_url, format, models, name } => {
+                ProviderCmd::Add { id, base_url, format, models, name, no_test } => {
                     // checked before the key is asked for
                     service::provider_check(&id, &format, &base_url)?;
                     let key = secret_input(&format!("Key for {id}: "))?;
-                    service::provider_add(&ctx, Provider { name: name.unwrap_or_else(|| id.clone()), id: id.clone(), base_url, format, models }, Some(&key))?;
+                    let p = Provider { name: name.unwrap_or_else(|| id.clone()), id: id.clone(), base_url, format, models };
+                    if !no_test { println!("{}", service::provider_test(&p, Some(&key)).context("not added (add --no-test to save it anyway)")?); }
+                    service::provider_add(&ctx, p, Some(&key))?;
                     println!("Added provider {id}");
                 }
                 ProviderCmd::Test { id } => {
@@ -1338,7 +1340,7 @@ fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
                         let grants = serde_json::json!({
                             "summaries": ask_yes("Summaries: limits, usage, and that a request waits (not what it asks)?", true)?,
                             "transcripts": ask_yes("Transcripts: what sessions said and did, and what a request asks?", true)?,
-                            "control": ask_yes("Control: answer requests (needs Transcripts too), reply and Stop?", false)?,
+                            "control": ask_yes("Control: answer requests (needs Transcripts too)?", false)?,
                         });
                         let r = if ask_yes("Do the words match? Approve this phone?", false)? { rt.phone_pair_approve(&ctx, attempt, &grants)? } else { rt.phone_pair_refuse(attempt)? };
                         if matches!(r["state"].as_str(), Some("paired" | "refused")) {
