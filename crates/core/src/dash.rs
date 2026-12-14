@@ -196,10 +196,25 @@ pub fn forecasts(ctx: &Ctx, now: i64) -> Result<serde_json::Map<String, Value>> 
     })?;
     let mut out = serde_json::Map::new();
     for (p, t) in keys {
-        let pts = ctx.db.quota_points(&p, &t, now - 8 * 86_400_000)?;
+        let pts = login_points(ctx, &p, &t, now - 8 * 86_400_000)?;
         if let Some(f) = forecast(&pts, now) { out.insert(format!("{p}|{t}"), f); }
     }
     Ok(out)
+}
+
+/// One limit's readings since `since`, oldest first, of one login only: a profile name is often another account on
+/// another computer, whose readings merge here under the same name. The login is the one this computer read last
+/// (else the newest anyone read); readings with no login count when they were taken here.
+fn login_points(ctx: &Ctx, profile: &str, tier: &str, since: i64) -> Result<Vec<(i64, f64, Option<i64>)>> {
+    ctx.db.read(|c| {
+        let mut st = c.prepare("select ts, used, resets_at from quota_hist where profile = ?1 and tier = ?2 and ts >= ?3
+            and (lower(account) = (select lower(account) from quota_hist where profile = ?1 and tier = ?2
+                    order by coalesce(device, ?4) = ?4 desc, ts desc limit 1)
+                 or (account is null and coalesce(device, ?4) = ?4))
+            order by ts")?;
+        let v = st.query_map(rusqlite::params![profile, tier, since, ctx.db.device], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    })
 }
 
 /// The pace of one window, from its readings (oldest first: when, % used, reset time).
@@ -275,6 +290,22 @@ mod tests {
         // no faster than flat: no forecast
         let pts = [(0, 40.0, Some(reset)), (2 * h, 40.0, Some(reset))];
         assert!(forecast(&pts, 2 * h).is_none());
+    }
+
+    #[test]
+    fn another_computers_login_under_the_same_name_does_not_make_this_one_run_out() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&d.path().join("data"), &d.path().join("home")).unwrap();
+        let (h, now) = (3_600_000, 100 * 3_600_000);
+        let (mine, theirs) = (now + 100 * h, now + 20 * h);
+        ctx.db.quota_point_of("main", "week", 0.0, Some(mine), now - 60 * h, Some("me@example.com")).unwrap();
+        ctx.db.quota_point_of("main", "week", 15.0, Some(mine), now - h, Some("Me@example.com")).unwrap();
+        // the other computer's "main" is another login, used up, read after this one
+        ctx.db.with(|c| Ok(crate::db::quota_point_in(c, "main", "week", 74.0, Some(theirs), now - 30 * h, Some("other-pc"), Some("them@example.com"))?
+            && crate::db::quota_point_in(c, "main", "week", 100.0, Some(theirs), now - 1000, Some("other-pc"), Some("them@example.com"))?)).unwrap();
+        let f = &forecasts(&ctx, now).unwrap()["main|week"];
+        assert!(f["runs_out"].is_null(), "{f}");
+        assert!((f["at_reset"].as_f64().unwrap() - 40.7).abs() < 0.1, "15% after 59 h, 101 h to go: {f}");
     }
 
     #[test]
