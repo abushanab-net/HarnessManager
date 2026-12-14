@@ -51,17 +51,21 @@ fn project_name(p: &str) -> String {
     p.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).unwrap_or("(no folder)").to_string()
 }
 
-/// What the router spent for one account since local midnight, at API list prices (models without a price count 0).
+/// What one account spent since local midnight, at API list prices (models without a price count 0): this
+/// computer's router log, and what the account's sessions on the other computers used, as their usage synced
+/// here. The cap travels with the account list, so it is one budget for every computer, not one each.
 pub fn spent_today(ctx: &Ctx, profile: &str) -> Result<f64> {
     let prices = crate::pricing::load(ctx);
     let midnight = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(chrono::Local).earliest()).map(|t| t.timestamp_millis()).unwrap_or(0);
-    let rows: Vec<(String, i64, i64, i64, i64)> = ctx.db.read(|c| {
+    let (rows, elsewhere): (Vec<(String, i64, i64, i64, i64)>, f64) = ctx.db.read(|c| {
         let mut st = c.prepare("select model, sum(input), sum(output), sum(cache_read), sum(cache_write) from router_log where profile = ? and ts >= ? group by model")?;
         let v = st.query_map(rusqlite::params![profile, midnight], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
-        Ok(v)
+        let far: f64 = c.query_row("select coalesce(sum(cost_usd), 0) from usage where profile = ? and ts >= ? and device <> ?",
+            rusqlite::params![profile, midnight, ctx.db.device], |r| r.get(0))?;
+        Ok((v, far))
     })?;
     // + 0.0: an empty sum of floats is -0.0, which would read "$-0.00"
-    Ok(rows.iter().map(|(m, i, o, cr, cw)| crate::pricing::find(&prices, m).map(|p| p.cost(*i, *o, *cr, *cw)).unwrap_or(0.0)).sum::<f64>() + 0.0)
+    Ok(rows.iter().map(|(m, i, o, cr, cw)| crate::pricing::find(&prices, m).map(|p| p.cost(*i, *o, *cr, *cw)).unwrap_or(0.0)).sum::<f64>() + elsewhere + 0.0)
 }
 
 /// Everything the Overview shows for the last `hours`, optionally for one tool; `scope` "here" keeps to this computer.
@@ -290,6 +294,22 @@ mod tests {
         // no faster than flat: no forecast
         let pts = [(0, 40.0, Some(reset)), (2 * h, 40.0, Some(reset))];
         assert!(forecast(&pts, 2 * h).is_none());
+    }
+
+    #[test]
+    fn a_daily_cap_counts_what_the_account_spent_on_the_other_computers_too() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&d.path().join("data"), &d.path().join("home")).unwrap();
+        let row = |id: &str| crate::model::UsageRow { request_id: id.into(), profile: "routed".into(), harness: "claude".into(), ts: now_ms(), model: "m".into(),
+            project: "p".into(), session_id: "s".into(), input: 1, output: 1, cache_read: 0, cache_write: 0, ttft_ms: None, gen_ms: None };
+        ctx.db.with(|c| {
+            crate::db::upsert_usage(c, &row("far"), "laptop", Some(3.0), None)?;
+            // this computer's own usage is the router log's, counted there
+            crate::db::upsert_usage(c, &row("here"), &ctx.db.device, Some(5.0), None)?;
+            Ok(())
+        }).unwrap();
+        assert!((spent_today(&ctx, "routed").unwrap() - 3.0).abs() < 1e-9);
+        assert_eq!(spent_today(&ctx, "other").unwrap(), 0.0);
     }
 
     #[test]

@@ -850,14 +850,19 @@ fn routed_profile_starts_the_router_and_gets_its_address_and_token() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
     e.ok(&["settings", "router_port", &port]);
     e.extra.push(("HRM_API_KEY".into(), "sk-provider".into()));
-    e.ok(&["provider", "add", "openrouter", "--base-url", "https://openrouter.ai/api/v1", "--format", "openai", "--models", "deepseek/deepseek-v4,z-ai/glm-5"]);
+    e.ok(&["provider", "add", "openrouter", "--base-url", "https://openrouter.ai/api/v1", "--format", "openai", "--models", "deepseek/deepseek-v4,z-ai/glm-5", "--no-test"]);
     e.ok(&["route", "add", "cheap", "--mode", "aggregate", "--providers", "openrouter"]);
     assert!(e.fail(&["route", "add", "x", "--providers", "missing"]).contains("no provider"));
     // the checks the window makes, made here too
     assert!(e.fail(&["route", "add", "x", "--mode", "both", "--providers", "openrouter"]).contains("mode must be"));
     assert!(e.fail(&["provider", "add", "other", "--base-url", "openrouter.ai/api/v1"]).contains("http://"));
+    // tried before it is saved, as the app does: one that does not answer is not added
+    assert!(e.fail(&["provider", "add", "nobody", "--base-url", "http://127.0.0.1:9/v1", "--format", "openai", "--models", "m"]).contains("not added"));
     e.ok(&["add", "routed-1", "--route", "cheap", "--model", "hm-openrouter--z-ai/glm-5"]);
     assert_eq!(e.profile("routed-1")["identity"]["plan"], "Routed");
+    assert!(e.ok(&["router", "cap", "routed-1", "20"]).contains("$0.00 of $20.00 spent today"));
+    assert_eq!(e.profile("routed-1")["daily_cap_usd"], 20.0);
+    assert!(e.ok(&["router", "cap", "routed-1", "0"]).contains("no daily cap"));
     let models = e.ok(&["router", "models", "cheap"]);
     assert!(models.contains("hm-openrouter--deepseek/deepseek-v4"));
     e.ok(&["run", "routed-1"]);
@@ -1000,7 +1005,7 @@ fn an_api_key_account_with_its_own_endpoint_or_an_intro_goes_through_the_router(
     // a routed account with no model of its own: started with the model its route serves first, and that model's
     // window, asked of the provider with the provider's key
     let (gateway, asked) = mock_once(MODELS);
-    e.ok(&["provider", "add", "local", "--base-url", &gateway, "--format", "openai", "--models", "local-m,other"]);
+    e.ok(&["provider", "add", "local", "--base-url", &gateway, "--format", "openai", "--models", "local-m,other", "--no-test"]);
     e.ok(&["route", "add", "mine", "--providers", "local"]);
     e.ok(&["add", "routed-plain", "--route", "mine"]);
     e.ok(&["run", "routed-plain"]);

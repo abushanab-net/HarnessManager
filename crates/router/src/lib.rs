@@ -288,7 +288,7 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
         let resp = match rb.send().await {
             Ok(r) => r,
             Err(e) => {
-                st.report(&p.id, false);
+                if failover { st.report(&p.id, false); } // an aggregate route never skips a provider, so it does not pause one for failover routes either
                 tried.push(p.id.clone());
                 log(&st, &route_id, &profile, &p.id, &model, 0, started, None, NO_TOKENS);
                 last_error = format!("{}: {e}", p.id);
@@ -306,7 +306,7 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
                 st.report(&p.id, true);
                 return upstream_err(status, None, format!("{}: {}", p.id, hrm_core::util::truncate(&text, 400)));
             }
-            st.report(&p.id, false);
+            if failover { st.report(&p.id, false); }
             tried.push(p.id.clone());
             last_error = format!("{} answered {code}: {}", p.id, hrm_core::util::truncate(&text, 200));
             refused = Some(upstream_err(status, retry_after.as_ref(), last_error.clone()));
@@ -325,7 +325,7 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
         let out = match answer {
             Ok(out) => out,
             Err(why) => {
-                st.report(&p.id, false);
+                if failover { st.report(&p.id, false); }
                 tried.push(p.id.clone());
                 log(&st, &route_id, &profile, &p.id, &model, 502, started, None, NO_TOKENS);
                 last_error = format!("{} {}", p.id, hrm_core::util::truncate(&why, 200));
