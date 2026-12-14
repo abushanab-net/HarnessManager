@@ -29,7 +29,7 @@ issue with the label `known-limit`.
 | KL-19 | Account sync | A computer without key sync cannot read the account offer of one that has it | By design; workaround | — |
 | KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
 | KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
-| KL-22 | Messages | A message for another computer goes only over the direct connection, not through a hub | Fixable | — |
+| KL-22 | Messages | A message for another computer that is not connected directly takes up to a minute, while both apps run | Workaround | — |
 | KL-23 | Messages | A Codex session takes a message only at its next turn: an idle one is not woken | Cannot today; workaround | — |
 | KL-24 | Messages | A Claude Code sub-agent takes no message of its own | Cannot; workaround | — |
 
