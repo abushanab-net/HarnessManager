@@ -226,6 +226,14 @@ async fn router_end_to_end() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn failures_through_an_aggregate_route_do_not_pause_the_provider_for_failover_routes() {
+    let s = setup().await;
+    for _ in 0..4 { assert_eq!(post_msg(&s, "denied", &body("hm-p-denied--x", false), Some(&s.token)).await.status(), 401); }
+    let open = s.ctx.db.kv_get("breaker:p-denied").unwrap().is_some_and(|b| b.contains("\"open\""));
+    assert!(!open, "an aggregate route never skips a provider, so its failures pause it for no one");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_providers_error_keeps_its_status_its_type_and_its_retry_after() {
     let s = setup().await;
 
