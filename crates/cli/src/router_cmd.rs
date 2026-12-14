@@ -22,6 +22,8 @@ pub enum RouterCmd {
     },
     /// Models a route offers (aggregate routes prefix each with its provider)
     Models { route: String },
+    /// A routed account's daily cap in US dollars, counted at API list prices across your computers; without an amount it shows the cap and today's spend, 0 removes it
+    Cap { account: String, usd: Option<f64> },
 }
 
 pub fn run(ctx: &Ctx, cmd: RouterCmd) -> Result<i32> {
@@ -55,6 +57,16 @@ pub fn run(ctx: &Ctx, cmd: RouterCmd) -> Result<i32> {
             let reg = ctx.registry()?;
             let r = reg.routes.iter().find(|r| r.id == route).ok_or_else(|| anyhow::anyhow!("no route {route}"))?;
             for m in hrm_router::model_list(&reg, r) { println!("{}", m["id"].as_str().unwrap_or("")); }
+            Ok(0)
+        }
+        RouterCmd::Cap { account, usd } => {
+            if let Some(c) = usd { hrm_core::service::set_daily_cap(ctx, &account, Some(c))?; }
+            let cap = ctx.registry()?.profiles.into_iter().find(|p| p.name == account).ok_or_else(|| anyhow::anyhow!("no account {account}"))?.daily_cap_usd;
+            let spent = hrm_core::dash::spent_today(ctx, &account)?;
+            match cap {
+                Some(c) => println!("{account}: ${spent:.2} of ${c:.2} spent today; the router stops for it at the cap until midnight"),
+                None => println!("{account}: no daily cap; ${spent:.2} spent today"),
+            }
             Ok(0)
         }
     }

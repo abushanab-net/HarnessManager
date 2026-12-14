@@ -37,7 +37,9 @@ fs.writeFileSync(pricing, JSON.stringify({ anthropic: { models: { 'claude-opus-5
 const write = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
 // the design checks are of the light theme, whatever Windows is set to
 // bypass off: the launches below are checked as the tools get them without it (the CLI's e2e checks the flags)
-write(path.join(data, 'settings.json'), JSON.stringify({ theme: 'light', bypass_permissions: false }));
+// a free router port: the default one may be held by the router of an installed Harness Manager on this computer
+const freePort = await new Promise((r) => { const sv = http.createServer().listen(0, '127.0.0.1', () => { const n = sv.address().port; sv.close(() => r(n)); }); });
+write(path.join(data, 'settings.json'), JSON.stringify({ theme: 'light', bypass_permissions: false, router_port: freePort }));
 // GitHub's archive downloads (Discover, installs from a link) answer with this sample repository
 const repoDir = path.join(sb, 'repo-src', 'demo-skills-main');
 write(path.join(repoDir, 'skills', 'hello', 'SKILL.md'), '---\nname: hello\ndescription: Says hello in every language\n---\nHello.');
@@ -3767,7 +3769,7 @@ description: Bulk skill ${i}
       assert.match(c.head, /iPhone 17\s+wants access · iOS/);
       assert.deepEqual(c.words, ['amber', 'otter', 'nine']);
       assert.deepEqual(c.grants, [true, true, false], 'Summaries and Transcripts on, Control off by default');
-      assert.match(c.control, /Answer requests \(with Transcripts\), reply and Stop\. Off unless you tick it\./, 'Control says what it allows, and that answering needs Transcripts');
+      assert.match(c.control, /Answer requests \(with Transcripts\)\. Off unless you tick it\. Reply and Stop from a phone are not available yet\./, 'Control says what it allows, and that answering needs Transcripts');
       assert.notEqual(c.used, 'none', 'the code is marked used');
       assert.deepEqual(c.acts, ['Refuse', 'Approve']);
       assert.equal(c.focus, 'phone-approve');

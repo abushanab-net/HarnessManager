@@ -212,7 +212,7 @@ async function fwNotice(box) {
 export const GRANTS = [
   ['summaries', 'Summaries', 'Limits, usage, and that a request waits; not what it asks', true],
   ['transcripts', 'Transcripts', 'What sessions said and did, and what a request asks', true],
-  ['control', 'Control', 'Answer requests (with Transcripts), reply and Stop. Off unless you tick it.', false],
+  ['control', 'Control', 'Answer requests (with Transcripts). Off unless you tick it. Reply and Stop from a phone are not available yet.', false],
 ];
 export const PLATFORM = { ios: 'iOS', android: 'Android' };
 let phone = null; // { r: the start's answer, st: the status now, timer } while the dialog is open
@@ -235,7 +235,7 @@ async function phoneStart() {
   el.innerHTML = `<h3><span class="n">1</span>Scan or type the code</h3>
     <div class="ph-qr" data-testid="phone-qr" role="img" aria-label="QR code for the phone">${r.qr_svg || ''}<span class="used">✓ Code used</span></div>
     <p>On the phone: Harness Manager › Pair with a computer. Or type <b class="mono" data-testid="phone-code">${esc(fmtCode(r.code))}</b> and the address <b class="mono" data-testid="phone-address">${esc(first || '')}</b>${more.length ? ` <span class="muted ph-more" data-testid="phone-address-more">(or ${more.map((h) => `<span class="mono">${esc(h)}</span>`).join(', ')})</span>` : ''}.</p>
-    <p class="muted">Open 2 minutes, 3 tries. Same network, or through your hub.</p>`;
+    <p class="muted">Open 2 minutes, 3 tries. Same network${S.state && S.state.settings && S.state.settings.phones_via_hub ? ', or through your hub' : ''}.</p>`;
   phone = { r, st: { state: 'waiting' }, timer: setInterval(phoneTick, 1000) };
   phoneTick();
   fwNotice(document.querySelector('.ph-pair ~ [data-testid=fw-notice]'));

@@ -1651,10 +1651,14 @@ pub fn provider_test(p: &Provider, key: Option<&str>) -> Result<String> {
         let body: String = r.text().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
         bail!("{url} answered {}{}", status.as_u16(), if body.is_empty() { String::new() } else { format!(": {body}") });
     }
-    Ok(match model {
-        Some(m) => format!("{m} answered in {:.1} s", t.elapsed().as_secs_f32()),
-        None => "The endpoint answered; no model was tried, since none is listed".into(),
-    })
+    let Some(m) = model else { return Ok("The endpoint answered; no model was tried, since none is listed".into()) };
+    let said = format!("{m} answered in {:.1} s", t.elapsed().as_secs_f32());
+    if anthropic { return Ok(said); }
+    // Claude Code goes through Chat Completions, Codex through /responses, which many OpenAI-format providers lack
+    let codex = http.post(format!("{base}/responses")).bearer_auth(&key)
+        .json(&serde_json::json!({"model": m, "max_output_tokens": 16, "input": "Reply with: ok"})).send()
+        .is_ok_and(|r| r.status().is_success());
+    Ok(format!("{said}; {}", if codex { "it also serves /responses, so Codex can use it" } else { "it does not serve /responses, so Codex cannot use it (Claude Code can)" }))
 }
 
 /// Add a router provider, or replace the one with its id. `key` goes to the credential store; without one the key
@@ -2071,10 +2075,11 @@ mod tests {
         assert!(refused(provider_add(&ctx, p, Some("k"))).contains("http://"));
 
         // tried as the router would ask it: the address and headers of its format, the first model, the key typed
-        let serve = |status: &'static str| {
+        let serve_all = |statuses: &[&'static str]| {
+            let statuses = statuses.to_vec();
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = l.local_addr().unwrap().port();
-            let t = std::thread::spawn(move || {
+            let t = std::thread::spawn(move || statuses.into_iter().map(|status| {
                 use std::io::{Read, Write};
                 let (mut s, _) = l.accept().unwrap();
                 let (mut got, mut buf) = (String::new(), [0u8; 4096]);
@@ -2089,9 +2094,10 @@ mod tests {
                 let body = r#"{"error": "said  no"}"#;
                 write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
                 got.to_lowercase()
-            });
+            }).collect::<Vec<_>>().join("\n--\n"));
             (port, t)
         };
+        let serve = |status: &'static str| serve_all(&[status]);
         let prov = |format: &str, port: u16, tail: &str, models: &[&str]| Provider { id: "t".into(), name: "T".into(), base_url: format!("http://127.0.0.1:{port}{tail}"), format: format.into(), models: models.iter().map(|m| m.to_string()).collect() };
         let (port, t) = serve("200 OK");
         assert!(provider_test(&prov("anthropic", port, "", &[" m-one ", "m-two"]), Some("sk-typed")).unwrap().starts_with("m-one answered in "));
@@ -2102,6 +2108,13 @@ mod tests {
         assert_eq!(said, format!(r#"http://127.0.0.1:{port}/v1/chat/completions answered 401: {{"error": "said no"}}"#));
         let got = t.join().unwrap();
         assert!(got.starts_with("post /v1/chat/completions ") && got.contains("authorization: bearer sk-typed") && !got.contains("x-api-key"), "{got}");
+        // an OpenAI-format provider is also asked for /responses: whether Codex can use it, not a failure when it cannot
+        let (port, t) = serve_all(&["200 OK", "404 Not Found"]);
+        assert!(provider_test(&prov("openai", port, "/v1", &["gpt"]), Some("k")).unwrap().ends_with("it does not serve /responses, so Codex cannot use it (Claude Code can)"));
+        assert!(t.join().unwrap().contains("post /v1/responses "));
+        let (port, t) = serve_all(&["200 OK", "200 OK"]);
+        assert!(provider_test(&prov("openai", port, "/v1", &["gpt"]), Some("k")).unwrap().ends_with("it also serves /responses, so Codex can use it"));
+        t.join().unwrap();
         // no model listed: the model list is asked for, and the answer says no model was tried
         let (port, t) = serve("200 OK");
         assert!(provider_test(&prov("openai", port, "/v1", &[]), Some("k")).unwrap().contains("no model was tried"));
