@@ -220,7 +220,14 @@ function draw(sheet) {
   // a running session sits at the top, whatever the grouping, never inside a fold
   const isLive = (s) => s.open || s.open_elsewhere;
   const running = all.filter(isLive);
-  if (!live) groups = groups.map((g) => ({ ...g, sessions: g.sessions.filter((s) => !isLive(s)), total: g.total - g.sessions.filter(isLive).length })).filter((g) => g.sessions.length || g.total);
+  // with it go the sessions it started, so its chip folds them (left in their date group, nothing folded them)
+  const byKey = new Map(all.map((s) => [skey(s), s])), kidsOf = new Map();
+  all.forEach((s) => { if (s.link) { if (!kidsOf.has(s.link.parent)) kidsOf.set(s.link.parent, []); kidsOf.get(s.link.parent).push(s); } });
+  const liveAbove = (s, seen = new Set()) => { const p = s.link && byKey.get(s.link.parent); return !!p && !seen.has(p) && (seen.add(p), isLive(p) || liveAbove(p, seen)); };
+  const top = [], topKeys = new Set();
+  const withKids = (s) => { if (topKeys.has(skey(s))) return; topKeys.add(skey(s)); top.push(s); (kidsOf.get(skey(s)) || []).forEach(withKids); };
+  running.filter((s) => !liveAbove(s)).forEach(withKids);
+  if (!live) groups = groups.map((g) => ({ ...g, sessions: g.sessions.filter((s) => !topKeys.has(skey(s))), total: g.total - g.sessions.filter((s) => topKeys.has(skey(s))).length })).filter((g) => g.sessions.length || g.total);
   // The selected session, and whether the inspector shows it. With none chosen yet the first row on screen is the
   // selection (the inspector is never empty beside a list), without touching the address. A session the list does not
   // hold (a link, another page of the list) is shown from its transcript once that is read.
@@ -298,7 +305,7 @@ function draw(sheet) {
       ${live ? chipx('live', 'chip-live', 'Running now') : ''}${tag && !cur ? chipx('tag', 'chip-tag', `<span class="a-tag ${tagColor(tag)}">${esc(tag)}</span>`) : ''}${q ? chipx('q', 'chip-q', `“${esc(q)}”`, 'The search above searches every session') : ''}${q ? `<span class="seg"><button type="button" class="${text ? 'on' : ''}" aria-pressed="${text}" data-act="s-set" data-k="text" data-v="${text ? '' : '1'}" title="${esc(text ? 'Searching what was said too: the session files of this computer, in the range chosen. Click to search titles only.' : 'Also search what was said in each session (prompts, answers and tool output) on this computer, in the range chosen')}" data-testid="text-search">${icon('search', true)}In conversations</button></span>` : ''}
       ${sync ? `<span class="grow"></span><span class="label">Computer</span><div class="seg" role="group" aria-label="Computer" data-testid="pc-seg">${pcBtn('', 'All', 'All computers')}${pcBtn('here', 'This', 'This computer: ' + pcs.this.name, cdot(pcs, pcs.this.id, pcs.this.name, 'on'))}${pcs.peers.length <= 3 ? pcs.peers.map((x) => pcBtn(x.id, x.name, x.name, cdot(pcs, x.id, x.name, 'on'))).join('') : ''}</div>${pcs.peers.length > 3 ? `<button class="btn sm" data-act="s-pc-menu" aria-haspopup="menu" data-testid="pc-other">${esc(pc && pc !== 'here' ? nameOf(pcs, pc) : 'Elsewhere')}${icon('chev', true)}</button>` : ''}` : ''}</div>`;
   const here = running.filter((s) => !s.open_elsewhere).length;
-  const body = `${running.length && !live ? `<div class="a-sec livegrp" data-key="grp:live" data-testid="group"><div class="a-gh"><span class="a-fold" aria-hidden="true">${icon('play', true)}</span><h2 class="a-gname">Running now</h2><span class="a-tot">${running.length}${sync ? ` · ${here} here, ${running.length - here} elsewhere` : ''}</span></div>${running.map((s) => sessionRow(s, pcs, true, sel, paned)).join('')}</div>` : ''}
+  const body = `${running.length && !live ? `<div class="a-sec livegrp" data-key="grp:live" data-testid="group"><div class="a-gh"><span class="a-fold" aria-hidden="true">${icon('play', true)}</span><h2 class="a-gname">Running now</h2><span class="a-tot">${running.length}${sync ? ` · ${here} here, ${running.length - here} elsewhere` : ''}</span></div>${familyRows(top).map((s) => sessionRow(s, pcs, isLive(s), sel, paned)).join('')}</div>` : ''}
     ${groups.length ? groups.map(grp).join('') : running.length && !live ? '' : `<div class="a-empty">No sessions match.<button class="btn sm" data-act="s-clear">Clear filters</button></div>`}
     ${total > PER ? `<div class="a-pager" data-testid="s-pager"><button class="btn sm icon" data-act="s-set" data-k="page" data-v="${page - 1}" ${page === 0 ? 'disabled' : ''} aria-label="Previous page" data-testid="page-prev">‹</button><span>${page * PER + 1}–${Math.min(total, (page + 1) * PER)} of ${total}</span><button class="btn sm icon" data-act="s-set" data-k="page" data-v="${page + 1}" ${(page + 1) * PER >= total ? 'disabled' : ''} aria-label="Next page" data-testid="page-next">›</button></div>` : ''}`;
   const insp = paned ? inspHtml(...(picked ? paneParts(picked, pcs) : ['Session', `<div class="a-ihead"><span class="pill">Session</span><span class="grow"></span>${paneX}</div><p class="pane-note" data-testid="pane-rest">${pn.key === sel && pn.gone ? 'This session is not in the list, and its transcript could not be read.' : 'Reading the session…'}</p>`])) : '';
@@ -458,6 +465,14 @@ action('pane-transcript', (el) => { Object.assign(rv, { sessionKey: el.dataset.k
 // Changes and Failed list only those steps. open: the steps unfolded; more: the long runs shown in full;
 // follow: stay at the end of the conversation as a live session grows
 const rv = { mode: 'all', open: new Set(), more: new Set(), sessionKey: '', follow: false, pending: [] };
+/** The task notifications a prompt is made of, or null when it is not one: what Claude Code says when a background agent or command ends. */
+export const notices = (p) => {
+  if (!/^\s*<task-notification>/.test(p || '')) return null;
+  return [...p.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)].map(([, b]) => {
+    const g = (t) => ((b.match(new RegExp(`<${t}>([\\s\\S]*?)</${t}>`)) || [])[1] || '').trim();
+    return { summary: g('summary'), status: g('status'), result: g('result').replace(/^Result:\s*/, ''), ms: +g('duration_ms') || 0, uses: +g('tool_uses') || 0, tokens: +g('subagent_tokens') || +g('total_tokens') || 0 };
+  });
+};
 const secsOf = (ms) => (ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : ms + ' ms');
 const diffHtml = (d) => `<div class="a-diff mono">${String(d || '').split('\n').map((l) => `<span class="${l[0] === '+' ? 'a-add' : l[0] === '-' ? 'a-del' : l.startsWith('@@') ? 'a-hunk' : ''}">${esc(l) || ' '}</span>`).join('')}</div>`;
 /** The terminal a session resumes in, as its button says it. */
@@ -522,11 +537,20 @@ function drawSession(sheet) {
   // a run of steps; a long one (thousands in a Codex run) shows its first and last until asked for all
   const run = (list, id, head, tail) => !list.length ? '' : `<div class="a-steps" data-key="run:${id}">${rv.more.has(id) || list.length <= head + tail + 2 ? list.map(([st, k]) => row(st, k)).join('')
     : list.slice(0, head).map(([st, k]) => row(st, k)).join('') + `<div class="a-more" data-key="more:${id}"><button class="btn sm" data-act="more-steps" data-run="${id}" data-testid="more-steps">Show ${(list.length - head - tail).toLocaleString()} more steps</button></div>` + list.slice(-tail).map(([st, k]) => row(st, k)).join('')}</div>`;
+  // a finished background agent or command, which Claude Code reports to the model as a user message: a card that
+  // unfolds to the agent's result
+  const noticeCard = (n, k, at) => {
+    const open = rv.open.has(k), bad = n.status && n.status !== 'completed';
+    const facts = [n.status, n.ms && (n.ms >= 60000 ? dur(n.ms) : secsOf(n.ms)), n.uses && plural(n.uses, 'tool use'), n.tokens && fmt(n.tokens) + ' tokens'].filter(Boolean).join(' · ');
+    return `<div class="a-notice ${open ? 'open' : ''} ${bad ? 'failed' : ''}" data-key="${k}" data-testid="task-notice"><button class="a-sb" data-act="step-open" data-k="${k}" aria-expanded="${open}"${n.result ? '' : ' disabled'}><span class="${bad ? 'a-bad' : 'a-ok'}">${bad ? '✗' : '✓'}</span><span class="grow"><span class="t">${esc(n.summary || 'A background task finished')}</span><span class="sub">Background task${at ? ' · ' + hm(at) : ''}${facts ? ' · ' + esc(facts) : ''}</span></span>${n.result ? `<span class="a-sdur">${open ? 'Hide result' : 'Show result'}</span>` : ''}</button>${open && n.result ? `<div class="a-tx">${md(n.result)}</div>` : ''}</div>`;
+  };
   const who = (x) => `<span class="a-who">${toolIcon(m.harness, 14)}${esc(tool)}${x.answer_at ? ' · ' + hm(x.answer_at) : ''}${x.model ? ' · ' + esc(x.model) : ''}</span>`;
   // All: each turn in order, the prompt, then the replies with the steps between them where they happened
   let k = 0;
   const chatAll = t.turns.map((x, ti) => {
-    let out = x.prompt ? `<div class="a-msg you" data-key="you:${ti}"><span class="a-who">You${x.prompt_at ? ' · ' + hm(x.prompt_at) : ''}</span><div class="a-tx">${esc(x.prompt)}</div></div>` : '';
+    const tn = notices(x.prompt);
+    let out = tn ? tn.map((n, i) => noticeCard(n, `tn:${ti}:${i}`, x.prompt_at)).join('')
+      : x.prompt ? `<div class="a-msg you" data-key="you:${ti}"><span class="a-who">You${x.prompt_at ? ' · ' + hm(x.prompt_at) : ''}</span><div class="a-tx">${esc(x.prompt)}</div></div>` : '';
     const at = x.steps.map((st) => (st.kind === 'thinking' ? -1 : k++));
     const pos = x.answer.map((_, i) => (x.answer_pos && x.answer_pos[i] != null ? x.answer_pos[i] : x.steps.length));
     let from = 0;
@@ -733,7 +757,7 @@ action('follow-end', () => {
   if (chat) chat.scrollTop = chat.scrollHeight;
 });
 action('more-steps', (el) => { rv.more.add(el.dataset.run); showSession(); });
-action('step-open', (el) => { const k = +el.dataset.k; if (rv.open.has(k)) rv.open.delete(k); else rv.open.add(k); showSession(); });
+action('step-open', (el) => { const k = /^\d+$/.test(el.dataset.k) ? +el.dataset.k : el.dataset.k; if (rv.open.has(k)) rv.open.delete(k); else rv.open.add(k); showSession(); });
 action('rv-mode', (el) => { rv.mode = el.dataset.v; showSession(); });
 const terminals = () => [
   { label: 'Open sessions in Windows Terminal', run: () => setTerminal('wt') },
