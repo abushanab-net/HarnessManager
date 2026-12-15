@@ -882,14 +882,16 @@ fn project_index(ctx: &Ctx) -> Result<ProjectIndex> {
 /// The rows as the pages show them: tags, the computer's name, what is open here or elsewhere, whether a session
 /// from another computer can be resumed here, the archived mark, and the link and family that hold. A row whose JSON
 /// does not read is None, so the rows keep their places.
-fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>, g: &crate::links::Graph) -> Result<Vec<Option<SessionMeta>>> {
+/// `roots`: `transcripts::roots_here`, worked out at most once for all the lists of one read (Projects decorates one per card).
+fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>, g: &crate::links::Graph, roots: &std::cell::OnceCell<HashMap<String, String>>) -> Result<Vec<Option<SessionMeta>>> {
     let stags = ctx.db.tags_of("session").unwrap_or_default();
     let peers = crate::journal::peers(ctx).unwrap_or_default();
     let elsewhere = crate::journal::open_elsewhere(&peers, now_ms());
     let names = crate::journal::device_names(ctx);
     let forks = crate::transcripts::forks(ctx);
     let me = &ctx.db.device;
-    let roots = if list.iter().any(|(l, _)| l.device != *me && !l.archived) { crate::transcripts::roots_here(ctx).unwrap_or_default() } else { Default::default() };
+    let none = HashMap::new();
+    let roots = if list.iter().any(|(l, _)| l.device != *me && !l.archived) { roots.get_or_init(|| crate::transcripts::roots_here(ctx).unwrap_or_default()) } else { &none };
     let mut out = Vec::with_capacity(list.len());
     for (l, json) in list {
         let Ok(mut m) = serde_json::from_str::<SessionMeta>(&json) else { out.push(None); continue };
@@ -907,7 +909,7 @@ fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>, g: &crate::lin
             // null: Restore puts it back here (its copy is reachable and its account is here); else why not
             m.resumable = crate::archive::unrestorable(reg, &m).map(|w| serde_json::json!(w));
         } else if m.device != *me {
-            m.resumable = Some(crate::transcripts::resumable(&m, &roots, reg));
+            m.resumable = Some(crate::transcripts::resumable(&m, roots, reg));
         } else {
             // from another computer: its name; from another account here: that account's
             m.continued_from = forks.get(&crate::db::session_key(&m)).and_then(|d| match d.strip_prefix("account:") {
@@ -928,7 +930,7 @@ pub fn sessions(ctx: &Ctx, f: &SessionFilter) -> Result<Vec<SessionMeta>> {
     let reg = ctx.registry()?;
     let g = graph(ctx)?;
     let list = listed(ctx, f, &g, true)?.into_iter().map(|(l, j, _)| (l, j)).collect();
-    Ok(decorate(ctx, &reg, list, &g)?.into_iter().flatten().collect())
+    Ok(decorate(ctx, &reg, list, &g, &Default::default())?.into_iter().flatten().collect())
 }
 
 /// The latest `per` sessions of each pinned project, of every computer, by the project's key: what the Projects page
@@ -936,10 +938,11 @@ pub fn sessions(ctx: &Ctx, f: &SessionFilter) -> Result<Vec<SessionMeta>> {
 pub fn pinned_recent(ctx: &Ctx, per: i64) -> Result<HashMap<String, Vec<SessionMeta>>> {
     ensure_index(ctx)?;
     let g = graph(ctx)?;
+    let roots = Default::default();
     let mut out = HashMap::new();
     for key in &ctx.settings.pinned_projects {
         let f = SessionFilter { project: Some(key.clone()), per: Some(per), page: Some(0), ..Default::default() };
-        let rows: Vec<SessionMeta> = grouped_sessions_in(ctx, &f, "date", Some(&g))?.into_iter().flat_map(|g| g.sessions).take(per.max(0) as usize).collect();
+        let rows: Vec<SessionMeta> = grouped_in(ctx, &f, "date", Some(&g), &roots)?.into_iter().flat_map(|g| g.sessions).take(per.max(0) as usize).collect();
         out.insert(key.clone(), rows);
     }
     Ok(out)
@@ -1058,7 +1061,8 @@ fn group_keys(by: &str, l: &Lite, stags: &HashMap<String, Vec<String>>, ptags: &
 /// Nested, a row below another goes in its top row's groups, and `total` counts the top rows.
 pub fn grouped_sessions(ctx: &Ctx, f: &SessionFilter, by: &str) -> Result<Vec<ProjectGroup>> { grouped_sessions_in(ctx, f, by, None) }
 /// `grouped_sessions` with the family graph a read already built.
-pub fn grouped_sessions_in(ctx: &Ctx, f: &SessionFilter, by: &str, g: Option<&crate::links::Graph>) -> Result<Vec<ProjectGroup>> {
+pub fn grouped_sessions_in(ctx: &Ctx, f: &SessionFilter, by: &str, g: Option<&crate::links::Graph>) -> Result<Vec<ProjectGroup>> { grouped_in(ctx, f, by, g, &Default::default()) }
+fn grouped_in(ctx: &Ctx, f: &SessionFilter, by: &str, g: Option<&crate::links::Graph>, roots: &std::cell::OnceCell<HashMap<String, String>>) -> Result<Vec<ProjectGroup>> {
     ensure_index(ctx)?;
     let reg = ctx.registry()?;
     let own;
@@ -1083,7 +1087,7 @@ pub fn grouped_sessions_in(ctx: &Ctx, f: &SessionFilter, by: &str, g: Option<&cr
         }
     }
     let keys: Vec<_> = page.iter().map(|(_, _, top)| group_keys(by, &page[*top].0, &stags, &ptags, &pindex)).collect();
-    let list = decorate(ctx, &reg, page.into_iter().map(|(l, j, _)| (l, j)).collect(), &graph)?;
+    let list = decorate(ctx, &reg, page.into_iter().map(|(l, j, _)| (l, j)).collect(), &graph, roots)?;
     for (s, keys) in list.into_iter().zip(keys) {
         let Some(s) = s else { continue };
         for (key, ..) in keys {

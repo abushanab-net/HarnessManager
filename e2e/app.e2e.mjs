@@ -2544,11 +2544,14 @@ try {
 
   await test('families: a Claude session\'s sub-agents sit under it and fold; its page shows the Family; a sub-agent names its parent and its sibling; Detach and Move under a session', async () => {
     const dir = path.join(home, '.claude', 'projects', 'p'), id = 'fam-parent-1';
-    const t0 = new Date(Date.now() - 600000).toISOString(), t1 = new Date(Date.now() - 300000).toISOString();
+    const t0 = new Date(Date.now() - 600000).toISOString(), t1 = new Date(Date.now() - 300000).toISOString(), t2 = new Date(Date.now() - 200000).toISOString();
     write(path.join(dir, id + '.jsonl'), jl([{ type: 'user', sessionId: id, cwd: repo, timestamp: t0, message: { role: 'user', content: 'Plan the family test' } },
       { type: 'assistant', sessionId: id, cwd: repo, timestamp: t0, message: { id: 'fp0', model: 'claude-opus-5-5', usage: { input_tokens: 5, output_tokens: 5 }, content: [{ type: 'tool_use', id: 'toolu_fam1', name: 'Task', input: { description: 'Find the config', prompt: 'Find the config' } }] } },
       { type: 'user', sessionId: id, cwd: repo, timestamp: t0, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fam1', content: 'Found it.' }] } },
-      { type: 'assistant', sessionId: id, cwd: repo, timestamp: t1, message: { id: 'fp1', model: 'claude-opus-5-5', usage: { input_tokens: 5, output_tokens: 5 }, content: [{ type: 'text', text: 'Done.' }] } }]));
+      { type: 'assistant', sessionId: id, cwd: repo, timestamp: t1, message: { id: 'fp1', model: 'claude-opus-5-5', usage: { input_tokens: 5, output_tokens: 5 }, content: [{ type: 'text', text: 'Done.' }] } },
+      // a background agent ended: Claude Code tells the model in a user message
+      { type: 'user', sessionId: id, cwd: repo, timestamp: t2, message: { role: 'user', content: '<task-notification>\n<task-id>bbb222</task-id>\n<status>completed</status>\n<summary>Agent "Review the change" finished</summary>\n<result>Result: **two** findings, both fixed.</result>\n<usage><subagent_tokens>184664</subagent_tokens><tool_uses>52</tool_uses><duration_ms>683761</duration_ms></usage>\n</task-notification>' } },
+      { type: 'assistant', sessionId: id, cwd: repo, timestamp: t2, message: { id: 'fp2', model: 'claude-opus-5-5', usage: { input_tokens: 5, output_tokens: 5 }, content: [{ type: 'text', text: 'The review is in.' }] } }]));
     for (const [a, task] of [['aaa111', 'Find the config'], ['bbb222', 'Review the change']]) {
       write(path.join(dir, id, 'subagents', `agent-${a}.jsonl`), jl([{ type: 'user', sessionId: id, agentId: a, isSidechain: true, cwd: repo, timestamp: t0, message: { role: 'user', content: task } },
         { type: 'assistant', sessionId: id, agentId: a, isSidechain: true, cwd: repo, timestamp: t1, message: { id: 'fs' + a, model: 'claude-haiku-4-5', usage: { input_tokens: 3, output_tokens: 3 }, content: [{ type: 'text', text: 'ok' }] } }]));
@@ -2570,6 +2573,22 @@ try {
       await click('[data-testid=sub-flat]');
       await waitFor(async () => !!(await page.$(kid)) && !(await page.$(kid + '.a-kid')), 'a flat row');
       await click('[data-testid=sub-nested]');
+      // running on another computer: it goes to Running now and its sub-agents with it, so its chip folds them
+      await exec(`const t = window.__TAURI__; window.__core = t.core;
+        t.core = { ...t.core, invoke: (cmd, a, o) => window.__core.invoke(cmd, a, o).then((r) => (a && a.op === 'sessions' && r && r.groups ? { ...r, groups: r.groups.map((g) => ({ ...g, sessions: g.sessions.map((s) => (s.id === '${id}' ? { ...s, open_elsewhere: true } : s)) })) } : r)) };`);
+      try {
+        await nav('#home');
+        await nav('#sessions?days=all&group=date');
+        const inLive = (sel) => exec(`return !!document.querySelector('.livegrp ${sel}')`);
+        await waitFor(() => inLive(`[data-testid=fam-${id}]`), 'the running parent in Running now');
+        const kidShown = () => exec(`return !!document.querySelector('${kid}')`);
+        if (await kidShown()) await click(`.livegrp [data-testid=fam-${id}]`);
+        await waitFor(async () => !(await kidShown()), 'folded: no sub-agent row anywhere');
+        await click(`.livegrp [data-testid=fam-${id}]`);
+        await waitFor(() => inLive(kid), 'unfolded: its sub-agents under it in Running now');
+        await click(`.livegrp [data-testid=fam-${id}]`);
+        await waitFor(async () => !(await kidShown()), 'folded again');
+      } finally { await exec('window.__TAURI__.core = window.__core'); }
       // the parent's page: the Family, the parent and its two sub-agents on one clock
       await nav(`#session?profile=claude-main&id=${id}`);
       await $('[data-testid=family]');
@@ -2577,6 +2596,13 @@ try {
       // in the conversation: the one its Task call started right after that step, the other at the end of its turn
       await waitFor(() => exec("return document.querySelectorAll('[data-testid=chat] [data-testid=spawn-card]').length === 2"), 'a card where each sub-agent started');
       assert.ok(await exec("const c = document.querySelector('[data-testid=chat] [data-testid=spawn-card]'); return !!c.previousElementSibling && c.previousElementSibling.classList.contains('a-step') && c.textContent.includes('Find the config')"), 'the first card stands right after the Task step');
+      // the background agent's report: a card, not a message from you; its result unfolds
+      await hasText('[data-testid=chat] [data-testid=task-notice]', 'Agent "Review the change" finished');
+      await hasText('[data-testid=chat] [data-testid=task-notice]', '11 m · 52 tool uses · 184.7k tokens');
+      assert.ok(!(await text('[data-testid=chat]')).includes('task-notification'), 'no raw notification text');
+      assert.ok(!(await text('[data-testid=chat]')).includes('findings'), 'the result folded');
+      await click('[data-testid=chat] [data-testid=task-notice] [data-act=step-open]');
+      await hasText('[data-testid=chat] [data-testid=task-notice] b', 'two');
       await shot('families-parent');
       // a sub-agent's page: what started it, and its sibling
       await click('[data-testid=family] [data-testid=fam-row]:nth-of-type(2)');
