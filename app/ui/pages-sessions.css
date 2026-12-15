@@ -506,6 +506,13 @@ svg.a-track rect { fill: var(--ac); }
 .a-spawn .grow { display: flex; flex-direction: column; min-width: 0; }
 .a-spawn .t { font-weight: 700; color: var(--ink-primary); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-spawn .t:hover { color: var(--ac-ink); text-decoration: underline; }
+.a-notice { align-self: stretch; margin: 6px 0; border-radius: var(--radius-tile); border: 1.5px dashed var(--ac-mid); background: var(--tint-panel); min-width: 0; }
+.a-notice.failed { border-color: var(--neg); }
+.a-notice > .a-sb { grid-template-columns: 16px minmax(0, 1fr) auto; min-height: 44px; padding: 6px 12px; }
+.a-notice > .a-sb .grow { display: flex; flex-direction: column; min-width: 0; flex: 1; text-align: left; }
+.a-notice .t { font-weight: 700; color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-notice .sub { font-size: var(--fs-tiny); color: var(--ink-secondary); }
+.a-notice > .a-tx { padding: 4px 14px 12px 36px; display: flex; flex-direction: column; gap: 6px; }
 .a-spawn .sub { font-size: var(--fs-tiny); color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Family status: one block per related session, indented by its depth */
 .fs-row { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-radius: 10px; min-width: 0; }
