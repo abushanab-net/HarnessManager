@@ -130,7 +130,7 @@ you are on. The **?** button replays the page's tour.
   Claude Code's own Remote Control.
 - **Sessions that talk to each other:** a session and the ones it started may run under other accounts and tools.
   **⋯ → Family status** shows each of them with its state (working, waiting for you, done, open or closed), what it
-  last asked and answered, what it reported, and the day's messages; `hrm family <session>` prints the same.
+  last asked and answered while it is open, what it reported, and the day's messages; `hrm family <session>` prints the same.
   **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
   Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
   each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself. A session of

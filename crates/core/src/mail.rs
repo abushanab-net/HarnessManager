@@ -103,7 +103,7 @@ pub fn resolve(ctx: &Ctx, addr: &str) -> Result<Address> {
     if parts.iter().any(|p| p.is_empty()) { bail!("'{addr}' is not a session: give it as <account>/<session id>, <tool>/<account>/<session id> or <computer>/<tool>/<account>/<session id>"); }
     let local = |harness: Option<&str>, profile: &str, id: &str| -> Result<Address> {
         let reg = ctx.registry()?;
-        let s = crate::service::session_row(ctx, &reg, profile, id).with_context(|| format!("no session {id} under {profile}"))?;
+        let s = crate::service::session_row_in(ctx, &reg, profile, id, Some(&Default::default())).with_context(|| format!("no session {id} under {profile}"))?;
         if harness.is_some_and(|h| h != s.harness) { bail!("{profile} is a {} account, not {}", s.harness, harness.unwrap_or("")); }
         if sub_agent(&s) { bail!("a Claude Code sub-agent runs inside the session that started it, and takes no message of its own: tell that session"); }
         // the session may live on another computer (an account of the same name, or one only there): the message goes there
@@ -122,7 +122,7 @@ pub fn resolve(ctx: &Ctx, addr: &str) -> Result<Address> {
         [a, id] => local(None, a, id),
         [id] => {
             let f = crate::service::SessionFilter { id: Some(id.into()), ..Default::default() };
-            let mut found: Vec<(String, String)> = crate::service::sessions(ctx, &f)?.into_iter().filter(|s| s.device == ctx.db.device).map(|s| (s.harness, s.profile)).collect();
+            let mut found: Vec<(String, String)> = crate::service::sessions_in(ctx, &f, &Default::default())?.into_iter().filter(|s| s.device == ctx.db.device).map(|s| (s.harness, s.profile)).collect();
             found.sort();
             found.dedup();
             match &found[..] {
@@ -354,8 +354,8 @@ pub fn report(ctx: &Ctx, key: &str, status: &str, milestone: Option<&str>) -> Re
 }
 
 /// How a session's family is doing: each member from its top down, with its state (working, waiting, done, open
-/// or closed), whether it is in plan mode, what it last asked and answered, what it last reported and the messages
-/// it has not taken yet.
+/// or closed), whether it is in plan mode, what an open one last asked and answered, what it last reported and the
+/// messages it has not taken yet. The index is read once for the graph, and the members' rows by key.
 pub fn family(ctx: &Ctx, key: &str) -> Result<Value> {
     let g = crate::service::family_graph(ctx)?;
     if !g.knows(key) { bail!("no session {key} in the index"); }
@@ -364,17 +364,19 @@ pub fn family(ctx: &Ctx, key: &str) -> Result<Value> {
     let runs = crate::hooks::runs(ctx).unwrap_or_default();
     let names = crate::journal::device_names(ctx);
     let open_mail = list(ctx, None)?;
+    let reg = ctx.registry()?;
+    let mut rows = crate::service::sessions_of(ctx, &reg, &g, &members.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>())?;
     let mut out = vec![];
     for (k, depth) in members {
         let mut it = k.splitn(3, '/');
         let (harness, profile, id) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
-        let f = crate::service::SessionFilter { profile: Some(profile.into()), id: Some(id.into()), ..Default::default() };
-        let Some(s) = crate::service::sessions(ctx, &f)?.into_iter().find(|s| s.harness == harness) else { continue };
+        let Some(s) = rows.remove(&k) else { continue };
         let run = runs.iter().find(|r| r.profile == profile && r.session_id == id);
         let state = run.map(|r| r.state.clone()).unwrap_or_else(|| if s.open || g.is_open(&k) { "open".into() } else { "closed".into() });
         let (mut asked, mut answered) = (String::new(), String::new());
-        if s.device == ctx.db.device && !s.archived {
-            if let Ok(t) = crate::service::transcript(ctx, profile, id) {
+        // its log is a whole file to read: only for a session that is open, whose last words say where it stands
+        if state != "closed" && s.device == ctx.db.device && !s.archived {
+            if let Ok(t) = crate::service::transcript_of(ctx, &reg, s.clone()) {
                 if let Some(turn) = t.turns.iter().rev().find(|t| !t.prompt.trim().is_empty()) { asked = crate::util::truncate(turn.prompt.trim(), 200); }
                 if let Some(a) = t.turns.iter().rev().find_map(|t| t.answer.last()) { answered = crate::util::truncate(a.trim(), 300); }
             }
@@ -395,16 +397,41 @@ pub fn family(ctx: &Ctx, key: &str) -> Result<Value> {
 // ---------- between computers ----------
 
 /// An outbound message, offered to the computer it goes to. A computer that does not answer keeps it queued here,
-/// for `retry` to offer again until it expires.
+/// for `exchange` to offer again until it expires.
 pub fn push(ctx: &Ctx, id: &str) {
     let Ok(Some(m)) = get(ctx, id) else { return };
     if m.device.is_empty() || m.state != "queued" { return; }
-    let name = crate::journal::device_names(ctx).get(&m.device).cloned().unwrap_or_else(|| m.device.clone());
-    let r = match crate::sync::peer::client::send_mail(ctx, &m.device, &envelope(ctx, &m)) {
-        Ok(r) => set(ctx, id, r["state"].as_str().unwrap_or("queued"), &format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("")),
-        Err(e) => set(ctx, id, "queued", &name, &crate::util::truncate(&format!("{name} did not take it yet: {e:#}"), 300)),
+    offer(ctx, &m, &computer(ctx, &m.device), |env| crate::sync::peer::client::send_mail(ctx, &m.device, env));
+}
+
+/// A computer's name as a message's route and note say it.
+fn computer(ctx: &Ctx, device: &str) -> String { crate::journal::device_names(ctx).get(device).cloned().unwrap_or_else(|| device.to_string()) }
+
+/// A queued outbound message offered to its computer (`name`) through `post`, and what that computer answered kept.
+fn offer(ctx: &Ctx, m: &Mail, name: &str, post: impl FnOnce(&Value) -> Result<Value>) {
+    let r = match post(&envelope(ctx, m)) {
+        Ok(r) => set(ctx, &m.id, r["state"].as_str().unwrap_or("queued"), &format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("")),
+        Err(e) => set(ctx, &m.id, "queued", name, &crate::util::truncate(&format!("{name} did not take it yet: {e:#}"), 300)),
     };
-    if let Err(e) = r { crate::log::warn(&format!("mail: {id}: {e:#}")); }
+    if let Err(e) = r { crate::log::warn(&format!("mail: {}: {e:#}", m.id)); }
+}
+
+/// How far a message got. A receipt never moves one back: a post through the hub or the folder is up to a minute
+/// old and read again at every round, so it can say less than the direct connection already brought.
+fn rank(state: &str) -> Option<u8> {
+    match state { "queued" => Some(0), "delivered" => Some(1), "acked" | "expired" | "failed" => Some(2), _ => None }
+}
+
+/// The receipt `r` (`{state, route, note}`) of outbound message `m` from the computer that took it (`name`): kept
+/// when it says something new and no less than what is known here. A state nobody knows is not kept.
+fn settle(ctx: &Ctx, m: &Mail, name: &str, r: &Value) {
+    let Some(state) = r["state"].as_str().filter(|s| rank(s).is_some() && rank(s) >= rank(&m.state)) else { return };
+    let (route, note) = (format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or(""));
+    if (state, route.as_str(), note) == (m.state.as_str(), m.route.as_str(), m.note.as_str()) { return; }
+    // as far as it is now, not as it was read: a hook's or another round's write since then is not undone either
+    let r = ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, route = ?3, note = ?4, updated = ?5 where id = ?1 and (state = 'queued' or (state = 'delivered' and ?2 <> 'queued'))",
+        params![m.id, state, route, note, now_ms()])?));
+    if let Err(e) = r { crate::log::warn(&format!("mail: {}: {e:#}", m.id)); }
 }
 
 fn envelope(ctx: &Ctx, m: &Mail) -> Value {
@@ -437,7 +464,7 @@ pub fn take_post(ctx: &Ctx, from: &str, post: &Value) {
         if get(ctx, id).ok().flatten().is_some() { continue; }
         if let Err(e) = receive(ctx, env) { crate::log::warn(&format!("mail: from {from}: {e:#}")); }
     }
-    let name = crate::journal::device_names(ctx).get(from).cloned().unwrap_or_else(|| from.to_string());
+    let name = computer(ctx, from);
     let mine: Vec<Mail> = ctx.db.read(|c| {
         let mut st = c.prepare(&format!("select {COLS} from mail where device = ?1 and state in ('queued', 'delivered') and origin = ''"))?;
         let v = st.query_map([from], row)?.collect::<rusqlite::Result<_>>()?;
@@ -445,14 +472,10 @@ pub fn take_post(ctx: &Ctx, from: &str, post: &Value) {
     }).unwrap_or_default();
     for m in mine {
         let r = &post["receipts"][&m.id];
-        let (state, route, note) = match r["state"].as_str() {
-            Some(s) if r["to"].as_str() == Some(me) => (s.to_string(), format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("").to_string()),
-            _ if post["takes_mail"] == false && m.state == "queued" => (m.state.clone(), m.route.clone(), format!("{name} does not take messages from your other computers: turn it on there in Computers")),
-            _ => continue,
-        };
-        if (state.as_str(), route.as_str(), note.as_str()) != (m.state.as_str(), m.route.as_str(), m.note.as_str()) {
-            let _ = ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, route = ?3, note = ?4, updated = ?5 where id = ?1", params![m.id, state, route, note, now_ms()])?));
-        }
+        if r["state"].is_string() && r["to"].as_str() == Some(me) { settle(ctx, &m, &name, r); continue; }
+        if post["takes_mail"] != false || m.state != "queued" { continue; }
+        let note = format!("{name} does not take messages from your other computers: turn it on there in Computers");
+        if note != m.note { let _ = set(ctx, &m.id, "queued", &m.route, &note); }
     }
 }
 
@@ -483,21 +506,45 @@ pub fn receipt(ctx: &Ctx, id: &str) -> Result<Option<Value>> {
     Ok(get(ctx, id)?.filter(|m| !m.origin.is_empty()).map(|m| json!({"state": m.state, "route": m.route, "note": m.note})))
 }
 
-/// The direct connection's tick: outbound messages offered again, and the receipts of those another computer took
-/// brought back until they are acknowledged or expire.
-pub fn retry(ctx: &Ctx) {
+/// The most receipts one request answers: far above the messages one computer has open for another in a day.
+const MAX_RECEIPTS: usize = 1000;
+
+/// The receipts of the messages `ids` in one answer (`/v1/mail/receipts`): `{id: receipt}` for those this computer took.
+pub fn receipts(ctx: &Ctx, ids: &[String]) -> Result<Value> {
+    let mut out = serde_json::Map::new();
+    for id in ids.iter().take(MAX_RECEIPTS) { if let Some(r) = receipt(ctx, id)? { out.insert(id.clone(), r); } }
+    Ok(Value::Object(out))
+}
+
+/// The direct connection's tick with one computer it reached, on the connection its pull already made (`c`): one
+/// request for the receipts of every message still open for that computer, until each is acknowledged or expires,
+/// and the queued ones it does not hold yet offered again. Nothing is asked while no message is open. A computer of
+/// a version before the one request (1.23.1 and earlier) is asked as it was then, a message at a time, on that same
+/// connection.
+pub fn exchange(ctx: &Ctx, device: &str, c: &crate::sync::peer::client::Client) {
     let _ = expire(ctx);
-    let out: Vec<Mail> = ctx.db.with(|c| {
+    let open: Vec<Mail> = ctx.db.with(|c| {
         c.execute_batch(TABLE)?;
-        let mut st = c.prepare(&format!("select {COLS} from mail where device <> '' and state in ('queued', 'delivered') and expires > ?"))?;
-        let v = st.query_map([now_ms()], row)?.collect::<rusqlite::Result<_>>()?;
+        let mut st = c.prepare(&format!("select {COLS} from mail where device = ?1 and state in ('queued', 'delivered') and expires > ?2 order by created"))?;
+        let v = st.query_map(params![device, now_ms()], row)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }).unwrap_or_default();
-    for m in out {
-        if m.state == "queued" { push(ctx, &m.id); continue; }
-        if let Ok(Some(r)) = crate::sync::peer::client::mail_receipt(ctx, &m.device, &m.id) {
-            let state = r["state"].as_str().unwrap_or(&m.state);
-            if state != m.state { let _ = ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, updated = ?3 where id = ?1", params![m.id, state, now_ms()])?)); }
+    if open.is_empty() { return; }
+    let name = computer(ctx, device);
+    let all = match c.mail_receipts(&open.iter().map(|m| m.id.as_str()).collect::<Vec<_>>()) {
+        Ok(all) => all,
+        Err(e) => { crate::log::info(&format!("mail: the receipts of {name}: {e:#}")); return }
+    };
+    for m in &open {
+        let r = match &all {
+            Some(all) => all.get(&m.id).cloned(),
+            None if m.state == "delivered" => c.json(&format!("/v1/mail/{}", m.id)).ok().flatten(),
+            None => None,
+        };
+        match r {
+            Some(r) => settle(ctx, m, &name, &r),
+            None if m.state == "queued" => offer(ctx, m, &name, |env| c.post_json("/v1/mail", env)),
+            None => {}
         }
     }
 }
@@ -698,6 +745,88 @@ mod tests {
         assert_eq!((v["status"].as_str(), v["milestone"].as_str()), (Some("tests pass"), Some("step 2 of 3")));
     }
 
+    /// Account `work` with three Claude Code sessions, `kid-1` and `kid-2` tied below `top`, and `kid-1` at work in a run.
+    fn family_of_three(ctx: &Ctx) {
+        let mut reg = ctx.registry().unwrap();
+        reg.add_profile(crate::registry::Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
+            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+        ctx.save_registry(&reg).unwrap();
+        let dir = ctx.home.join(".claude").join("projects").join("app");
+        std::fs::create_dir_all(&dir).unwrap();
+        for id in ["top", "kid-1", "kid-2"] {
+            std::fs::write(dir.join(format!("{id}.jsonl")), format!("{}\n", json!({"type": "user", "sessionId": id, "cwd": "/app", "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": format!("the task of {id}")}}))).unwrap();
+        }
+        assert_eq!(crate::service::sessions(ctx, &Default::default()).unwrap().len(), 3);
+        for kid in ["claude/work/kid-1", "claude/work/kid-2"] { crate::links::put_yours(ctx, kid, "claude/work/top").unwrap(); }
+        ctx.db.with(|c| Ok(c.execute("insert into run_state(run, pid, started, profile, harness, session_id, state) values('r1', ?, 0, 'work', 'claude', 'kid-1', 'working')", [std::process::id()])?)).unwrap();
+    }
+
+    /// How many times `f` read the whole index for the family graph.
+    fn graphs<T>(f: impl FnOnce() -> T) -> (u32, T) {
+        let before = crate::service::GRAPHS.with(|n| n.get());
+        let v = f();
+        (crate::service::GRAPHS.with(|n| n.get()) - before, v)
+    }
+
+    #[test]
+    fn the_family_reads_the_index_once_and_the_log_of_an_open_session_only() {
+        let (_d, ctx) = ctx();
+        family_of_three(&ctx);
+        let (n, f) = graphs(|| family(&ctx, "claude/work/kid-2").unwrap());
+        assert_eq!(n, 1, "one read of the index for the graph, whatever the family's size");
+        let m: Vec<(&str, &str, &str, bool)> = f["members"].as_array().unwrap().iter().map(|m| (m["key"].as_str().unwrap(), m["state"].as_str().unwrap(), m["asked"].as_str().unwrap(), m["you"] == true)).collect();
+        assert_eq!(m, [("claude/work/top", "closed", "", false), ("claude/work/kid-1", "working", "the task of kid-1", false), ("claude/work/kid-2", "closed", "", true)], "{f}");
+        assert_eq!((f["root"].as_str(), f["members"][0]["title"].as_str(), f["members"][1]["depth"].as_u64()), (Some("claude/work/top"), Some("the task of top"), Some(1)));
+        assert!(family(&ctx, "claude/work/nope").is_err());
+    }
+
+    #[test]
+    fn a_send_from_a_session_reads_the_index_once_and_its_answer_is_json_on_one_line() {
+        let (_d, ctx) = ctx();
+        family_of_three(&ctx);
+        let call = |name: &str, args: Value| mcp::answer(&ctx, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}), |_: &Ctx| Some("claude/work/kid-2".to_string())).unwrap();
+        let (n, r) = graphs(|| call("send", json!({"to": "parent", "text": "done: the tests pass"})));
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(n, 1, "the graph says who the parent is and whether it is family; naming the sessions reads their rows by key: {text}");
+        let v: Value = serde_json::from_str(text).unwrap();
+        assert_eq!((v["state"].as_str(), text.contains('\n')), (Some("queued"), false), "{text}");
+        let m = get(&ctx, v["id"].as_str().unwrap()).unwrap().unwrap();
+        assert_eq!((m.to.as_str(), m.from.as_str(), m.from_label.as_str()), ("claude/work/top", "claude/work/kid-2", "session \"the task of kid-2\" (claude, account work)"));
+        let (n, r) = graphs(|| call("family", json!({})));
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!((n, text.contains('\n'), serde_json::from_str::<Value>(text).unwrap()["members"][0]["unread"].as_u64()), (1, false, Some(1)), "{text}");
+        // a session outside the family is still refused
+        std::fs::write(ctx.home.join(".claude").join("projects").join("app").join("other.jsonl"), format!("{}\n", json!({"type": "user", "sessionId": "other", "cwd": "/app", "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "x"}}))).unwrap();
+        crate::index::refresh(&ctx, crate::index::Scope::All).unwrap();
+        let r = call("send", json!({"to": "claude/work/other", "text": "hi"}));
+        assert!(r["result"]["isError"] == true && r["result"]["content"][0]["text"].as_str().unwrap().contains("is not in this session's family"), "{r}");
+    }
+
+    /// The rows the family asks for by key: only the sessions named (an id two accounts share is not enough), and
+    /// this computer's own copy of one another computer has too.
+    #[test]
+    fn rows_by_key_are_the_sessions_named_and_this_computers_copy_first() {
+        let (_d, ctx) = ctx();
+        family_of_three(&ctx);
+        let mut far = crate::service::sessions(&ctx, &crate::service::SessionFilter { id: Some("top".into()), ..Default::default() }).unwrap().remove(0);
+        (far.title, far.last_active_at) = ("the copy elsewhere".into(), far.last_active_at + 1000);
+        ctx.db.with(|c| Ok(crate::db::upsert_session(c, &crate::db::session_key(&far), &far, "another-computer")?)).unwrap();
+        far.profile = "elsewhere".into();
+        ctx.db.with(|c| Ok(crate::db::upsert_session(c, &crate::db::session_key(&far), &far, "another-computer")?)).unwrap();
+        let (reg, g) = (ctx.registry().unwrap(), crate::service::family_graph(&ctx).unwrap());
+        let rows = crate::service::sessions_of(&ctx, &reg, &g, &["claude/work/top".into(), "claude/work/kid-1".into(), "claude/work/gone".into()]).unwrap();
+        let mut keys: Vec<&str> = rows.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["claude/work/kid-1", "claude/work/top"]);
+        let top = &rows["claude/work/top"];
+        assert_eq!((top.device.as_str(), top.title.as_str(), top.children.as_ref().map(|c| c.n)), (ctx.db.device.as_str(), "the task of top", Some(2)));
+        assert_eq!(rows["claude/work/kid-1"].link.as_ref().map(|l| l.parent.as_str()), Some("claude/work/top"));
+        // a session only named needs no graph: its row comes without its family
+        let (n, a) = graphs(|| resolve(&ctx, "work/kid-1").unwrap());
+        assert_eq!((n, a.key().as_str(), a.device.as_str()), (0, "claude/work/kid-1", ""));
+        assert_eq!(graphs(|| resolve(&ctx, "kid-2").unwrap().key()), (0, "claude/work/kid-2".to_string()));
+    }
+
     #[test]
     fn a_message_from_another_computer_needs_a_valid_id_and_a_session_here() {
         let (_d, ctx) = ctx();
@@ -705,6 +834,37 @@ mod tests {
             assert!(receive(&ctx, &env).is_err(), "{env}");
         }
         assert!(receipt(&ctx, "m1").unwrap().is_none());
+    }
+
+    /// A message of this computer for a session on computer `dev-b`, as far as `state`.
+    fn outbound(ctx: &Ctx, state: &str) -> String {
+        let id = crate::util::uuid4();
+        ctx.db.with(|c| { c.execute_batch(TABLE)?; c.execute(&format!("insert into mail({COLS}) values(?,'claude/work/s-9','dev-b','','you',?,?,?,?,'B: hook','',0,'')"),
+            params![id, "stop and commit", now_ms(), now_ms() + KEPT_MS, state])?; Ok(()) }).unwrap();
+        id
+    }
+
+    /// A post through the hub or the folder is up to a minute old, and is read again at every round until the next
+    /// one: it can say less than the direct connection already brought. It never moves a message back.
+    #[test]
+    fn an_older_post_never_moves_a_message_back_and_a_state_nobody_knows_is_not_kept() {
+        let (_d, ctx) = ctx();
+        let id = outbound(&ctx, "delivered");
+        let post = |state: &str| json!({"mail": [], "takes_mail": true, "receipts": {id.clone(): {"to": ctx.db.device, "state": state, "route": "hook", "note": "waits for its session"}}});
+        let state = || get(&ctx, &id).unwrap().unwrap().state;
+        take_post(&ctx, "dev-b", &post("queued"));
+        assert_eq!(state(), "delivered", "the post was written before the session took it");
+        take_post(&ctx, "dev-b", &post("nonsense"));
+        assert_eq!(state(), "delivered");
+        take_post(&ctx, "dev-b", &post("acked"));
+        assert_eq!(state(), "acked");
+        take_post(&ctx, "dev-b", &post("delivered"));
+        assert_eq!(state(), "acked");
+        // the same receipt for a message still queued here is taken: where it waits there, and why
+        let q = outbound(&ctx, "queued");
+        take_post(&ctx, "dev-b", &json!({"mail": [], "receipts": {q.clone(): {"to": ctx.db.device, "state": "queued", "route": "hook", "note": "waits for its session"}}}));
+        let m = get(&ctx, &q).unwrap().unwrap();
+        assert_eq!((m.state.as_str(), m.route.as_str(), m.note.as_str()), ("queued", "dev-b: hook", "waits for its session"));
     }
 
     /// Two computers that share only the sync folder, never connected directly: a message for B's session waits in A's

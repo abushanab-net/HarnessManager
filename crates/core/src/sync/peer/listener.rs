@@ -1,7 +1,8 @@
 //! The direct connection's server: HTTPS on `listen_port` with mutual TLS, where the only client certificates
 //! let in are those of paired computers and phones (read from `peers` and `phones` at each handshake, so a
 //! forgotten computer or a revoked phone is refused at once). A computer gets the `/v1` routes: who this is, an
-//! origin's chunk list, a chunk, what runs here now, a transcript, this computer's sealed key vault and the accounts it shares. A phone
+//! origin's chunk list, a chunk, what runs here now, a transcript, this computer's sealed key vault, the accounts it shares
+//! and the messages for its sessions with their receipts. A phone
 //! gets only the companion API (`/c1`, `crate::companion`): each connection carries who showed which certificate.
 
 use std::net::{IpAddr, SocketAddr};
@@ -43,6 +44,8 @@ impl ClientCertVerifier for Paired {
                 .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             Ok(v)
         }).unwrap_or_default();
+        #[cfg(test)]
+        hit(&self.ctx, "connection");
         if pems.iter().any(|p| identity::pem_to_der(p).ok().as_deref() == Some(end_entity.as_ref())) { Ok(ClientCertVerified::assertion()) }
         else { Err(Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure)) }
     }
@@ -123,7 +126,13 @@ pub fn start(ctx: Arc<Ctx>, rt: &tokio::runtime::Handle, bind: IpAddr, port: u16
         .route("/v1/vault", get(vault))
         .route("/v1/accounts", get(accounts))
         .route("/v1/mail", axum::routing::post(mail_in))
-        .route("/v1/mail/{id}", get(mail_receipt))
+        .route("/v1/mail/{id}", get(mail_receipt));
+    // a listener of 1.23.1 has no route for all the receipts at once: the tests start one to see it is still served
+    #[cfg(test)]
+    let app = if BEFORE_RECEIPTS.with(|b| b.get()) { app } else { app.route("/v1/mail/receipts", axum::routing::post(mail_receipts)) };
+    #[cfg(not(test))]
+    let app = app.route("/v1/mail/receipts", axum::routing::post(mail_receipts));
+    let app = app
         .route_layer(axum::middleware::from_fn(crate::companion::peers_only))
         .with_state(Served { ctx: ctx.clone(), record: Kept::default(), presence: Kept::default() })
         .merge(crate::companion::router(ctx.clone()));
@@ -241,6 +250,8 @@ async fn accounts(State(ctx): State<Arc<Ctx>>) -> Response {
 /// A message for a session here from a paired computer, while this computer takes them (`messages_from_computers`).
 async fn mail_in(State(ctx): State<Arc<Ctx>>, Json(env): Json<Value>) -> Response {
     blocking(move || {
+        #[cfg(test)]
+        hit(&ctx, "offer");
         if !switch(&ctx, "messages_from_computers", ctx.settings.messages_from_computers) {
             return (StatusCode::FORBIDDEN, format!("{} does not take messages from your other computers: turn it on there in Computers", ctx.settings.device_name)).into_response();
         }
@@ -252,12 +263,43 @@ async fn mail_in(State(ctx): State<Arc<Ctx>>, Json(env): Json<Value>) -> Respons
 }
 
 async fn mail_receipt(State(ctx): State<Arc<Ctx>>, Path(id): Path<String>) -> Response {
-    blocking(move || match crate::mail::receipt(&ctx, &id) {
-        Ok(Some(r)) => Json(r).into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    blocking(move || {
+        #[cfg(test)]
+        hit(&ctx, "receipt");
+        match crate::mail::receipt(&ctx, &id) {
+            Ok(Some(r)) => Json(r).into_response(),
+            Ok(None) => StatusCode::NOT_FOUND.into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+        }
     }).await
 }
+
+/// The receipts of all the messages a paired computer has open here (`{"ids": [...]}`), in one answer: its tick
+/// asks once, where it asked for each message on a connection of its own.
+async fn mail_receipts(State(ctx): State<Arc<Ctx>>, Json(q): Json<Value>) -> Response {
+    blocking(move || {
+        #[cfg(test)]
+        hit(&ctx, "receipts");
+        let ids: Vec<String> = q["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect();
+        match crate::mail::receipts(&ctx, &ids) {
+            Ok(r) => Json(r).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+        }
+    }).await
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: a listener started on this thread is one of version 1.23.1, without `/v1/mail/receipts`.
+    pub(crate) static BEFORE_RECEIPTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test seam: what each listener was asked about messages and how many connections it took, by its data folder.
+#[cfg(test)]
+pub(crate) static HITS: Mutex<Vec<(std::path::PathBuf, &'static str)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn hit(ctx: &Ctx, what: &'static str) { HITS.lock().unwrap_or_else(|e| e.into_inner()).push((ctx.data.clone(), what)); }
 
 /// A Computers switch as it is saved now: the listener keeps the context it started with, and a switch turned
 /// off since then holds at once. `started` when the settings cannot be read.

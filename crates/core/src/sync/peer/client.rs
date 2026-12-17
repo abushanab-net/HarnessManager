@@ -126,6 +126,16 @@ impl Client {
         Ok(serde_json::from_slice(&body_capped(r, journal::MAX_JSON_BYTES, path)?)?)
     }
 
+    /// The receipts of the messages `ids` in one request (`mail::exchange`); `None` from a computer of a version
+    /// before it (1.23.1 and earlier), which knows that path only as one message's receipt and refuses the POST.
+    pub fn mail_receipts(&self, ids: &[&str]) -> Result<Option<Value>> {
+        let path = "/v1/mail/receipts";
+        let r = self.http.post(format!("{}{path}", self.base)).json(&serde_json::json!({"ids": ids})).send()?;
+        if matches!(r.status(), reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED) { return Ok(None); }
+        if !r.status().is_success() { bail!("{path} answered {}", r.status()); }
+        Ok(Some(serde_json::from_slice(&body_capped(r, journal::MAX_JSON_BYTES, path)?)?))
+    }
+
     /// An answer's bytes, when they are no more than `max`.
     pub fn bytes(&self, path: &str, max: u64) -> Result<Vec<u8>> {
         let r = self.http.get(format!("{}{path}", self.base)).send()?;
@@ -202,11 +212,8 @@ fn reach_device(ctx: &Ctx, device: &str) -> Result<Client> {
     reach(ctx, &id, &p).map(|(c, _, _)| c).with_context(|| format!("{} does not answer", p.name))
 }
 
-/// A message offered to a paired computer (`mail::push`): its receipt.
+/// A message offered to a paired computer at once, on a connection of its own (`mail::push`): its receipt.
 pub fn send_mail(ctx: &Ctx, device: &str, env: &Value) -> Result<Value> { reach_device(ctx, device)?.post_json("/v1/mail", env) }
-
-/// The receipt of a message a paired computer took.
-pub fn mail_receipt(ctx: &Ctx, device: &str, id: &str) -> Result<Option<Value>> { reach_device(ctx, device)?.json(&format!("/v1/mail/{id}")) }
 
 /// A connected paired computer (`id`) as a source: what it holds of any origin, and its own presence.
 struct Via<'a> {
@@ -224,8 +231,9 @@ impl journal::Source for Via<'_> {
     fn live(&self) -> bool { true }
 }
 
-/// Every paired computer, now: found by mDNS or its address, greeted, its journal and presence taken, then
-/// whatever it holds of computers this one cannot reach (relay). Nothing here fails the caller: each is logged.
+/// Every paired computer, now: found by mDNS or its address, greeted, its journal and presence taken and the
+/// messages between the two settled, then whatever it holds of computers this one cannot reach (relay). Nothing here
+/// fails the caller: each is logged.
 pub fn pull_all(ctx: &Ctx) {
     let id = match identity::load(ctx) { Ok(i) => i, Err(e) => { crate::log::warn(&format!("computers: no identity: {e:#}")); return } };
     let peers = journal::peers(ctx).unwrap_or_default();
@@ -254,6 +262,8 @@ pub fn pull_all(ctx: &Ctx) {
         if let Ok(b) = c.bytes("/v1/accounts", crate::sync::accounts::MAX_BYTES) {
             if let Err(e) = crate::sync::accounts::take(ctx, &p.id, &b) { crate::log::warn(&format!("accounts: {}: {e:#}", p.name)); }
         }
+        // the messages open for it, on this connection: a connection for each, every ten seconds, was the cost before
+        crate::mail::exchange(ctx, &p.id, c);
     }
     let connected: HashSet<&str> = via.iter().map(|v| v.0.id.as_str()).collect();
     let mut known: BTreeSet<String> = peers.iter().map(|p| p.id.clone()).collect();

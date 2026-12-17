@@ -41,7 +41,9 @@ fn effective(n: &Node, table: &Stored, forks: &HashMap<String, String>) -> Optio
     n.link.clone().or(fork).or_else(|| table.get(&n.key).map(|(p, k, s)| Link::new(k, s, p.clone()))).filter(|l| !l.parent.is_empty() && l.parent != n.key)
 }
 
-/// Every session's link and family, over the whole index.
+/// Every session's link and family, over the whole index. The empty one knows no link: for a read that only names
+/// sessions and so has no need to read the whole index (`service::sessions_in`).
+#[derive(Default)]
 pub struct Graph { links: HashMap<String, Link>, kids: HashMap<String, Vec<String>>, info: HashMap<String, (i64, bool)> }
 
 impl Graph {
