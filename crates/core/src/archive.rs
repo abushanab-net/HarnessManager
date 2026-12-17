@@ -25,7 +25,8 @@ pub const REFUSAL: &str = "archived: restore it first, then resume it";
 /// where that copy is and how big.
 pub fn tables(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch("create table if not exists archived(key text primary key, harness text not null, profile text not null, id text not null,
-        device text not null, json text not null, path text not null, bytes integer not null, at integer not null);")
+        device text not null, json text not null, path text not null, bytes integer not null, at integer not null);
+        create index if not exists archived_id on archived(id);")
 }
 
 /// The enabled locations: the sync folder's `archive/<device_id>`, then the chosen folder.

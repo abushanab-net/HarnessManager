@@ -732,10 +732,15 @@ impl Lite {
 /// The rows a filter matches, newest first, paged when the filter says so; the JSON only when asked for.
 fn rows(ctx: &Ctx, f: &SessionFilter, with_json: bool) -> Result<Vec<(Lite, String)>> {
     let (w, p) = filter_sql(ctx, f);
-    let json = if with_json { "json" } else { "''" };
     let (limit, offset) = (f.per.unwrap_or(-1), f.per.map(|per| per * f.page.unwrap_or(0).max(0)).unwrap_or(0));
+    rows_where(ctx, &format!("{w} order by last_active_at desc, archived, key limit {limit} offset {offset}"), p, with_json)
+}
+
+/// The rows a where clause over `ROWS` leaves (`p`: its parameters, the first this computer's id).
+fn rows_where(ctx: &Ctx, w: &str, p: Vec<rusqlite::types::Value>, with_json: bool) -> Result<Vec<(Lite, String)>> {
+    let json = if with_json { "json" } else { "''" };
     ctx.db.read(|c| {
-        let mut st = c.prepare(&format!("select device, profile, harness, id, project_key, project_name, tokens, last_active_at, open, archived, {json}, key, started_at, link from ({ROWS}) where {w} order by last_active_at desc, archived, key limit {limit} offset {offset}"))?;
+        let mut st = c.prepare(&format!("select device, profile, harness, id, project_key, project_name, tokens, last_active_at, open, archived, {json}, key, started_at, link from ({ROWS}) where {w}"))?;
         let v = st.query_map(rusqlite::params_from_iter(p), |r| Ok((Lite { device: r.get(0)?, profile: r.get(1)?, harness: r.get(2)?, id: r.get(3)?, project_key: r.get(4)?, project_name: r.get(5)?,
             tokens: r.get(6)?, last_active_at: r.get(7)?, open: r.get::<_, i64>(8)? != 0, archived: r.get::<_, i64>(9)? != 0, key: r.get(11)?, started_at: r.get(12)?,
             link: r.get::<_, Option<String>>(13)?.and_then(|l| serde_json::from_str(&l).ok()) }, r.get::<_, String>(10)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -758,7 +763,15 @@ fn mode(ctx: &Ctx, f: &SessionFilter) -> Result<&'static str> {
 /// The family graph of the whole index, built once by a read that lists, counts and groups (the app's `sessions`).
 pub fn family_graph(ctx: &Ctx) -> Result<crate::links::Graph> { ensure_index(ctx)?; graph(ctx) }
 
+#[cfg(test)]
+thread_local! {
+    /// Test seam: how many times this thread read the whole index for the family graph.
+    pub(crate) static GRAPHS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 fn graph(ctx: &Ctx) -> Result<crate::links::Graph> {
+    #[cfg(test)]
+    GRAPHS.with(|n| n.set(n.get() + 1));
     let me = ctx.db.device.clone();
     let all = rows(ctx, &SessionFilter::default(), false)?;
     let open: std::collections::HashSet<String> = all.iter().filter(|(l, _)| l.open && !l.archived).map(|(l, _)| l.skey()).collect();
@@ -927,10 +940,31 @@ fn decorate(ctx: &Ctx, reg: &Registry, list: Vec<(Lite, String)>, g: &crate::lin
 /// The sessions a filter matches, newest first (the page's when the filter pages); nested, each family together.
 pub fn sessions(ctx: &Ctx, f: &SessionFilter) -> Result<Vec<SessionMeta>> {
     ensure_index(ctx)?;
+    sessions_in(ctx, f, &graph(ctx)?)
+}
+
+/// `sessions` with the family graph a read already built, so one call reads the whole index once. A caller that only
+/// names sessions (their tool, computer, title) gives an empty graph: the rows then carry no link or family.
+pub fn sessions_in(ctx: &Ctx, f: &SessionFilter, g: &crate::links::Graph) -> Result<Vec<SessionMeta>> {
+    ensure_index(ctx)?;
     let reg = ctx.registry()?;
-    let g = graph(ctx)?;
-    let list = listed(ctx, f, &g, true)?.into_iter().map(|(l, j, _)| (l, j)).collect();
-    Ok(decorate(ctx, &reg, list, &g, &Default::default())?.into_iter().flatten().collect())
+    let list = listed(ctx, f, g, true)?.into_iter().map(|(l, j, _)| (l, j)).collect();
+    Ok(decorate(ctx, &reg, list, g, &Default::default())?.into_iter().flatten().collect())
+}
+
+/// The rows of the sessions `keys` name (`<harness>/<profile>/<id>`), by key: one read through the index on the id for
+/// them all, where a `sessions` call for each scanned the whole index. This computer's own copy of a session first,
+/// as `session_row`.
+pub fn sessions_of(ctx: &Ctx, reg: &Registry, g: &crate::links::Graph, keys: &[String]) -> Result<HashMap<String, SessionMeta>> {
+    let ids = serde_json::to_string(&keys.iter().filter_map(|k| k.splitn(3, '/').nth(2)).collect::<Vec<_>>())?;
+    let list = rows_where(ctx, "id in (select value from json_each(?2)) order by last_active_at desc, archived, key", vec![ctx.db.device.clone().into(), ids.into()], true)?
+        .into_iter().filter(|(l, _)| keys.contains(&l.skey())).collect();
+    let mut out: HashMap<String, SessionMeta> = HashMap::new();
+    for s in decorate(ctx, reg, list, g, &Default::default())?.into_iter().flatten() {
+        let k = crate::db::session_key(&s);
+        if !out.contains_key(&k) || (s.device == ctx.db.device && out[&k].device != ctx.db.device) { out.insert(k, s); }
+    }
+    Ok(out)
 }
 
 /// The latest `per` sessions of each pinned project, of every computer, by the project's key: what the Projects page
@@ -1206,10 +1240,16 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
 }
 
 /// One session's row in the index.
-pub(crate) fn session_row(ctx: &Ctx, reg: &Registry, profile: &str, session_id: &str) -> Result<SessionMeta> {
+pub(crate) fn session_row(ctx: &Ctx, reg: &Registry, profile: &str, session_id: &str) -> Result<SessionMeta> { session_row_in(ctx, reg, profile, session_id, None) }
+
+/// `session_row` with the family graph a read already built (an empty one for a caller that only names the session).
+pub(crate) fn session_row_in(ctx: &Ctx, reg: &Registry, profile: &str, session_id: &str, g: Option<&crate::links::Graph>) -> Result<SessionMeta> {
     let f = SessionFilter { profile: Some(profile.into()), id: Some(session_id.into()), ..Default::default() };
     // this computer's own copy first: a session continued from another computer shares its id with the row from there
-    let find = || -> Result<Option<SessionMeta>> { let list = sessions(ctx, &f)?; Ok(list.iter().find(|s| s.device == ctx.db.device).or_else(|| list.first()).cloned()) };
+    let find = || -> Result<Option<SessionMeta>> {
+        let list = match g { Some(g) => sessions_in(ctx, &f, g)?, None => sessions(ctx, &f)? };
+        Ok(list.iter().find(|s| s.device == ctx.db.device).or_else(|| list.first()).cloned())
+    };
     match find()? {
         Some(s) => Ok(s),
         // a session the index has not seen yet (its file was just written): its account's folders are read now
@@ -1219,9 +1259,14 @@ pub(crate) fn session_row(ctx: &Ctx, reg: &Registry, profile: &str, session_id: 
 
 pub fn transcript(ctx: &Ctx, profile: &str, session_id: &str) -> Result<Transcript> {
     let reg = ctx.registry()?;
-    let p = reg.get(profile)?;
-    let s = session_row(ctx, &reg, profile, session_id)?;
+    reg.get(profile)?;
+    transcript_of(ctx, &reg, session_row(ctx, &reg, profile, session_id)?)
+}
+
+/// The transcript of a row already read (`sessions_of`), without a second look for it.
+pub(crate) fn transcript_of(ctx: &Ctx, reg: &Registry, s: SessionMeta) -> Result<Transcript> {
     if s.archived { return crate::archive::transcript(ctx, &s); }
+    let p = reg.get(&s.profile)?;
     let mut t = harness::of(p).transcript(ctx, p, &s)?;
     t.meta = s;
     Ok(t)
@@ -2141,6 +2186,23 @@ mod tests {
         ctx.save_registry(&reg).unwrap();
         for name in ["codex-1", "claude-key"] { assert!(refused(quota_live(&ctx, name)).contains("only available for Claude and Antigravity subscription accounts"), "{name}"); }
         assert!(quota_live(&ctx, "nobody").is_err());
+    }
+
+    /// A row named by its id is found through the index on it, in the index's rows and the archived ones: the
+    /// family's lookups and every `session_row` then cost a few pages, where each scanned every session.
+    #[test]
+    fn a_session_named_by_its_id_is_read_through_the_index_on_it_not_by_a_scan() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = ctx(&t);
+        for w in ["profile = ?2 and id = ?3", "id in (select value from json_each(?3)) and ?2 = ?2"] {
+            let plan: Vec<String> = ctx.db.read(|c| {
+                let mut st = c.prepare(&format!("explain query plan select key, json from ({ROWS}) where {w} order by last_active_at desc, archived, key"))?;
+                let v = st.query_map(rusqlite::params![ctx.db.device, "work", "[\"s-1\"]"], |r| r.get::<_, String>(3))?.collect::<rusqlite::Result<_>>()?;
+                Ok(v)
+            }).unwrap();
+            assert!(plan.iter().any(|l| l.contains("SEARCH sessions USING INDEX sessions_id")) && plan.iter().any(|l| l.contains("SEARCH archived USING INDEX archived_id")), "{w}: {plan:#?}");
+            assert!(!plan.iter().any(|l| l.contains("SCAN sessions") || l.contains("SCAN archived")), "{w}: {plan:#?}");
+        }
     }
 
     #[test]
