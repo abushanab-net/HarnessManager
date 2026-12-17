@@ -444,17 +444,20 @@ pub fn command() -> String {
     if p.contains(' ') { format!("\"{p}\" hook") } else { format!("{p} hook") }
 }
 
+/// The command a hook entry runs on this computer: `command`, on Linux by the installed CLI when there is one.
+pub(crate) fn entry_command(ctx: &Ctx) -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(exe) = crate::cli_path::installed_cli(ctx) { return format!("{} hook", crate::launch::sh_quote(&exe.to_string_lossy())); }
+    let _ = ctx;
+    command()
+}
+
 /// The settings Claude Code is started with: only our hook entries, one group under each of `EVENTS`, and one for
 /// PreToolUse of `AskUserQuestion`. Permission hooks can outlast their own wait. A question's entry is 15 s, as
 /// before, or 70 s while a phone with Control is paired (its 60 s window and the hook's start and print); Claude
 /// draws the terminal question only after the hook exits.
 fn settings(ctx: &Ctx) -> Value {
-    #[cfg(not(target_os = "linux"))]
-    let command = command();
-    #[cfg(target_os = "linux")]
-    let command = crate::cli_path::installed_cli(ctx)
-        .map(|exe| format!("{} hook", crate::launch::sh_quote(&exe.to_string_lossy())))
-        .unwrap_or_else(command);
+    let command = entry_command(ctx);
     let (entry, held) = (|timeout: u32| json!({"type": "command", "command": command, "timeout": timeout}), ctx.settings.request_seconds.saturating_add(30));
     let mut hooks: Map<String, Value> = EVENTS.iter().map(|e| (e.to_string(), json!([{"hooks": [entry(if *e == "PermissionRequest" { held } else { 10 })]}]))).collect();
     let question = crate::phones::question_seconds(ctx);

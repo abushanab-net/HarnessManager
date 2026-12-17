@@ -69,15 +69,26 @@ fn mcp_args(ctx: &Ctx) -> Result<[String; 2]> {
 
 /// `hrm hook`, after it recorded event `v` of run `run`: the messages waiting for the session, handed over. At a
 /// tool call or a prompt beside it as context, at the turn's end as the reason it goes on. Each is taken once;
-/// Claude Code itself ends a chain of eight turn ends carried on by hooks.
+/// Claude Code itself ends a chain of eight turn ends carried on by hooks. Codex's hooks take the same answers
+/// (`codex`), so its sessions are handed their messages here too.
 pub fn hook(c: &Connection, run: &str, v: &Value) -> Result<Option<Value>> {
     let event = v["hook_event_name"].as_str().unwrap_or("");
     if !matches!(event, "PostToolUse" | "UserPromptSubmit" | "Stop") { return Ok(None); }
+    // a sub-agent's event names its parent's session, and what is handed over here would land in the sub-agent's
+    // context: the message is the parent's to take, at its own next step
+    if v["agent_id"].as_str().is_some_and(|a| !a.is_empty()) { return Ok(None); }
     let Some(key) = crate::hooks::session_key(c, run, v)? else { return Ok(None) };
-    if !super::waiting(c, &key)? { return Ok(None); }
+    if !super::waiting(c, &key)? {
+        // a delivery that saw the session at work just before this turn's end still holds its message, and lets go
+        // at once (`Messaging::deliver` answers waiting): without this look, a session nothing wakes would miss it
+        if event != "Stop" { return Ok(None); }
+        let end = Instant::now() + Duration::from_secs(1);
+        while super::held(c, &key)? && Instant::now() < end { std::thread::sleep(Duration::from_millis(50)); }
+        if !super::waiting(c, &key)? { return Ok(None); }
+    }
     let mail = super::take(c, &key, "hook")?;
     if mail.is_empty() { return Ok(None); }
-    let text = Claude.render(&mail);
+    let text = super::render(&key, &mail);
     if event == "Stop" {
         // the turn goes on: the session works again
         c.execute("update run_state set version = version + 1, state = 'working', reason = '', ts = ?2 where run = ?1", params![run, now_ms()])?;

@@ -30,7 +30,7 @@ issue with the label `known-limit`.
 | KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
 | KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
 | KL-22 | Messages | A message for another computer that is not connected directly takes up to a minute, while both apps run | Workaround | — |
-| KL-23 | Messages | A Codex session takes a message between turns: a working one when its turn ends, a closed one when it is resumed | Fixable; workaround | — |
+| KL-23 | Messages | A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn | Fixable; workaround | — |
 | KL-24 | Messages | A Claude Code sub-agent takes no message of its own | Cannot; workaround | — |
 | KL-25 | Messages | A Claude Code session in plan mode takes a message but cannot answer or report | Cannot; workaround | — |
 | KL-26 | Messages | A session of OpenCode, Antigravity, Pi or Oh My Pi takes no message | Fixable | — |
@@ -166,22 +166,25 @@ version keeps, and the hub only answers when asked, so the computers look once a
 
 **What to do.** For delivery within seconds, turn on **Connect directly** on both computers.
 
-### KL-23. A Codex session takes a message between turns: a working one when its turn ends, a closed one when it is resumed
+### KL-23. A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn
 
-**What happens.** A message for a Codex session goes through `codex queue`. A session that is open and waits at its
-prompt starts a turn with it by itself: in one test on 17 December 2026 (Codex 0.178.0, Windows) an idle session
-started that turn about two seconds after the message was queued. A session in the middle of a turn takes the
-message when that turn ends, where Claude Code takes one at its next tool call. A closed session takes it when it is
-next resumed. Harness Manager marks the message delivered once Codex's queue has it, which is before the session
-reads it.
+**What happens.** A message for a Codex session goes one of two ways. A session that waits at its prompt, or is
+closed, gets it through `codex queue`. An open one starts a turn with it by itself: in one test on 17 December 2026
+(Codex 0.178.0, Windows) an idle session started that turn about two seconds after the message was queued. A closed
+one takes it when it is next resumed. Harness Manager marks such a message delivered once Codex's queue has it,
+which is before the session reads it. A session in the middle of a turn is handed the message by `hrm hook`, which
+Harness Manager gives Codex with each launch: beside its next tool result, or at the turn's end as the reason to go
+on, the way Claude Code takes one.
 
-**Why.** Codex keeps the queued messages of a thread and starts the next one when the thread is idle, and an open
-Codex looks every ten seconds for messages queued from outside (`ext/queue/src/service.rs` in its 0.178.0 source).
-Harness Manager does not start Codex with hooks yet, so it has no way into a running turn. The working session and
-the closed one are read from that source, not tested.
+**Why it is still a limit.** The hook route is built from Codex's 0.178.0 source and checked against that version
+without running a turn: Codex lists the three entries of `hrm hook` as trusted, and only those. A project's own
+hooks and yours are reviewed by Codex as before, and `--dangerously-bypass-hook-trust` is not used. The hand-over
+inside a live turn has not been run. Harness Manager uses the hook only for a session whose hook already reported it
+at work, so a Codex whose hooks do not run still gets every message through `codex queue`. A Codex version that
+works out a hook's trust another way than 0.178.0 asks you to review `hrm hook` when it starts.
 
-**What to do.** Resume a closed session and it takes the message. Hooks for Codex are the fix for a message in the
-middle of a turn.
+**What to do.** Resume a closed session and it takes the message. If Codex asks you to review `hrm hook`, trust it
+there. To start Codex without the hook and the mailbox, run `hrm settings session_hooks false`.
 
 ### KL-24. A Claude Code sub-agent takes no message of its own
 
