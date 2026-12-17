@@ -27,7 +27,8 @@
 <p class="sub">Updated 17 December 2026 · branch <code>fix/messaging-review</code>, local, nothing pushed or released · companion to the <a href="2026-12-17-messaging-architecture-review.html">messaging review</a> and the <a href="2026-12-17-market-position-and-mobile.html">market and phone review</a></p>
 
 <h2>Where it stands</h2>
-<p>Of the fifteen decisions you marked, ten are built, reviewed and merged into one branch, where the whole test suite passes: 359 core tests, 42 end-to-end tests, the relay, the phone protocol and the app. Two are still being built. The trait for each tool's messaging comes first, with the Codex hooks after it, and the phone's Reply and Stop run alongside. Push alerts are built on both sides but cannot reach a phone until the Firebase project exists and the relay runs somewhere, and both of those are yours to own, so this page walks through them. None of the phone work has run on a real device yet. That is the first thing your local test will show.</p>
+<p><b>Update, evening of 17 December:</b> all fourteen accepted decisions are built and merged, and every suite passes on Windows (367 core, 42 end-to-end, 121 app UI) and on Linux. Local builds are in <code>D:\Downloads</code>; see "Try it" below.</p>
+<p>Earlier today: of the fifteen decisions you marked, ten were built, reviewed and merged into one branch, where the whole test suite passes: 359 core tests, 42 end-to-end tests, the relay, the phone protocol and the app. Two are still being built. The trait for each tool's messaging comes first, with the Codex hooks after it, and the phone's Reply and Stop run alongside. Push alerts are built on both sides but cannot reach a phone until the Firebase project exists and the relay runs somewhere, and both of those are yours to own, so this page walks through them. None of the phone work has run on a real device yet. That is the first thing your local test will show.</p>
 
 <h2>Messaging review: nine decisions</h2>
 <table>
@@ -38,8 +39,8 @@
 <tr><td>4</td><td>Family graph once per call</td><td><span class="s done">Merged</span></td><td>Measured on a copy of your data: <code>family</code> for forty members went from about 15 s to 0.16 s, <code>send</code> from 0.6 s to 0.18 s. Answers are half the size.</td></tr>
 <tr><td>5</td><td>Receipts on the existing pull</td><td><span class="s done">Merged</span></td><td>One request per computer per tick. Computers on 1.23.1 still work. A real bug that moved a message back from delivered to queued is fixed.</td></tr>
 <tr><td>6</td><td>MCP <code>send</code> answers at once</td><td><span class="s done">Merged</span></td><td>Codex and cross-computer delivery move to a background thread. <code>hrm tell</code> is unchanged.</td></tr>
-<tr><td>7</td><td>Each tool's messaging behind one trait</td><td><span class="s run">Building</span></td><td>Also closes two gaps found on the way: the sending agent is told when a background delivery fails, and a message stranded by a closed server is retried.</td></tr>
-<tr><td>8</td><td>Codex hooks for mid-turn delivery</td><td><span class="s run">Next</span></td><td>A spike on hook trust first. It is built only if Harness Manager's hook can be trusted without trusting the project's own hooks.</td></tr>
+<tr><td>7</td><td>Each tool's messaging behind one trait</td><td><span class="s done">Merged</span></td><td>Also closes two gaps found on the way: the sending agent is told when a background delivery fails, and a message stranded by a closed server is retried.</td></tr>
+<tr><td>8</td><td>Codex hooks for mid-turn delivery</td><td><span class="s done">Merged</span></td><td>The spike found a way: each Codex launch trusts Harness Manager's own hook entries by their hash, while the project's hooks stay untrusted (checked on Codex 0.178.0 with no model turn). A working Codex session now takes a message at its next tool call. Not yet seen in a live turn.</td></tr>
 <tr><td>9</td><td>Not now</td><td><span class="s off">Recorded</span></td><td>No routes for OpenCode, Pi or Antigravity, and no move to Codex's app-server.</td></tr>
 </table>
 
@@ -49,7 +50,7 @@
 <tr><td>1</td><td>The accounts and limits layer, no workbench</td><td><span class="s off">Not started</span></td><td>Testing Harness Manager accounts under T3 Code and Orca means installing both apps here. I will ask before installing.</td></tr>
 <tr><td>2</td><td>Automatic switch at a limit</td><td><span class="s done">Merged</span></td><td>Setting <code>switch_at_limit</code>, off by default. A session <code>hrm run</code> started resumes in a new terminal as the next account of the same tool with room, and both terminals and the app say so. At most one switch per run, and never to a pay-per-use account. The Codex signal is not yet checked against a real refusal (KL-27).</td></tr>
 <tr><td>3</td><td>Phone: confirm fix, push, hub reach, limit alerts</td><td><span class="s you">Waits on the relay</span></td><td>Built on both sides; the desktop half is merged. The fingerprint fix was wider than reported: cancelling the prompt also approved. Push needs the steps below. The phone branch builds in CI once its pin to the desktop protocol moves, after the desktop branch is pushed.</td></tr>
-<tr><td>4</td><td>Phone: Reply and Stop, folded families</td><td><span class="s run">Building</span></td><td>Also shows on the phone when an account switch happened (KL-28).</td></tr>
+<tr><td>4</td><td>Phone: Reply and Stop, folded families</td><td><span class="s done">Merged</span></td><td>Reply needs Control and Transcripts and a fingerprint confirm. Stop sends Ctrl+C only to a working Claude Code session in a terminal Harness Manager owns, never a kill. A "Switched at a limit" card and push alert (KL-28).</td></tr>
 <tr><td>5</td><td>Pause the game layer and new pages</td><td><span class="s off">Recorded</span></td><td>No lane extends progress, badges or new desktop pages.</td></tr>
 <tr><td>6</td><td>Ten heavy users for four weeks</td><td><span class="s off">Rejected</span></td><td>Dropped.</td></tr>
 </table>
@@ -82,6 +83,13 @@ It creates the project <code>hrm-push-xxxxxx</code> (or reuses the one called "H
 </ol>
 <p class="note">If the project cannot be created, this Google account has probably never opened Firebase. Open <a href="https://console.firebase.google.com">console.firebase.google.com</a> once, accept the terms, and run the script again. To do it all by hand: create the project in that console, add an Android app with the package name above, download <code>google-services.json</code>, then go to Project settings › Service accounts › Generate new private key.</p>
 
+<h2>Try it</h2>
+<ol class="steps">
+<li><b>Desktop:</b> run <code>HarnessManager-desktop_local-2026-12-17_x64-setup.exe</code>. It is labelled 1.23.1 and installs over yours.</li>
+<li><b>Messages:</b> from a Claude Code session, <code>send</code> to a Codex session and back. Both should answer in under a second, and <code>hrm mail</code> should show delivered. A Codex session that is working should take it at its next tool call.</li>
+<li><b>Switch at a limit:</b> <code>hrm settings switch_at_limit true</code>, then run a session on an account close to its limit.</li>
+<li><b>Phone:</b> uninstall the current app first (this build is signed with the debug key, so Android refuses it over the CI-signed one), install <code>HarnessManager-phone_local-2026-12-17.apk</code>, pair again, and try Reply, Stop, the folded families and a cancelled fingerprint prompt, which must now refuse. Push alerts wait for the relay.</li>
+</ol>
 <h2>Next</h2>
 <p>When the two running lanes finish, I merge them, run everything on Windows and on Linux, and give you a desktop installer and a phone APK to try. Nothing gets pushed, deployed or released until you have used them. macOS is checked only by CI on the pull request.</p>
 </main>
