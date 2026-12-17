@@ -22,7 +22,7 @@ How it is kept:
 - The notice of a new version opens Settings › Updates, where Update and restart is. While a version is on offer, Settings in the rail opens there too.
 - Install updates automatically (Settings › Updates, off by default). A new version is downloaded in the background and installed when nothing would be cut short: no session started here is open, no hrm command is running, no phone action is being delivered, the app is not saving or syncing, and its window is not in front. Until then it waits and says what it waits for. The install closes Harness Manager and opens it again.
 
-## 1.24.0
+## 1.24.0 - 2026-12-17
 
 ### Changes
 
