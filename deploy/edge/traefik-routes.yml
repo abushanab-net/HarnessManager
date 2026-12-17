@@ -1,0 +1,31 @@
+# What /root/config/traefik/dynamic_config.yml on the edge server holds for the push relay, merged into its
+# http.routers, http.middlewares and http.services (the hub's hrm-hub routes sit beside them).
+# Five registrations a minute per address, as the relay's own deploy note asks; no access log for this host.
+http:
+  routers:
+    hrm-push-relay-redirect:
+      rule: Host(`push.abushanab.net`)
+      service: hrm-push-relay-service
+      entryPoints: [web]
+      middlewares: [redirect-to-https]
+    hrm-push-relay-register:
+      rule: Host(`push.abushanab.net`) && Path(`/v1/register`)
+      service: hrm-push-relay-service
+      entryPoints: [websecure]
+      middlewares: [hrm-push-register-limit]
+      observability: { accessLogs: false }
+      tls: { certResolver: letsencrypt }
+    hrm-push-relay:
+      rule: Host(`push.abushanab.net`)
+      service: hrm-push-relay-service
+      entryPoints: [websecure]
+      observability: { accessLogs: false }
+      tls: { certResolver: letsencrypt }
+  middlewares:
+    hrm-push-register-limit:
+      rateLimit: { average: 5, period: 1m, burst: 5 }
+  services:
+    hrm-push-relay-service:
+      loadBalancer:
+        servers:
+          - url: http://hrm-push-relay:8788

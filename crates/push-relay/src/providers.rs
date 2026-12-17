@@ -11,7 +11,16 @@ use tokio::sync::Mutex;
 
 use super::{now_ms, Platform};
 
-const ALERT: &str = "A session needs you";
+/// All an alert says. Android phones get the kind alone and word it themselves; these are Apple's.
+fn alert(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Needs => Some("A session needs you"),
+        Kind::Low => Some("An account is running low"),
+        Kind::Reset => Some("An account has room again"),
+        Kind::Switch => Some("A session moved to another account"),
+        Kind::Live => None,
+    }
+}
 const TOPIC: &str = "net.abushanab.harnessmanager";
 const OAUTH: &str = "https://oauth2.googleapis.com/token";
 
@@ -108,19 +117,20 @@ async fn forget_rejected_login(cache: &Mutex<Option<(u64, String)>>, used: &str,
     }
 }
 
+/// Data only: the app shows the alert itself, under the rules kept on the phone (which kinds, quiet hours). A request
+/// is worth waking the phone for and is stale in a minute; a limit or a switch can wait for the phone's next wake.
 fn fcm_message(token: &str, kind: Kind, collapse: &str) -> Value {
-    let mut msg = json!({"token":token, "android":{"collapse_key":collapse,"priority":"HIGH","ttl":"60s"}});
-    match kind {
-        Kind::Needs => msg["notification"] = json!({"body": ALERT}),
-        Kind::Live => msg["data"] = json!({"kind":"live"}),
-    }
-    json!({"message":msg})
+    let (priority, ttl) = match kind {
+        Kind::Needs | Kind::Live => ("HIGH", "60s"),
+        Kind::Low | Kind::Reset | Kind::Switch => ("NORMAL", "3600s"),
+    };
+    json!({"message":{"token":token, "android":{"collapse_key":collapse,"priority":priority,"ttl":ttl}, "data":{"kind":kind.name()}}})
 }
 
 fn apns_message(kind: Kind, now: u64) -> (&'static str, &'static str, Value) {
-    match kind {
-        Kind::Needs => (TOPIC, "alert", json!({"aps":{"alert":ALERT}})),
-        Kind::Live => (
+    match alert(kind) {
+        Some(text) => (TOPIC, "alert", json!({"aps":{"alert":text}})),
+        None => (
             "net.abushanab.harnessmanager.push-type.liveactivity",
             "liveactivity",
             json!({"aps":{"timestamp":now,"event":"update","content-state":{}}}),
@@ -264,17 +274,28 @@ mod tests {
     }
 
     #[test]
-    fn provider_payloads_only_announce_a_request_or_an_update() {
-        let android = json!({"collapse_key":"opaque","priority":"HIGH","ttl":"60s"});
-        assert_eq!(
-            fcm_message("device", Kind::Needs, "opaque"),
-            json!({"message":{"token":"device","android":android,"notification":{"body":"A session needs you"}}})
-        );
-        assert_eq!(
-            fcm_message("device", Kind::Live, "opaque"),
-            json!({"message":{"token":"device","android":android,"data":{"kind":"live"}}})
-        );
-        assert_eq!(apns_message(Kind::Needs, 123), (TOPIC, "alert", json!({"aps":{"alert":"A session needs you"}})));
+    fn provider_payloads_carry_the_kind_and_nothing_of_what_happened() {
+        let android = |priority: &str, ttl: &str| json!({"collapse_key":"opaque","priority":priority,"ttl":ttl});
+        for (kind, name, priority, ttl) in [
+            (Kind::Needs, "needs", "HIGH", "60s"),
+            (Kind::Live, "live", "HIGH", "60s"),
+            (Kind::Low, "low", "NORMAL", "3600s"),
+            (Kind::Reset, "reset", "NORMAL", "3600s"),
+            (Kind::Switch, "switch", "NORMAL", "3600s"),
+        ] {
+            assert_eq!(
+                fcm_message("device", kind, "opaque"),
+                json!({"message":{"token":"device","android":android(priority, ttl),"data":{"kind":name}}})
+            );
+        }
+        for (kind, text) in [
+            (Kind::Needs, "A session needs you"),
+            (Kind::Low, "An account is running low"),
+            (Kind::Reset, "An account has room again"),
+            (Kind::Switch, "A session moved to another account"),
+        ] {
+            assert_eq!(apns_message(kind, 123), (TOPIC, "alert", json!({"aps":{"alert":text}})));
+        }
         assert_eq!(
             apns_message(Kind::Live, 123),
             (

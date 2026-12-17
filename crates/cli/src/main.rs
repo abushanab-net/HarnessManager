@@ -120,7 +120,7 @@ enum Cmd {
     /// Tell a session something: Claude Code takes it at its next step (or wakes with it), Codex at its next turn.
     /// Session: <account>/<id>, <tool>/<account>/<id>, the bare id, or <computer>/<tool>/<account>/<id>
     Tell { session: String, #[arg(allow_hyphen_values = true)] text: String, #[command(flatten)] j: Json },
-    /// The messages of the last day and how each went (queued, delivered, acked, expired, failed)
+    /// The messages of the last day and how each went (queued, delivered, answered, expired, failed)
     Mail { /// Only those to or from this session
         #[arg(long)] session: Option<String>, #[command(flatten)] j: Json },
     /// Projects: list, rename or merge
@@ -350,6 +350,9 @@ enum PhonesCmd {
     Pair {
         /// A name or address for the code's host instead of this computer's name (a VPN name, an IP)
         #[arg(long)] host: Option<String>,
+        /// Invite the phone through your hub instead (ten minutes), so it also reaches this computer's limits and
+        /// requests away from home. Experimental: turns on phones through the hub on this computer
+        #[arg(long, conflicts_with = "host")] hub: bool,
     },
     /// Change what a phone may do, each on or off; what is not given stays
     Grants {
@@ -359,7 +362,7 @@ enum PhonesCmd {
         #[arg(long)] summaries: Option<String>,
         /// on or off: what sessions said and did, and what a request asks
         #[arg(long)] transcripts: Option<String>,
-        /// on or off: answer requests (needs Transcripts too); Reply and Stop from a phone are not available yet
+        /// on or off: answer requests and reply to a session (both need Transcripts too), and stop a running turn
         #[arg(long)] control: Option<String>,
         #[command(flatten)] j: Json,
     },
@@ -749,10 +752,16 @@ fn real_main(cli: Cli) -> Result<i32> {
             println!("Removed {name}{}", if delete_home { " and its folder" } else { "" });
         }
         Cmd::Run { name, args } => {
+            // a session switched to this account at the other's limit says so before the tool draws
+            if let Some(note) = hrm_core::switch::note_for(&ctx, &name, &args) { eprintln!("Harness Manager: {note}"); }
             let mut spec = service::launch_spec(&ctx, &name, &args)?;
-            let run = hrm_core::hooks::start_run(&ctx, ctx.registry()?.get(&name)?, &mut spec.env_set);
+            let reg = ctx.registry()?;
+            let run = hrm_core::hooks::start_run(&ctx, reg.get(&name)?, &mut spec.env_set);
+            let switched = run.as_deref().and_then(|r| hrm_core::switch::watch(&ctx, r, reg.get(&name).ok()?, &args));
             let code = spec.run_session(&ctx, run.as_deref());
             if let Some(r) = run { hrm_core::hooks::end_run(&ctx, &r); }
+            // the tool has left the terminal: what happened at its limit, where the session was
+            for line in switched.iter().flat_map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone()) { eprintln!("Harness Manager: {line}"); }
             return code;
         }
         Cmd::Reply { .. } | Cmd::Stop { .. } => unreachable!("answered before opening the context"),
@@ -882,7 +891,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                 let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
                 let indent = "  ".repeat(m["depth"].as_u64().unwrap_or(0) as usize);
                 let here = if m["here"] == true { String::new() } else { format!(" on {}", s("computer")) };
-                println!("{indent}{}{} [{}] {}{here}{}", if m["you"] == true { "> " } else { "" }, s("key"), s("state"), hrm_core::util::truncate(&s("title"), 60),
+                println!("{indent}{}{} [{}{}] {}{here}{}", if m["you"] == true { "> " } else { "" }, s("key"), s("state"), if m["plan"] == true { ", plan mode" } else { "" }, hrm_core::util::truncate(&s("title"), 60),
                     if m["unread"].as_u64().unwrap_or(0) > 0 { format!(" ({} unread)", m["unread"]) } else { String::new() });
                 if !s("reason").is_empty() { println!("{indent}    waiting: {}", s("reason")); }
                 if let Some(r) = m["report"]["status"].as_str() { println!("{indent}    reported: {r}{}", m["report"]["milestone"].as_str().map(|x| format!(" ({x})")).unwrap_or_default()); }
@@ -903,7 +912,8 @@ fn real_main(cli: Cli) -> Result<i32> {
             if j.json { return print_json(&list).map(|_| 0); }
             if list.is_empty() { println!("no messages in the last day"); }
             for m in list {
-                println!("{} {:<9} {:<14} to {} from {}: {}", fmt_reset(Some(m.created)), m.state, hrm_core::util::truncate(&m.route, 14), m.to,
+                // acked: its session answered the sender
+                println!("{} {:<9} {:<14} to {} from {}: {}", fmt_reset(Some(m.created)), if m.state == "acked" { "answered" } else { &m.state }, hrm_core::util::truncate(&m.route, 14), m.to,
                     if m.from_label.is_empty() { "you" } else { &m.from_label }, hrm_core::util::truncate(&m.text.replace('\n', " "), 80));
             }
         }
@@ -1311,7 +1321,8 @@ fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
             println!("  connection  {}\n  hub         {}\n  push        {}", ack(&r["acks"]["connection"]), ack(&r["acks"]["hub"]), ack(&r["acks"]["push"]));
             Ok(0)
         }
-        PhonesCmd::Pair { host } => {
+        PhonesCmd::Pair { hub: true, .. } => phones_pair_hub(ctx),
+        PhonesCmd::Pair { host, .. } => {
             use qrcode::render::unicode::Dense1x2;
             use std::io::Write;
             let (rt, ctx) = peers_runtime(ctx)?;
@@ -1369,6 +1380,52 @@ fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
             Ok(code)
         }
     }
+}
+
+/// `hrm phones pair --hub`: an invite through the owner's hub. The phone it pairs reaches this computer directly
+/// when it can, and its limits and requests through the hub when it cannot. The app, running, serves that mailbox.
+fn phones_pair_hub(ctx: Ctx) -> Result<i32> {
+    use qrcode::render::unicode::Dense1x2;
+    // the app serves a phone's mailbox only while the hub is this computer's way to its other computers
+    if ctx.settings.sync_mode != "hub" || hrm_core::sync::hub::token(&ctx).is_none() { bail!("this computer is on no hub; join one first (hrm hub join)"); }
+    // experimental and off until chosen: asking for a hub invite is choosing it
+    let ctx = std::sync::Arc::new(if ctx.settings.phones_via_hub { ctx } else { hrm_core::journal::configure(&ctx.data, &ctx.home, &serde_json::json!({"phones_via_hub": true}))? });
+    let h = hrm_core::companion::mailbox::pair_start(ctx, std::sync::Arc::new(|_: &str, _| {}))?;
+    let v = h.status();
+    println!("{}", qrcode::QrCode::new(v["qr"].as_str().unwrap_or(""))?.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build());
+    println!("code     {}", fmt_code(v["code"].as_str().unwrap_or("")));
+    println!("hub      {}", v["hub_url"].as_str().unwrap_or(""));
+    println!("On the phone: Harness Manager > Connect through my hub, then scan the code, or type the six digits and the hub's address.");
+    println!("waiting ten minutes for the phone");
+    let code = loop {
+        let st = h.status();
+        match st["state"].as_str() {
+            Some("waiting") => {}
+            Some("confirm") => {
+                let words: Vec<&str> = st["words"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect();
+                println!("\n{} ({}) wants access.", st["phone"]["name"].as_str().unwrap_or("A phone"), st["phone"]["platform"].as_str().unwrap_or("phone"));
+                println!("Check the phone shows the same words:   {}\n", words.join("   "));
+                let grants = serde_json::json!({
+                    "summaries": ask_yes("Summaries: limits, usage, and that a request waits (not what it asks)?", true)?,
+                    "transcripts": ask_yes("Transcripts: what sessions said and did, and what a request asks?", true)?,
+                    "control": ask_yes("Control: answer requests (needs Transcripts too)?", false)?,
+                });
+                let r = if ask_yes("Do the words match? Approve this phone?", false)? { h.approve(serde_json::from_value(grants)?)? } else { h.refuse()? };
+                // the invite stays until the phone read the decision from the hub
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !h.ended() && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(200)); }
+                match r["state"].as_str() {
+                    Some("paired") => { println!("paired with {} through the hub; keep the app running here so the phone gets its limits and requests", r["phone"]["name"].as_str().unwrap_or("the phone")); break 0 }
+                    _ => { println!("refused: the phone gets nothing from this computer"); break 1 }
+                }
+            }
+            Some("failed") => { eprintln!("{}", st["error"].as_str().unwrap_or("the pairing failed")); break 1 }
+            _ => { eprintln!("the invite expired"); break 1 }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    h.cancel();
+    Ok(code)
 }
 
 /// The direct connection's runtime for one CLI command, bound to every interface; the setting is turned on.

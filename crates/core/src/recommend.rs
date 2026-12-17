@@ -153,7 +153,7 @@ fn duration(ms: i64) -> String {
 }
 
 /// The desktop's `dayOf`, in this computer's time: "today 15:00" within the next 18 hours, else "Sat 15:00".
-fn day_of(at: i64, now: i64) -> String {
+pub(crate) fn day_of(at: i64, now: i64) -> String {
     use chrono::TimeZone;
     let Some(t) = chrono::Local.timestamp_millis_opt(at).single() else { return String::new() };
     let hhmm = t.format("%H:%M");

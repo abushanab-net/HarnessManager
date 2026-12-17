@@ -13,11 +13,30 @@ pub struct Registration {
     pub secret: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+/// What a wake announces, and all it says: a request opened (`needs`), a Live Activity to refresh (`live`), a limit
+/// window under the low mark (`low`), a window that was low and has reset (`reset`), a session moved to another
+/// account at a limit (`switch`).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Needs,
     Live,
+    Low,
+    Reset,
+    Switch,
+}
+
+impl Kind {
+    /// The word on the wire, and the phone's name for the alert.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Needs => "needs",
+            Kind::Live => "live",
+            Kind::Low => "low",
+            Kind::Reset => "reset",
+            Kind::Switch => "switch",
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -37,4 +56,15 @@ pub fn request_mac(key: &[u8; 32], method: &str, path: &str, timestamp: u64, bod
 
 pub fn signature(key: &[u8; 32], method: &str, path: &str, timestamp: u64, body: &[u8]) -> String {
     hex::encode(request_mac(key, method, path, timestamp, body).finalize().into_bytes())
+}
+
+/// The phone registers its device token (`platform`: "android" or "ios") with the relay at `relay_url`, the origin its
+/// computer names in `Hello::push_relay_url`: a handle and the secret that signs wakes for it, which the phone hands
+/// to each of its computers with `Client::push_register_signed`. Registering the same token again retires the handle
+/// it had. HTTPS, or plain HTTP to a private address written as one, as for the hub.
+pub async fn register(relay_url: &str, platform: &str, token: &str) -> anyhow::Result<Registration> {
+    use anyhow::Context;
+    let relay = crate::mailbox::HubHttp::new(relay_url, "").context("the push relay's address")?;
+    let r = relay.json("POST", "/v1/register", Some(serde_json::json!({"platform": platform, "token": token}))).await.context("the push relay")?;
+    Ok(serde_json::from_value(r)?)
 }

@@ -229,6 +229,38 @@ without it the box is off and says so. A line sent shows as pending until the tr
 
 A Claude subscription account can also start with Claude Code's own `--remote-control` (`Profile::remote_control`).
 
+## Switch at a limit
+
+`crates/core/src/switch.rs`, off unless `switch_at_limit` is on. The limit reading, Use next and Resume as were
+there; this is the trigger, and it lives in `hrm run`, so only a session Harness Manager started can be switched.
+Nothing about a login changes: the session is started again as another account, as every start is.
+
+For a Claude Code or Codex run that has a terminal (not `-p`, `--print` or `exec`), `hrm run` starts a thread that
+looks at the end of the session's log every five seconds, once the log has been quiet for two looks. Neither tool
+exits at a limit, so the exit code says nothing, and the hooks Claude Code is started with say that a turn ended,
+never why, so `run_state` cannot say it either. What does say it:
+
+| Tool | The signal | Checked against |
+|---|---|---|
+| Claude Code | The last message of the session's log is the refused turn: `isApiErrorMessage`, `error: "rate_limit"`, and `quotaLimits.status: "rejected"` (or `apiError: "usage_limit_reached"`), with `quotaLimits.resetsAt`. A plain request limit of the API has no `quotaLimits` and is not one. | Real entries of Claude Code 2.1.325 to 2.1.345 |
+| Codex | The newest `rate_limits` reading in the session's rollout (the reading the account's limits come from) has a window at 100% that has not reset. | The rollout format only: not yet against a real Codex refusal |
+
+Only a refusal written since the run started counts: a copy resumed under another account ends with the first
+account's refusal. The log is found by the session id the hooks reported or the id the run was asked to resume,
+else as the newest log of the account written in the run's folder since it started.
+
+At a limit `switch::at_limit` reads the setting again, takes Use next's choice (`recommend::recommended_for`) among
+the tool's other subscriptions whose limits were read and have room, and calls `transcripts::resume_as`, which
+copies the session into that account's folder and opens the terminal. Three rules stop a loop: the account at its
+limit is kept in `kv` (`switch:limit:<account>`) and not chosen before its reset; an account that took a session
+over (`switch:took:<account>`) hands none on for 15 minutes; one `hrm run` switches once. Each outcome, a switch or
+the reason there was none, is an `events` row of kind `switch` and a log line. The app's session watcher reads the
+new rows and shows each as a message, and wakes the paired phones for a session that moved
+(`companion::push::notify_switch`, push kind `switch`); the phone's overview lists the last day's rows
+(`Overview::switches`); `hrm run` prints them when its tool leaves the terminal; the new terminal's
+`hrm run` prints the line kept for it (`switch:note:<account>/<session>`) before the tool draws; and `resume_as`
+keeps `forked:` for the session's "continued from account …".
+
 ## The local router
 
 `crates/router/src/lib.rs` and `convert.rs`. It listens on `127.0.0.1` only (port 15731 by default), and every

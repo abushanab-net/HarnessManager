@@ -150,6 +150,7 @@ fn base64_url_decode(s: &str) -> Option<Vec<u8>> {
 impl Harness for Codex {
     fn id(&self) -> &'static str { "codex" }
     fn label(&self) -> &'static str { "Codex" }
+    fn messaging(&self) -> Option<&'static dyn crate::mail::Messaging> { Some(&crate::mail::codex::Codex) }
     fn caps(&self) -> Caps {
         Caps { parallel_accounts: true, api_key: true, quota: true, usage: true, sessions: true, mcp: true, skills: true, prompts: true, routable: true }
     }
@@ -185,7 +186,8 @@ impl Harness for Codex {
             let mut over = vec!["model_provider=hrm".to_string(), "model_providers.hrm.name=hrm".into(), format!("model_providers.hrm.base_url={url}/v1"),
                 "model_providers.hrm.env_key=HRM_CODEX_KEY".into(), "model_providers.hrm.wire_api=responses".into()];
             let (model, window) = crate::service::launch_model(ctx, p);
-            if let Some(m) = model { over.push(format!("model={m}")); }
+            // `codex queue` refuses a model override: a queued message uses the thread's model
+            if let Some(m) = model.filter(|_| args.first().map(String::as_str) != Some("queue")) { over.push(format!("model={m}")); }
             // Codex has no numbers for a model it does not know: the endpoint's own context window, when it gives one
             if let Some(n) = window { over.push(format!("model_context_window={n}")); }
             spec.args.splice(0..0, over.into_iter().flat_map(|o| ["-c".to_string(), o]));
@@ -195,10 +197,8 @@ impl Harness for Codex {
                 .ok_or_else(|| anyhow::anyhow!("no API key saved for '{}'. Run `hrm key set {}`.", p.name, p.name))?;
             spec.env_set.push(("OPENAI_API_KEY".into(), key));
         }
-        // the mailbox for agents (mail/mcp.rs), not for Codex's own commands that take no MCP servers
-        if !matches!(args.first().map(String::as_str), Some("queue" | "login" | "logout" | "mcp" | "completion" | "debug" | "apply" | "app-server" | "help")) {
-            spec.args.splice(0..0, crate::mail::mcp::codex_overrides(ctx).into_iter().flat_map(|o| ["-c".to_string(), o]));
-        }
+        // the mailbox for agents (mail/codex.rs)
+        spec.args.splice(0..0, crate::mail::Messaging::attach(&crate::mail::codex::Codex, ctx, p, args)?);
         Ok(spec)
     }
 

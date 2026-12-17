@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Messaging between sessions: architecture review</title>
+<style>
+:root{color-scheme:light dark;
+--paper:light-dark(#f7f7fb,#111117);--panel:light-dark(#f0f1f7,#1e1e28);--hi:light-dark(#fbfbfe,#292936);
+--line:light-dark(#cfd1dd,#323243);--ink:light-dark(#211e2a,#ecebf3);--ink2:light-dark(#504b5b,#bdbacb);
+--ac:light-dark(#5746db,#a79bf7);--ac-soft:light-dark(#e5e1fa,#2c2852);--on-ac:light-dark(#fff,#17112f);
+--ok:light-dark(#1c6442,#6fd3a0);--ok-s:light-dark(#d8eedf,#173528);
+--warn:light-dark(#7a4700,#f0b860);--warn-s:light-dark(#fae6bf,#3a2c10);
+--bad:light-dark(#a1271f,#f58a7c);--bad-s:light-dark(#f8dcd6,#3d1c18);
+--ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;--mono:"Cascadia Mono",Consolas,ui-monospace,monospace}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--paper);color:var(--ink);font:16px/1.55 var(--ui)}
+main{max-width:980px;margin:0 auto;padding:36px 22px 80px}
+h1{font-size:30px;line-height:1.2;margin-bottom:6px}
+h2{font-size:21px;margin:38px 0 12px;padding-top:14px;border-top:1px solid var(--line)}
+h3{font-size:16px;margin:0 0 4px}
+p{margin:0 0 12px}.sub{color:var(--ink2);font-size:14px}
+code{font:13.5px var(--mono);background:var(--panel);padding:1px 5px;border-radius:4px}
+.verdict{background:var(--hi);border:1px solid var(--line);border-left:5px solid var(--ac);border-radius:10px;padding:16px 18px;font-size:17px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin:16px 0 0}
+.fact{background:var(--panel);border-radius:10px;padding:10px 12px}.fact b{display:block;font-size:22px}.fact span{font-size:13px;color:var(--ink2)}
+table{width:100%;border-collapse:collapse;font-size:14.5px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--line)}
+th{font-size:12.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--ink2)}
+td.n{font-weight:700;width:28px}
+.tag{display:inline-block;font-size:12px;font-weight:600;border-radius:20px;padding:1px 9px;margin:0 4px 3px 0;white-space:nowrap}
+.t-rel{background:var(--bad-s);color:var(--bad)}.t-spd{background:var(--warn-s);color:var(--warn)}.t-cost{background:var(--ac-soft);color:var(--ac)}.t-eff{background:var(--panel);color:var(--ink2)}
+.t-ok{background:var(--ok-s);color:var(--ok)}
+.fix{background:var(--hi);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:0 0 12px}
+.fix .head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.fix .num{font-weight:800;color:var(--ac)}
+.fix p{margin:6px 0 0;font-size:15px}.fix .gain{color:var(--ink2)}
+.pick{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line);font-size:14px}
+.pick label{display:flex;gap:5px;align-items:center;cursor:pointer}
+.pick input[type=text]{flex:1 1 220px;font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:7px;padding:5px 9px}
+button{font:inherit;font-weight:600;cursor:pointer;background:var(--ac);color:var(--on-ac);border:0;border-radius:9px;padding:9px 16px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:720px){.two{grid-template-columns:1fr}}
+.box{background:var(--panel);border-radius:12px;padding:14px 16px}.box ul{margin:6px 0 0 18px;font-size:15px}.box li{margin-bottom:5px}
+ul.plain{margin:0 0 12px 20px}ul.plain li{margin-bottom:6px}
+svg{width:100%;height:auto;display:block;background:var(--hi);border:1px solid var(--line);border-radius:12px}
+svg text{font-family:var(--ui);fill:var(--ink)}svg .s{font-size:12px;fill:var(--ink2)}svg .h{font-size:13.5px;font-weight:700}
+svg .b{fill:var(--panel);stroke:var(--line)}svg .a{stroke:var(--ink2);stroke-width:1.5;fill:none;marker-end:url(#ar)}
+svg .ok{fill:var(--ok-s);stroke:var(--ok)}svg .wr{fill:var(--warn-s);stroke:var(--warn)}svg .bd{fill:var(--bad-s);stroke:var(--bad)}
+svg .tok{fill:var(--ok)}svg .twr{fill:var(--warn)}svg .tbd{fill:var(--bad)}
+#copied{margin-left:12px;font-size:14px;color:var(--ok)}
+</style>
+</head>
+<body>
+<main>
+<h1>Messaging between sessions: architecture review</h1>
+<p style="background:#fbf1dc;border:1px solid #ecd9a8;border-radius:6px;padding:8px 12px;font-size:14px">Your answers are in. Progress on each decision, and the Firebase setup: <a href="2026-12-17-progress-and-firebase.html">progress page</a>.</p>
+<p class="sub">17 December 2026 · Harness Manager 1.23.1 · a read-only review of the code, with measurements on this computer and a second opinion from Codex Astra · issue 28 is fixed separately</p>
+
+<h2 style="border:0;margin-top:20px;padding-top:0">1. Verdict</h2>
+<p class="verdict">The base is right and worth keeping: one small mail table, one address form for every session, and a different delivery route for each tool. The Claude Code route works end to end. Codex does not. Harness Manager guesses which thread a Codex run is, although Codex sends the thread id with every tool call, and one live run here is recorded under the wrong session. OpenCode, Antigravity and Pi have a route that can never fire. Each tool's logic sits in shared files, so a new harness means edits in five places. Six small fixes come first: they cut cost and delay and make Codex reliable. Then each tool's messaging moves into its own file behind one small trait. Hooks for Codex come last.</p>
+
+<div class="facts">
+<div class="fact"><b>21</b><span>messages here since 15 December, 19 of them sent by agents</span></div>
+<div class="fact"><b>10 of 10</b><span>messages to Codex failed (issue 28)</span></div>
+<div class="fact"><b>3 of 10</b><span>messages taken by Claude sessions were acknowledged</span></div>
+<div class="fact"><b>0.4 s</b><span>one MCP <code>send</code>: three passes over 22,524 indexed sessions</span></div>
+<div class="fact"><b>1.1 s</b><span><code>hrm family</code> for a family of three</span></div>
+<div class="fact"><b>90 ms</b><span>to start <code>hrm hook</code>, paid at every tool call</span></div>
+</div>
+
+<h2>2. How it works today</h2>
+<svg viewBox="0 0 960 372" role="img" aria-label="Routes a message takes: from you or a session, through the mail table, to Claude Code by hook, to Codex by codex queue, to other tools by an owned terminal, and to another computer directly or through the hub">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<text x="16" y="24" class="s">WHO SENDS</text><text x="250" y="24" class="s">HARNESS MANAGER, THIS COMPUTER</text><text x="560" y="24" class="s">HOW IT REACHES THE SESSION</text>
+<rect class="b" x="16" y="52" width="190" height="62" rx="9"/><text x="28" y="76" class="h">You</text><text x="28" y="96" class="s">Tell box in the app, hrm tell</text>
+<rect class="b" x="16" y="150" width="190" height="62" rx="9"/><text x="28" y="174" class="h">A session</text><text x="28" y="194" class="s">MCP tool send (family only)</text>
+<rect class="b" x="250" y="80" width="270" height="118" rx="9"/><text x="264" y="104" class="h">mail table in hm.db</text>
+<text x="264" y="126" class="s">resolve the address, check the family,</text><text x="264" y="143" class="s">keep the message for a day, pick the route</text>
+<text x="264" y="170" class="s">queued → delivered → acked</text><text x="264" y="187" class="s">or expired, or failed</text>
+<path class="a" d="M206 83H232V120H248"/><path class="a" d="M206 181H232V150H248"/>
+<rect class="ok" x="560" y="36" width="384" height="70" rx="9"/><text x="574" y="58" class="h">Claude Code · hook</text><text x="866" y="58" class="s tok" font-weight="700">works</text>
+<text x="574" y="78" class="s">hrm hook hands it over at the next tool call or turn end.</text><text x="574" y="95" class="s">A background waiter wakes an idle session within a second.</text>
+<rect class="wr" x="560" y="118" width="384" height="70" rx="9"/><text x="574" y="140" class="h">Codex · codex queue</text><text x="806" y="140" class="s twr" font-weight="700">failing on Windows</text>
+<text x="574" y="160" class="s">A new Codex process per message. Codex reads it between</text><text x="574" y="177" class="s">turns. The sender's identity is guessed by a scan.</text>
+<rect class="bd" x="560" y="200" width="384" height="70" rx="9"/><text x="574" y="222" class="h">OpenCode, Antigravity, Pi · terminal</text><text x="858" y="222" class="s tbd" font-weight="700">cannot fire</text>
+<text x="574" y="242" class="s">Typed into a terminal Harness Manager owns, when the session</text><text x="574" y="259" class="s">is done. Nothing ever records that state for these tools.</text>
+<rect class="b" x="560" y="286" width="384" height="72" rx="9"/><text x="574" y="308" class="h">Another computer</text>
+<text x="574" y="328" class="s">Direct connection at once, else hub or sync folder within a</text><text x="574" y="345" class="s">minute. Its own mail table then uses the three routes above.</text>
+<path class="a" d="M520 104H538V71H558"/><path class="a" d="M520 128H548V153H558"/><path class="a" d="M520 152H544V235H558"/><path class="a" d="M520 176H532V322H558"/>
+<text x="250" y="232" class="s">Same tool or another tool, same account or another:</text><text x="250" y="249" class="s">the route depends only on the receiving tool.</text>
+<text x="250" y="283" class="s">Replies come back the same way, through the</text><text x="250" y="300" class="s">receiver's own send.</text>
+</svg>
+
+<h2>3. Problems, ranked</h2>
+<table>
+<tr><th></th><th>Problem</th><th>Effect</th><th>Where</th></tr>
+<tr><td class="n">1</td><td><b>A Codex session's identity is guessed</b> by a scan. One live run here is recorded under the wrong session. Codex sends <code>threadId</code> with every tool call; the server drops it.</td><td><span class="tag t-rel">reliability</span></td><td><code>mail/mcp.rs</code> <code>me()</code></td></tr>
+<tr><td class="n">2</td><td><b>Every message asks for one more model request:</b> the wrapper tells the model to call <code>ack</code>. It also adds about 100 tokens.</td><td><span class="tag t-cost">cost</span></td><td><code>mail.rs</code> <code>for_model</code></td></tr>
+<tr><td class="n">3</td><td><b>Nothing limits mail between agents.</b> A message to an idle session starts a turn, so two sessions can keep waking each other.</td><td><span class="tag t-cost">cost</span></td><td><code>mail/mcp.rs</code> <code>call</code></td></tr>
+<tr><td class="n">4</td><td><b>The Codex route is fragile beyond issue 28:</b> a new process per message, and every message to a routed Codex account fails on a <code>model</code> override that <code>codex queue</code> refuses.</td><td><span class="tag t-rel">reliability</span><span class="tag t-spd">speed</span></td><td><code>mail.rs</code> <code>deliver</code>, <code>harness/codex.rs</code></td></tr>
+<tr><td class="n">5</td><td><b>The family graph is rebuilt for every lookup:</b> 3 passes over the index per <code>send</code>, 7 for a <code>family</code> of three, 81 for forty.</td><td><span class="tag t-spd">speed</span><span class="tag t-cost">cost</span></td><td><code>mail/mcp.rs</code>, <code>mail.rs</code> <code>family</code></td></tr>
+<tr><td class="n">6</td><td><b>Between computers,</b> each open message is asked about every 10 seconds on a new TLS connection, and a <code>send</code> can wait 60 s inside the tool call.</td><td><span class="tag t-spd">speed</span></td><td><code>mail.rs</code> <code>push</code>, <code>retry</code></td></tr>
+<tr><td class="n">7</td><td><b>Delivery has no claim step,</b> so Codex can get a message twice. Long messages batched for Claude can be cut to a preview.</td><td><span class="tag t-rel">reliability</span></td><td><code>mail.rs</code> <code>deliver</code>, <code>take</code></td></tr>
+<tr><td class="n">8</td><td><b>OpenCode, Antigravity and Pi have a route that cannot fire.</b> A message waits a day and expires.</td><td><span class="tag t-rel">reliability</span></td><td><code>mail.rs</code> <code>deliver</code></td></tr>
+<tr><td class="n">9</td><td><b>A session in plan mode cannot send,</b> and the sender is not told.</td><td><span class="tag t-rel">reliability</span></td><td><code>hooks.rs</code></td></tr>
+<tr><td class="n">10</td><td><b>Per-tool logic lives in shared files.</b> The <code>Harness</code> trait has no messaging part.</td><td><span class="tag t-eff">effort</span></td><td><code>mail.rs</code> and four more</td></tr>
+</table>
+
+<h3 style="margin-top:22px">Can anything spend tokens or leave a process running without being asked?</h3>
+<ul class="plain">
+<li><b>Claude Code:</b> one small waiting process per idle session, no tokens. A turn starts only when a message arrives.</li>
+<li><b>Codex:</b> by its 0.178.0 source, <code>codex queue</code> starts no daemon, but the message starts a turn in an open, idle session within about ten seconds. KL-23 says the opposite. Not tested live.</li>
+<li><b>The real exposure</b> is problem 3.</li>
+</ul>
+
+<h2>4. Fixes, ranked by value for effort</h2>
+<p class="sub">Each one carries my decision. Change it with the buttons and the note, then copy your answers.</p>
+<div id="fixes">
+
+<div class="fix" data-id="1" data-title="Read the Codex thread id from each call">
+<div class="head"><span class="num">1</span><h3>Read the Codex thread id from each call</h3><span class="tag t-eff">small</span><span class="tag t-rel">reliability</span></div>
+<p><b>Decision:</b> Take <code>_meta.threadId</code> from the call and delete the scan. Drop the <code>model</code> override from <code>codex queue</code>. Allow Harness Manager's tools in Codex at launch. Then test a message to an idle Codex session and correct KL-23.</p>
+<p class="gain"><b>Gains:</b> The right sender on every Codex message; routed Codex accounts stop failing.</p>
+</div>
+
+<div class="fix" data-id="2" data-title="Stop asking for an acknowledgement">
+<div class="head"><span class="num">2</span><h3>Stop asking for an acknowledgement</h3><span class="tag t-eff">small</span><span class="tag t-cost">cost</span></div>
+<p><b>Decision:</b> A message is handled when its session takes it, and a reply acknowledges it. The wrapper loses the UUID and the request to <code>ack</code>.</p>
+<p class="gain"><b>Gains:</b> Up to one model request and roughly 50 tokens less per message.</p>
+</div>
+
+<div class="fix" data-id="3" data-title="Seven small guards">
+<div class="head"><span class="num">3</span><h3>Seven small guards</h3><span class="tag t-eff">small</span><span class="tag t-cost">cost</span><span class="tag t-rel">reliability</span></div>
+<p><b>Decision:</b> 30 agent-sent messages per sender per hour; a claim before delivery; batches for Claude under 9,000 characters; an immediate refusal for a tool with no route; plan mode shown in <code>family</code>; the whole process tree stopped when <code>codex queue</code> times out; rows deleted after a week.</p>
+<p class="gain"><b>Gains:</b> Closes the one path that can spend tokens in a loop.</p>
+</div>
+
+<div class="fix" data-id="4" data-title="Build the family graph once per call">
+<div class="head"><span class="num">4</span><h3>Build the family graph once per call</h3><span class="tag t-eff">small</span><span class="tag t-spd">speed</span><span class="tag t-cost">cost</span></div>
+<p><b>Decision:</b> One graph per call, rows read by key, transcripts only for open sessions, compact JSON.</p>
+<p class="gain"><b>Gains:</b> <code>send</code> at about a third of today's time (an estimate); 20% fewer characters per <code>family</code> answer.</p>
+</div>
+
+<div class="fix" data-id="5" data-title="Receipts ride on the existing pull">
+<div class="head"><span class="num">5</span><h3>Let receipts ride on the pull that already runs</h3><span class="tag t-eff">small</span><span class="tag t-spd">speed</span></div>
+<p><b>Decision:</b> One request per computer per tick for all open receipts, on the connection the tick already makes.</p>
+<p class="gain"><b>Gains:</b> From up to 8,640 connections a day per message to none of its own.</p>
+</div>
+
+<div class="fix" data-id="6" data-title="MCP send answers at once">
+<div class="head"><span class="num">6</span><h3>The MCP <code>send</code> answers at once</h3><span class="tag t-eff">small</span><span class="tag t-spd">speed</span></div>
+<p><b>Decision:</b> Answer "queued" and deliver on a background thread. <code>hrm tell</code> stays as it is.</p>
+<p class="gain"><b>Gains:</b> A tool call under a second, where a slow route can hold it 30 to 60 s today.</p>
+</div>
+
+<div class="fix" data-id="7" data-title="Messaging part of the Harness trait">
+<div class="head"><span class="num">7</span><h3>Move each tool's messaging behind one small trait</h3><span class="tag t-eff">medium</span><span class="tag t-eff">effort</span></div>
+<p><b>Decision:</b> After fixes 1 to 6, so the code that moves is the corrected code. Section 5 has the design.</p>
+<p class="gain"><b>Gains:</b> The next harness is one file and one line.</p>
+</div>
+
+<div class="fix" data-id="8" data-title="Codex hooks for mid-turn delivery">
+<div class="head"><span class="num">8</span><h3>Hooks for Codex, for delivery in the middle of a turn</h3><span class="tag t-eff">medium</span><span class="tag t-spd">speed</span></div>
+<p><b>Decision:</b> Last, after a one-day spike. Codex takes hooks per launch, with the event names <code>hrm hook</code> already reads. The catch is trust: the flag that skips it does so for every hook of that launch, a project's own included.</p>
+<p class="gain"><b>Gains:</b> A working Codex session gets a message at its next tool call; the app shows its state.</p>
+</div>
+
+<div class="fix" data-id="9" data-title="Not now">
+<div class="head"><span class="num">9</span><h3>Not now</h3><span class="tag t-eff">none</span></div>
+<p><b>Decision:</b> No routes for OpenCode, Pi or Antigravity until one is needed. No move to Codex's app-server or message board while they are experimental. No change to the hook process per tool call.</p>
+</div>
+</div>
+<p><button type="button" id="copy">Copy my answers</button><span id="copied" hidden>Copied.</span></p>
+
+<h2>5. The pluggable-harness design</h2>
+<p>The current design gets the main thing right: no common format is forced on the tools. What it lacks is a boundary. The routes are branches inside shared code, so the shared code has to know every tool.</p>
+<div class="two">
+<div class="box"><h3>A new harness provides (one file)</h3><ul>
+<li><b>attach</b>: what a launch needs: hooks, the MCP entry, the allow rule.</li>
+<li><b>identify</b>: per call where the tool says so (Codex), else per run (Claude Code's hook). Never a scan.</li>
+<li><b>deliver</b>: its own routes in order, and one answer: delivered, accepted by the tool's queue, waiting, failed or unsupported.</li>
+<li><b>render</b>: the message in the form and size the tool reads best.</li>
+<li><b>capabilities</b> of the running session: mid-turn, turn end, idle wake, can send.</li>
+</ul></div>
+<div class="box"><h3>Stays shared</h3><ul>
+<li>The mail table, its states and the claim step.</li>
+<li>Addresses and the family graph.</li>
+<li>Policy: family only, the hourly cap, whether a message may wake a session, and that it never approves a permission.</li>
+<li>The MCP server and its tools.</li>
+<li>The transport between computers, and receipts.</li>
+</ul></div>
+</div>
+<p style="margin-top:12px">Claude Code keeps its hook route and Codex keeps <code>codex queue</code>, each moved into its own file.</p>
+
+<h2>6. Astra's view</h2>
+<p class="sub">OpenAI Codex on <code>gpt-6.3-astra</code>, through the <code>codex</code> CLI (an external runner: no native sub-agent reaches that model). 5 minutes 46 seconds, read-only. Every claim used here was checked against the Codex 0.178.0 source, the local binary, the docs or this repo.</p>
+<div class="two">
+<div class="box"><h3>Agrees</h3><ul>
+<li>The wrong Codex identity is the worst problem.</li>
+<li>Drop the acknowledgement, shorten the wrapper.</li>
+<li>One graph per request, compact JSON.</li>
+<li>The shared half of the design.</li>
+</ul></div>
+<div class="box"><h3>Differs</h3><ul>
+<li><b>Order.</b> I had hooks as the fix for Codex's identity. It pointed to <code>threadId</code>, which is far smaller. I took its order.</li>
+<li><b>Workers.</b> It wants durable delivery workers. I keep fixes 5 and 6: a worker needs a process that always runs.</li>
+</ul></div>
+</div>
+<div class="box" style="margin-top:14px"><h3>Corrects or adds</h3><ul>
+<li>KL-23: Codex's source wakes an idle session after <code>codex queue</code>.</li>
+<li><code>codex queue</code> refuses the <code>model</code> override Harness Manager adds for routed accounts (fix 1).</li>
+<li>No claim before delivery, and rows never deleted (fix 3).</li>
+<li>Hooks given to Codex per launch still need trust (the spike in fix 8).</li>
+<li>"Accepted by the tool's queue" is a different answer from "delivered" (section 5).</li>
+</ul></div>
+
+<h2>Not verified</h2>
+<ul class="plain" id="unverified">
+<li>That <code>codex queue</code> wakes an idle Codex session: read in the source, not run, because it would start a model turn.</li>
+<li>The effect of Codex's <code>default_tools_approval_mode="approve"</code>: the key is in the local binary, no launch was run with it.</li>
+<li>A way to trust Harness Manager's Codex hook alone.</li>
+<li>Which of its two session ids the live Codex run really holds.</li>
+<li>Whether a tool marked read-only runs in Claude Code's plan mode.</li>
+<li>The times after fix 4, and the routes for OpenCode and Pi.</li>
+</ul>
+</main>
+<script>
+document.querySelectorAll('.fix').forEach(function (f) {
+  var id = f.dataset.id, d = document.createElement('div');
+  d.className = 'pick';
+  d.innerHTML = ['Accept', 'Change', 'Reject'].map(function (v, i) {
+    return '<label><input type="radio" name="fix' + id + '" value="' + v + '"' + (i ? '' : ' checked') + '> ' + v + '</label>';
+  }).join('') + '<input type="text" aria-label="Note for fix ' + id + '" placeholder="Note (optional)">';
+  f.appendChild(d);
+});
+document.getElementById('copy').addEventListener('click', function () {
+  var lines = ['Messaging architecture review, 17 Dec 2026: my answers'];
+  document.querySelectorAll('.fix').forEach(function (f) {
+    var pick = f.querySelector('input[type=radio]:checked').value, note = f.querySelector('input[type=text]').value.trim();
+    lines.push(f.dataset.id + '. ' + f.dataset.title + ': ' + pick + (note ? ' (' + note + ')' : ''));
+  });
+  var t = lines.join('\n'), done = function () { document.getElementById('copied').hidden = false; };
+  if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(t).then(done, function () { window.prompt('Copy your answers:', t); }); }
+  else { window.prompt('Copy your answers:', t); }
+});
+</script>
+</body>
+</html>

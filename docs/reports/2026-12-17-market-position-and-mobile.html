@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harness Manager: market position and the phone app (17 Dec 2026)</title>
+<style>
+  :root { --bg:#fbfaf7; --ink:#1c1b19; --ink2:#55524c; --rule:#dedbd3; --card:#ffffff; --accent:#0f6e7a; --amber:#9a5b00; --good:#1f6b3a; --bad:#9b2c2c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161514; --ink:#ece9e2; --ink2:#a9a59c; --rule:#35332f; --card:#1f1e1c; --accent:#5cc0cc; --amber:#e0a44a; --good:#7ccf96; --bad:#ef8f8f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 28px 20px 56px; }
+  h1 { font-size: 25px; line-height:1.25; margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 30px 0 8px; padding-top: 12px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 15px; margin: 0 0 6px; }
+  p { margin: 8px 0; }
+  .sub { color: var(--ink2); font-size: 13.5px; }
+  .verdict { background: var(--card); border:1px solid var(--rule); border-left: 4px solid var(--accent); padding: 12px 16px; border-radius: 6px; }
+  table { width:100%; border-collapse: collapse; font-size: 13.5px; background: var(--card); border:1px solid var(--rule); }
+  th, td { text-align:left; vertical-align: top; padding: 6px 9px; border-bottom: 1px solid var(--rule); }
+  th { font-size: 12.5px; color: var(--ink2); font-weight: 600; }
+  td:first-child { color: var(--ink2); }
+  .scroll { overflow-x:auto; }
+  .yes { color: var(--good); font-weight:600; } .no { color: var(--bad); font-weight:600; } .nf { color: var(--ink2); font-style: italic; }
+  ul { margin: 4px 0; padding-left: 19px; } li { margin: 3px 0; }
+  .cols { display:grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 12px 0; }
+  @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+  .box { background: var(--card); border:1px solid var(--rule); border-radius:6px; padding: 11px 14px; font-size: 14.5px; }
+  .move { background: var(--card); border:1px solid var(--rule); border-radius:6px; padding: 10px 14px; margin: 8px 0; }
+  .move b { display:block; }
+  .move .why { color: var(--ink2); font-size: 14px; }
+  .choice { margin-top: 6px; display:flex; flex-wrap:wrap; gap: 14px; align-items:center; font-size: 14px; }
+  .choice input[type=text] { flex: 1 1 260px; padding: 5px 8px; border:1px solid var(--rule); border-radius:4px; background: var(--bg); color: var(--ink); font: inherit; }
+  button { font: inherit; padding: 8px 14px; border-radius: 5px; border:1px solid var(--accent); background: var(--accent); color: var(--bg); cursor:pointer; }
+  #copied { margin-left: 10px; color: var(--good); font-size: 14px; }
+  .unv { color: var(--amber); font-size: 13.5px; }
+  a { color: var(--accent); }
+  .src { font-size: 13px; color: var(--ink2); }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Harness Manager: where it stands, what it is worth, and the phone app</h1>
+<p style="background:#fbf1dc;border:1px solid #ecd9a8;border-radius:6px;padding:8px 12px;font-size:14px">Your answers are in. Progress on each decision, and the Firebase setup: <a href="2026-12-17-progress-and-firebase.html">progress page</a>.</p>
+<p class="sub">17 December 2026 · from the code (desktop and phone 1.23.1) and the public pages of T3 Code and Orca as read today</p>
+
+<h2>1. Verdict</h2>
+<p class="verdict">Harness Manager manages accounts: several paid logins across six coding tools and several computers, with a forecast of which one still has room. T3 Code and Orca are workbenches where you chat with agents, review diffs and open pull requests, and both have large communities and phone apps in the stores. The hard news is on HM's own ground. Both now run several accounts per tool and show their limits, and Orca moves a Codex session to the next account by itself when a limit is hit. What neither documents is a forecast or advice on which account to start next. HM leads there, and on sync without anyone's cloud, the shared MCP and skills setup, and history. It has no workbench, one GitHub star, and a phone app that reads a lot and does one thing. My call: do not chase the workbenches, add the automatic switch, and give the phone push alerts and reach away from home, which the desktop already supports.</p>
+
+<h2>2. HM, T3 Code and Orca</h2>
+<p class="sub">Orca is <b>stablyai/orca</b> by Stably AI. Other projects with that name are unrelated. "Not found" means absent from the product's public pages today, so unverified.</p>
+<div class="scroll">
+<table>
+<tr><th></th><th>Harness Manager</th><th>T3 Code</th><th>Orca</th></tr>
+<tr><td>What it is</td><td>Accounts, limits and setup manager. Starts tools in terminals.</td><td>One server, the same agent threads on desktop, web and phone.</td><td>Agent IDE: parallel agents in worktrees, bots, remote hosts.</td></tr>
+<tr><td>Maker, activity</td><td>One maintainer, since 31 Oct 2026. 1 star.</td><td>T3 Tools Inc., since Feb 2026. Nightlies daily. 103,668 stars.</td><td>Stably AI (YC), since Mar 2026. A release a day. 191,334 stars.</td></tr>
+<tr><td>Price</td><td>Free, MIT</td><td>Free, MIT. T3 Connect: 3 machines free, more with a paid T3 Chat plan.</td><td>Free, MIT. Enterprise page, no prices.</td></tr>
+<tr><td>Several accounts per tool</td><td><span class="yes">Yes</span>, six tools</td><td><span class="yes">Yes</span>: Claude, Codex</td><td><span class="yes">Yes</span>, with a switcher</td></tr>
+<tr><td>Limits shown</td><td><span class="yes">Yes</span>: Claude, Codex, Antigravity</td><td><span class="yes">Yes</span>: six providers, pooled across machines</td><td><span class="yes">Yes</span>: fourteen providers</td></tr>
+<tr><td>Forecast, "use this next"</td><td><span class="yes">Yes</span></td><td><span class="nf">Not found</span></td><td><span class="nf">Not found</span></td></tr>
+<tr><td>Switch at a limit</td><td>By hand</td><td>By hand</td><td><span class="yes">Automatic</span> for Codex, opt-in</td></tr>
+<tr><td>Chat, worktrees, diff, PR</td><td><span class="no">No</span></td><td><span class="yes">Yes</span></td><td><span class="yes">Yes</span>, plus bots</td></tr>
+<tr><td>Phone</td><td>Android APK, home network. Answers requests.</td><td>iOS and Android stores. Same threads, push.</td><td>iOS and Android stores, beta. Reply, start work, files, git, accounts.</td></tr>
+<tr><td>Across computers</td><td>Folder, direct or own hub, sealed. Resume elsewhere, conversation only.</td><td>LAN, Tailscale, T3 Connect. A thread moves with its uncommitted code.</td><td>Remote server, SSH hosts, cloud VMs.</td></tr>
+<tr><td>Shared MCP, skills, prompts</td><td><span class="yes">Yes</span></td><td><span class="nf">Not found</span></td><td><span class="nf">Not found</span></td></tr>
+<tr><td>Tested on</td><td>Windows only</td><td>macOS, Windows, Linux</td><td>macOS, Windows, Linux</td></tr>
+</table>
+</div>
+
+<div class="cols">
+<div class="box">
+<h3>They have, HM lacks</h3>
+<ul>
+<li><b>A place to do the work:</b> chat, worktrees, diff review, pull requests.</li>
+<li><b>Automatic switch at a limit</b> (Orca). HM stops at a recommendation.</li>
+<li><b>Moving work with its files</b> (T3 Code). HM carries the conversation only.</li>
+<li><b>A phone that drives a session:</b> reply, start work, push, mobile data, iOS, store installs.</li>
+<li><b>Reach:</b> tested macOS and Linux, signed builds, dozens of contributors per release.</li>
+</ul>
+</div>
+<div class="box">
+<h3>HM has, they lack (as far as I could find)</h3>
+<ul>
+<li><b>A forecast and a recommendation:</b> when each window runs out, and which account to start next.</li>
+<li><b>One library</b> of MCP servers, skills and prompts, written into every tool.</li>
+<li><b>Sync without a vendor:</b> folder, direct or self-hosted hub, sealed, with API-key sync.</li>
+<li><b>History and cost</b> by account, project, model and computer; backups and an archive.</li>
+<li><b>Messages between sessions</b> across accounts, tools and computers; a local router.</li>
+</ul>
+</div>
+</div>
+<p><b>How far are we?</b> As a workbench: not on that road, and catching up means rebuilding what two funded teams ship daily. As the accounts layer: no longer alone, ahead on the forecast, the library and sync, behind Orca on the automatic switch. On the phone: three basics behind both. On adoption: at the start.</p>
+
+<h2>3. Market value and real value</h2>
+<p><b>The problem is real.</b> Each tool keeps one login per settings folder, so a work plan, a personal plan and an API key mean logging out and in, with no view of which account has room. Evidence that others feel it: T3 Code built a pooled Usage page, Orca built switching and then auto-switch, and a request for exactly this was filed on Claude Code's tracker in June 2026 (closed as not planned).</p>
+<p><b>The audience is narrow.</b> The base is large: 73% of developers who use coding assistants or agents use them daily (Stack Overflow survey, 6 Oct 2026), and Codex passed 5 million weekly users (OpenAI, 2 Jun 2026). I found no figure for how many hold two or more paid accounts. My estimate is a few percent at most, because it means paying for the same tool twice.</p>
+<p><b>What it is worth.</b> For someone with several accounts and more than one computer, HM saves the stall when a limit hits in the middle of a task, every day. As something to sell it is worth little today: every alternative is free and MIT and has taken in the basic feature. A limits dashboard is easy to replace; the integrations, history and sync are harder. Two risks: the tool vendors can add several accounts natively, and I did not check whether rotating subscription accounts fits each provider's terms.</p>
+
+<h2>4. The phone app</h2>
+<div class="cols">
+<div class="box">
+<h3>Can do today</h3>
+<ul>
+<li>Pair with one computer by QR or code.</li>
+<li>Home: Needs you, Use next, Running, Next reset, today's tokens and cost.</li>
+<li>Approve or deny a permission, answer a question, with a biometric confirm.</li>
+<li>Read sessions, transcripts and a project's usage.</li>
+<li>See every account's limits, resets and forecast.</li>
+<li>Android widget, self-update, progress and badges.</li>
+</ul>
+</div>
+<div class="box">
+<h3>Cannot do</h3>
+<ul>
+<li>Alert you when it is closed: no push.</li>
+<li>Work away from home without a VPN.</li>
+<li>Reply to a session or stop it. The composer is shown, disabled.</li>
+<li>Start or resume a session, or continue on another account.</li>
+<li>Search sessions, fold a family, or see a second computer's sessions.</li>
+<li>Run on an iPhone (written, never built). Android is an APK, not Google Play.</li>
+</ul>
+</div>
+</div>
+<p>So the owner's impression holds: one action, usable only with the app open on the home network. It is rarer than it looks, too: the desktop starts sessions with permission prompts bypassed by default, so mostly questions reach the phone. <b>One fix first:</b> the biometric confirm lets an approval through when the check throws an error (<code>confirmOwner</code>, <code>lib/ui/requests.dart</code>).</p>
+
+<div class="scroll">
+<table>
+<tr><th>#</th><th>Add, by value for effort</th><th>Size</th><th>Desktop or protocol work</th></tr>
+<tr><td>1</td><td><b>Push alerts</b> when a session needs you</td><td>Medium</td><td>None. <code>/c1/push</code>, <code>companion/push.rs</code> and <code>crates/push-relay</code> exist. Host the relay.</td></tr>
+<tr><td>2</td><td><b>Away from home through your hub:</b> limits and requests anywhere</td><td>Medium</td><td>None. <code>companion-proto/mailbox.rs</code> and <code>companion/mailbox.rs</code> exist. No sessions or transcripts on this path.</td></tr>
+<tr><td>3</td><td><b>Limit alerts:</b> account low, window reset</td><td>Small, after 1</td><td>Small: <code>companion/push.rs</code> wakes only for a new request.</td></tr>
+<tr><td>4</td><td><b>Reply and Stop</b></td><td>Medium to large</td><td>Yes: <code>companion/actions.rs</code> refuses both. The types exist in <code>companion-proto</code>.</td></tr>
+<tr><td>5</td><td><b>Fold families, search sessions</b></td><td>Small</td><td>None for folding, once the phone moves its pinned <code>companion-proto</code>. Full search needs a route.</td></tr>
+<tr><td>6</td><td><b>Continue on another account, start a session</b></td><td>Large</td><td>Yes: new actions, and a launch path with no one at the keyboard.</td></tr>
+<tr><td>7</td><td><b>iOS build and store installs</b></td><td>Large</td><td>None. A Mac, store accounts, review.</td></tr>
+</table>
+</div>
+
+<h2>5. Recommended next moves</h2>
+<p class="sub">My decisions as product owner. Mark each one and copy the answers back.</p>
+<div id="moves">
+<div class="move" data-id="1" data-title="HM is the accounts and limits layer; no workbench">
+<b>1. HM is the accounts and limits layer. No chat view, worktrees or diff review.</b>
+<span class="why">Test and document HM accounts running under T3 Code and Orca, and say so in the README.</span>
+<div class="choice"><label><input type="radio" name="m1" value="accept" checked> Accept</label><label><input type="radio" name="m1" value="change"> Change</label><label><input type="radio" name="m1" value="reject"> Reject</label><input type="text" placeholder="Note"></div>
+</div>
+<div class="move" data-id="2" data-title="Automatic switch to the next account at a limit (desktop)">
+<b>2. Add the automatic switch at a limit on the desktop.</b>
+<span class="why">The limit reading, the next account and "Resume as" exist. Only the trigger is missing. Opt-in, same tool, never silent.</span>
+<div class="choice"><label><input type="radio" name="m2" value="accept" checked> Accept</label><label><input type="radio" name="m2" value="change"> Change</label><label><input type="radio" name="m2" value="reject"> Reject</label><input type="text" placeholder="Note"></div>
+</div>
+<div class="move" data-id="3" data-title="Phone: confirm fix, push, hub reach and limit alerts in one release">
+<b>3. Phone: the confirm fix, push, hub reach and limit alerts, in one release.</b>
+<span class="why">Additions 1 to 3. Mostly phone work, plus hosting the relay.</span>
+<div class="choice"><label><input type="radio" name="m3" value="accept" checked> Accept</label><label><input type="radio" name="m3" value="change"> Change</label><label><input type="radio" name="m3" value="reject"> Reject</label><input type="text" placeholder="Note"></div>
+</div>
+<div class="move" data-id="4" data-title="Phone: Reply and Stop, with folded families">
+<b>4. Then Reply and Stop, with folded families.</b>
+<span class="why">Additions 4 and 5. Reuse the delivery <code>hrm tell</code> already has.</span>
+<div class="choice"><label><input type="radio" name="m4" value="accept" checked> Accept</label><label><input type="radio" name="m4" value="change"> Change</label><label><input type="radio" name="m4" value="reject"> Reject</label><input type="text" placeholder="Note"></div>
+</div>
+<div class="move" data-id="5" data-title="Pause the phone game layer and new desktop pages until 2 to 4 ship">
+<b>5. Pause the phone's game layer and new desktop pages until 2 to 4 ship.</b>
+<span class="why">Progress and badges are about 1,400 of the phone's 9,000 lines, while it cannot alert or reply. iOS and the stores wait too.</span>
+<div class="choice"><label><input type="radio" name="m5" value="accept" checked> Accept</label><label><input type="radio" name="m5" value="change"> Change</label><label><input type="radio" name="m5" value="reject"> Reject</label><input type="text" placeholder="Note"></div>
+</div>
+<div class="move" data-id="6" data-title="Ten heavy multi-account users for four weeks before any growth work">
+<b>6. Ten heavy multi-account users for four weeks, before any work on growth.</b>
+<span class="why">Astra's proposal, and I agree. One star says nothing about whether the need holds for anyone else.</span>
+<div class="choice"><label><input type="radio" name="m6" value="accept" checked> Accept</label><label><input type="radio" name="m6" value="change"> Change</label><label><input type="radio" name="m6" value="reject"> Reject</label><input type="text" placeholder="Note"></div>
+</div>
+</div>
+<p><button type="button" id="copy">Copy my answers</button><span id="copied" role="status"></span></p>
+
+<h2>6. Astra's view</h2>
+<p class="sub">OpenAI Codex, model <code>gpt-6.3-astra</code>, through the codex CLI. That is an external runner: there is no native sub-agent route to this model. Read-only over both repositories. I checked its claims about the other products against their docs before using them.</p>
+<div class="cols">
+<div class="box">
+<h3>Agrees</h3>
+<ul>
+<li>The phone inventory, and that push and the hub path are built and unused.</li>
+<li>HM as an independent layer beside people's own tools. No IDE parity, no more game layer.</li>
+<li>A narrow market, high value for a heavy user, no sign yet of anyone paying.</li>
+</ul>
+<h3 style="margin-top:10px">Differs</h3>
+<ul>
+<li><b>T3 Code is closer than I first read it.</b> Its Usage page pools limits across machines. Checked, and the table is corrected.</li>
+<li><b>Phone order:</b> it puts folding and search before hub reach. I keep push and hub reach on top.</li>
+</ul>
+</div>
+<div class="box">
+<h3>Adds</h3>
+<ul>
+<li><b>The bypass default undercuts the phone:</b> with prompts off there is little to approve. Checked in <code>crates/core/src/ctx.rs</code>. Decide this before promoting remote supervision.</li>
+<li><b>The confirm step fails open.</b> Checked, taken into section 4.</li>
+<li><b>T3 Code moves a thread with its uncommitted code.</b> Checked.</li>
+<li><b>Tie "Use next" straight to start and "Resume as".</b> Close to move 2.</li>
+<li><b>Ten heavy users,</b> taken as move 6.</li>
+</ul>
+</div>
+</div>
+
+<h2>7. Sources</h2>
+<p class="src">All read on 17 Dec 2026. <b>T3 Code:</b> <a href="https://github.com/pingdotgg/t3code">README</a>, user docs (usage, remote-access, providers-claude, providers-codex, mobile-notifications), releases of 16 and 17 Dec, <a href="https://t3.codes">t3.codes</a>, GitHub API. <b>Orca:</b> <a href="https://github.com/stablyai/orca">README</a>, releases v1.4.308 to v1.4.313 (13 to 17 Dec), <a href="https://orca.dev">orca.dev</a>, docs on <a href="https://orca.dev/docs/agents/usage-tracking">usage tracking</a> and <a href="https://orca.dev/docs/mobile">mobile</a>, GitHub API. <b>Market:</b> Stack Overflow, "The results of the 2026 Developer Survey are here", 6 Oct 2026; Claude Code issue 64376, opened 1 Jun 2026, closed 3 Jul 2026; OpenAI's Codex figure of 2 Jun 2026 as reported in news coverage, original not opened. <b>HM:</b> README, <code>docs/known-limits.md</code>, <code>crates/companion-proto</code>, <code>crates/core/src/companion</code>, <code>crates/push-relay</code>, <code>crates/hub</code>, the phone repository's <code>lib/</code> and <code>rust/</code>.</p>
+<p class="unv"><b>Not verified:</b> every "not found" cell. What T3 Code's phone app can do beyond alerts: its docs give no list of actions. Whether Orca switches Claude accounts by itself: its docs describe Codex only. The share of developers with several paid accounts is my estimate. Providers' terms on rotating accounts were not checked. The phone app was read as code, not run on a device.</p>
+
+</main>
+<script>
+document.getElementById('copy').addEventListener('click', function () {
+  var lines = ['Harness Manager market position and mobile, 17 Dec 2026: my answers'];
+  document.querySelectorAll('#moves .move').forEach(function (m) {
+    var pick = m.querySelector('input[type=radio]:checked');
+    var note = m.querySelector('input[type=text]').value.trim();
+    lines.push(m.dataset.id + '. ' + m.dataset.title + ': ' + (pick ? pick.value.toUpperCase() : 'NO ANSWER') + (note ? ' (' + note + ')' : ''));
+  });
+  var text = lines.join('\n'), done = document.getElementById('copied');
+  function ok() { done.textContent = 'Copied.'; }
+  function fallback() {
+    var t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
+    try { document.execCommand('copy'); ok(); } catch (e) { done.textContent = text; }
+    document.body.removeChild(t);
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, fallback); else fallback();
+});
+</script>
+</body>
+</html>
