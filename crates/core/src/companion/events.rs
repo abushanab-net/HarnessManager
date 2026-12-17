@@ -1,6 +1,7 @@
 //! `GET /c1/events`: a WebSocket that tells the phone what changed, so it reads again instead of polling. Every
-//! second the computer looks at its open requests (`needs`), each run's state (`run-state`) and the newest usage row
-//! and limits reading (`changed`; the usage by rowid, a look at the end of the table and not a scan). A phone revoked
+//! second the computer looks at its open requests (`needs`), each run's state (`run-state`) and the newest usage row,
+//! limits reading and switch at a limit (`changed`; the usage by rowid, the switch by the events' time index: a look
+//! at the end of each and not a scan). A phone revoked
 //! or without Summaries any more is told `revoked` and the socket closes.
 
 use std::sync::Arc;
@@ -28,7 +29,7 @@ pub(super) async fn events(ws: WebSocketUpgrade, State(ctx): State<Arc<Ctx>>, Ex
 pub(super) struct Look {
     needs: Value,
     runs: Vec<(String, String, i64)>,
-    changed: (i64, i64),
+    changed: (i64, i64, i64),
 }
 
 pub(super) fn look(ctx: &Ctx, phone: &Phone) -> Option<Look> {
@@ -39,7 +40,9 @@ pub(super) fn look(ctx: &Ctx, phone: &Phone) -> Option<Look> {
         let (expires, at_computer) = super::phone_view(a, now);
         json!(companion_proto::api::Need { run: r.run.clone(), ask_id: a.id.clone(), expires, state_version: r.version, at_computer })
     })).collect();
-    let changed = ctx.db.read(|c| Ok(c.query_row("select (select coalesce(max(rowid), 0) from usage), (select coalesce(max(updated_at), 0) from quota)", [], |r| Ok((r.get(0)?, r.get(1)?)))?)).unwrap_or((0, 0));
+    // the newest switch among the last day's events: the overview lists those
+    let changed = ctx.db.read(|c| Ok(c.query_row("select (select coalesce(max(rowid), 0) from usage), (select coalesce(max(updated_at), 0) from quota),
+        (select coalesce(max(ts), 0) from events where ts > ?1 and kind = 'switch')", [now - 24 * 3_600_000], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)).unwrap_or((0, 0, 0));
     Some(Look { needs: json!(needs), runs: runs.iter().map(|r| (r.run.clone(), r.state.clone(), r.version)).collect(), changed })
 }
 

@@ -362,7 +362,7 @@ enum PhonesCmd {
         #[arg(long)] summaries: Option<String>,
         /// on or off: what sessions said and did, and what a request asks
         #[arg(long)] transcripts: Option<String>,
-        /// on or off: answer requests (needs Transcripts too); Reply and Stop from a phone are not available yet
+        /// on or off: answer requests and reply to a session (both need Transcripts too), and stop a running turn
         #[arg(long)] control: Option<String>,
         #[command(flatten)] j: Json,
     },

@@ -138,6 +138,18 @@ pub struct Overview {
     pub daily_tokens: Vec<DayTokens>,
     #[serde(default)]
     pub request_days: Option<Vec<RequestDay>>,
+    /// What switch at a limit did in the last day, oldest first: a session moved to another account, or why it stayed.
+    #[serde(default)]
+    pub switches: Vec<Switch>,
+}
+
+/// One limit a session `hrm run` started stopped at, as the computer said it then.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Switch {
+    pub at: i64,
+    /// True when the session went on under another account; false when it stayed, with the reason in `text`.
+    pub switched: bool,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -315,13 +327,19 @@ pub enum ActionKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Target {
+    /// The run an answer or a Stop is for; empty for a reply, which names its `session`.
     pub run: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_id: Option<String>,
+    /// The session a reply is for, by its key `<harness>/<profile>/<id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// `POST /c1/actions`. The payload: `{"behavior": "allow"|"deny"}` or `{"answers": {...}, "other": {question: text}?}` for an answer,
-/// `{"text": ...}` for a reply, `{}` for Stop.
+/// `{"text": ...}` for a reply, `{}` for Stop. A reply is a message to the session, carried as `hrm tell` carries one;
+/// its receipt, asked for again, says how far the message got. Stop is Ctrl+C in the terminal of a run Harness
+/// Manager started, and names the `state_version` the phone was shown.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Action {
     pub action_id: String,
@@ -362,6 +380,10 @@ pub struct Receipt {
     pub status: Status,
     pub detail: String,
     pub at: i64,
+    /// A reply's message as it stands when the receipt is read: "queued" (it waits for its session), "delivered",
+    /// "acked", "expired" or "failed". Absent for an answer and a Stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
 }
 
 /// Handle-only enrollment from earlier phones. A signed enrollment also supplies the relay secret.
@@ -386,14 +408,15 @@ pub struct AccountOne {
     pub account: Account,
 }
 
-/// Reply and Stop for a run, each with the reason when this phone may not.
+/// Reply and Stop for a session, each with the reason when this phone may not.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunActions {
     pub reply: Allowed,
     pub stop: Allowed,
 }
 
-/// A session in `GET /c1/sessions`; one `hrm run` started also names its run, state version and actions.
+/// A session in `GET /c1/sessions`, with what this phone may do to it; one `hrm run` started and whose hooks report
+/// also names its run and state version.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionItem {
     #[serde(flatten)]
@@ -532,9 +555,23 @@ mod tests {
     fn an_action_and_a_receipt_read_as_the_contract_writes_them() {
         let a: Action = serde_json::from_value(json!({"action_id": "u1", "kind": "answer", "target": {"run": "1:2", "ask_id": "a"}, "state_version": 3, "expires_at": 9, "payload": {"behavior": "allow"}})).unwrap();
         assert_eq!((a.kind, a.target.ask_id.as_deref()), (ActionKind::Answer, Some("a")));
-        let r = Receipt { action_id: "u1".into(), status: Status::AlreadyHandled, detail: String::new(), at: 1 };
+        let r = Receipt { action_id: "u1".into(), status: Status::AlreadyHandled, detail: String::new(), at: 1, delivery: None };
         assert_eq!(serde_json::to_value(&r).unwrap()["status"], "already_handled");
         for s in ["accepted", "already_handled", "expired", "unavailable", "unknown"] { assert_eq!(Status::parse(s).unwrap().as_str(), s); }
         assert_eq!(Grants::default(), Grants { summaries: true, transcripts: true, control: false });
+    }
+
+    #[test]
+    fn a_reply_names_its_session_and_an_older_computers_answers_still_read() {
+        let a: Action = serde_json::from_value(json!({"action_id": "u2", "kind": "reply", "target": {"run": "", "session": "claude/work/s-1"}, "state_version": 0, "expires_at": 9, "payload": {"text": "go on"}})).unwrap();
+        assert_eq!((a.kind, a.target.session.as_deref(), a.target.ask_id), (ActionKind::Reply, Some("claude/work/s-1"), None));
+        // an answer's target is written as before: a computer that does not know `session` reads it
+        let t = serde_json::to_value(Target { run: "1:2".into(), ask_id: Some("a".into()), session: None }).unwrap();
+        assert_eq!(t, json!({"run": "1:2", "ask_id": "a"}));
+        // an overview from a computer that tells no switches
+        let o: Overview = serde_json::from_value(json!({"computer": {"id": "d", "name": "A"}, "observed_at": 1, "needs_you": 0, "soonest_expiry": null, "running": 0, "next_reset": null, "today": {}, "use_next": []})).unwrap();
+        assert!(o.switches.is_empty());
+        let s: Switch = serde_json::from_value(json!({"at": 5, "switched": true, "text": "Work reached its limit."})).unwrap();
+        assert!(s.switched);
     }
 }
