@@ -749,10 +749,16 @@ fn real_main(cli: Cli) -> Result<i32> {
             println!("Removed {name}{}", if delete_home { " and its folder" } else { "" });
         }
         Cmd::Run { name, args } => {
+            // a session switched to this account at the other's limit says so before the tool draws
+            if let Some(note) = hrm_core::switch::note_for(&ctx, &name, &args) { eprintln!("Harness Manager: {note}"); }
             let mut spec = service::launch_spec(&ctx, &name, &args)?;
-            let run = hrm_core::hooks::start_run(&ctx, ctx.registry()?.get(&name)?, &mut spec.env_set);
+            let reg = ctx.registry()?;
+            let run = hrm_core::hooks::start_run(&ctx, reg.get(&name)?, &mut spec.env_set);
+            let switched = run.as_deref().and_then(|r| hrm_core::switch::watch(&ctx, r, reg.get(&name).ok()?, &args));
             let code = spec.run_session(&ctx, run.as_deref());
             if let Some(r) = run { hrm_core::hooks::end_run(&ctx, &r); }
+            // the tool has left the terminal: what happened at its limit, where the session was
+            for line in switched.iter().flat_map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone()) { eprintln!("Harness Manager: {line}"); }
             return code;
         }
         Cmd::Reply { .. } | Cmd::Stop { .. } => unreachable!("answered before opening the context"),
