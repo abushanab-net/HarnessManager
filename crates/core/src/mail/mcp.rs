@@ -122,7 +122,7 @@ Claude Code's own agent messaging sees only the sessions of this account; these 
 fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
     json!([
-        {"name": "family", "description": "How this session's family is doing: each related session with its tool, account, computer, state (working, waiting, done, open, closed), what it last asked and answered, its last report and how many messages wait for it (`unread`). `plan: true` is a Claude Code session in plan mode: it takes a message, but cannot answer or report until it leaves that mode.", "inputSchema": obj(json!({}), &[])},
+        {"name": "family", "description": "How this session's family is doing: each related session with its tool, account, computer, state (working, waiting, done, open, closed), what an open one last asked and answered, its last report and how many messages wait for it (`unread`). `plan: true` is a Claude Code session in plan mode: it takes a message, but cannot answer or report until it leaves that mode.", "inputSchema": obj(json!({}), &[])},
         {"name": "send", "description": "Send a message to a session of this family. `to`: `parent`, or a session as `family` lists it (<tool>/<account>/<session id>, with <computer>/ in front for another computer). It arrives at the session's next step, or wakes it if it waits. The answer comes at once and says `queued`: Harness Manager carries the message after that, so there is nothing to wait for. Claude Code and Codex sessions take messages; a session can send 30 in an hour. When you finish work `parent` gave you, send it the result. Unlike Claude Code's own agent messaging, this reaches sessions under other accounts, tools and computers.", "inputSchema": obj(json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"])},
         {"name": "inbox", "description": "The messages sent to this session in the last day that it has not answered. New ones are handed to you by themselves, so there is no need to call this in a loop or wait for one.", "inputSchema": obj(json!({}), &[])},
         {"name": "report", "description": "Tell the family how far this session got: a short status, and optionally the milestone reached. Call it when you reach a milestone, finish, or are blocked.", "inputSchema": obj(json!({"status": {"type": "string"}, "milestone": {"type": "string"}}), &["status"])},
@@ -140,7 +140,8 @@ pub fn answer(ctx: &Ctx, req: &Value, me: impl Fn(&Ctx) -> Option<String>) -> Op
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
         "tools/call" => Ok(match call(ctx, req["params"]["name"].as_str().unwrap_or(""), &req["params"]["arguments"], &me) {
-            Ok(v) => json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}]}),
+            // on one line: the model pays for every space and line break of an indented answer
+            Ok(v) => json!({"content": [{"type": "text", "text": serde_json::to_string(&v).unwrap_or_default()}]}),
             Err(e) => json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true}),
         }),
         m => Err(json!({"code": -32601, "message": format!("no method {m}")})),
@@ -185,7 +186,7 @@ fn label(ctx: &Ctx, key: &str) -> String {
     let mut it = key.splitn(3, '/');
     let (harness, profile, id) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
     let f = crate::service::SessionFilter { profile: Some(profile.into()), id: Some(id.into()), ..Default::default() };
-    let title = crate::service::sessions(ctx, &f).ok().and_then(|v| v.into_iter().find(|s| s.harness == harness)).map(|s| s.title).filter(|t| !t.is_empty());
+    let title = crate::service::sessions_in(ctx, &f, &Default::default()).ok().and_then(|v| v.into_iter().find(|s| s.harness == harness)).map(|s| s.title).filter(|t| !t.is_empty());
     match title {
         Some(t) => format!("session \"{}\" ({harness}, account {profile})", crate::util::truncate(&t, 80)),
         None => format!("session {key}"),

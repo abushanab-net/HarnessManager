@@ -223,6 +223,7 @@ commit;";
 const INDEX_SCHEMA: &str = r#"
 create index if not exists sessions_dev_active on sessions(device, last_active_at);
 create index if not exists sessions_proj_active on sessions(project_key, last_active_at);
+create index if not exists sessions_id on sessions(id);
 create index if not exists usage_device_project on usage(device, project);
 create index if not exists usage_day_project on usage(day, project);
 -- the dashboard and the live strip read by time: without it each read scanned every usage row

@@ -1,6 +1,6 @@
 //! The direct connection: paired computers talk over mutual TLS, found by mDNS or an address, pulling each
-//! other's journals with cursors (and relaying those of computers they both know) and presence every ten
-//! seconds. The folder keeps working underneath. `Runtime` owns the listener, the mDNS daemon and a pairing in
+//! other's journals with cursors (and relaying those of computers they both know), presence and the receipts of
+//! the messages between them every ten seconds. The folder keeps working underneath. `Runtime` owns the listener, the mDNS daemon and a pairing in
 //! progress for one process (the app or `hrm computers serve`), a computer's or a phone's; the pulls need none of it.
 //! Phones are served by the same listener (`crate::companion`).
 
@@ -125,7 +125,6 @@ impl Runtime {
                 if let Err(e) = journal::publish(&ctx) { crate::log::warn(&format!("journal: {e:#}")); }
                 pull_all(&ctx);
                 crate::sync::vault::round(&ctx);
-                crate::mail::retry(&ctx);
             }
             Ok(_) => {}
             Err(e) => crate::log::warn(&format!("computers: the direct connection could not start: {e:#}")),
