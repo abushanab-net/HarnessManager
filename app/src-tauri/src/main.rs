@@ -325,10 +325,28 @@ static RUNS: Mutex<Vec<hrm_core::hooks::Run>> = Mutex::new(Vec::new());
 /// "Needs you": the few rows `hrm hook` writes, read every second; on a change the window is told and the tray
 /// says how many sessions wait, with an entry for each that brings its console to the front.
 fn watch_runs(app: tauri::AppHandle, st: Arc<AppState>) {
+    // what happened at a limit since the app started (switch.rs): the window says each once
+    let mut switched = hrm_core::util::now_ms();
     std::thread::spawn(move || loop {
         hrm_core::log::round("session states", || {
             let ctx = st.ctx();
             if let Err(e) = hrm_core::hooks::heartbeat(&ctx) { hrm_core::log::warn(&format!("session heartbeat: {e:#}")); }
+            // once a minute: the limit wakes owed to the phones (an account low, a low window reset)
+            static LIMITS_MINUTE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+            let minute = hrm_core::util::now_ms() / 60_000;
+            if !ctx.settings.push_relay_url.is_empty() && LIMITS_MINUTE.swap(minute, std::sync::atomic::Ordering::Relaxed) != minute {
+                let ctx = ctx.clone();
+                tauri::async_runtime::spawn(async move { if let Err(e) = hrm_core::companion::push::notify_limits(ctx).await { hrm_core::log::warn(&format!("limit alerts: {e:#}")); } });
+            }
+            for (ts, level, text) in hrm_core::switch::notices(&ctx, switched).unwrap_or_default() {
+                switched = ts;
+                let _ = app.emit("switched", json!({"text": text, "ok": level == "ok"}));
+                // a session that moved wakes the phones; one that stayed is in the overview they read
+                if level == "ok" && !ctx.settings.push_relay_url.is_empty() {
+                    let ctx = ctx.clone();
+                    tauri::async_runtime::spawn(async move { if let Err(e) = hrm_core::companion::push::notify_switch(ctx, ts).await { hrm_core::log::warn(&format!("switch alert: {e:#}")); } });
+                }
+            }
             let Ok(now) = hrm_core::hooks::runs(&ctx) else { return };
             {
                 let mut last = RUNS.lock().unwrap_or_else(|e| e.into_inner());

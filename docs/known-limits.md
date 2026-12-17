@@ -30,8 +30,12 @@ issue with the label `known-limit`.
 | KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
 | KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
 | KL-22 | Messages | A message for another computer that is not connected directly takes up to a minute, while both apps run | Workaround | — |
-| KL-23 | Messages | A Codex session takes a message only at its next turn: an idle one is not woken | Cannot today; workaround | — |
+| KL-23 | Messages | A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn | Fixable; workaround | — |
 | KL-24 | Messages | A Claude Code sub-agent takes no message of its own | Cannot; workaround | — |
+| KL-25 | Messages | A Claude Code session in plan mode takes a message but cannot answer or report | Cannot; workaround | — |
+| KL-26 | Messages | A session of OpenCode, Antigravity, Pi or Oh My Pi takes no message | Fixable | — |
+| KL-27 | Switch at a limit | A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal | Fixable | — |
+| KL-28 | Switch at a limit | A switch alerts the phone only while the app runs, and the window says it only while it is open | Fixable | — |
 
 ## Sessions: sub-agents, forks and sessions started inside another
 
@@ -164,16 +168,25 @@ version keeps, and the hub only answers when asked, so the computers look once a
 
 **What to do.** For delivery within seconds, turn on **Connect directly** on both computers.
 
-### KL-23. A Codex session takes a message only at its next turn: an idle one is not woken
+### KL-23. A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn
 
-**What happens.** A message for a Codex session goes through `codex queue`, which Codex reads when the session next
-runs a turn. A Codex session that waits at its prompt does not start a turn by itself.
+**What happens.** A message for a Codex session goes one of two ways. A session that waits at its prompt, or is
+closed, gets it through `codex queue`. An open one starts a turn with it by itself: in one test on 17 December 2026
+(Codex 0.178.0, Windows) an idle session started that turn about two seconds after the message was queued. A closed
+one takes it when it is next resumed. Harness Manager marks such a message delivered once Codex's queue has it,
+which is before the session reads it. A session in the middle of a turn is handed the message by `hrm hook`, which
+Harness Manager gives Codex with each launch: beside its next tool result, or at the turn's end as the reason to go
+on, the way Claude Code takes one.
 
-**Why.** Codex has no hook that can wake a session, and Harness Manager does not start Codex with hooks yet. Its
-app-server can steer a running session, but it is marked experimental.
+**Why it is still a limit.** The hook route is built from Codex's 0.178.0 source and checked against that version
+without running a turn: Codex lists the three entries of `hrm hook` as trusted, and only those. A project's own
+hooks and yours are reviewed by Codex as before, and `--dangerously-bypass-hook-trust` is not used. The hand-over
+inside a live turn has not been run. Harness Manager uses the hook only for a session whose hook already reported it
+at work, so a Codex whose hooks do not run still gets every message through `codex queue`. A Codex version that
+works out a hook's trust another way than 0.178.0 asks you to review `hrm hook` when it starts.
 
-**What to do.** Type anything in the session, or resume it, and it takes the message. The app-server route is the
-fix once Codex marks it stable.
+**What to do.** Resume a closed session and it takes the message. If Codex asks you to review `hrm hook`, trust it
+there. To start Codex without the hook and the mailbox, run `hrm settings session_hooks false`.
 
 ### KL-24. A Claude Code sub-agent takes no message of its own
 
@@ -183,3 +196,59 @@ fix once Codex marks it stable.
 both.
 
 **What to do.** Tell the session that started it; it can pass the message on to its sub-agent.
+
+### KL-25. A Claude Code session in plan mode takes a message but cannot answer or report
+
+**What happens.** A message reaches a session in plan mode as in any other mode: the hook hands it over. The
+session cannot call `send` or `report` there, so it does not answer, and nothing tells the sender why. Family status
+marks such a session **Plan mode** (`plan` in `hrm family --json` and in the `family` tool), so a person or an agent
+can see it before sending.
+
+**Why.** In plan mode Claude Code refuses Harness Manager's tools at once. None of them is marked read-only, and the
+allow rule Harness Manager starts Claude Code with does not change that (tested on 17 December 2026). Whether a tool
+marked read-only, such as `family` could be, runs in plan mode is not tested.
+
+**What to do.** Take the session out of plan mode (Shift+Tab in its terminal), or wait until it leaves it: it can
+answer then.
+
+### KL-26. A session of OpenCode, Antigravity, Pi or Oh My Pi takes no message
+
+**What happens.** Tell is not offered on these sessions, and `hrm tell` and an agent's `send` refuse one at once,
+with the reason.
+
+**Why.** Harness Manager has no way to hand these tools a message: no hook of theirs that it uses, and no queue
+command. Until 1.23.1 such a message was kept for a terminal Harness Manager owns, to be typed in while the session
+waits at its prompt, but nothing records that state for these tools, so it waited a day and expired.
+
+**What to do.** Type the message in the session's own terminal. A way for one of these tools gets built when it is
+needed.
+## Switch at a limit
+
+### KL-27. A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal
+
+**What happens.** With **Switch account at a limit** on, a Codex session is switched when the newest `rate_limits`
+reading in its rollout shows a window at 100% that has not reset, and the rollout has been quiet for ten seconds. A
+Codex that refuses a turn without writing such a reading is not switched; one that writes 100% while its turn still
+runs a long command is switched while it works.
+
+**Why.** Harness Manager starts Codex without hooks, and no rollout of a refused Codex turn was at hand to read
+what Codex records then. Claude Code's signal was checked against real refused turns.
+
+**What to do.** Resume as from the session's menu does the same by hand. To fix it, read the rollout of a Codex
+session that reached its limit and match what it records in `switch::limit_in`.
+
+### KL-28. A switch alerts the phone only while the app runs, and the window says it only while it is open
+
+**What happens.** A switch is said in both terminals, kept as an event and shown as a message in the window. The
+phone's Home lists the last day's switches whenever it reads the computer: what moved, or why a session stayed. A
+push alert ("A session moved to another account") is sent only for a session that moved, only while the desktop app
+runs (the tray counts), and only through a push relay that knows this kind of alert. A window that is hidden in the
+tray shows the message to nobody.
+
+**Why.** The app's own loop sends the alerts, so a switch `hrm run` makes while the app is closed has nobody to
+send it. A push relay deployed before this version refuses a kind it does not know. The app has no system
+notification of its own.
+
+**What to do.** Update the push relay together with the desktop. Alert or not, the phone's Home and the session's
+page ("continued from account …") say what happened, and the first terminal says where the session went once its
+tool closes. A tray notice on the desktop is the fix that remains.

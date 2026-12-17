@@ -212,7 +212,7 @@ async function fwNotice(box) {
 export const GRANTS = [
   ['summaries', 'Summaries', 'Limits, usage, and that a request waits; not what it asks', true],
   ['transcripts', 'Transcripts', 'What sessions said and did, and what a request asks', true],
-  ['control', 'Control', 'Answer requests (with Transcripts). Off unless you tick it. Reply and Stop from a phone are not available yet.', false],
+  ['control', 'Control', 'Answer requests and reply to a session (both with Transcripts), and stop a running turn. Off unless you tick it.', false],
 ];
 export const PLATFORM = { ios: 'iOS', android: 'Android' };
 let phone = null; // { r: the start's answer, st: the status now, timer } while the dialog is open

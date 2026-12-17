@@ -128,19 +128,32 @@ you are on. The **?** button replays the page's tour.
   Today (approve once, deny, or one of the question's options) while the terminal prompt stays answerable;
   after `request_seconds` (5 minutes) only the terminal answers it. A Claude subscription account can also start with
   Claude Code's own Remote Control.
+- **Switch at a limit:** off by default. With **Settings › Sessions › Switch account at a limit**
+  (`hrm settings switch_at_limit true`), a Claude Code or Codex session started from Harness Manager that stops at
+  its account's limit is resumed in a new terminal under the next account of the same tool that has room: the
+  account Use next names among your subscriptions, through the same copy Resume as makes. Harness Manager reads
+  the limit from the session's own log (Claude Code records the refused turn, Codex the account's limits after each
+  answer), so a session started elsewhere is never touched. The new terminal says which account the session came
+  from, the first terminal says where it went once its tool closes, the window shows a message, and the session's
+  page reads "continued from account …". The first session stays open as it is. A session never moves to another
+  tool, to an API key or to a routed account, and `-p` and `exec` runs are left to their caller. An account that
+  reached its limit is not chosen again before its reset, and one that just took a session over hands none on for
+  15 minutes. When no other account has room, the session stays where it is and the same places say so. You are
+  responsible for using your own accounts within each provider's terms.
 - **Sessions that talk to each other:** a session and the ones it started may run under other accounts and tools.
   **⋯ → Family status** shows each of them with its state (working, waiting for you, done, open or closed), what it
-  last asked and answered, what it reported, and the day's messages; `hrm family <session>` prints the same.
+  last asked and answered while it is open, what it reported, and the day's messages; `hrm family <session>` prints the same.
   **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
   Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
-  each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn; another tool
-  only while it waits at its prompt in a terminal Harness Manager owns. Sessions Harness Manager starts also get its
+  each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). A session of
+  another tool takes no message yet, and one sent to it is refused at once. Sessions Harness Manager starts also get its
   `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
-  unless `hrm settings messages_any_session true`), `inbox`, `ack` and `report`. A message always reads as coming
+  unless `hrm settings messages_any_session true`, and at most 30 messages an hour from one session), `inbox` and
+  `report`. A message always reads as coming
   from a session or from you through Harness Manager, never as the user's prompt, and can never approve a permission.
   A session on another of your computers is told once that computer turns on **Take messages from your other
   computers** (off by default): over the direct connection at once, or through the hub or the sync folder within a
-  minute (sealed with the ring key on a hub); until it is taken, the message waits here and is offered again. Messages are kept a day; `hrm mail` lists them as queued, delivered, acknowledged, expired or failed.
+  minute (sealed with the ring key on a hub); until it is taken, the message waits here and is offered again. A message waits a day for its session; `hrm mail` lists the last day's as queued, delivered (its session took it), answered (its session replied to the sender), expired or failed. The rows are deleted after a week. A session's `send` answers before a slow delivery ran (to Codex, to another computer); when that delivery fails, Harness Manager tells the sending session in a message of its own. A message left queued because the process that carried it ended first is carried again the next time a session starts or calls one of these tools.
 - **MCP servers, skills and prompts, kept once:** each MCP server is written into every tool you tick.
   Skills live once in `~/.agents/skills` and are linked into each tool; Discover installs skills from
   GitHub repositories. A ledger records what Harness Manager wrote, so it only ever removes its own entries.

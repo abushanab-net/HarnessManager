@@ -1673,8 +1673,8 @@ try {
       assert.equal(says, `${rows} settings`, `${id}: the head counts its rows`);
       counts.push(rows);
     }
-    assert.deepEqual(counts, [5, 7, 4, 2, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches and Skip permission prompts, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
-    assert.equal(counts.reduce((a, b) => a + b, 0), 39, 'as many settings as before the archive became a section of its own, and the four of Sessions');
+    assert.deepEqual(counts, [5, 7, 5, 2, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches, Skip permission prompts and Switch account at a limit, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
+    assert.equal(counts.reduce((a, b) => a + b, 0), 40, 'as many settings as before the archive became a section of its own, and the five of Sessions');
     assert.deepEqual(listed, counts, 'the list of sections says how many settings each holds');
   });
 
@@ -3795,7 +3795,7 @@ description: Bulk skill ${i}
       assert.match(c.head, /iPhone 17\s+wants access · iOS/);
       assert.deepEqual(c.words, ['amber', 'otter', 'nine']);
       assert.deepEqual(c.grants, [true, true, false], 'Summaries and Transcripts on, Control off by default');
-      assert.match(c.control, /Answer requests \(with Transcripts\)\. Off unless you tick it\. Reply and Stop from a phone are not available yet\./, 'Control says what it allows, and that answering needs Transcripts');
+      assert.match(c.control, /Answer requests and reply to a session \(both with Transcripts\), and stop a running turn\. Off unless you tick it\./, 'Control says what it allows, and that answering and replying need Transcripts');
       assert.notEqual(c.used, 'none', 'the code is marked used');
       assert.deepEqual(c.acts, ['Refuse', 'Approve']);
       assert.equal(c.focus, 'phone-approve');
@@ -5492,6 +5492,36 @@ description: Bulk skill ${i}
     } finally {
       await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: { sync_mode: arguments[0], sync_folder: arguments[1] } })", [was.mode || 'off', was.folder || '']).catch(() => null);
       await nav('#home');
+    }
+  });
+
+  await test('switch at a limit: off until its switch in Settings is turned on; then a session that stops at its account\'s limit is answered in the window', async () => {
+    const saved = () => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8'));
+    // an account of its own, in a folder of its own: whatever the other accounts hold, the window says what happened
+    hrm('add', 'limit-acct', '--no-login');
+    const cwd = path.join(sb, 'limit-app');
+    fs.mkdirSync(cwd, { recursive: true });
+    try {
+      await nav('#settings?tab=sessions');
+      await $('[data-testid=st-switch]');
+      assert.equal(await exec("return document.querySelector('[data-testid=st-switch]').checked"), false, 'off by default');
+      await hasText('[data-key=setting-switch]', 'Resume a session under the next account when its own runs out.');
+      assert.ok((await exec("return document.getElementById('tip-switch').textContent")).includes("You are responsible for using your own accounts within each provider's terms."), 'the terms line');
+      await click('[data-testid=st-switch]');
+      await waitFor(() => saved().switch_at_limit === true, 'saved');
+      // Claude Code's record of a turn refused at the plan's limit, written while hrm run is open
+      const ts = new Date(Date.now() + 3000).toISOString();
+      const log = { file: `projects/${cwd.replace(/[^A-Za-z0-9]/g, '-')}/limit-1.jsonl`, lines: [
+        { type: 'user', sessionId: 'limit-1', cwd, timestamp: ts, message: { role: 'user', content: 'Go on' } },
+        { type: 'assistant', sessionId: 'limit-1', cwd, timestamp: ts, isApiErrorMessage: true, error: 'rate_limit', apiError: 'usage_limit_reached',
+          quotaLimits: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 7200 }, message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: "You've hit your limit" }] } }] };
+      const run = spawn(path.join(appDir, 'hrm.exe'), ['run', 'limit-acct'], { cwd, stdio: 'ignore',
+        env: { ...env, FAKE_HOOK: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'limit-1', cwd }), FAKE_LOG: JSON.stringify(log), FAKE_HOLD_MS: '8000', HRM_SWITCH_POLL_MS: '200' } });
+      try { await hasText('#toast', 'limit-acct reached its limit'); await hasText('#toast', 'ession limit-1 '); }
+      finally { run.kill(); }
+    } finally {
+      hrm('settings', 'switch_at_limit', 'false');
+      hrm('remove', 'limit-acct', '--delete-home');
     }
   });
 

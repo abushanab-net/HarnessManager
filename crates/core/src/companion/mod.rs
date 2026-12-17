@@ -102,13 +102,20 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
 
 async fn hello(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>) -> Json<api::Hello> { Json(blocking(move || hello_of(&ctx, &p)).await) }
 
+/// The push relay as saved now: the listener keeps the context it started with, and the owner may set the relay after.
+fn push_relay_url(ctx: &Ctx) -> Option<String> {
+    let saved = std::fs::read_to_string(ctx.data.join("settings.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let url = saved.as_ref().and_then(|v| v["push_relay_url"].as_str()).unwrap_or(&ctx.settings.push_relay_url);
+    Some(url.to_string()).filter(|u| !u.is_empty())
+}
+
 pub(crate) fn hello_of(ctx: &Ctx, p: &Phone) -> api::Hello {
     // the other computers' names and systems are a summary: only with Summaries
     let computers = if p.grants.summaries {
         crate::journal::peers(ctx).unwrap_or_default().into_iter().map(|k| api::KnownComputer { id: k.id, name: k.name, os: k.os, last_seen: k.last_seen }).collect()
     } else { vec![] };
     let now = now_ms();
-    api::Hello { computer: computer(ctx), observed_at: now, app_version: env!("CARGO_PKG_VERSION").into(), api: api::API, grants: p.grants, server_time: now, computers, push_needs_reregistering: p.push_needs_reregistering }
+    api::Hello { computer: computer(ctx), observed_at: now, app_version: env!("CARGO_PKG_VERSION").into(), api: api::API, grants: p.grants, server_time: now, computers, push_needs_reregistering: p.push_needs_reregistering, push_relay_url: push_relay_url(ctx) }
 }
 
 /// What this phone may do with requests now, and why not.
@@ -124,6 +131,9 @@ fn today(ctx: &Ctx) -> anyhow::Result<Value> {
     ctx.db.read(|c| Ok(c.query_row("select coalesce(sum(input + output + cache_read + cache_write), 0), count(*) from usage where day = ?1 and device = ?2",
         rusqlite::params![day, ctx.db.device], |r| Ok(json!({"tokens": r.get::<_, i64>(0)?, "requests": r.get::<_, i64>(1)?})))?))
 }
+
+/// How long a switch at a limit stays in the overview a phone reads.
+const SWITCHES_KEPT_MS: i64 = 24 * 3_600_000;
 
 pub(crate) fn overview_of(ctx: &Ctx) -> anyhow::Result<api::Overview> {
     let now = now_ms();
@@ -147,6 +157,7 @@ pub(crate) fn overview_of(ctx: &Ctx) -> anyhow::Result<api::Overview> {
         computer: computer(ctx), observed_at: now, needs_you: answerable.len() as u32, soonest_expiry: answerable.iter().copied().min(), at_computer: (asks.len() - answerable.len()) as u32,
         running: running as u32, next_reset, today: today(ctx)?, use_next: recommend::use_next(ctx, &views, now)?, today_cost: here.today_cost, daily_tokens,
         request_days: Some(history::request_days(ctx)?),
+        switches: crate::switch::notices(ctx, now - SWITCHES_KEPT_MS)?.into_iter().map(|(at, level, text)| api::Switch { at, switched: level == "ok", text }).collect(),
     })
 }
 
@@ -205,10 +216,16 @@ async fn project(State(ctx): State<Arc<Ctx>>, Path(key): Path<String>) -> Respon
     answer(blocking(move || Ok(serde_json::to_value(history::project(&ctx, &key)?)?)).await)
 }
 
-/// Reply and Stop for a run: not from a phone in wave 1.
-pub(crate) fn run_actions() -> Value {
-    let n = json!({"ok": false, "reason": actions::NOT_YET});
-    json!({"reply": n, "stop": n})
+/// Reply and Stop for a session as this phone may use them now, each with the reason when it may not. Reply: the
+/// grants an answer needs, and a session Harness Manager can hand a message to. Stop: Control, and a run that owns
+/// its terminal while a turn runs or a request waits.
+pub(crate) fn session_actions(p: &Phone, s: &crate::model::SessionMeta, run: Option<&hooks::Run>) -> api::RunActions {
+    let allowed = |why: Option<String>| api::Allowed { ok: why.is_none(), reason: why };
+    let reply = Some(may_answer(p)).filter(|a| !a.ok).unwrap_or_else(|| allowed(actions::no_reply(s)));
+    let stop = if !p.grants.control { Some(format!("{}; grant it on the computer", actions::NO_CONTROL)) } else {
+        run.map_or(Some(actions::NOT_RUNNING), |r| actions::no_stop(r.terminal, &r.state)).map(String::from)
+    };
+    api::RunActions { reply, stop: allowed(stop) }
 }
 
 async fn sessions(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>, Query(q): Query<Cursor>) -> Response {
@@ -227,7 +244,8 @@ async fn sessions(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>, Q
                 project_key: (!s.project_key.is_empty()).then(|| history::project_key(&s.project_key)), computer: me.clone(),
                 state: run.map(|r| r.state.clone()).unwrap_or_default(), open: s.open, last_active_at: s.last_active_at,
                 parent: s.link.as_ref().map(|l| l.parent.clone()), children: s.children.as_ref().map(|c| api::Family { n: c.n, running: c.running }) });
-            if let Some(r) = run { v["run"] = json!(r.run); v["state_version"] = json!(r.version); v["actions"] = run_actions(); }
+            if let Some(r) = run { v["run"] = json!(r.run); v["state_version"] = json!(r.version); }
+            v["actions"] = json!(session_actions(&p, s, run));
             v
         }).collect();
         let next = (items.len() as i64 == SESSIONS_PER_PAGE).then_some(page + 1);

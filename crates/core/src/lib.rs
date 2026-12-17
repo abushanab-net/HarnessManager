@@ -26,6 +26,7 @@ pub mod sync;
 pub mod testenv;
 pub mod transcripts;
 pub mod recommend;
+pub mod switch;
 pub mod phones;
 pub mod companion;
 pub mod util;

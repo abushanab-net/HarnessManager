@@ -1,0 +1,17 @@
+# The push relay on the edge server, beside the hub, behind the Pangolin Traefik (traefik-routes.yml).
+# Lives at /root/hrm-push-relay/docker-compose.yml; .env there holds RELAY_TAG, which hrm-deploy.sh sets.
+# secrets/ holds config.json, relay.key and firebase.json from Infisical, owned by the image's user 65532, mode 0400.
+services:
+  hrm-push-relay:
+    image: ghcr.io/abushanab-net/hrm-push-relay:${RELAY_TAG:-latest}
+    container_name: hrm-push-relay
+    restart: unless-stopped
+    volumes:
+      - relay-data:/data
+      - ./secrets:/etc/hrm-push:ro
+    networks: [pangolin]
+volumes:
+  relay-data:
+networks:
+  pangolin:
+    external: true

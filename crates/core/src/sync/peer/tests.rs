@@ -651,6 +651,35 @@ fn a_shared_account_reaches_a_paired_computer_offered_and_comes_only_when_brough
     assert_eq!(b.ctx.registry().unwrap().profile("acct-shared").unwrap().model.as_deref(), Some("claude-opus-5-5"));
 }
 
+/// Claude Code session `s-9` of account `claude-main` on `b`; its address as another computer names it.
+fn session_on(b: &Computer, dir: &std::path::Path) -> &'static str {
+    let mut p = acct("claude-main");
+    p.main = true;
+    let mut reg = b.ctx.registry().unwrap();
+    reg.add_profile(p).unwrap();
+    b.ctx.save_registry(&reg).unwrap();
+    let cwd = dir.join("app");
+    let f = b.ctx.home.join(".claude").join("projects").join(crate::harness::claude::project_dir_name(&cwd)).join("s-9.jsonl");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, format!("{}\n", json!({"type": "user", "sessionId": "s-9", "cwd": cwd, "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "build it"}}))).unwrap();
+    "b/claude/claude-main/s-9"
+}
+
+/// `b` takes messages from your other computers from now on (its listener reads the switch at each request).
+fn takes_messages(b: &Computer) {
+    let mut s = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
+    s.settings.messages_from_computers = true;
+    s.save_settings().unwrap();
+}
+
+/// What `c`'s listener was asked about messages since the last look, and how many connections it took.
+fn asked(c: &Computer) -> (Vec<&'static str>, usize) {
+    let mut h = super::listener::HITS.lock().unwrap_or_else(|e| e.into_inner());
+    let mine: Vec<&'static str> = h.iter().filter(|(d, _)| *d == c.ctx.data).map(|(_, w)| *w).collect();
+    h.retain(|(d, _)| *d != c.ctx.data);
+    (mine.iter().copied().filter(|w| *w != "connection").collect(), mine.iter().filter(|w| **w == "connection").count())
+}
+
 /// A message for a session on B goes over the direct connection only once B takes messages from your other
 /// computers; until then A keeps it queued and offers it again at each tick, by the same id, so B keeps it once.
 #[test]
@@ -658,36 +687,97 @@ fn a_message_reaches_bs_session_only_once_b_takes_them_and_its_receipt_comes_bac
     let t = tempfile::tempdir().unwrap();
     let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
     pair(&a, &b);
-    let mut p = acct("claude-main");
-    p.main = true;
-    let mut reg = b.ctx.registry().unwrap();
-    reg.add_profile(p).unwrap();
-    b.ctx.save_registry(&reg).unwrap();
-    let cwd = t.path().join("app");
-    let f = b.ctx.home.join(".claude").join("projects").join(crate::harness::claude::project_dir_name(&cwd)).join("s-9.jsonl");
-    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-    std::fs::write(&f, format!("{}\n", json!({"type": "user", "sessionId": "s-9", "cwd": cwd, "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "build it"}}))).unwrap();
-    let to = crate::mail::resolve(&a.ctx, "b/claude/claude-main/s-9").unwrap();
+    let to = crate::mail::resolve(&a.ctx, session_on(&b, t.path())).unwrap();
     assert_eq!(to.device, b.ctx.settings.device_id, "the computer by its name, in any case");
     let m = crate::mail::send(&a.ctx, &to, "stop and commit", &crate::mail::Sender::you()).unwrap();
     assert_eq!(m.state, "queued");
     assert!(m.note.contains("does not take messages from your other computers"), "{}", m.note);
     // B turns it on: the next tick on A offers it again
-    let mut s = Ctx::open_at(&b.ctx.data, &b.ctx.home).unwrap();
-    s.settings.messages_from_computers = true;
-    s.save_settings().unwrap();
-    crate::mail::retry(&a.ctx);
+    takes_messages(&b);
+    pull_all(&a.ctx);
     let on_b = crate::mail::get(&b.ctx, &m.id).unwrap().expect("kept on B");
     assert_eq!((on_b.to.as_str(), on_b.origin.as_str(), on_b.from_label.as_str()), ("claude/claude-main/s-9", a.ctx.settings.device_id.as_str(), "you, through Harness Manager on A"));
     let sent = crate::mail::get(&a.ctx, &m.id).unwrap().unwrap();
     assert_eq!((sent.state.as_str(), sent.route.as_str()), ("queued", "B: hook"), "B holds it for the session's hook");
-    // the session takes it on B; A's next tick brings the receipt back, and offering it again keeps one copy
+    // the session takes it on B; A's next tick brings the receipt back, and B still holds one copy
     let c = rusqlite::Connection::open(b.ctx.data.join("hm.db")).unwrap();
     assert_eq!(crate::mail::take(&c, "claude/claude-main/s-9", "hook").unwrap().len(), 1);
-    crate::mail::retry(&a.ctx);
+    pull_all(&a.ctx);
     assert_eq!(crate::mail::get(&a.ctx, &m.id).unwrap().unwrap().state, "delivered");
     crate::mail::ack(&b.ctx, "claude/claude-main/s-9", &m.id).unwrap();
-    crate::mail::retry(&a.ctx);
+    pull_all(&a.ctx);
     assert_eq!(crate::mail::get(&a.ctx, &m.id).unwrap().unwrap().state, "acked");
     assert_eq!(count(&b.ctx, "select count(*) from mail"), 1);
+}
+
+/// The receipts ride on the pull: a tick asks B once for every message open there, on the connection the pull made,
+/// and asks nothing while none is open. Before, each open message was asked about on a connection of its own.
+#[test]
+fn a_tick_asks_for_every_open_receipt_in_one_request_on_the_pulls_connection() {
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    pair(&a, &b);
+    let to = crate::mail::resolve(&a.ctx, session_on(&b, t.path())).unwrap();
+    takes_messages(&b);
+    asked(&b);
+    a.rt.tick(&a.ctx);
+    let (about, quiet) = asked(&b);
+    assert!(about.is_empty() && quiet > 0, "nothing open, nothing asked: {about:?}, {quiet} connections");
+    let ids: Vec<String> = (0..3).map(|i| crate::mail::send(&a.ctx, &to, &format!("message {i}"), &crate::mail::Sender::you()).unwrap().id).collect();
+    assert_eq!(asked(&b).0, ["offer"; 3], "each offered at once when it was sent");
+    let state = |id: &String| { let m = crate::mail::get(&a.ctx, id).unwrap().unwrap(); (m.state, m.route) };
+    // B's session takes the three and acknowledges the first: one request brings all of it back
+    let c = rusqlite::Connection::open(b.ctx.data.join("hm.db")).unwrap();
+    assert_eq!(crate::mail::take(&c, "claude/claude-main/s-9", "wake").unwrap().len(), 3);
+    crate::mail::ack(&b.ctx, "claude/claude-main/s-9", &ids[0]).unwrap();
+    a.rt.tick(&a.ctx);
+    assert_eq!(asked(&b), (vec!["receipts"], quiet), "one request, and no connection beside the pull's");
+    assert_eq!(ids.iter().map(state).collect::<Vec<_>>(), [("acked", "B: wake"), ("delivered", "B: wake"), ("delivered", "B: wake")].map(|(s, r)| (s.to_string(), r.to_string())));
+    // the two still open are asked about until they are acknowledged; then nothing is asked
+    for id in &ids[1..] { crate::mail::ack(&b.ctx, "claude/claude-main/s-9", id).unwrap(); }
+    a.rt.tick(&a.ctx);
+    assert_eq!(asked(&b).0, ["receipts"]);
+    assert!(ids.iter().all(|id| state(id).0 == "acked"));
+    a.rt.tick(&a.ctx);
+    assert!(asked(&b).0.is_empty());
+    // a computer of 1.23.1 still asks this one for a receipt by the message's id
+    let b_cert: String = a.ctx.db.with(|c| Ok(c.query_row("select cert_pem from peers where device_id=?", [&b.ctx.settings.device_id], |r| r.get(0))?)).unwrap();
+    let old = Client::connect(&identity::load(&a.ctx).unwrap(), &b_cert, "127.0.0.1", port(&b)).unwrap();
+    assert_eq!(old.json(&format!("/v1/mail/{}", ids[0])).unwrap().unwrap()["state"], "acked");
+    assert_eq!(old.mail_receipts(&[ids[1].as_str(), "unknown"]).unwrap().unwrap(), json!({ids[1].clone(): {"state": "acked", "route": "wake", "note": ""}}));
+}
+
+/// B is of version 1.23.1, which has no route for all the receipts at once: A asks it as that version does, a
+/// message at a time, still on the pull's connection, and the messages go through as before.
+#[test]
+fn a_computer_of_the_version_before_is_asked_for_each_receipt_on_the_pulls_connection() {
+    let t = tempfile::tempdir().unwrap();
+    let a = computer(t.path(), "A");
+    super::listener::BEFORE_RECEIPTS.with(|old| old.set(true));
+    let b = computer(t.path(), "B");
+    super::listener::BEFORE_RECEIPTS.with(|old| old.set(false));
+    pair(&a, &b);
+    let to = crate::mail::resolve(&a.ctx, session_on(&b, t.path())).unwrap();
+    asked(&b);
+    a.rt.tick(&a.ctx);
+    let quiet = asked(&b).1;
+    // sent while B takes none: offered again at each tick, as before
+    let ids: Vec<String> = (0..2).map(|i| crate::mail::send(&a.ctx, &to, &format!("message {i}"), &crate::mail::Sender::you()).unwrap().id).collect();
+    takes_messages(&b);
+    asked(&b);
+    a.rt.tick(&a.ctx);
+    assert_eq!(asked(&b), (vec!["offer"; 2], quiet), "the one request is refused by the route table, then each is offered, on the pull's connection");
+    let state = |id: &String| { let m = crate::mail::get(&a.ctx, id).unwrap().unwrap(); (m.state, m.route) };
+    assert!(ids.iter().all(|id| state(id) == ("queued".to_string(), "B: hook".to_string())));
+    assert_eq!(count(&b.ctx, "select count(*) from mail"), 2);
+    let c = rusqlite::Connection::open(b.ctx.data.join("hm.db")).unwrap();
+    assert_eq!(crate::mail::take(&c, "claude/claude-main/s-9", "hook").unwrap().len(), 2);
+    a.rt.tick(&a.ctx);
+    assert!(ids.iter().all(|id| state(id).0 == "delivered"), "offered again, B answers where each stands");
+    asked(&b);
+    crate::mail::ack(&b.ctx, "claude/claude-main/s-9", &ids[0]).unwrap();
+    a.rt.tick(&a.ctx);
+    assert_eq!(asked(&b), (vec!["receipt"; 2], quiet));
+    assert_eq!((state(&ids[0]).0.as_str(), state(&ids[1]).0.as_str()), ("acked", "delivered"));
+    assert_eq!(count(&b.ctx, "select count(*) from mail"), 2, "kept once each");
 }

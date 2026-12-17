@@ -451,6 +451,7 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     let q = e.runs().pop().unwrap();
     assert_eq!((q["tool"].as_str(), q["args"][0].as_str(), q["args"][1].as_str(), q["args"][2].as_str(), q["args"][3].as_str()), (Some("codex"), Some("queue"), Some("--thread"), Some("c1"), Some("--message")));
     assert!(q["args"][4].as_str().unwrap().contains("bump argo to 3.1") && q["args"][4].as_str().unwrap().contains("cannot approve anything"), "{q}");
+    assert!(!q["args"][4].as_str().unwrap().contains(t["id"].as_str().unwrap()) && !q["args"][4].as_str().unwrap().contains("ack"), "no id and no acknowledgement asked: {q}");
     assert!(e.fail(&["tell", "a1/s1", "  "]).contains("the message is empty"));
     assert!(e.fail(&["tell", "a1/nope", "hi"]).contains("no session nope under a1"));
     let f = e.json(&["family", "claude/a1/s1"]);
@@ -462,6 +463,84 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     e.ok(&["projects", "rename", "github.com/example/platform-gitops", "Platform"]);
     let groups = e.json(&["sessions"]);
     assert!(groups.as_array().unwrap().iter().any(|g| g["name"] == "Platform"));
+
+    // A session's own tools (`hrm mcp serve`, started by the tool with the run's HRM_RUN). Two runs going, as `hrm run`
+    // keeps them: Claude Code's, which its hooks last reported in plan mode, and Codex's, which has no hooks
+    e.ok(&["settings", "messages_any_session", "true"]);
+    let db = rusqlite::Connection::open(e.data.join("hm.db")).unwrap();
+    db.execute("insert into run_state(run, pid, started, profile, harness, session_id, state, mode) values('r-claude', ?1, 0, 'a1', 'claude', 's1', 'working', 'plan'), ('r-codex', ?1, 0, 'codex-main', 'codex', '', '', '')", [std::process::id()]).unwrap();
+    let f = e.json(&["family", "claude/a1/s1"]);
+    assert_eq!((f["members"][0]["state"].as_str(), f["members"][0]["plan"].as_bool()), (Some("working"), Some(true)), "{f}");
+    assert!(e.ok(&["family", "claude/a1/s1"]).contains("[working, plan mode]"));
+    // Codex names the calling thread in each call: without it the caller is not guessed, with it the run keeps it
+    let mut cx = Mcp::start(&e, "r-codex", &[]);
+    let r = cx.call(json!({"name": "report", "arguments": {"status": "halfway"}}));
+    assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().contains("Codex did not name the thread"), "{r}");
+    let r = cx.call(json!({"name": "report", "arguments": {"status": "halfway"}, "_meta": {"threadId": "c1", "sessionId": "c1"}}));
+    assert_eq!(r["isError"], Value::Null, "{r}");
+    assert_eq!(db.query_row("select session_id from run_state where run = 'r-codex'", [], |r| r.get::<_, String>(0)).unwrap(), "c1");
+    // its message to a Claude Code session is one write, so the answer already says how it goes
+    let r = cx.call(json!({"name": "send", "arguments": {"to": "claude/a1/s1", "text": "argo is at 3.1"}, "_meta": {"threadId": "c1"}}));
+    let sent: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((sent["state"].as_str(), sent["route"].as_str()), (Some("queued"), Some("hook")), "{r}");
+    cx.end();
+    // a message to a Codex session goes through `codex queue`, which takes a while here: the answer comes first and
+    // says queued, the message is carried behind it, and the server ends only once that is done
+    let mut cl = Mcp::start(&e, "r-claude", &[("FAKE_HOLD_MS", "1500")]);
+    let r = cl.call(json!({"name": "send", "arguments": {"to": "codex/codex-main/c1", "text": "thanks, now tag it"}}));
+    let sent: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((sent["state"].as_str(), sent["note"].as_str()), (Some("queued"), Some("Harness Manager carries it now.")), "{r}");
+    let row = || db.query_row("select state, route from mail where body = 'thanks, now tag it'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+    assert_eq!(row(), ("queued".into(), String::new()), "still on its way when the answer came");
+    cl.end();
+    assert_eq!(row(), ("delivered".into(), "codex queue".into()), "how it went is in its row");
+    let q = e.runs().pop().unwrap();
+    assert!(q["args"][0] == "queue" && q["args"][4].as_str().unwrap().contains("thanks, now tag it") && q["args"][4].as_str().unwrap().contains("reply to claude/a1/s1"), "{q}");
+    // the Claude Code session has not taken the Codex session's message yet, so its own message answers nothing
+    let states: Vec<(String, String)> = db.prepare("select body, state from mail where from_key <> '' order by created").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(states, [("argo is at 3.1".to_string(), "queued".to_string()), ("thanks, now tag it".into(), "delivered".into())]);
+    // a server that ended in the middle of a delivery left its message queued: the next server to start carries it
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    db.execute("insert into mail(id, to_key, body, created, expires, claimed) values('left', 'codex/codex-main/c1', 'left behind', ?1, ?2, ?1)", [now - 120_000, now + 3_600_000]).unwrap();
+    Mcp::start(&e, "r-claude", &[]).end();
+    assert_eq!(db.query_row("select state, route from mail where id = 'left'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap(), ("delivered".into(), "codex queue".into()));
+    assert!(e.runs().pop().unwrap()["args"][4].as_str().unwrap().contains("left behind"));
+    // a delivery that fails behind the answer (here no Codex starts) is told to the session that sent the message
+    let missing = e.bin.join("no-codex.exe");
+    let mut cl = Mcp::start(&e, "r-claude", &[("HRM_BIN_CODEX", missing.to_str().unwrap())]);
+    let r = cl.call(json!({"name": "send", "arguments": {"to": "codex/codex-main/c1", "text": "and push it"}}));
+    assert!(r["content"][0]["text"].as_str().unwrap().contains("\"queued\""), "{r}");
+    cl.end();
+    let told: String = db.query_row("select body from mail where to_key = 'claude/a1/s1' and from_label = 'Harness Manager' and state = 'queued'", [], |r| r.get(0)).unwrap();
+    assert!(told.starts_with("Your message to codex/codex-main/c1 (\"and push it\") was not delivered: "), "{told}");
+}
+
+/// An `hrm mcp serve` as a tool starts it for the run `run`, spoken to one tool call at a time.
+struct Mcp { child: std::process::Child, out: std::io::BufReader<std::process::ChildStdout> }
+
+impl Mcp {
+    fn start(e: &Env, run: &str, vars: &[(&str, &str)]) -> Mcp {
+        let mut c = e.cmd(&["mcp", "serve"]);
+        c.env("HRM_RUN", run).envs(vars.iter().copied()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        Mcp { child, out }
+    }
+
+    /// One `tools/call` with these `params`: its result.
+    fn call(&mut self, params: Value) -> Value {
+        use std::io::{BufRead, Write};
+        writeln!(self.child.stdin.as_mut().unwrap(), "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})).unwrap();
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
+    }
+
+    /// The tool closes the server, which ends once what it was carrying is carried.
+    fn end(mut self) {
+        drop(self.child.stdin.take());
+        assert!(self.child.wait().unwrap().success());
+    }
 }
 
 #[test]
@@ -847,7 +926,7 @@ fn moving_the_account_list_takes_the_accounts_along_and_keeps_a_list_already_the
 #[test]
 fn routed_profile_starts_the_router_and_gets_its_address_and_token() {
     let mut e = Env::new();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let port = router_port();
     e.ok(&["settings", "router_port", &port]);
     e.extra.push(("HRM_API_KEY".into(), "sk-provider".into()));
     e.ok(&["provider", "add", "openrouter", "--base-url", "https://openrouter.ai/api/v1", "--format", "openai", "--models", "deepseek/deepseek-v4,z-ai/glm-5", "--no-test"]);
@@ -885,6 +964,19 @@ fn routed_profile_starts_the_router_and_gets_its_address_and_token() {
 }
 
 /// A one-shot HTTP server: answers the first request with `body` and returns the request it saw.
+/// A port for a test's router: below the ports a system hands out by itself, with nothing listening, and never
+/// bound here. A port taken with `bind(0)` and let go went to the next listener the test opened (its own mock
+/// endpoint), which then answered where the router was to start: "another program is using port ...", once in a
+/// few runs.
+fn router_port() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        // ten ports a process: two test runs at once on one computer seldom share them, and a taken one is skipped
+        let port = 6100 + ((std::process::id() % 380) * 10 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) % 3800;
+        if std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap(), std::time::Duration::from_millis(200)).is_err() { return port.to_string(); }
+    }
+}
+
 fn mock_once(body: &'static str) -> (String, std::thread::JoinHandle<String>) { mock_reply("200 OK", body) }
 
 fn mock_reply(status: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
@@ -978,7 +1070,15 @@ fn codex_api_key_profile_passes_the_key_in_the_environment() {
     // the mailbox's MCP server for this launch only, given HRM_RUN; nothing goes into config.toml
     let hrm = run["args"][1].as_str().unwrap().strip_prefix("mcp_servers.harness-manager.command=").unwrap().to_string();
     assert!(hrm.ends_with(if cfg!(windows) { "hrm.exe" } else { "hrm" }), "{hrm}");
-    assert_eq!(run["args"].as_array().unwrap()[2..], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]", "exec", "hi"]).as_array().unwrap()[..]);
+    assert_eq!(run["args"].as_array().unwrap()[2..8], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]",
+        "-c", "mcp_servers.harness-manager.default_tools_approval_mode=approve"]).as_array().unwrap()[..]);
+    // `hrm hook` for a prompt, a tool call and the turn's end, and the trust of these three entries alone
+    let rest: Vec<&str> = run["args"].as_array().unwrap()[8..].iter().map(|a| a.as_str().unwrap()).collect();
+    assert_eq!(rest.len(), 10, "{rest:?}");
+    for (i, event) in ["UserPromptSubmit", "PostToolUse", "Stop"].iter().enumerate() {
+        assert!(rest[2 * i] == "-c" && rest[2 * i + 1].starts_with(&format!("hooks.{event}=[{{hooks=[{{type=\"command\",command=\"")) && rest[2 * i + 1].contains(" hook\",timeout=10"), "{rest:?}");
+    }
+    assert!(rest[7].starts_with("hooks.state={'") && rest[7].matches("trusted_hash=\"sha256:").count() == 3 && rest[8..] == ["exec", "hi"], "{rest:?}");
     assert!(e.fail(&["add", "oc-key", "--harness", "opencode", "--api-key"]).contains("does not take API keys"));
 }
 
@@ -987,7 +1087,7 @@ fn codex_api_key_profile_passes_the_key_in_the_environment() {
 #[test]
 fn an_api_key_account_with_its_own_endpoint_or_an_intro_goes_through_the_router() {
     let mut e = Env::new();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let port = router_port();
     e.ok(&["settings", "router_port", &port]);
     e.extra.push(("HRM_API_KEY".into(), "sk-own".into()));
     // the endpoint says how much context its model takes; the tool, which does not know the model, is told
@@ -1028,6 +1128,10 @@ fn an_api_key_account_with_its_own_endpoint_or_an_intro_goes_through_the_router(
     assert!(asked.join().unwrap().to_lowercase().starts_with("get /api/oauth/usage/models "));
     let run = e.runs().pop().unwrap();
     assert!(run["args"].as_array().unwrap().iter().any(|a| a == "model_context_window=262144") && run["args"].as_array().unwrap().iter().any(|a| a == "model=local-m"), "{run}");
+    // `codex queue` refuses a model override (a queued message uses the thread's model): a message must still go in
+    e.ok(&["run", "cx-own", "--", "queue", "--thread", "t1", "--message", "hi"]);
+    let run = e.runs().pop().unwrap();
+    assert!(!run["args"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("model=")), "{run}");
     // a subscription login never passes the router, so it has no intro to change
     assert!(e.fail(&["add", "sub", "--intro", "x", "--no-login"]).contains("never passes through the router"));
     e.ok(&["router", "stop"]);
@@ -1648,4 +1752,112 @@ fn hub_leave_with_no_answer_says_unconfirmed_and_plain_status_repeats_it() {
     assert!(st.contains("not confirmed"), "{st}");
     assert!(e.json(&["hub", "status"])["leave_owed"].as_str().is_some_and(|o| o.contains("not confirmed")));
     let _ = hrm_core::secrets::delete(&target);
+}
+
+/// What `hrm run <account>` prints on standard error, with the fake tool writing `log` into a session's log and
+/// staying open for `hold_ms`, as a session that sits at its prompt; the limit watcher looks every 200 ms.
+fn run_at_a_limit(e: &Env, account: &str, args: &[&str], cwd: &Path, hook: Option<Value>, log: Option<Value>, hold_ms: u32) -> String {
+    let mut a = vec!["run", account];
+    if !args.is_empty() { a.push("--"); a.extend(args); }
+    let mut c = e.cmd(&a);
+    c.current_dir(cwd).env("HRM_SWITCH_POLL_MS", "200").env("FAKE_HOLD_MS", hold_ms.to_string()).stdin(std::process::Stdio::null());
+    if let Some(h) = hook { c.env("FAKE_HOOK", h.to_string()); }
+    if let Some(l) = log { c.env("FAKE_LOG", l.to_string()); }
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+#[test]
+fn a_claude_code_session_that_stops_at_its_accounts_limit_continues_as_the_next_account_with_room_once_and_said() {
+    let e = Env::new();
+    // two subscriptions the fake signs in, each with room by its cached limits (59% of the week left)
+    e.ok(&["add", "work", "--email", "work@example.net"]);
+    e.ok(&["add", "spare", "--email", "spare@example.net"]);
+    let app = e.home.join("Projects").join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let cwd = app.display().to_string();
+    let dir: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    // the turn Claude Code 2.1.3xx records when Anthropic refuses it at the plan's limit, written while this run is open
+    let refused = |id: &str| {
+        let ts = (chrono::Utc::now() + chrono::Duration::seconds(3)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        json!({"file": format!("projects/{dir}/{id}.jsonl"), "lines": [
+            {"type": "user", "sessionId": id, "cwd": cwd, "timestamp": ts, "message": {"role": "user", "content": "Add a backup target"}},
+            {"type": "assistant", "sessionId": id, "cwd": cwd, "timestamp": ts, "isApiErrorMessage": true, "error": "rate_limit", "apiError": "usage_limit_reached", "apiErrorStatus": 429,
+                "quotaLimits": {"status": "rejected", "resetsAt": chrono::Utc::now().timestamp() + 7200, "rateLimitType": "five_hour"},
+                "message": {"model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": "You've hit your limit"}]}}]})
+    };
+    let prompt = |id: &str| json!({"hook_event_name": "UserPromptSubmit", "session_id": id, "cwd": cwd});
+
+    // off (the default): the session stays at its limit, and nothing is said
+    assert_eq!(e.ok(&["settings", "switch_at_limit"]).trim(), "false");
+    let said = run_at_a_limit(&e, "work", &[], &app, Some(prompt("s-0")), Some(refused("s-0")), 1500);
+    assert!(e.terminals().is_empty() && !said.contains("Harness Manager"), "{said}");
+
+    // on: the same session resumes as the other account in a new terminal, in its folder, and the first terminal says so once its tool has left
+    e.ok(&["settings", "switch_at_limit", "true"]);
+    let said = run_at_a_limit(&e, "work", &[], &app, Some(prompt("s-1")), Some(refused("s-1")), 6000);
+    let copy = e.home.join(".claude-spare").join("projects").join(&dir).join("s-1.jsonl");
+    let t = e.terminals();
+    assert_eq!(t.len(), 1, "one switch for one limit: {t:?}\n{said}");
+    assert_eq!(t[0]["args"], json!(["run", "spare", "--", "--dangerously-skip-permissions", "--resume", copy.display().to_string(), "--fork-session"]));
+    assert_eq!(t[0]["cwd"], json!(cwd));
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(e.home.join(".claude-work").join("projects").join(&dir).join("s-1.jsonl")).unwrap(), "the copy holds the conversation; the original stays");
+    let line = said.lines().find(|l| l.starts_with("Harness Manager: ")).unwrap_or_else(|| panic!("nothing said: {said}"));
+    assert!(line.starts_with("Harness Manager: work reached its limit (resets ") && line.ends_with("). Session s-1 continues as spare in a new terminal. Most room: 59% of its week left."), "{line}");
+    // kept: an event, and on the session under its new account
+    let c = rusqlite::Connection::open(e.data.join("hm.db")).unwrap();
+    let events: Vec<(String, String)> = c.prepare("select level, text from events where kind = 'switch'").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(events, vec![("ok".to_string(), line["Harness Manager: ".len()..].to_string())]);
+    let sessions = e.json(&["sessions", "--profile", "spare"]);
+    assert!(sessions.to_string().contains(r#""continued_from":"account work""#), "{sessions}");
+
+    // the new terminal says where its session came from, once; it ends with the first account's refusal, which is
+    // not this run's: nothing switches back
+    let resume = ["--resume", &copy.display().to_string(), "--fork-session"];
+    let said = run_at_a_limit(&e, "spare", &resume, &app, Some(prompt("s-1")), None, 1500);
+    assert_eq!(said.lines().filter(|l| l.starts_with("Harness Manager: ")).collect::<Vec<_>>(), vec!["Harness Manager: Continued from work, which reached its limit. This session now runs as spare."]);
+    assert!(!run_at_a_limit(&e, "spare", &resume, &app, None, None, 0).contains("Harness Manager"), "said once");
+    assert_eq!(e.terminals().len(), 1);
+
+    // the account that just took a session over reaches its own limit: no second switch so soon, and that is said
+    let said = run_at_a_limit(&e, "spare", &[], &app, Some(prompt("s-2")), Some(refused("s-2")), 4000);
+    assert!(said.contains("min after it took a session over. Harness Manager does not switch again within 15 minutes, so session s-2 stays with spare."), "{said}");
+    assert_eq!(e.terminals().len(), 1);
+
+    // a run with no terminal session (-p) is left to its caller, and so is the tool started without hrm run
+    assert!(!run_at_a_limit(&e, "work", &["-p", "hi"], &app, Some(prompt("s-3")), Some(refused("s-3")), 1500).contains("Harness Manager"));
+    let fake = Command::new(e.bin.join("claude.exe")).env("CLAUDE_CONFIG_DIR", e.home.join(".claude-work")).env("FAKE_LOG", refused("s-4").to_string()).env("FAKE_HOLD_MS", "1500")
+        .env("HRM_HOME", &e.data).env("FAKE_RUN_LOG", &e.run_log).env_remove("HRM_RUN").output().unwrap();
+    assert!(fake.status.success());
+    assert_eq!(e.terminals().len(), 1);
+}
+
+#[test]
+fn a_codex_session_whose_newest_reading_has_a_window_used_up_continues_as_the_other_codex_account() {
+    let e = Env::new();
+    e.ok(&["add", "cx", "--harness", "codex"]);
+    e.ok(&["add", "cy", "--harness", "codex"]);
+    // a Claude Code account with room is never the next account of a Codex session
+    e.ok(&["add", "claude-spare"]);
+    let app = e.home.join("Projects").join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let cwd = app.display().to_string();
+    let reading = |ts: &str, used: i64| json!({"type": "event_msg", "timestamp": ts, "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 520}},
+        "rate_limits": {"primary": {"used_percent": used, "window_minutes": 300, "resets_at": chrono::Utc::now().timestamp() + 7200}, "secondary": {"used_percent": 30, "window_minutes": 10080, "resets_at": 4102444800i64}}}});
+    // cy's limits as its last session left them: room
+    write(&e.home.join(".codex-cy").join("sessions").join("2026").join("12").join("01").join("rollout-2026-12-01T10-00-00-old.jsonl"), &jsonl(&[reading(&now_iso(), 20)]));
+    let ts = (chrono::Utc::now() + chrono::Duration::seconds(3)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let rollout = json!({"file": "sessions/2026/12/17/rollout-2026-12-17T10-00-00-c9.jsonl", "lines": [
+        {"type": "session_meta", "timestamp": ts, "payload": {"id": "c9", "cwd": cwd}},
+        {"type": "event_msg", "timestamp": ts, "payload": {"type": "user_message", "message": "Bump ArgoCD"}},
+        reading(&ts, 100)]});
+    e.ok(&["settings", "switch_at_limit", "true"]);
+    // Codex runs without hooks: its session is the newest rollout of the account written in this folder since the run started
+    let said = run_at_a_limit(&e, "cx", &[], &app, None, Some(rollout), 6000);
+    let t = e.terminals();
+    assert_eq!(t.len(), 1, "{t:?}\n{said}");
+    assert_eq!(t[0]["args"], json!(["run", "cy", "--", "--dangerously-bypass-approvals-and-sandbox", "-C", cwd, "resume", "c9"]));
+    assert!(e.home.join(".codex-cy").join("sessions").join("2026").join("12").join("17").join("rollout-2026-12-17T10-00-00-c9.jsonl").exists());
+    assert!(said.contains("). Session c9 continues as cy in a new terminal. Most room: 70% of its week left."), "{said}");
 }

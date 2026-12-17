@@ -119,6 +119,9 @@ pub struct Settings {
     /// A session's agent may message any session, not only its own family (the one that started it, the ones it
     /// started); off. You can always tell any session.
     pub messages_any_session: bool,
+    /// A session `hrm run` started that stops at its account's limit is resumed under the next account of the same
+    /// tool that has room, and said so (`switch`); off. Read when a session starts, and again before each switch.
+    pub switch_at_limit: bool,
 }
 
 impl Default for Settings {
@@ -131,7 +134,7 @@ impl Default for Settings {
             hub_url: String::new(), push_relay_url: String::new(), sync_transcripts: true, sync_presence: true, direct_connection: false, phones_via_hub: false, listen_port: 0, sync_keys: false, archive_days: 30, archive_on: false, archive_exclude: vec![], archive_big_mb: 0, archive_keep_days: 0, archive_seal: false, archive_dir: String::new(),
             archive_in_sync_folder: true, backup_in_sync_folder: true, backup_transcripts: false, agent_hint: false, session_hooks: true, request_seconds: 300, own_terminal: false,
             related_group: true, related_claude_subagents: true, related_inside: true, bypass_permissions: true,
-            messages_from_computers: false, messages_any_session: false }
+            messages_from_computers: false, messages_any_session: false, switch_at_limit: false }
     }
 }
 
