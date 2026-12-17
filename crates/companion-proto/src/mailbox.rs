@@ -176,7 +176,7 @@ impl HubHttp {
         Err(Refused { status, error }.into())
     }
 
-    async fn json(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    pub(crate) async fn json(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         Ok(serde_json::from_slice(&self.call(method, path, body.map(|b| b.to_string().into_bytes())).await?)?)
     }
 

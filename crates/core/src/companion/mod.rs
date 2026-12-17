@@ -102,13 +102,20 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
 
 async fn hello(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>) -> Json<api::Hello> { Json(blocking(move || hello_of(&ctx, &p)).await) }
 
+/// The push relay as saved now: the listener keeps the context it started with, and the owner may set the relay after.
+fn push_relay_url(ctx: &Ctx) -> Option<String> {
+    let saved = std::fs::read_to_string(ctx.data.join("settings.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let url = saved.as_ref().and_then(|v| v["push_relay_url"].as_str()).unwrap_or(&ctx.settings.push_relay_url);
+    Some(url.to_string()).filter(|u| !u.is_empty())
+}
+
 pub(crate) fn hello_of(ctx: &Ctx, p: &Phone) -> api::Hello {
     // the other computers' names and systems are a summary: only with Summaries
     let computers = if p.grants.summaries {
         crate::journal::peers(ctx).unwrap_or_default().into_iter().map(|k| api::KnownComputer { id: k.id, name: k.name, os: k.os, last_seen: k.last_seen }).collect()
     } else { vec![] };
     let now = now_ms();
-    api::Hello { computer: computer(ctx), observed_at: now, app_version: env!("CARGO_PKG_VERSION").into(), api: api::API, grants: p.grants, server_time: now, computers, push_needs_reregistering: p.push_needs_reregistering }
+    api::Hello { computer: computer(ctx), observed_at: now, app_version: env!("CARGO_PKG_VERSION").into(), api: api::API, grants: p.grants, server_time: now, computers, push_needs_reregistering: p.push_needs_reregistering, push_relay_url: push_relay_url(ctx) }
 }
 
 /// What this phone may do with requests now, and why not.
