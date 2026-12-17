@@ -891,8 +891,8 @@ mod tests {
         assert_eq!(n, 1, "the graph says who the parent is and whether it is family; naming the sessions reads their rows by key: {text}");
         let v: Value = serde_json::from_str(text).unwrap();
         assert_eq!((v["state"].as_str(), text.contains('\n')), (Some("queued"), false), "{text}");
-        // the answer carries no id (nothing is acknowledged by it): the one message there is
-        let m = list(&ctx, None).unwrap().remove(0);
+        // the answer carries no id since nothing uses it: the message is the parent's newest
+        let m = list(&ctx, Some("claude/work/top")).unwrap().remove(0);
         assert_eq!((m.to.as_str(), m.from.as_str(), m.from_label.as_str()), ("claude/work/top", "claude/work/kid-2", "session \"the task of kid-2\" (claude, account work)"));
         let (n, r) = graphs(|| call("family", json!({})));
         let text = r["result"]["content"][0]["text"].as_str().unwrap();

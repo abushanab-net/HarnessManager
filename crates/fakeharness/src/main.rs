@@ -10,6 +10,9 @@
 //!                 with its exit code and output, which is the decision the tool receives. A JSON array: each event in
 //!                 turn, FAKE_HOOK_GAP_MS apart (default 0), without waiting for the earlier hooks to finish, as a
 //!                 terminal answer arrives while a hook still waits; all have finished before the tool goes on
+//! FAKE_LOG        claude, codex: `{"file": <path under the tool's folder>, "lines": [...]}`, the lines the tool writes
+//!                 into a session's log while it runs (a turn refused at the account's limit, say), appended after
+//!                 FAKE_HOOK and before FAKE_HOLD_MS, as a tool that stays open at its prompt has written them
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -68,6 +71,16 @@ fn fire_hook(args: &[String]) {
         }
     }
     for h in running { h.join().unwrap(); }
+}
+
+fn write_log(name: &str) {
+    let Ok(v) = std::env::var("FAKE_LOG") else { return };
+    let v: serde_json::Value = serde_json::from_str(&v).unwrap();
+    let dir = match name { "claude" => std::env::var("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join(".claude")), _ => std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".codex")) };
+    let file = dir.join(v["file"].as_str().unwrap());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap();
+    for l in v["lines"].as_array().unwrap() { f.write_all(format!("{l}\n").as_bytes()).unwrap(); }
 }
 
 fn email(args: &[String]) -> String {
@@ -220,6 +233,7 @@ fn main() {
     let name = me.file_stem().unwrap().to_string_lossy().to_lowercase();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if name == "claude" { fire_hook(&args); }
+    if name == "claude" || name == "codex" { write_log(&name); }
     #[cfg(windows)]
     if let Ok(mode) = std::env::var("FAKE_TERMINAL") {
         terminal_fixture(&name, &args, &mode);
