@@ -451,6 +451,7 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     let q = e.runs().pop().unwrap();
     assert_eq!((q["tool"].as_str(), q["args"][0].as_str(), q["args"][1].as_str(), q["args"][2].as_str(), q["args"][3].as_str()), (Some("codex"), Some("queue"), Some("--thread"), Some("c1"), Some("--message")));
     assert!(q["args"][4].as_str().unwrap().contains("bump argo to 3.1") && q["args"][4].as_str().unwrap().contains("cannot approve anything"), "{q}");
+    assert!(!q["args"][4].as_str().unwrap().contains(t["id"].as_str().unwrap()) && !q["args"][4].as_str().unwrap().contains("ack"), "no id and no acknowledgement asked: {q}");
     assert!(e.fail(&["tell", "a1/s1", "  "]).contains("the message is empty"));
     assert!(e.fail(&["tell", "a1/nope", "hi"]).contains("no session nope under a1"));
     let f = e.json(&["family", "claude/a1/s1"]);
@@ -462,6 +463,70 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     e.ok(&["projects", "rename", "github.com/example/platform-gitops", "Platform"]);
     let groups = e.json(&["sessions"]);
     assert!(groups.as_array().unwrap().iter().any(|g| g["name"] == "Platform"));
+
+    // A session's own tools (`hrm mcp serve`, started by the tool with the run's HRM_RUN). Two runs going, as `hrm run`
+    // keeps them: Claude Code's, which its hooks last reported in plan mode, and Codex's, which has no hooks
+    e.ok(&["settings", "messages_any_session", "true"]);
+    let db = rusqlite::Connection::open(e.data.join("hm.db")).unwrap();
+    db.execute("insert into run_state(run, pid, started, profile, harness, session_id, state, mode) values('r-claude', ?1, 0, 'a1', 'claude', 's1', 'working', 'plan'), ('r-codex', ?1, 0, 'codex-main', 'codex', '', '', '')", [std::process::id()]).unwrap();
+    let f = e.json(&["family", "claude/a1/s1"]);
+    assert_eq!((f["members"][0]["state"].as_str(), f["members"][0]["plan"].as_bool()), (Some("working"), Some(true)), "{f}");
+    assert!(e.ok(&["family", "claude/a1/s1"]).contains("[working, plan mode]"));
+    // Codex names the calling thread in each call: without it the caller is not guessed, with it the run keeps it
+    let mut cx = Mcp::start(&e, "r-codex", &[]);
+    let r = cx.call(json!({"name": "report", "arguments": {"status": "halfway"}}));
+    assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().contains("Codex did not name the thread"), "{r}");
+    let r = cx.call(json!({"name": "report", "arguments": {"status": "halfway"}, "_meta": {"threadId": "c1", "sessionId": "c1"}}));
+    assert_eq!(r["isError"], Value::Null, "{r}");
+    assert_eq!(db.query_row("select session_id from run_state where run = 'r-codex'", [], |r| r.get::<_, String>(0)).unwrap(), "c1");
+    // its message to a Claude Code session is one write, so the answer already says how it goes
+    let r = cx.call(json!({"name": "send", "arguments": {"to": "claude/a1/s1", "text": "argo is at 3.1"}, "_meta": {"threadId": "c1"}}));
+    let sent: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((sent["state"].as_str(), sent["route"].as_str()), (Some("queued"), Some("hook")), "{r}");
+    cx.end();
+    // a message to a Codex session goes through `codex queue`, which takes a while here: the answer comes first and
+    // says queued, the message is carried behind it, and the server ends only once that is done
+    let mut cl = Mcp::start(&e, "r-claude", &[("FAKE_HOLD_MS", "1500")]);
+    let r = cl.call(json!({"name": "send", "arguments": {"to": "codex/codex-main/c1", "text": "thanks, now tag it"}}));
+    let sent: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((sent["state"].as_str(), sent["note"].as_str()), (Some("queued"), Some("Harness Manager carries it now.")), "{r}");
+    let row = || db.query_row("select state, route from mail where body = 'thanks, now tag it'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+    assert_eq!(row(), ("queued".into(), String::new()), "still on its way when the answer came");
+    cl.end();
+    assert_eq!(row(), ("delivered".into(), "codex queue".into()), "how it went is in its row");
+    let q = e.runs().pop().unwrap();
+    assert!(q["args"][0] == "queue" && q["args"][4].as_str().unwrap().contains("thanks, now tag it") && q["args"][4].as_str().unwrap().contains("reply to claude/a1/s1"), "{q}");
+    // the Claude Code session has not taken the Codex session's message yet, so its own message answers nothing
+    let states: Vec<(String, String)> = db.prepare("select body, state from mail where from_key <> '' order by created").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(states, [("argo is at 3.1".to_string(), "queued".to_string()), ("thanks, now tag it".into(), "delivered".into())]);
+}
+
+/// An `hrm mcp serve` as a tool starts it for the run `run`, spoken to one tool call at a time.
+struct Mcp { child: std::process::Child, out: std::io::BufReader<std::process::ChildStdout> }
+
+impl Mcp {
+    fn start(e: &Env, run: &str, vars: &[(&str, &str)]) -> Mcp {
+        let mut c = e.cmd(&["mcp", "serve"]);
+        c.env("HRM_RUN", run).envs(vars.iter().copied()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        Mcp { child, out }
+    }
+
+    /// One `tools/call` with these `params`: its result.
+    fn call(&mut self, params: Value) -> Value {
+        use std::io::{BufRead, Write};
+        writeln!(self.child.stdin.as_mut().unwrap(), "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})).unwrap();
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
+    }
+
+    /// The tool closes the server, which ends once what it was carrying is carried.
+    fn end(mut self) {
+        drop(self.child.stdin.take());
+        assert!(self.child.wait().unwrap().success());
+    }
 }
 
 #[test]
@@ -978,7 +1043,8 @@ fn codex_api_key_profile_passes_the_key_in_the_environment() {
     // the mailbox's MCP server for this launch only, given HRM_RUN; nothing goes into config.toml
     let hrm = run["args"][1].as_str().unwrap().strip_prefix("mcp_servers.harness-manager.command=").unwrap().to_string();
     assert!(hrm.ends_with(if cfg!(windows) { "hrm.exe" } else { "hrm" }), "{hrm}");
-    assert_eq!(run["args"].as_array().unwrap()[2..], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]", "exec", "hi"]).as_array().unwrap()[..]);
+    assert_eq!(run["args"].as_array().unwrap()[2..], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]",
+        "-c", "mcp_servers.harness-manager.default_tools_approval_mode=approve", "exec", "hi"]).as_array().unwrap()[..]);
     assert!(e.fail(&["add", "oc-key", "--harness", "opencode", "--api-key"]).contains("does not take API keys"));
 }
 

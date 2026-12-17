@@ -120,7 +120,7 @@ enum Cmd {
     /// Tell a session something: Claude Code takes it at its next step (or wakes with it), Codex at its next turn.
     /// Session: <account>/<id>, <tool>/<account>/<id>, the bare id, or <computer>/<tool>/<account>/<id>
     Tell { session: String, #[arg(allow_hyphen_values = true)] text: String, #[command(flatten)] j: Json },
-    /// The messages of the last day and how each went (queued, delivered, acked, expired, failed)
+    /// The messages of the last day and how each went (queued, delivered, answered, expired, failed)
     Mail { /// Only those to or from this session
         #[arg(long)] session: Option<String>, #[command(flatten)] j: Json },
     /// Projects: list, rename or merge
@@ -882,7 +882,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                 let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
                 let indent = "  ".repeat(m["depth"].as_u64().unwrap_or(0) as usize);
                 let here = if m["here"] == true { String::new() } else { format!(" on {}", s("computer")) };
-                println!("{indent}{}{} [{}] {}{here}{}", if m["you"] == true { "> " } else { "" }, s("key"), s("state"), hrm_core::util::truncate(&s("title"), 60),
+                println!("{indent}{}{} [{}{}] {}{here}{}", if m["you"] == true { "> " } else { "" }, s("key"), s("state"), if m["plan"] == true { ", plan mode" } else { "" }, hrm_core::util::truncate(&s("title"), 60),
                     if m["unread"].as_u64().unwrap_or(0) > 0 { format!(" ({} unread)", m["unread"]) } else { String::new() });
                 if !s("reason").is_empty() { println!("{indent}    waiting: {}", s("reason")); }
                 if let Some(r) = m["report"]["status"].as_str() { println!("{indent}    reported: {r}{}", m["report"]["milestone"].as_str().map(|x| format!(" ({x})")).unwrap_or_default()); }
@@ -903,7 +903,8 @@ fn real_main(cli: Cli) -> Result<i32> {
             if j.json { return print_json(&list).map(|_| 0); }
             if list.is_empty() { println!("no messages in the last day"); }
             for m in list {
-                println!("{} {:<9} {:<14} to {} from {}: {}", fmt_reset(Some(m.created)), m.state, hrm_core::util::truncate(&m.route, 14), m.to,
+                // acked: its session answered the sender
+                println!("{} {:<9} {:<14} to {} from {}: {}", fmt_reset(Some(m.created)), if m.state == "acked" { "answered" } else { &m.state }, hrm_core::util::truncate(&m.route, 14), m.to,
                     if m.from_label.is_empty() { "you" } else { &m.from_label }, hrm_core::util::truncate(&m.text.replace('\n', " "), 80));
             }
         }
