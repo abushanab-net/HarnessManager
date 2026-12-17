@@ -150,6 +150,7 @@ fn base64_url_decode(s: &str) -> Option<Vec<u8>> {
 impl Harness for Codex {
     fn id(&self) -> &'static str { "codex" }
     fn label(&self) -> &'static str { "Codex" }
+    fn messaging(&self) -> Option<&'static dyn crate::mail::Messaging> { Some(&crate::mail::codex::Codex) }
     fn caps(&self) -> Caps {
         Caps { parallel_accounts: true, api_key: true, quota: true, usage: true, sessions: true, mcp: true, skills: true, prompts: true, routable: true }
     }
@@ -196,10 +197,8 @@ impl Harness for Codex {
                 .ok_or_else(|| anyhow::anyhow!("no API key saved for '{}'. Run `hrm key set {}`.", p.name, p.name))?;
             spec.env_set.push(("OPENAI_API_KEY".into(), key));
         }
-        // the mailbox for agents (mail/mcp.rs), not for Codex's own commands that take no MCP servers
-        if !matches!(args.first().map(String::as_str), Some("queue" | "login" | "logout" | "mcp" | "completion" | "debug" | "apply" | "app-server" | "help")) {
-            spec.args.splice(0..0, crate::mail::mcp::codex_overrides(ctx).into_iter().flat_map(|o| ["-c".to_string(), o]));
-        }
+        // the mailbox for agents (mail/codex.rs)
+        spec.args.splice(0..0, crate::mail::Messaging::attach(&crate::mail::codex::Codex, ctx, p, args)?);
         Ok(spec)
     }
 
