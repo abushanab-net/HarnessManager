@@ -408,12 +408,27 @@ refreshes limits, makes an automatic backup when one is due, runs the sweep (hou
 refreshes the session index and runs a sync round when sync is on, then emits `refreshed`. Presence and the
 open sessions are updated every minute; the folder watcher emits `refreshed` when a session file changes; the
 direct connection ticks every ten seconds; the hub watcher holds the events socket; the self-update check runs
-at launch and every hour.
+at launch and every hour. With `auto_update` on, that thread (`watch_self_update`) also downloads the version it
+finds and, every minute, asks `selfupdate::blockers` whether an install would cut anything short: an `hrm run`
+that is alive (`run_state`), another `hrm` process from the file beside the app (the router aside), a phone
+action still `pending`, a round or a change in progress (the `WORKING` count in `main.rs`), the window in
+front. It installs at the second look in a row that finds none, so the first one is shown in the window a minute
+before; the state travels on the `self-update` event and `self_latest`. On Windows the installer can move a
+running `hrm.exe` aside (`installer-hooks.nsh`), but an open session's hooks start `hrm.exe` by its path at
+every step, and its `hrm run` would go on as the old version beside the new app, so an automatic install waits
+for the sessions instead. The router is not counted: the installer does not stop it, and it would hold the
+install off for good.
 
 **Tray and updates.** Closing the window hides it to the tray when `close_to_tray` is on; one copy runs at a
 time. A click on the tray icon opens the limits popup (`limits.html`, `popup.js`). `tauri-plugin-updater`
 installs only updates signed by the release key. Launch at sign-in writes a `Run` key on Windows and is not
 available elsewhere (`launch.rs`, `autostart`).
+
+**What's new.** `CHANGELOG.md` is compiled into the app (`settings.rs`, `include_str!`). `kv` holds the version
+whose changes were last read (`whatsnew:seen`), set at the first start of a data folder and when the dialog is
+closed; a copy from before that record existed left its version in `self:latest`, which `main` reads before the
+update check overwrites it. The `whats_new` operation answers with the entries after the seen version up to the
+one running (`selfupdate::since`), and the window shows them once.
 
 ## The interface
 
@@ -476,7 +491,9 @@ request from a fork runs on GitHub-hosted runners instead, so outside code never
 `.github/workflows/release.yml` starts on a `vX.Y.Z` tag. It calls `ci.yml` first; only when that passes does it
 create a draft release and build Windows x64, Windows ARM64 (cross-compiled, allowed to fail), macOS (`.app`,
 then a `.dmg` made with `hdiutil`) and Linux (AppImage and deb) one after the other, because each build rewrites
-the release's `latest.json`. The version is taken from the tag and the updater files are signed. The hub's Docker image goes to `ghcr.io` from the `homek8-general` runner. The
+the release's `latest.json`. The version is taken from the tag and the updater files are signed. `CHANGELOG.md`
+must hold that version's entry before the tag: `the_changelog_has_the_version_being_built` fails in `ci.yml`
+otherwise, and nothing is built. The hub's Docker image goes to `ghcr.io` from the `homek8-general` runner. The
 release is then published with its `latest.json`, and all but the newest 2 releases are deleted (their tags
 stay). When a build fails or is cancelled, the draft is deleted.
 

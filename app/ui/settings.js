@@ -6,7 +6,7 @@
 // have a button beside them. Computers is a page of its own (computers-page.js, which draws its rows with the parts
 // exported here). Harness Manager's own update lives here.
 
-import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName } from './core.js';
+import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dialogOpen, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName } from './core.js';
 import { esc, when, icon } from './lib.js';
 import { computersStatus, ringShowDialog } from './computers.js';
 import { pageHead, seg, plural } from './parts.js';
@@ -60,8 +60,9 @@ function sections(st, b, ar, path) {
       + row('switch', 'Switch account at a limit', info('switch', 'A session started from Harness Manager that stops at its account\'s limit is resumed in a new terminal under the next account of the same tool that has room: the one Use next names among your subscriptions. The new terminal and a message here say so, the first terminal says it once its tool closes, and the session\'s page shows the account it continued from. The first session stays open as it is. A session never moves to another tool, to an API key or to a routed account, and an account that just took one over hands none on for 15 minutes. It works for Claude Code and Codex sessions in a terminal, not for <span class="mono">-p</span> or <span class="mono">exec</span> runs. You are responsible for using your own accounts within each provider\'s terms.<br><b>Default: off.</b> It applies to sessions started after you turn it on.'), 'Resume a session under the next account when its own runs out.', toggle('switch_at_limit', s.switch_at_limit === true, 'Switch account at a limit', 'st-switch'))
       + row('related-inside', 'Sessions started inside another', info('related-inside', 'A tool started from inside a session (Claude running <span class="mono">codex exec</span>, for one) is tied to it: by the mark <span class="mono">hrm run</span> gives every session it starts, or by its parent process while it runs. Nothing is sent anywhere.<br><b>Default: on.</b>'), 'Across tools and accounts.', toggle('related_inside', s.related_inside !== false, 'Link sessions started inside another', 'st-related-inside'))],
     ['updates', 'Updates',
-      row('self', 'Harness Manager', info('self', 'New versions are looked for at launch and every hour; only signed updates are installed.<br><b>Default: checks at launch and every hour.</b>'), selfUpd && selfUpd.version ? `Version <b>${esc(selfUpd.version)}</b> is available; you have ${esc(st.version)}.${selfUpd.notes ? ' ' + esc(selfUpd.notes) : ''} Signed updates only.` : `Version ${esc(st.version)}${selfUpd ? ', the newest' : ''}. Signed updates only.`,
+      row('self', 'Harness Manager', info('self', 'New versions are looked for at launch and every hour; only signed updates are installed.<br><b>Default: checks at launch and every hour.</b>'), selfText(st),
         selfUpd && selfUpd.version ? '<button class="btn sm tonal" data-act="self-install" data-testid="self-install">Update and restart…</button>' : btn('Check for updates', 'self-check', 'data-testid="self-check"'))
+      + row('autoupd', 'Install updates automatically', info('autoupd', 'A new version of Harness Manager is downloaded in the background and installed once nothing would be cut short: no session started here is open, no <span class="mono">hrm</span> command is running, no phone action is being delivered, Harness Manager is not saving or syncing, and this window is not in front. Until then it waits, looks again every minute, and the row above says what it waits for. It never stops a session to install. The install closes Harness Manager and opens it again; the row above and a message say so at least a minute before.<br><b>Default: off.</b> Update and restart installs at any time.'), 'Download a new version and install it when nothing is running.', toggle('auto_update', s.auto_update === true, 'Install updates automatically', 'st-autoupd'))
       + row('upd', 'New versions of your tools', info('upd', 'Asks each vendor for the newest Claude Code, Codex, OpenCode and Antigravity CLI when Harness Manager starts and every hour; Library in the rail shows how many have one.<br><b>Default: off.</b> Library › Apps › Check for updates looks at any time.'), 'Ask vendors for new versions at launch and every hour.', toggle('check_updates_at_launch', s.check_updates_at_launch, 'Check at launch', 'st-updcheck'))],
     ['limits', 'Limits',
       row('refresh', 'Refresh', info('refresh', 'How often, in minutes, Harness Manager reads new usage from the tools\' logs and the cached limits, in the background.<br><b>Default: 5.</b> A smaller number updates sooner but reads the logs more often. The ↻ at the top reads them at once whatever this is.'), 'Read usage and cached limits in the background.', pick('refresh_minutes', String(s.refresh_minutes), [['1', '1 min'], ['5', '5 min'], ['15', '15 min']], 'st-refresh'))
@@ -236,7 +237,40 @@ action('cli-path', async (el) => {
 });
 // Harness Manager's own update: found at launch (the self-update event) or by Check for updates
 let selfUpd = null;
-export function setSelfUpdate(v) { selfUpd = v; const dot = document.getElementById('settings-upd'); if (dot) dot.hidden = !(v && v.version); }
+export function setSelfUpdate(v) {
+  selfUpd = v;
+  const dot = document.getElementById('settings-upd'), on = !!(v && v.version);
+  if (!dot) return;
+  dot.hidden = !on;
+  // while a version is on offer, Settings in the rail opens at Updates, where its install button is
+  dot.closest('a').setAttribute('href', on ? '#settings?tab=updates' : '#settings');
+}
+/** What the Harness Manager row says: the version running, the one on offer, and where its automatic install stands. */
+function selfText(st) {
+  const v = selfUpd && selfUpd.version, a = v && selfUpd.auto;
+  if (!v) return `Version ${esc(st.version)}${selfUpd ? ', the newest' : ''}. Signed updates only.`;
+  if (a && a.state === 'installing') return `Installing version <b>${esc(v)}</b>. Harness Manager closes and opens again.`;
+  if (a && a.why.length) return `Version <b>${esc(v)}</b> is downloaded; you have ${esc(st.version)}. It installs when nothing is in the way, and Harness Manager closes and opens again for it. <span data-testid="self-waiting">Waiting: ${esc(a.why.join('; '))}.</span>`;
+  if (a) return `Version <b>${esc(v)}</b> is downloaded; you have ${esc(st.version)}. Nothing is in the way: it installs in about a minute, and Harness Manager closes and opens again.`;
+  return `Version <b>${esc(v)}</b> is available; you have ${esc(st.version)}.${selfUpd.notes ? ' ' + esc(selfUpd.notes) : ''} Signed updates only.`;
+}
+/** What's new, once after an update: the changes of every version after the one that ran before, from the
+ * CHANGELOG.md the app carries. Closing it is what marks them read. */
+export async function whatsNew() {
+  const n = await call('whats_new');
+  // another dialog (Welcome back) keeps the screen: this one comes at the next start
+  if (!n || dialogOpen()) return;
+  const day = (d) => new Date(d + 'T00:00:00').toLocaleDateString([], { dateStyle: 'medium' });
+  const item = (t) => esc(t).replace(/`([^`]+)`/g, '<span class="mono">$1</span>');
+  openDialog(`${dlgHead("What's new")}
+    <div class="dlg-text a-dlg" data-testid="whats-new">
+      <span>This is version <b>${esc(n.to)}</b>; you had ${esc(n.from)}. What changed since then${n.releases.length > 1 ? ', the newest version first' : ''}:</span>
+      ${n.releases.map((r) => `<section class="wn-rel" data-testid="wn-${esc(r.version)}"><h3>${esc(r.version)}${r.date ? `<span class="a-hint">${esc(day(r.date))}</span>` : ''}</h3>
+        ${r.groups.map(([title, items]) => `${title ? `<b>${esc(title)}</b>` : ''}<ul class="a-rlist">${items.map((t) => `<li>${item(t)}</li>`).join('')}</ul>`).join('')}</section>`).join('')}
+    </div>
+    <div class="modal-foot"><span class="acts"><button class="btn primary" data-act="dialog-close" data-testid="whats-new-ok">Got it</button></span></div>`,
+  { onClose: () => call('whats_new', { seen: true }).catch(() => {}), label: "What's new" });
+}
 action('self-check', async () => {
   const v = await attempt(() => call('self_update_check'));
   if (!v) return;

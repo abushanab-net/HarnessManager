@@ -58,7 +58,8 @@ const env = {
   ...process.env,
   HRM_GITHUB_CODELOAD: `http://127.0.0.1:${codeload.address().port}`,
   // the debug build accepts a plain-http release; the installed (release) build does not, so it skips that test
-  ...(process.env.HRM_E2E_APP_DIR ? {} : { HRM_UPDATE_URL: `http://127.0.0.1:${codeload.address().port}/latest.json` }),
+  // (with HRM_UPDATE_DRY the automatic install is a dry run that looks every second: nothing is downloaded or installed)
+  ...(process.env.HRM_E2E_APP_DIR ? {} : { HRM_UPDATE_URL: `http://127.0.0.1:${codeload.address().port}/latest.json`, HRM_UPDATE_DRY: '1' }),
   // Launch at sign-in writes here, never to the real Run key
   HRM_AUTOSTART_KEY: `Software\\HarnessManagerTest-${process.pid}\\Run`,
   HRM_HOME: data, HRM_PROFILES_HOME: home, HRM_CRED_PREFIX: prefix, HRM_AGY_CRED: `${prefix}-agylive`,
@@ -1673,8 +1674,8 @@ try {
       assert.equal(says, `${rows} settings`, `${id}: the head counts its rows`);
       counts.push(rows);
     }
-    assert.deepEqual(counts, [5, 7, 5, 2, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches, Skip permission prompts and Switch account at a limit, how long a request waits, the own terminal and hrm on the PATH, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
-    assert.equal(counts.reduce((a, b) => a + b, 0), 40, 'as many settings as before the archive became a section of its own, and the five of Sessions');
+    assert.deepEqual(counts, [5, 7, 5, 3, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches, Skip permission prompts and Switch account at a limit, how long a request waits, the own terminal and hrm on the PATH, Updates has Install updates automatically, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
+    assert.equal(counts.reduce((a, b) => a + b, 0), 41, 'as many settings as before the archive became a section of its own, the five of Sessions, and Install updates automatically');
     assert.deepEqual(listed, counts, 'the list of sections says how many settings each holds');
   });
 
@@ -3356,6 +3357,105 @@ description: Bulk skill ${i}
     latestVersion = '9.9.9';
     await click('[data-testid=self-check]');
     await $('[data-testid=self-install]');
+  });
+
+  // the app's own database, for what only another start or another process would put there
+  const appDb = async (fn) => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(path.join(data, 'hm.db'));
+    try { db.exec('pragma busy_timeout = 10000'); return fn(db); } finally { db.close(); }
+  };
+  const inView = (css) => exec("const r = document.querySelector(arguments[0]).getBoundingClientRect(); return r.width > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth", [css]);
+
+  if (!process.env.HRM_E2E_APP_DIR) await test('a new Harness Manager: Settings in the rail and the notice open Updates, with Update and restart in view', async () => {
+    await nav('#home');
+    await waitFor(async () => exec("return !document.getElementById('settings-upd').hidden"), 'the dot on the Settings link');
+    // while a version is on offer, Settings in the rail leads to its section, not to Appearance
+    await click('[data-testid=nav-settings]');
+    await waitFor(async () => (await exec('return location.hash')) === '#settings?tab=updates', 'Settings opens at Updates');
+    await $('[data-testid=sec-updates] [data-testid=self-install]');
+    assert.ok(await inView('[data-testid=self-install]'), 'Update and restart is in view');
+    // a newer release still: the watch finds it and says so, and the notice's button opens the same section
+    await nav('#home');
+    latestVersion = '9.9.10';
+    try {
+      await exec("return import('./core.js').then((c) => c.call('self_update_check'))");
+      await hasText('#toast', 'Harness Manager 9.9.10 is available.');
+      await click('#notice [data-testid=notice-act]');
+      await waitFor(async () => (await exec('return location.hash')) === '#settings?tab=updates', 'the notice opens Updates');
+      await hasText('[data-key=setting-self]', 'Version 9.9.10 is available');
+      assert.ok(await inView('[data-testid=self-install]'), 'Update and restart is in view');
+    } finally {
+      latestVersion = '9.9.9';
+      await exec("return import('./core.js').then((c) => c.call('self_update_check'))");
+    }
+    await waitFor(async () => (await text('[data-key=setting-self]')).includes('Version 9.9.9 is available'), 'the offer of 9.9.9 again');
+    // no offer: Settings opens at its first section as before
+    await exec("return import('./settings.js').then((m) => m.setSelfUpdate({ current: '9.9.9' }))");
+    assert.equal(await exec("return document.querySelector('[data-testid=nav-settings]').getAttribute('href')"), '#settings');
+    await exec("return import('./core.js').then((c) => c.call('self_latest')).then((v) => import('./settings.js').then((m) => m.setSelfUpdate(v)))");
+    assert.equal(await exec("return document.querySelector('[data-testid=nav-settings]').getAttribute('href')"), '#settings?tab=updates');
+  });
+
+  if (!process.env.HRM_E2E_APP_DIR) await test('automatic updates: off by default; on, the version found waits while something is in the way, and the row says what for', async () => {
+    const saved = () => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8'));
+    await nav('#settings?tab=updates');
+    await $('[data-testid=st-autoupd]');
+    assert.equal(await exec("return document.querySelector('[data-testid=st-autoupd]').checked"), false, 'off by default');
+    await hasText('[data-key=setting-autoupd]', 'Download a new version and install it when nothing is running.');
+    const tip = await exec("return document.getElementById('tip-autoupd').textContent");
+    assert.ok(tip.includes('It never stops a session to install.') && tip.includes('The install closes Harness Manager and opens it again'), 'what it waits for, and that the app closes: ' + tip);
+    await hasText('[data-key=setting-self]', 'Version 9.9.9 is available');
+    await shot('settings-updates');
+    // a phone's action in flight (claimed, no outcome yet): an install now would leave its receipt unknown for good
+    await appDb((db) => db.prepare("insert or replace into phone_actions(action_id, phone_id, generation, kind, target, status, detail, at) values('e2e-auto', 'ph', 'g', 'reply', '{}', 'pending', '', ?)").run(Date.now() + 3600000));
+    try {
+      await click('[data-testid=st-autoupd]');
+      await waitFor(() => saved().auto_update === true, 'saved');
+      await hasText('[data-key=setting-self]', 'Version 9.9.9 is downloaded');
+      await hasText('[data-testid=self-waiting]', "a phone's action is being delivered");
+      await hasText('[data-key=setting-self]', 'Harness Manager closes and opens again for it.');
+      await $('[data-testid=self-install]'); // installing by hand stays on offer
+      await shot('settings-updates-waiting');
+      // it got its outcome: that reason goes at the next look (the window in front may still be one)
+      await appDb((db) => db.prepare("delete from phone_actions where action_id = 'e2e-auto'").run());
+      await waitFor(async () => !(await text('[data-key=setting-self]')).includes("a phone's action"), 'the reason gone');
+      assert.ok(!(await text('[data-key=setting-self]')).includes('is available'), 'still the downloaded version, waiting or about to install');
+    } finally {
+      await appDb((db) => db.prepare("delete from phone_actions where action_id = 'e2e-auto'").run());
+      hrm('settings', 'auto_update', 'false');
+    }
+    // off: the version is on offer as before, and nothing was installed (the window is still here)
+    await hasText('[data-key=setting-self]', 'Version 9.9.9 is available');
+    assert.equal(saved().auto_update, false);
+  });
+
+  await test("what's new: the first start after an update lists the changes of every version since the one that ran before, once", async () => {
+    const seen = (v) => appDb((db) => (v === undefined ? db.prepare("select v from kv where k = 'whatsnew:seen'").get()?.v : db.prepare("insert or replace into kv values('whatsnew:seen', ?)").run(v)));
+    const again = async () => { await page.reload(); await waitFor(() => exec("return !!document.querySelector('#sheet .page-head, #sheet .page-body')"), 'the window drawn again', 30000); };
+    await nav('#home');
+    const current = (await waitFor(async () => (await exec("return document.getElementById('nav-version').textContent")) || null, 'the version in the rail')).slice(1);
+    // a new installation starts at the version it runs: there is nothing to compare with, and nothing is shown
+    assert.equal(await seen(), current);
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=whats-new]')")), 'no dialog on a new installation');
+    // the copy that ran here before was 1.22.0: this start is the first after an update that skipped versions
+    await seen('1.22.0');
+    await again();
+    await $('[data-testid=whats-new]');
+    await hasText('[data-testid=whats-new]', `This is version ${current}; you had 1.22.0.`);
+    const listed = await exec("return [...document.querySelectorAll('[data-testid=whats-new] .wn-rel')].map((r) => r.dataset.testid.slice(3))");
+    assert.equal(listed[0], current, 'the version running comes first: ' + listed);
+    assert.deepEqual(listed.slice(-2), ['1.23.0', '1.22.1'], 'every version after the one that ran before, down to the first after it: ' + listed);
+    await hasText('[data-testid="wn-1.23.1"]', 'The Projects page loads faster.');
+    await hasText('[data-testid="wn-1.22.1"]', 'The running-out forecast reads one login only.');
+    assert.ok(await exec("return document.querySelector('.modal-card').contains(document.activeElement)"), 'the focus is in the dialog');
+    await shot('whats-new');
+    // read and closed: marked, and the next start shows nothing
+    await click('[data-testid=whats-new-ok]');
+    await waitFor(async () => (await seen()) === current, 'closing it marks these versions read');
+    await again();
+    await sleep(600);
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=whats-new]')")), 'not shown a second time');
   });
 
   await test('settings: change the terminal', async () => {

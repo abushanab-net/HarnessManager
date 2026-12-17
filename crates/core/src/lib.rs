@@ -19,6 +19,7 @@ pub mod procs;
 pub mod projects;
 pub mod registry;
 pub mod secrets;
+pub mod selfupdate;
 pub mod service;
 pub mod shared;
 pub mod sweep;
