@@ -4,7 +4,7 @@ import { S, render, go, call, setAppUpdates, setFresh, loadState, toast, drawPin
 import { brandMark } from './lib.js';
 import './accounts.js';
 import './home.js';
-import { setSelfUpdate } from './settings.js';
+import { setSelfUpdate, whatsNew } from './settings.js';
 import { refreshProjects } from './projects.js';
 import './sessions.js';
 import './routing.js';
@@ -67,14 +67,26 @@ call('self_latest').then((v) => v && setSelfUpdate(v)).catch(() => {});
 call('projects', { days: 30 }).then(drawPins).catch(() => {});
 S.usageAt = Date.now();
 if (ev) ev.listen('app-updates', (e) => setAppUpdates(e.payload));
-// a new Harness Manager: Settings > Updates offers it; the hourly check also withdraws an offer that is no longer one
+// a new Harness Manager: Settings › Updates offers it, and the notice opens that section; the hourly check also
+// withdraws an offer that is no longer one. With Install updates automatically on, the event also says where the
+// install stands: waiting (and why), about to run, running.
 let told;
+const said = new Set(), openUpdates = { label: 'Open Updates', act: 'go-settings-updates' };
 if (ev) ev.listen('self-update', (e) => {
-  if (e.payload.version === told) return;
-  told = e.payload.version;
-  setSelfUpdate(e.payload);
-  if (told) toast(`Harness Manager ${told} is available. Settings > Updates installs it.`);
-  if (S.route.view === 'settings') render();
+  const v = e.payload, a = v.version && v.auto;
+  const step = !v.version ? '' : !a ? 'offer' : a.state === 'installing' ? 'installing' : a.why.length ? 'waiting' : 'clear';
+  setSelfUpdate(v);
+  if (S.route.view === 'settings') render(true);
+  const key = `${v.version} ${step}`;
+  if (key === told) return;
+  told = key;
+  // the offer and the wait are said once per version; that the app is about to close, every time it is
+  if (!step || (said.has(key) && (step === 'offer' || step === 'waiting'))) return;
+  said.add(key);
+  if (step === 'installing') toast(`Installing Harness Manager ${v.version}. It closes and opens again.`);
+  else if (step === 'clear') toast(`Harness Manager ${v.version} installs in about a minute. It closes and opens again.`, false, openUpdates);
+  else if (step === 'waiting') toast(`Harness Manager ${v.version} is downloaded. It installs when nothing is in the way.`, false, openUpdates);
+  else toast(`Harness Manager ${v.version} is available.`, false, openUpdates);
 });
 
 // open consoles change without any file being written; look again every minute on the accounts list
@@ -92,3 +104,5 @@ if (ev) ev.listen('switched', (e) => toast(e.payload.text, !e.payload.ok));
 if (ev) ev.listen('navigate', (e) => { location.hash = e.payload; });
 
 render();
+// the first start after an update: what the versions since the last one changed
+whatsNew().catch(() => {});
