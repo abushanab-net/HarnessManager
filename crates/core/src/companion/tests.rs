@@ -221,6 +221,15 @@ fn every_route_answers_a_phone_with_its_grants_and_nothing_outside_them() {
     let child = page.sessions.iter().find(|x| x.session.id == "s1.agent-x1").unwrap_or_else(|| panic!("{page:?}"));
     assert_eq!((child.session.parent.as_deref(), child.session.children.as_ref()), (Some("claude/claude-main/s1"), None));
     assert_eq!((one.session.parent.as_deref(), one.session.children.clone()), (None, Some(companion_proto::api::Family { n: 1, running: 0 })));
+    // what this phone may do to each: a reply to the session, none to its sub-agent, and no Stop for a session
+    // Harness Manager does not run
+    let (may, sub) = (one.actions.as_ref().unwrap(), child.actions.as_ref().unwrap());
+    assert_eq!((may.reply.ok, may.stop.ok, may.stop.reason.as_deref()), (true, false, Some(super::actions::NOT_RUNNING)));
+    assert!(!sub.reply.ok && sub.reply.reason.as_deref().is_some_and(|w| w.contains("sub-agent")), "{sub:?}");
+    let reply = Action { action_id: "walk-reply".into(), kind: ActionKind::Reply, target: Target { run: String::new(), ask_id: None, session: Some("claude/claude-main/s1".into()) }, state_version: 0, expires_at: now_ms() + 30_000, payload: json!({"text": "run the tests"}) };
+    let sent = rt.block_on(c.act(&reply)).unwrap();
+    assert_eq!((sent.status, sent.delivery.as_deref()), (Status::Accepted, Some("queued")), "{sent:?}");
+    assert_eq!(rt.block_on(c.receipt("walk-reply")).unwrap(), Some(sent));
     // absent when none: an older phone reads the same items as before
     let plain = serde_json::to_value(&child.session).unwrap();
     assert!(plain.get("children").is_none() && serde_json::to_value(&one.session).unwrap().get("parent").is_none(), "{plain}");
@@ -269,7 +278,7 @@ fn every_route_answers_a_phone_with_its_grants_and_nothing_outside_them() {
     assert_eq!((old.past_resets, old.run_outs), (None, None));
     assert!(!rt.block_on(small.c.requests()).unwrap().actions.answer.ok);
     assert_eq!(refused(rt.block_on(small.c.transcript("claude", "claude-main", "s1", None))), 403);
-    let act = Action { action_id: "x".into(), kind: ActionKind::Stop, target: Target { run: "1:2".into(), ask_id: None }, state_version: 0, expires_at: now_ms() + 30_000, payload: json!({}) };
+    let act = Action { action_id: "x".into(), kind: ActionKind::Stop, target: Target { run: "1:2".into(), ask_id: None, session: None }, state_version: 0, expires_at: now_ms() + 30_000, payload: json!({}) };
     assert_eq!(refused(rt.block_on(small.c.act(&act))), 403);
     assert_eq!(refused(rt.block_on(small.c.receipt("x"))), 403);
     for path in ["/v1/hello".to_string(), format!("/v1/chunks/{me}"), "/v1/presence".into(), "/v1/vault".into()] { assert_eq!(small.status_of(&path), 403, "{path}"); }
@@ -351,7 +360,7 @@ pub(super) fn waiting(ctx: &Ctx, expires_in: i64) -> (String, String, i64) {
 }
 
 pub(super) fn answer(run: &str, ask: &str, version: i64, id: &str) -> Action {
-    Action { action_id: id.into(), kind: ActionKind::Answer, target: Target { run: run.into(), ask_id: Some(ask.into()) }, state_version: version, expires_at: now_ms() + 30_000, payload: json!({"behavior": "allow"}) }
+    Action { action_id: id.into(), kind: ActionKind::Answer, target: Target { run: run.into(), ask_id: Some(ask.into()), session: None }, state_version: version, expires_at: now_ms() + 30_000, payload: json!({"behavior": "allow"}) }
 }
 
 pub(super) fn ask_state(ctx: &Ctx, ask: &str) -> (String, String) { ctx.db.read(|c| Ok(c.query_row("select state, answer from run_ask where id = ?", [ask], |r| Ok((r.get(0)?, r.get(1)?)))?)).unwrap() }
@@ -441,8 +450,13 @@ fn limit_wakes_reach_the_phones_with_summaries_once_and_the_hello_names_the_rela
     let again = Arc::new(Ctx::open_at(&ctx.data, &ctx.home).unwrap());
     rt.block_on(super::push::wake_limits(again.clone(), low, now + 120_000)).unwrap();
     assert!(rx.try_recv().is_err());
-    rt.block_on(super::push::wake_limits(again, vec![("work|week".to_string(), 100, None)], now + 3_600_000)).unwrap();
+    rt.block_on(super::push::wake_limits(again.clone(), vec![("work|week".to_string(), 100, None)], now + 3_600_000)).unwrap();
     assert_eq!(rx.try_recv().unwrap()["kind"], "reset");
+    assert!(rx.try_recv().is_err());
+    // a session moved to another account at a limit: the same phone is woken, with the kind and the switch's time
+    rt.block_on(super::push::notify_switch(again, now)).unwrap();
+    let wake = rx.try_recv().unwrap();
+    assert_eq!((wake["relay_handle"].as_str(), wake["kind"].as_str(), &wake["collapse_id"]), (Some(seen.as_str()), Some("switch"), &json!(format!("switch-{now}"))));
     assert!(rx.try_recv().is_err());
 }
 
@@ -529,12 +543,13 @@ fn the_action_contract_holds_without_a_terminal() {
     // another phone's action id is not this phone's receipt
     assert_eq!(rt.block_on(other.c.receipt("a-1")).unwrap(), None);
 
-    // Reply and Stop are not a phone's in wave 1
+    // a Stop for a run outside Harness Manager's own terminal, and a reply to a session that is not there: refused,
+    // each with its reason
     let (run, _, v) = waiting(&d.ctx, 60_000);
-    for (kind, payload) in [(ActionKind::Reply, json!({"text": "go on"})), (ActionKind::Stop, json!({}))] {
-        let r = act(Action { action_id: format!("c-{kind:?}"), kind, target: Target { run: run.clone(), ask_id: None }, state_version: v, expires_at: now_ms() + 30_000, payload });
-        assert_eq!((r.status, r.detail.as_str()), (Status::Unavailable, "Reply and Stop from a phone are not available yet"), "{kind:?}");
-    }
+    let r = act(act_now(ActionKind::Stop, &run, v, "c-stop", json!({})));
+    assert_eq!((r.status, r.detail.as_str()), (Status::Unavailable, super::actions::NO_TERMINAL));
+    let r = act(Action { action_id: "c-reply".into(), kind: ActionKind::Reply, target: Target { run: String::new(), ask_id: None, session: Some("claude/work/s-1".into()) }, state_version: 0, expires_at: now_ms() + 30_000, payload: json!({"text": "go on"}) });
+    assert!(r.status == Status::Unavailable && r.detail.contains("no session s-1 under work"), "{r:?}");
 
     // Control taken away between the screen and the tap
     crate::phones::set_grants(&d.ctx, &p.me.id, &json!({"control": false})).unwrap();
@@ -562,7 +577,7 @@ fn working(ctx: &Ctx) -> (String, i64) {
 }
 
 fn act_now(kind: ActionKind, run: &str, version: i64, id: &str, payload: Value) -> Action {
-    Action { action_id: id.into(), kind, target: Target { run: run.into(), ask_id: None }, state_version: version, expires_at: now_ms() + 30_000, payload }
+    Action { action_id: id.into(), kind, target: Target { run: run.into(), ask_id: None, session: None }, state_version: version, expires_at: now_ms() + 30_000, payload }
 }
 
 fn dispatched() -> usize { super::actions::DISPATCHED.with(|d| d.get()) }
@@ -777,7 +792,7 @@ fn a_phone_without_transcripts_sees_that_a_request_waits_but_not_what_it_asks() 
     for s in secrets { assert!(!snap.contains(s), "{s} in the snapshot's {snap}"); }
     // an answer from it is refused, Control or not: it cannot read what it would answer
     let k1 = r.requests.iter().find(|x| x.ask_id == "k1").unwrap();
-    let act = |id: &str, version: i64| Action { action_id: format!("a-{id}-{version}"), kind: ActionKind::Answer, target: Target { run: "r1".into(), ask_id: Some("k1".into()) },
+    let act = |id: &str, version: i64| Action { action_id: format!("a-{id}-{version}"), kind: ActionKind::Answer, target: Target { run: "r1".into(), ask_id: Some("k1".into()), session: None },
         state_version: version, expires_at: now_ms() + 30_000, payload: json!({"behavior": "allow"}) };
     let rec = rt.block_on(brief.c.act(&act("brief", k1.state_version))).unwrap();
     assert_eq!((rec.status, rec.detail.as_str()), (Status::Unavailable, crate::companion::actions::NO_TRANSCRIPTS));
@@ -1164,25 +1179,142 @@ fn an_announcement_mdns_did_not_take_is_tried_again() {
 
 // ---------- the fourth review (Codex, at eafb449) ----------
 
-/// Wave 1: a phone's Reply and Stop are refused on every run and no setting turns them on; the sessions it reads say
-/// so; its answers work.
+/// A reply to `session` (its key), as the phone sends one.
+fn reply_to(session: &str, id: &str, text: &str) -> Action {
+    Action { action_id: id.into(), kind: ActionKind::Reply, target: Target { run: String::new(), ask_id: None, session: Some(session.into()) }, state_version: 0, expires_at: now_ms() + 30_000, payload: json!({"text": text}) }
+}
+
+/// A phone's Stop reaches only a run that owns its terminal, while a turn runs or a request waits, on the state the
+/// phone was shown, and once. It is Ctrl+C through `terminal::stop` and nothing else: the terminal of these runs is
+/// not there, so a dispatched Stop fails without reaching anything, and no process is ended (the runs are this one).
 #[test]
-fn a_phones_reply_and_stop_are_refused_and_answers_still_work() {
+fn a_phones_stop_reaches_only_an_owned_terminal_with_a_turn_running_and_only_once() {
     let t = tempfile::tempdir().unwrap();
     let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
     let p = enrolled(&ctx, true);
-    let (run, v) = working(&ctx);
-    ctx.db.kv_set("phones:terminal_input", "1").unwrap(); // the switch an earlier build had
+    let stop = |p: &crate::phones::Phone, run: &str, v: i64, id: &str| super::actions::act(&ctx, p, &act_now(ActionKind::Stop, run, v, id, json!({}))).unwrap();
+    let version = |run: &str| ctx.db.read(|c| Ok(c.query_row("select version from run_state where run = ?", [run], |r| r.get::<_, i64>(0))?)).unwrap();
     let before = dispatched();
-    for (kind, payload, id) in [(ActionKind::Reply, json!({"text": "go on"}), "off-1"), (ActionKind::Stop, json!({}), "off-2")] {
-        let r = super::actions::act(&ctx, &p, &act_now(kind, &run, v, id, payload)).unwrap();
-        assert_eq!((r.status, r.detail.as_str(), dispatched()), (Status::Unavailable, "Reply and Stop from a phone are not available yet", before), "{kind:?}");
-    }
-    assert_eq!(crate::hooks::runs(&ctx).unwrap().into_iter().find(|x| x.run == run).unwrap().version, v, "nothing consumed");
-    for k in ["reply", "stop"] { assert_eq!(super::run_actions()[k], json!({"ok": false, "reason": "Reply and Stop from a phone are not available yet"})); }
+    // a run in a terminal Harness Manager does not own: refused, nothing claimed
+    let (other, _, v) = waiting(&ctx, 60_000);
+    let r = stop(&p, &other, v, "st-1");
+    assert_eq!((r.status, r.detail.as_str(), dispatched(), version(&other)), (Status::Unavailable, super::actions::NO_TERMINAL, before, v));
+    // an owned terminal with a turn running. A screen that is not the run's state now: refused
+    let (run, v) = working(&ctx);
+    assert_eq!((stop(&p, &run, v - 1, "st-2").status, dispatched()), (Status::Expired, before));
+    // the state the phone was shown: claimed, and sent to the terminal once
+    let r = stop(&p, &run, v, "st-3");
+    assert_eq!((r.status, dispatched(), version(&run)), (Status::Unavailable, before + 1, v + 1), "the terminal is not there: {r:?}");
+    // a second tap on the same screen, where another Ctrl+C would exit the tool
+    assert_eq!((stop(&p, &run, v, "st-4").status, dispatched()), (Status::Expired, before + 1));
+    // the same action again is its receipt
+    assert_eq!((stop(&p, &run, v, "st-3"), dispatched()), (r, before + 1));
+    // at its prompt there is nothing to stop
+    ctx.db.with(|c| Ok(c.execute("update run_state set state = 'done' where run = ?", [&run])?)).unwrap();
+    let r = stop(&p, &run, v + 1, "st-5");
+    assert_eq!((r.status, r.detail.as_str(), dispatched()), (Status::Unavailable, super::actions::AT_PROMPT, before + 1));
+    assert_eq!(super::actions::no_stop(true, "waiting"), None, "a request that waits is a turn to stop");
+    // Stop needs Control and not Transcripts: that a session runs is a summary
+    ctx.db.with(|c| Ok(c.execute("update run_state set state = 'working' where run = ?", [&run])?)).unwrap();
+    crate::phones::set_grants(&ctx, &p.id, &json!({"transcripts": false})).unwrap();
+    let p = crate::phones::get(&ctx, &p.id).unwrap().unwrap();
+    assert_eq!((stop(&p, &run, v + 1, "st-6").status, dispatched()), (Status::Unavailable, before + 2), "dispatched without Transcripts");
+    crate::phones::set_grants(&ctx, &p.id, &json!({"control": false})).unwrap();
+    let r = stop(&p, &run, v + 2, "st-7");
+    assert_eq!((r.status, r.detail.as_str(), dispatched()), (Status::Unavailable, super::actions::NO_CONTROL, before + 2));
+    // the list says the same of each run
+    let s = crate::model::SessionMeta::default();
+    let runs = crate::hooks::runs(&ctx).unwrap();
+    let may = |run: &str| super::session_actions(&enrolled(&ctx, true), &s, runs.iter().find(|r| r.run == run)).stop;
+    assert_eq!((may(&other).reason.as_deref(), may(&run).ok, may("gone").reason.as_deref()), (Some(super::actions::NO_TERMINAL), true, Some(super::actions::NOT_RUNNING)));
+    let p = crate::phones::get(&ctx, &p.id).unwrap().unwrap();
+    assert!(super::session_actions(&p, &s, runs.iter().find(|r| r.run == run)).stop.reason.is_some_and(|w| w.contains("Control")));
+    // and answers go on as before
     let (run, ask, v) = waiting(&ctx, 60_000);
-    let r = super::actions::act(&ctx, &p, &answer(&run, &ask, v, "off-3")).unwrap();
+    let r = super::actions::act(&ctx, &enrolled(&ctx, true), &answer(&run, &ask, v, "st-8")).unwrap();
     assert_eq!(r.status, Status::Accepted, "answers are not affected");
+}
+
+/// A phone's reply is a message to its session, sent as `hrm tell` sends one and marked as the owner's, through the
+/// phone. Its receipt follows the message. A session Harness Manager cannot hand a message to refuses it.
+#[test]
+fn a_phones_reply_is_a_message_to_its_session_and_its_receipt_follows_it() {
+    let t = tempfile::tempdir().unwrap();
+    let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+    claude_account(&ctx);
+    let cwd = t.path().join("p");
+    std::fs::create_dir_all(&cwd).unwrap();
+    session_file(&ctx, &cwd, "r1", "hello");
+    crate::index::refresh(&ctx, crate::index::Scope::All).unwrap();
+    let p = enrolled(&ctx, true);
+    let key = "claude/claude-main/r1";
+    let act = |p: &crate::phones::Phone, a: &Action| super::actions::act(&ctx, p, a).unwrap();
+    let mail = || crate::mail::list(&ctx, Some(key)).unwrap();
+    let r = act(&p, &reply_to(key, "rp-1", "run the tests"));
+    assert_eq!((r.status, r.delivery.as_deref()), (Status::Accepted, Some("queued")), "{r:?}");
+    assert!(r.detail.starts_with("Waiting for the session."), "{r:?}");
+    let m = mail();
+    assert_eq!((m.len(), m[0].text.as_str(), m[0].from.as_str(), m[0].from_label.as_str(), m[0].route.as_str()), (1, "run the tests", "", "you, from your phone Pixel", "hook"));
+    // the same action again (a receipt that was lost on the way) is its receipt: no second message
+    assert_eq!((act(&p, &reply_to(key, "rp-1", "run the tests")), mail().len()), (r, 1));
+    // the session's hook takes the message: the receipt says so when it is asked again
+    ctx.db.with(|c| Ok(crate::mail::take(c, key, "hook")?)).unwrap();
+    let now = super::actions::stored(&ctx, "rp-1").unwrap().unwrap().2;
+    assert_eq!((now.status, now.delivery.as_deref(), now.detail.as_str()), (Status::Accepted, Some("delivered"), "Delivered to the session."));
+    // a message nobody took in its day
+    act(&p, &reply_to(key, "rp-2", "and commit"));
+    ctx.db.with(|c| Ok(c.execute("update mail set state = 'expired' where state = 'queued'", [])?)).unwrap();
+    let late = super::actions::stored(&ctx, "rp-2").unwrap().unwrap().2;
+    assert_eq!((late.status, late.delivery.as_deref()), (Status::Expired, Some("expired")));
+    // a tool Harness Manager cannot hand a message to: refused before anything is kept or sent
+    let before = dispatched();
+    let r = act(&p, &reply_to("opencode/oc/x1", "rp-3", "hi"));
+    assert!(r.status == Status::Unavailable && r.detail.contains("take no messages yet") && dispatched() == before, "{r:?}");
+    let mut other = crate::model::SessionMeta { harness: "opencode".into(), ..Default::default() };
+    assert_eq!(super::session_actions(&p, &other, None).reply, companion_proto::api::Allowed { ok: false, reason: Some(r.detail.clone()) }, "and the list says so first");
+    other.harness = "codex".into();
+    assert!(super::session_actions(&p, &other, None).reply.ok);
+    other.archived = true;
+    assert!(!super::session_actions(&p, &other, None).reply.ok, "an archived session takes none");
+    // no such session, no text, no session named: refused with the reason
+    for (a, why) in [(reply_to("claude/claude-main/nope", "rp-4", "hi"), "no session nope"), (reply_to(key, "rp-5", "  "), "the message is empty"), (act_now(ActionKind::Reply, "", 0, "rp-6", json!({"text": "hi"})), "a reply names its session")] {
+        let r = act(&p, &a);
+        assert!(r.status == Status::Unavailable && r.detail.contains(why) && r.delivery.is_none(), "{r:?}");
+    }
+    // a phone writes only into what it can read, and only with Control
+    for (grant, why) in [("transcripts", super::actions::NO_TRANSCRIPTS), ("control", super::actions::NO_CONTROL)] {
+        crate::phones::set_grants(&ctx, &p.id, &json!({grant: false})).unwrap();
+        let p = crate::phones::get(&ctx, &p.id).unwrap().unwrap();
+        let r = act(&p, &reply_to(key, &format!("rp-{grant}"), "hi"));
+        assert_eq!((r.status, r.detail.as_str()), (Status::Unavailable, why));
+        assert!(!super::session_actions(&p, &crate::model::SessionMeta { harness: "claude".into(), ..Default::default() }, None).reply.ok);
+    }
+    assert_eq!(mail().len(), 2, "nothing else was kept");
+}
+
+/// A switch at a limit is told on the events socket as `changed`, and the overview the phone then reads lists it:
+/// what moved, or why a session stayed.
+#[test]
+fn a_switch_at_a_limit_tells_the_listening_phone_and_is_in_the_overview() {
+    let t = tempfile::tempdir().unwrap();
+    let d = desk(t.path(), "A");
+    let rt = phone_rt();
+    let p = pair(&rt, &d, json!({}));
+    assert!(rt.block_on(p.c.overview()).unwrap().switches.is_empty());
+    rt.block_on(async {
+        let mut ev = p.c.events().await.unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(5), ev.next()).await.unwrap().unwrap().unwrap();
+        assert_eq!(first.0.kind, "needs");
+        let ctx = d.ctx.clone();
+        tokio::task::spawn_blocking(move || {
+            ctx.db.event("ok", "switch", "Work reached its limit. Session s1 continues as Spare in a new terminal.").unwrap();
+            ctx.db.event("warn", "switch", "Spare reached its limit. No other Claude Code account has room, so session s2 stays with Spare.").unwrap();
+        }).await.unwrap();
+        let told = tokio::time::timeout(Duration::from_secs(5), async { loop { if let Some(Ok((_, Update::Changed))) = ev.next().await { return; } } }).await;
+        assert!(told.is_ok(), "no `changed` after the switch");
+    });
+    let o = rt.block_on(p.c.overview()).unwrap();
+    assert_eq!(o.switches.iter().map(|s| (s.switched, s.text.starts_with("Work"))).collect::<Vec<_>>(), vec![(true, true), (false, false)]);
 }
 
 /// Final check: a phone answers a request within 300 s of its opening, though the desktop waits as long as it is set
