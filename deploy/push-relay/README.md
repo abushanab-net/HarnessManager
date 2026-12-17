@@ -68,7 +68,8 @@ A release tag `vX.Y.Z` publishes `ghcr.io/abushanab-net/hrm-push-relay:X.Y.Z` an
 
 On Kubernetes the relay is one Deployment with exactly one replica (`strategy: Recreate`), because the replay window and the rate limits live in that one process and its SQLite file:
 
-- Image `ghcr.io/abushanab-net/hrm-push-relay:X.Y.Z`, container port 8788, user 65532, a read-only root filesystem.
+- Image `ghcr.io/abushanab-net/hrm-push-relay:X.Y.Z`, container port 8788, a read-only root filesystem, all capabilities dropped.
+- It runs as user 65532. Set `fsGroup: 65532` so that user can write the volume.
 - A 1 Gi volume at `/data` for `push.db`.
 - A Secret mounted read-only at `/etc/hrm-push` with `config.json` (from `config.example.json`), `relay.key` (`openssl rand -hex 32`, made once and kept) and `firebase.json` (the service-account key below).
 - Liveness and readiness: `GET /health` answers `ok`.
