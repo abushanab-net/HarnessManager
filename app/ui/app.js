@@ -85,6 +85,8 @@ setInterval(async () => { if (S.route.view === 'accounts' && !document.getElemen
 const needsRedraw = () => { if (['home', 'session'].includes(S.route.view) && !editing()) render(true); };
 call('needs').then((l) => drawNeeds(l, needsRedraw)).catch(() => {});
 if (ev) ev.listen('needs', (e) => drawNeeds(e.payload, needsRedraw));
+// a session that stopped at its account's limit: where it continues, or why it stays (switch.rs)
+if (ev) ev.listen('switched', (e) => toast(e.payload.text, !e.payload.ok));
 
 // the limits popup by the tray icon opens this window at an account
 if (ev) ev.listen('navigate', (e) => { location.hash = e.payload; });
