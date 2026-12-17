@@ -17,6 +17,7 @@ fn alert(kind: Kind) -> Option<&'static str> {
         Kind::Needs => Some("A session needs you"),
         Kind::Low => Some("An account is running low"),
         Kind::Reset => Some("An account has room again"),
+        Kind::Switch => Some("A session moved to another account"),
         Kind::Live => None,
     }
 }
@@ -117,11 +118,11 @@ async fn forget_rejected_login(cache: &Mutex<Option<(u64, String)>>, used: &str,
 }
 
 /// Data only: the app shows the alert itself, under the rules kept on the phone (which kinds, quiet hours). A request
-/// is worth waking the phone for and is stale in a minute; a limit can wait for the phone's next wake.
+/// is worth waking the phone for and is stale in a minute; a limit or a switch can wait for the phone's next wake.
 fn fcm_message(token: &str, kind: Kind, collapse: &str) -> Value {
     let (priority, ttl) = match kind {
         Kind::Needs | Kind::Live => ("HIGH", "60s"),
-        Kind::Low | Kind::Reset => ("NORMAL", "3600s"),
+        Kind::Low | Kind::Reset | Kind::Switch => ("NORMAL", "3600s"),
     };
     json!({"message":{"token":token, "android":{"collapse_key":collapse,"priority":priority,"ttl":ttl}, "data":{"kind":kind.name()}}})
 }
@@ -280,6 +281,7 @@ mod tests {
             (Kind::Live, "live", "HIGH", "60s"),
             (Kind::Low, "low", "NORMAL", "3600s"),
             (Kind::Reset, "reset", "NORMAL", "3600s"),
+            (Kind::Switch, "switch", "NORMAL", "3600s"),
         ] {
             assert_eq!(
                 fcm_message("device", kind, "opaque"),
@@ -290,6 +292,7 @@ mod tests {
             (Kind::Needs, "A session needs you"),
             (Kind::Low, "An account is running low"),
             (Kind::Reset, "An account has room again"),
+            (Kind::Switch, "A session moved to another account"),
         ] {
             assert_eq!(apns_message(kind, 123), (TOPIC, "alert", json!({"aps":{"alert":text}})));
         }
