@@ -120,7 +120,7 @@ pub fn answer(ctx: &Ctx, req: &Value, me: impl Fn(&Ctx) -> Option<String>) -> Op
             "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": INSTRUCTIONS})),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
-        "tools/call" => Ok(match { retry(ctx); call(ctx, req["params"]["name"].as_str().unwrap_or(""), &req["params"]["arguments"], &me) } {
+        "tools/call" => Ok(match call(ctx, req["params"]["name"].as_str().unwrap_or(""), &req["params"]["arguments"], &me) {
             // on one line: the model pays for every space and line break of an indented answer
             Ok(v) => json!({"content": [{"type": "text", "text": serde_json::to_string(&v).unwrap_or_default()}]}),
             Err(e) => json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true}),
@@ -134,6 +134,7 @@ pub fn answer(ctx: &Ctx, req: &Value, me: impl Fn(&Ctx) -> Option<String>) -> Op
 }
 
 fn call(ctx: &Ctx, name: &str, args: &Value, me: &impl Fn(&Ctx) -> Option<String>) -> Result<Value> {
+    retry(ctx);
     // why it is not known, in the words of `who`: a call here carries no thread, as the one that just failed
     let Some(me) = me(ctx) else { return Err(who(ctx, &std::env::var(crate::hooks::RUN_VAR).unwrap_or_default(), None).err().unwrap_or_else(|| anyhow::anyhow!("no session"))) };
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
