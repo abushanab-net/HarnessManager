@@ -18,6 +18,7 @@
 param(
   [string]$ProjectId = "",
   [string]$OutDir = (Join-Path $HOME ".hrm-push"),
+  [string]$KeyFile = "",
   [switch]$SkipSecrets
 )
 $ErrorActionPreference = "Stop"
@@ -25,20 +26,20 @@ $Package = "net.abushanab.harnessmanager"
 $Repos = @("abushanab-net/HarnessManager-mobile", "abushanab-net/HarnessManager")
 
 function Invoke-Firebase([string[]]$FbArgs) {
-  $out = & npx -y firebase-tools@latest @FbArgs --non-interactive 2>&1
+  $out = & npx -y firebase-tools @FbArgs --non-interactive 2>&1 | Where-Object { "$_" -notmatch "^npm (warn|notice)" }
   if ($LASTEXITCODE -ne 0) { throw "firebase $($FbArgs -join ' ') failed:`n$($out -join "`n")" }
   return ($out -join "`n")
 }
 function Invoke-FirebaseJson([string[]]$FbArgs) {
   $text = Invoke-Firebase ($FbArgs + "--json")
-  # npx may print notices before the JSON
-  return ($text.Substring($text.IndexOf("{")) | ConvertFrom-Json).result
+  # npx may print notices before the JSON, and the CLI a progress line after it
+  return ($text.Substring($text.IndexOf("{"), $text.LastIndexOf("}") - $text.IndexOf("{") + 1) | ConvertFrom-Json).result
 }
 
 # 0. signed in?
 $who = Invoke-Firebase @("login:list")
-if ($who -notmatch "@") { throw "Not signed in. Run first:  npx -y firebase-tools login" }
-Write-Host "Signed in: $(($who -split "`n" | Select-String '@' | Select-Object -First 1).ToString().Trim())"
+if ($who -notmatch "Logged in as (\S+)") { throw "Not signed in. Run first:  npx -y firebase-tools login" }
+Write-Host "Signed in as $($Matches[1])"
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 # only you can read the folder
@@ -64,24 +65,30 @@ if (-not $app) {
   $app = Invoke-FirebaseJson @("apps:create", "ANDROID", "Harness Manager", "--package-name", $Package, "--project", $ProjectId)
 }
 $gs = Join-Path $OutDir "google-services.json"
+Remove-Item $gs -ErrorAction SilentlyContinue  # the CLI refuses to overwrite it
 Invoke-Firebase @("apps:sdkconfig", "ANDROID", $app.appId, "--project", $ProjectId, "--out", $gs) | Out-Null
 if ((Get-Content $gs -Raw | ConvertFrom-Json).project_info.project_id -ne $ProjectId) { throw "google-services.json does not name $ProjectId" }
 Write-Host "google-services.json saved."
 
 # 3. the service-account key: the CLI cannot make one, so the console does
 $fj = Join-Path $OutDir "firebase.json"
-if (-not (Test-Path $fj)) {
+if (-not (Test-Path $fj) -and $KeyFile) { $f = Get-Item $KeyFile }
+elseif (-not (Test-Path $fj)) {
   $url = "https://console.firebase.google.com/project/$ProjectId/settings/serviceaccounts/adminsdk"
   Write-Host "`nIn the page that opens, press 'Generate new private key', then 'Generate key'. Waiting for the file in Downloads (10 minutes) ..."
   $since = Get-Date
   Start-Process $url
-  $downloads = Join-Path $HOME "Downloads"
+  # the Downloads folder Windows uses, which may have been moved off the profile
+  $downloads = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" -ErrorAction SilentlyContinue)."{374DE290-123F-4565-9164-39C4925E467B}"
+  $downloads = if ($downloads) { [Environment]::ExpandEnvironmentVariables($downloads) } else { Join-Path $HOME "Downloads" }
   $deadline = (Get-Date).AddMinutes(10)
   do {
     Start-Sleep 2
     $f = Get-ChildItem $downloads -Filter "$ProjectId-firebase-adminsdk-*.json" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   } until ($f -or (Get-Date) -gt $deadline)
-  if (-not $f) { throw "No key arrived. Download it from $url, then run this again." }
+  if (-not $f) { throw "No key arrived in $downloads. Download it from $url, then run this again with -KeyFile <path>." }
+}
+if (-not (Test-Path $fj)) {
   $k = Get-Content $f.FullName -Raw | ConvertFrom-Json
   if ($k.type -ne "service_account" -or $k.project_id -ne $ProjectId) { throw "$($f.Name) is not a service-account key of $ProjectId" }
   Move-Item $f.FullName $fj
@@ -108,7 +115,7 @@ if (-not $SkipSecrets) {
 $wt = Join-Path (Split-Path (Split-Path (Split-Path $PSScriptRoot))) "HarnessManager-mobile-wt"
 foreach ($d in (Get-ChildItem $wt -Directory -ErrorAction SilentlyContinue)) {
   $target = Join-Path $d.FullName "android\app\google-services.json"
-  git -C $d.FullName check-ignore -q "android/app/google-services.json"
+  git -C $d.FullName check-ignore -q "android/app/google-services.json" 2>$null
   if ($LASTEXITCODE -eq 0) { Copy-Item $gs $target -Force; Write-Host "Copied into $($d.Name)" }
 }
 
