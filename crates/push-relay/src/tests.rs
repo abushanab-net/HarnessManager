@@ -195,3 +195,20 @@ async fn bad_auth_is_limited_across_wakes_and_deletes() {
     assert_eq!(status(s.wake(&r, "wake", now_ms())).await, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(s.sends.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn a_phone_registers_as_the_app_does_and_its_computer_wakes_it_for_each_kind() {
+    let s = Server::start().await;
+    // the app's own call (companion-proto, through the bridge), not this file's helper
+    let r = push::register(&s.url, "android", "fcm-token").await.unwrap();
+    assert_eq!((r.relay_handle.len(), r.secret.len()), (48, 64));
+    for (n, kind) in ["needs", "low", "reset", "live"].into_iter().enumerate() {
+        let body = json!({"relay_handle":r.relay_handle,"kind":kind,"collapse_id":format!("c{n}")}).to_string();
+        assert_eq!(status(s.signed(&r, Method::POST, push::WAKE_PATH, now_ms(), &body)).await, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(s.sends.load(Ordering::SeqCst), 4);
+    let body = json!({"relay_handle":r.relay_handle,"kind":"finished","collapse_id":"x"}).to_string();
+    assert_eq!(status(s.signed(&r, Method::POST, push::WAKE_PATH, now_ms(), &body)).await, StatusCode::BAD_REQUEST);
+    assert!(push::register("http://example.com", "android", "t").await.is_err(), "plain HTTP goes only to a private address");
+    assert!(push::register(&s.url, "windows", "t").await.is_err());
+}

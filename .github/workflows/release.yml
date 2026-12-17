@@ -230,6 +230,28 @@ jobs:
           docker push "$image:$v"
           docker push "$image:latest"
 
+  push-relay:
+    # the phone push relay's image, ghcr.io/<owner>/hrm-push-relay:<X.Y.Z> and :latest, built as the hub's is and on
+    # the same home office runners. It holds no secret: the relay reads its signing key and the Firebase and Apple
+    # keys from the files its config names, mounted where it runs (deploy/push-relay/README.md)
+    needs: build
+    runs-on: homek8-general
+    permissions: { contents: read, packages: write }
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: { clean: false }
+      - name: Build and push
+        shell: bash
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          image="ghcr.io/${GH_REPO,,}"; image="${image%/*}/hrm-push-relay"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -f deploy/push-relay/Dockerfile -t "$image:$v" -t "$image:latest" .
+          docker push "$image:$v"
+          docker push "$image:latest"
+
   android:
     # the phone app, built from the private app repository at the same tag (read through a read-only deploy key)
     # and signed with its release key: harness-manager-android-<version>-<abi>.apk and android.json, which the
@@ -271,6 +293,13 @@ jobs:
           pubspec=$(sed -n 's/^version: *//p' "$RUNNER_TEMP/app/pubspec.yaml" | tr -d '\r')
           [ "$pubspec" = "$version+$code" ] || { echo "::error::$APP_REPO $TAG has version $pubspec in pubspec.yaml; it must be $version+$code"; exit 1; }
           { echo "VERSION=$version"; echo "BUILD_NUMBER=$code"; echo "RELEASE_ID=$RELEASE_ID"; } >> "$GITHUB_ENV"
+      # push alerts: the owner's Firebase project file for the app's build, from a secret and in no repository.
+      # Without the secret the APKs are built with push off
+      - name: Firebase project file
+        working-directory: ${{ runner.temp }}/app
+        env: { GOOGLE_SERVICES_JSON: '${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}' }
+        run: |
+          [ -z "$GOOGLE_SERVICES_JSON" ] || printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
       - name: Keystore
         env: { KEYSTORE_BASE64: '${{ secrets.ANDROID_KEYSTORE_BASE64 }}' }
         run: |

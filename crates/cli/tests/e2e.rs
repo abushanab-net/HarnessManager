@@ -1753,3 +1753,111 @@ fn hub_leave_with_no_answer_says_unconfirmed_and_plain_status_repeats_it() {
     assert!(e.json(&["hub", "status"])["leave_owed"].as_str().is_some_and(|o| o.contains("not confirmed")));
     let _ = hrm_core::secrets::delete(&target);
 }
+
+/// What `hrm run <account>` prints on standard error, with the fake tool writing `log` into a session's log and
+/// staying open for `hold_ms`, as a session that sits at its prompt; the limit watcher looks every 200 ms.
+fn run_at_a_limit(e: &Env, account: &str, args: &[&str], cwd: &Path, hook: Option<Value>, log: Option<Value>, hold_ms: u32) -> String {
+    let mut a = vec!["run", account];
+    if !args.is_empty() { a.push("--"); a.extend(args); }
+    let mut c = e.cmd(&a);
+    c.current_dir(cwd).env("HRM_SWITCH_POLL_MS", "200").env("FAKE_HOLD_MS", hold_ms.to_string()).stdin(std::process::Stdio::null());
+    if let Some(h) = hook { c.env("FAKE_HOOK", h.to_string()); }
+    if let Some(l) = log { c.env("FAKE_LOG", l.to_string()); }
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+#[test]
+fn a_claude_code_session_that_stops_at_its_accounts_limit_continues_as_the_next_account_with_room_once_and_said() {
+    let e = Env::new();
+    // two subscriptions the fake signs in, each with room by its cached limits (59% of the week left)
+    e.ok(&["add", "work", "--email", "work@example.net"]);
+    e.ok(&["add", "spare", "--email", "spare@example.net"]);
+    let app = e.home.join("Projects").join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let cwd = app.display().to_string();
+    let dir: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    // the turn Claude Code 2.1.3xx records when Anthropic refuses it at the plan's limit, written while this run is open
+    let refused = |id: &str| {
+        let ts = (chrono::Utc::now() + chrono::Duration::seconds(3)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        json!({"file": format!("projects/{dir}/{id}.jsonl"), "lines": [
+            {"type": "user", "sessionId": id, "cwd": cwd, "timestamp": ts, "message": {"role": "user", "content": "Add a backup target"}},
+            {"type": "assistant", "sessionId": id, "cwd": cwd, "timestamp": ts, "isApiErrorMessage": true, "error": "rate_limit", "apiError": "usage_limit_reached", "apiErrorStatus": 429,
+                "quotaLimits": {"status": "rejected", "resetsAt": chrono::Utc::now().timestamp() + 7200, "rateLimitType": "five_hour"},
+                "message": {"model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": "You've hit your limit"}]}}]})
+    };
+    let prompt = |id: &str| json!({"hook_event_name": "UserPromptSubmit", "session_id": id, "cwd": cwd});
+
+    // off (the default): the session stays at its limit, and nothing is said
+    assert_eq!(e.ok(&["settings", "switch_at_limit"]).trim(), "false");
+    let said = run_at_a_limit(&e, "work", &[], &app, Some(prompt("s-0")), Some(refused("s-0")), 1500);
+    assert!(e.terminals().is_empty() && !said.contains("Harness Manager"), "{said}");
+
+    // on: the same session resumes as the other account in a new terminal, in its folder, and the first terminal says so once its tool has left
+    e.ok(&["settings", "switch_at_limit", "true"]);
+    let said = run_at_a_limit(&e, "work", &[], &app, Some(prompt("s-1")), Some(refused("s-1")), 6000);
+    let copy = e.home.join(".claude-spare").join("projects").join(&dir).join("s-1.jsonl");
+    let t = e.terminals();
+    assert_eq!(t.len(), 1, "one switch for one limit: {t:?}\n{said}");
+    assert_eq!(t[0]["args"], json!(["run", "spare", "--", "--dangerously-skip-permissions", "--resume", copy.display().to_string(), "--fork-session"]));
+    assert_eq!(t[0]["cwd"], json!(cwd));
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(e.home.join(".claude-work").join("projects").join(&dir).join("s-1.jsonl")).unwrap(), "the copy holds the conversation; the original stays");
+    let line = said.lines().find(|l| l.starts_with("Harness Manager: ")).unwrap_or_else(|| panic!("nothing said: {said}"));
+    assert!(line.starts_with("Harness Manager: work reached its limit (resets ") && line.ends_with("). Session s-1 continues as spare in a new terminal. Most room: 59% of its week left."), "{line}");
+    // kept: an event, and on the session under its new account
+    let c = rusqlite::Connection::open(e.data.join("hm.db")).unwrap();
+    let events: Vec<(String, String)> = c.prepare("select level, text from events where kind = 'switch'").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(events, vec![("ok".to_string(), line["Harness Manager: ".len()..].to_string())]);
+    let sessions = e.json(&["sessions", "--profile", "spare"]);
+    assert!(sessions.to_string().contains(r#""continued_from":"account work""#), "{sessions}");
+
+    // the new terminal says where its session came from, once; it ends with the first account's refusal, which is
+    // not this run's: nothing switches back
+    let resume = ["--resume", &copy.display().to_string(), "--fork-session"];
+    let said = run_at_a_limit(&e, "spare", &resume, &app, Some(prompt("s-1")), None, 1500);
+    assert_eq!(said.lines().filter(|l| l.starts_with("Harness Manager: ")).collect::<Vec<_>>(), vec!["Harness Manager: Continued from work, which reached its limit. This session now runs as spare."]);
+    assert!(!run_at_a_limit(&e, "spare", &resume, &app, None, None, 0).contains("Harness Manager"), "said once");
+    assert_eq!(e.terminals().len(), 1);
+
+    // the account that just took a session over reaches its own limit: no second switch so soon, and that is said
+    let said = run_at_a_limit(&e, "spare", &[], &app, Some(prompt("s-2")), Some(refused("s-2")), 4000);
+    assert!(said.contains("min after it took a session over. Harness Manager does not switch again within 15 minutes, so session s-2 stays with spare."), "{said}");
+    assert_eq!(e.terminals().len(), 1);
+
+    // a run with no terminal session (-p) is left to its caller, and so is the tool started without hrm run
+    assert!(!run_at_a_limit(&e, "work", &["-p", "hi"], &app, Some(prompt("s-3")), Some(refused("s-3")), 1500).contains("Harness Manager"));
+    let fake = Command::new(e.bin.join("claude.exe")).env("CLAUDE_CONFIG_DIR", e.home.join(".claude-work")).env("FAKE_LOG", refused("s-4").to_string()).env("FAKE_HOLD_MS", "1500")
+        .env("HRM_HOME", &e.data).env("FAKE_RUN_LOG", &e.run_log).env_remove("HRM_RUN").output().unwrap();
+    assert!(fake.status.success());
+    assert_eq!(e.terminals().len(), 1);
+}
+
+#[test]
+fn a_codex_session_whose_newest_reading_has_a_window_used_up_continues_as_the_other_codex_account() {
+    let e = Env::new();
+    e.ok(&["add", "cx", "--harness", "codex"]);
+    e.ok(&["add", "cy", "--harness", "codex"]);
+    // a Claude Code account with room is never the next account of a Codex session
+    e.ok(&["add", "claude-spare"]);
+    let app = e.home.join("Projects").join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let cwd = app.display().to_string();
+    let reading = |ts: &str, used: i64| json!({"type": "event_msg", "timestamp": ts, "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 520}},
+        "rate_limits": {"primary": {"used_percent": used, "window_minutes": 300, "resets_at": chrono::Utc::now().timestamp() + 7200}, "secondary": {"used_percent": 30, "window_minutes": 10080, "resets_at": 4102444800i64}}}});
+    // cy's limits as its last session left them: room
+    write(&e.home.join(".codex-cy").join("sessions").join("2026").join("12").join("01").join("rollout-2026-12-01T10-00-00-old.jsonl"), &jsonl(&[reading(&now_iso(), 20)]));
+    let ts = (chrono::Utc::now() + chrono::Duration::seconds(3)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let rollout = json!({"file": "sessions/2026/12/17/rollout-2026-12-17T10-00-00-c9.jsonl", "lines": [
+        {"type": "session_meta", "timestamp": ts, "payload": {"id": "c9", "cwd": cwd}},
+        {"type": "event_msg", "timestamp": ts, "payload": {"type": "user_message", "message": "Bump ArgoCD"}},
+        reading(&ts, 100)]});
+    e.ok(&["settings", "switch_at_limit", "true"]);
+    // Codex runs without hooks: its session is the newest rollout of the account written in this folder since the run started
+    let said = run_at_a_limit(&e, "cx", &[], &app, None, Some(rollout), 6000);
+    let t = e.terminals();
+    assert_eq!(t.len(), 1, "{t:?}\n{said}");
+    assert_eq!(t[0]["args"], json!(["run", "cy", "--", "--dangerously-bypass-approvals-and-sandbox", "-C", cwd, "resume", "c9"]));
+    assert!(e.home.join(".codex-cy").join("sessions").join("2026").join("12").join("17").join("rollout-2026-12-17T10-00-00-c9.jsonl").exists());
+    assert!(said.contains("). Session c9 continues as cy in a new terminal. Most room: 70% of its week left."), "{said}");
+}
