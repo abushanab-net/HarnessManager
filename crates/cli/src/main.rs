@@ -350,6 +350,9 @@ enum PhonesCmd {
     Pair {
         /// A name or address for the code's host instead of this computer's name (a VPN name, an IP)
         #[arg(long)] host: Option<String>,
+        /// Invite the phone through your hub instead (ten minutes), so it also reaches this computer's limits and
+        /// requests away from home. Experimental: turns on phones through the hub on this computer
+        #[arg(long, conflicts_with = "host")] hub: bool,
     },
     /// Change what a phone may do, each on or off; what is not given stays
     Grants {
@@ -1311,7 +1314,8 @@ fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
             println!("  connection  {}\n  hub         {}\n  push        {}", ack(&r["acks"]["connection"]), ack(&r["acks"]["hub"]), ack(&r["acks"]["push"]));
             Ok(0)
         }
-        PhonesCmd::Pair { host } => {
+        PhonesCmd::Pair { hub: true, .. } => phones_pair_hub(ctx),
+        PhonesCmd::Pair { host, .. } => {
             use qrcode::render::unicode::Dense1x2;
             use std::io::Write;
             let (rt, ctx) = peers_runtime(ctx)?;
@@ -1369,6 +1373,51 @@ fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
             Ok(code)
         }
     }
+}
+
+/// `hrm phones pair --hub`: an invite through the owner's hub. The phone it pairs reaches this computer directly
+/// when it can, and its limits and requests through the hub when it cannot. The app, running, serves that mailbox.
+fn phones_pair_hub(ctx: Ctx) -> Result<i32> {
+    use qrcode::render::unicode::Dense1x2;
+    if ctx.settings.hub_url.is_empty() { bail!("this computer is on no hub; join one first (hrm hub join)"); }
+    // experimental and off until chosen: asking for a hub invite is choosing it
+    let ctx = std::sync::Arc::new(if ctx.settings.phones_via_hub { ctx } else { hrm_core::journal::configure(&ctx.data, &ctx.home, &serde_json::json!({"phones_via_hub": true}))? });
+    let h = hrm_core::companion::mailbox::pair_start(ctx, std::sync::Arc::new(|_: &str, _| {}))?;
+    let v = h.status();
+    println!("{}", qrcode::QrCode::new(v["qr"].as_str().unwrap_or(""))?.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build());
+    println!("code     {}", fmt_code(v["code"].as_str().unwrap_or("")));
+    println!("hub      {}", v["hub_url"].as_str().unwrap_or(""));
+    println!("On the phone: Harness Manager > Connect through my hub, then scan the code, or type the six digits and the hub's address.");
+    println!("waiting ten minutes for the phone");
+    let code = loop {
+        let st = h.status();
+        match st["state"].as_str() {
+            Some("waiting") => {}
+            Some("confirm") => {
+                let words: Vec<&str> = st["words"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect();
+                println!("\n{} ({}) wants access.", st["phone"]["name"].as_str().unwrap_or("A phone"), st["phone"]["platform"].as_str().unwrap_or("phone"));
+                println!("Check the phone shows the same words:   {}\n", words.join("   "));
+                let grants = serde_json::json!({
+                    "summaries": ask_yes("Summaries: limits, usage, and that a request waits (not what it asks)?", true)?,
+                    "transcripts": ask_yes("Transcripts: what sessions said and did, and what a request asks?", true)?,
+                    "control": ask_yes("Control: answer requests (needs Transcripts too)?", false)?,
+                });
+                let r = if ask_yes("Do the words match? Approve this phone?", false)? { h.approve(serde_json::from_value(grants)?)? } else { h.refuse()? };
+                // the invite stays until the phone read the decision from the hub
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !h.ended() && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(200)); }
+                match r["state"].as_str() {
+                    Some("paired") => { println!("paired with {} through the hub; keep the app running here so the phone gets its limits and requests", r["phone"]["name"].as_str().unwrap_or("the phone")); break 0 }
+                    _ => { println!("refused: the phone gets nothing from this computer"); break 1 }
+                }
+            }
+            Some("failed") => { eprintln!("{}", st["error"].as_str().unwrap_or("the pairing failed")); break 1 }
+            _ => { eprintln!("the invite expired"); break 1 }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    h.cancel();
+    Ok(code)
 }
 
 /// The direct connection's runtime for one CLI command, bound to every interface; the setting is turned on.
