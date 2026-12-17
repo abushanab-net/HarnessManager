@@ -8,7 +8,7 @@
 //! How a limit is told, per tool (neither exits at a limit, so the exit code says nothing):
 //! - Claude Code writes the refusal into the session's log as its last message: a synthetic assistant entry with
 //!   `isApiErrorMessage`, `error: "rate_limit"` and Anthropic's `quotaLimits` (`status: "rejected"`, `resetsAt`).
-//!   Its Stop hook does not fire on a failed turn, so the run's state never says it.
+//!   The hooks Harness Manager starts it with say that a turn ended, never why, so the run's state cannot say it.
 //! - Codex writes the account's `rate_limits` into the session's rollout after each answer (the reading its limits
 //!   come from): the newest one of this run, with a window used up that has not reset yet.
 //!
