@@ -79,6 +79,13 @@ The relay must be reachable from the phones wherever they are and from each desk
 
 ## Owner credentials
 
+The owner's copies live in Infisical at secrets.example.com, project `your-project`, environment `prod`, in the same layout as the other apps on the home cluster:
+
+- `/apps/harness-manager/push-relay`: `FIREBASE_SERVICE_ACCOUNT_JSON` (becomes `firebase.json`), `RELAY_SIGNING_KEY` (`relay.key`) and `RELAY_CONFIG_JSON` (`config.json`).
+- `/apps/harness-manager/android`: `GOOGLE_SERVICES_JSON`, which the phone builds read as the GitHub secret `ANDROID_GOOGLE_SERVICES_JSON`.
+
+The relay's Kubernetes Secret is built from the first folder. `setup-firebase.ps1` makes the files; after a new key or project, store them there again.
+
 The example starts without provider accounts. Health, registration and removal work in this configuration. A wake for an unconfigured provider returns HTTP 503 and keeps the registration.
 
 - **Firebase**. Create a Firebase project and add an Android app with the package name `net.abushanab.harnessmanager`. Its `google-services.json` goes into the phone app's build (the app repository's README says where). Enable Firebase Cloud Messaging HTTP v1 for the project. Supply a service-account JSON with permission `cloudmessaging.messages.create`. Set `fcm_service_account_file` to its mounted path, e.g. `"/etc/hrm-push/firebase.json"`. [Firebase authorization](https://firebase.google.com/docs/cloud-messaging/send/v1-api)
