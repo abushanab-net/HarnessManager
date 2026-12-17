@@ -14,7 +14,8 @@ pub struct Registration {
 }
 
 /// What a wake announces, and all it says: a request opened (`needs`), a Live Activity to refresh (`live`), a limit
-/// window under the low mark (`low`), a window that was low and has reset (`reset`).
+/// window under the low mark (`low`), a window that was low and has reset (`reset`), a session moved to another
+/// account at a limit (`switch`).
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -22,6 +23,7 @@ pub enum Kind {
     Live,
     Low,
     Reset,
+    Switch,
 }
 
 impl Kind {
@@ -32,6 +34,7 @@ impl Kind {
             Kind::Live => "live",
             Kind::Low => "low",
             Kind::Reset => "reset",
+            Kind::Switch => "switch",
         }
     }
 }
