@@ -325,10 +325,13 @@ static RUNS: Mutex<Vec<hrm_core::hooks::Run>> = Mutex::new(Vec::new());
 /// "Needs you": the few rows `hrm hook` writes, read every second; on a change the window is told and the tray
 /// says how many sessions wait, with an entry for each that brings its console to the front.
 fn watch_runs(app: tauri::AppHandle, st: Arc<AppState>) {
+    // what happened at a limit since the app started (switch.rs): the window says each once
+    let mut switched = hrm_core::util::now_ms();
     std::thread::spawn(move || loop {
         hrm_core::log::round("session states", || {
             let ctx = st.ctx();
             if let Err(e) = hrm_core::hooks::heartbeat(&ctx) { hrm_core::log::warn(&format!("session heartbeat: {e:#}")); }
+            for (ts, level, text) in hrm_core::switch::notices(&ctx, switched).unwrap_or_default() { switched = ts; let _ = app.emit("switched", json!({"text": text, "ok": level == "ok"})); }
             let Ok(now) = hrm_core::hooks::runs(&ctx) else { return };
             {
                 let mut last = RUNS.lock().unwrap_or_else(|e| e.into_inner());
