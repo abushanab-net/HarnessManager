@@ -202,11 +202,11 @@ async fn a_phone_registers_as_the_app_does_and_its_computer_wakes_it_for_each_ki
     // the app's own call (companion-proto, through the bridge), not this file's helper
     let r = push::register(&s.url, "android", "fcm-token").await.unwrap();
     assert_eq!((r.relay_handle.len(), r.secret.len()), (48, 64));
-    for (n, kind) in ["needs", "low", "reset", "live"].into_iter().enumerate() {
+    for (n, kind) in ["needs", "low", "reset", "switch", "live"].into_iter().enumerate() {
         let body = json!({"relay_handle":r.relay_handle,"kind":kind,"collapse_id":format!("c{n}")}).to_string();
         assert_eq!(status(s.signed(&r, Method::POST, push::WAKE_PATH, now_ms(), &body)).await, StatusCode::NO_CONTENT);
     }
-    assert_eq!(s.sends.load(Ordering::SeqCst), 4);
+    assert_eq!(s.sends.load(Ordering::SeqCst), 5);
     let body = json!({"relay_handle":r.relay_handle,"kind":"finished","collapse_id":"x"}).to_string();
     assert_eq!(status(s.signed(&r, Method::POST, push::WAKE_PATH, now_ms(), &body)).await, StatusCode::BAD_REQUEST);
     assert!(push::register("http://example.com", "android", "t").await.is_err(), "plain HTTP goes only to a private address");

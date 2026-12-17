@@ -3795,7 +3795,7 @@ description: Bulk skill ${i}
       assert.match(c.head, /iPhone 17\s+wants access · iOS/);
       assert.deepEqual(c.words, ['amber', 'otter', 'nine']);
       assert.deepEqual(c.grants, [true, true, false], 'Summaries and Transcripts on, Control off by default');
-      assert.match(c.control, /Answer requests \(with Transcripts\)\. Off unless you tick it\. Reply and Stop from a phone are not available yet\./, 'Control says what it allows, and that answering needs Transcripts');
+      assert.match(c.control, /Answer requests and reply to a session \(both with Transcripts\), and stop a running turn\. Off unless you tick it\./, 'Control says what it allows, and that answering and replying need Transcripts');
       assert.notEqual(c.used, 'none', 'the code is marked used');
       assert.deepEqual(c.acts, ['Refuse', 'Approve']);
       assert.equal(c.focus, 'phone-approve');

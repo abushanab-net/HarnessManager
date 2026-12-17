@@ -338,7 +338,15 @@ fn watch_runs(app: tauri::AppHandle, st: Arc<AppState>) {
                 let ctx = ctx.clone();
                 tauri::async_runtime::spawn(async move { if let Err(e) = hrm_core::companion::push::notify_limits(ctx).await { hrm_core::log::warn(&format!("limit alerts: {e:#}")); } });
             }
-            for (ts, level, text) in hrm_core::switch::notices(&ctx, switched).unwrap_or_default() { switched = ts; let _ = app.emit("switched", json!({"text": text, "ok": level == "ok"})); }
+            for (ts, level, text) in hrm_core::switch::notices(&ctx, switched).unwrap_or_default() {
+                switched = ts;
+                let _ = app.emit("switched", json!({"text": text, "ok": level == "ok"}));
+                // a session that moved wakes the phones; one that stayed is in the overview they read
+                if level == "ok" && !ctx.settings.push_relay_url.is_empty() {
+                    let ctx = ctx.clone();
+                    tauri::async_runtime::spawn(async move { if let Err(e) = hrm_core::companion::push::notify_switch(ctx, ts).await { hrm_core::log::warn(&format!("switch alert: {e:#}")); } });
+                }
+            }
             let Ok(now) = hrm_core::hooks::runs(&ctx) else { return };
             {
                 let mut last = RUNS.lock().unwrap_or_else(|e| e.into_inner());
