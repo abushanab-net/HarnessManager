@@ -1,10 +1,20 @@
-//! A phone's actions on a session. In wave 1 a phone answers requests; Reply and Stop are refused (a later package,
-//! WP-M8, designs them). One transaction claims an answer before it reaches the session: it checks the grant and the
-//! enrollment, the deadline, the request and the state version the phone was shown, consumes that version (so a second action on the same screen is refused) and reserves the receipt.
+//! A phone's actions on a session: it answers a request, replies to a session, and stops a turn. One transaction
+//! claims an action before it reaches the session: it checks the grant and the enrollment, the deadline, and for an
+//! answer or a Stop the state version the phone was shown, consumes that version (so a second action on the same
+//! screen is refused) and reserves the receipt.
 //! Just before dispatch the grant, the deadline and the claimed version are looked at again, and the answer's own
 //! write checks them once more. The receipt is kept 24 h; the same `action_id` again returns it and does nothing. A
 //! reservation that never got its outcome (the process ended on the way) reads as `unknown` and is never dispatched
 //! again. An answer goes through `hooks::answer_guarded`.
+//!
+//! A reply is a message, carried the way `hrm tell` carries one (`mail::resolve`, then `mail::send`): the session
+//! takes it at its next step, so it names no state version and consumes none, and its receipt follows the message
+//! (queued, delivered, expired, failed). A tool Harness Manager cannot hand a message to refuses it.
+//!
+//! Stop is Ctrl+C typed into the terminal of a run that owns it (`terminal::stop`), the interrupt each tool handles
+//! itself: the turn ends and the session waits at its prompt with its conversation kept. Only while its hooks say a
+//! turn runs or a request waits, because at an idle prompt Ctrl+C exits Codex and asks Claude Code to exit. Nothing
+//! is ever killed, and a session Harness Manager did not start in its own terminal is not touched.
 
 use std::sync::{Arc, Mutex};
 
@@ -22,7 +32,11 @@ use crate::util::now_ms;
 use crate::{hooks, Ctx};
 
 const KEPT_MS: i64 = 24 * 3_600_000;
-pub(crate) const NOT_YET: &str = "Reply and Stop from a phone are not available yet";
+/// Why a run takes no Stop from a phone.
+pub(crate) const NOT_RUNNING: &str = "Stop works on a session Harness Manager started that is running now";
+pub(crate) const NO_TERMINAL: &str = "This session started without Harness Manager's own terminal: stop it at the computer";
+pub(crate) const AT_PROMPT: &str = "Nothing to stop: the session is at its prompt";
+pub(crate) const STOPPED: &str = "Ctrl+C sent to the session.";
 /// An accepted answer's receipt: Claude Code acts only on the first decision for a tool call, and an event the hook
 /// could not save can leave a request open after the terminal answered it (PLAN.md, release criteria).
 pub(crate) const ACCEPTED: &str = "Sent to the session. If the terminal answered first, nothing changed.";
@@ -39,16 +53,34 @@ thread_local! {
     pub(crate) static DISPATCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The receipt kept for `action_id` (younger than 24 h), with the enrollment that made it.
+/// The receipt kept for `action_id` (younger than 24 h), with the enrollment that made it. A reply's follows its
+/// message: asked again, it says how far the message got since.
 pub(crate) fn stored(ctx: &Ctx, action_id: &str) -> Result<Option<(String, String, Receipt)>> {
-    ctx.db.read(|c| Ok(c.query_row("select phone_id, generation, status, detail, at from phone_actions where action_id = ?1 and at >= ?2", params![action_id, now_ms() - KEPT_MS], |r| {
+    let row = ctx.db.read(|c| Ok(c.query_row("select phone_id, generation, status, detail, at, mail_id from phone_actions where action_id = ?1 and at >= ?2", params![action_id, now_ms() - KEPT_MS], |r| {
         let status: String = r.get(2)?;
         let (status, detail) = match Status::parse(&status) {
             Some(s) => (s, r.get(3)?),
             None => (Status::Unknown, "it was being delivered when the computer stopped; look at the session before acting again".to_string()),
         };
-        Ok((r.get(0)?, r.get(1)?, Receipt { action_id: action_id.into(), status, detail, at: r.get(4)? }))
-    }).optional()?))
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, Receipt { action_id: action_id.into(), status, detail, at: r.get(4)?, delivery: None }, r.get::<_, String>(5)?))
+    }).optional()?))?;
+    let Some((phone, generation, mut r, mail_id)) = row else { return Ok(None) };
+    if let Some(m) = Some(mail_id).filter(|id| !id.is_empty()).map(|id| crate::mail::get(ctx, &id)).transpose()?.flatten() {
+        (r.status, r.detail) = delivery(&m);
+        r.delivery = Some(m.state);
+    }
+    Ok(Some((phone, generation, r)))
+}
+
+/// How far a reply's message got, as its receipt says it.
+fn delivery(m: &crate::mail::Mail) -> (Status, String) {
+    let with = |lead: &str| if m.note.is_empty() { lead.to_string() } else { format!("{lead} {}", m.note) };
+    match m.state.as_str() {
+        "failed" => (Status::Unavailable, with("Not delivered.")),
+        "expired" => (Status::Expired, "Not delivered: the session did not take it within a day.".into()),
+        "queued" => (Status::Accepted, with("Waiting for the session.")),
+        _ => (Status::Accepted, with("Delivered to the session.")),
+    }
 }
 
 /// Act on `a` for phone `p`, once: the receipt.
@@ -57,7 +89,7 @@ pub fn act(ctx: &Ctx, p: &Phone, a: &Action) -> Result<Receipt> {
     ctx.db.with(|c| { c.execute("delete from phone_actions where at < ?", [now_ms() - KEPT_MS])?; Ok(()) })?;
     if let Some((phone, generation, r)) = stored(ctx, &a.action_id)? {
         if phone == p.id && generation == p.generation { return Ok(r); }
-        return Ok(Receipt { action_id: a.action_id.clone(), status: Status::Unavailable, detail: "that action id was used by another phone".into(), at: now_ms() });
+        return Ok(Receipt { action_id: a.action_id.clone(), status: Status::Unavailable, detail: "that action id was used by another phone".into(), at: now_ms(), delivery: None });
     }
     let kind = serde_json::to_value(a.kind)?.as_str().unwrap_or("").to_string();
     let mut at = now_ms();
@@ -82,8 +114,10 @@ pub fn act(ctx: &Ctx, p: &Phone, a: &Action) -> Result<Receipt> {
             out
         }
     };
-    crate::log::info(&format!("phones: {} {kind} on {}: {}", p.name, a.target.run, status.as_str()));
-    Ok(Receipt { action_id: a.action_id.clone(), status, detail, at })
+    crate::log::info(&format!("phones: {} {kind} on {}: {}", p.name, a.target.session.as_deref().unwrap_or(&a.target.run), status.as_str()));
+    // a reply's receipt is its message's: read as it will be read again
+    if a.kind == ActionKind::Reply { if let Some((_, _, r)) = stored(ctx, &a.action_id)? { return Ok(r); } }
+    Ok(Receipt { action_id: a.action_id.clone(), status, detail, at, delivery: None })
 }
 
 fn un(why: &str) -> Option<(Status, String)> { Some((Status::Unavailable, why.to_string())) }
@@ -91,41 +125,67 @@ fn un(why: &str) -> Option<(Status, String)> { Some((Status::Unavailable, why.to
 pub(crate) const NO_CONTROL: &str = "Control is not granted to this phone";
 pub(crate) const NO_TRANSCRIPTS: &str = "Transcripts is not granted to this phone, and a phone answers only what it can read";
 
-/// Why the phone's enrollment as it stands may not answer: it needs Control, and Transcripts to read what it answers.
-fn may_not_act(c: &Connection, p: &Phone) -> Result<Option<&'static str>> {
+/// Why the phone's enrollment as it stands may not act: every action needs Control. An answer and a reply need
+/// Transcripts too (a phone writes only into what it can read); a Stop does not, since that a session runs is a
+/// summary and stopping it reads nothing.
+fn may_not_act(c: &Connection, p: &Phone, kind: ActionKind) -> Result<Option<&'static str>> {
     let row: Option<(String, String, Option<i64>)> = c.query_row("select coalesce(grants, ''), generation, revoked_at from phones where phone_id = ?", [&p.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     let g = row.filter(|(_, generation, revoked)| revoked.is_none() && *generation == p.generation).and_then(|(g, _, _)| serde_json::from_str::<companion_proto::api::Grants>(&g).ok());
     Ok(match g {
-        Some(g) if g.control && g.transcripts => None,
+        Some(g) if g.control && (g.transcripts || kind == ActionKind::Stop) => None,
         Some(g) if g.control => Some(NO_TRANSCRIPTS),
         _ => Some(NO_CONTROL),
     })
 }
 
-/// A run as the claim reads it: version, pid, start.
-type RunNow = (i64, u32, i64);
+/// A run as the claim reads it: version, pid, start, state, whether it owns its terminal.
+type RunNow = (i64, u32, i64, String, bool);
 
-/// In the claiming transaction: the outcome when the action cannot go ahead; None when it may, its run's version is
-/// then consumed.
+/// Why a session takes no message from a phone: it is in the archive, it is a sub-agent (its parent's hooks speak
+/// for it), or its tool has no way to be handed one. None when it takes one.
+pub(crate) fn no_reply(s: &crate::model::SessionMeta) -> Option<String> {
+    if s.archived { return Some("This session is in the archive: it can be read, and takes no message".into()); }
+    if crate::mail::sub_agent(s) { return Some("A sub-agent runs inside the session that started it: reply to that session".into()); }
+    crate::mail::no_route(&s.harness)
+}
+
+/// Why a live run takes no Stop: Ctrl+C reaches only a terminal Harness Manager owns, and is a Stop only while a
+/// turn runs or a request waits (at the idle prompt it exits Codex, and asks Claude Code to exit).
+pub(crate) fn no_stop(terminal: bool, state: &str) -> Option<&'static str> {
+    if !terminal { Some(NO_TERMINAL) } else if !matches!(state, "working" | "waiting") { Some(AT_PROMPT) } else { None }
+}
+
+/// In the claiming transaction: the outcome when the action cannot go ahead; None when it may. An answer's and a
+/// Stop's run version is then consumed.
 fn claim(c: &Connection, p: &Phone, a: &Action) -> Result<Option<(Status, String)>> {
-    if a.kind != ActionKind::Answer { return Ok(un(NOT_YET)); }
-    if let Some(no) = may_not_act(c, p)? { return Ok(un(no)); }
+    if let Some(no) = may_not_act(c, p, a.kind)? { return Ok(un(no)); }
     if a.expires_at <= now_ms() { return Ok(Some((Status::Expired, "the action expired before it arrived".into()))); }
     let run = &a.target.run;
-    // the terminal answering first moves the version too: an answer looks at its request before the version
-    let Some(ask) = a.target.ask_id.as_deref() else { return Ok(un("an answer names its request")) };
-    if let Some(gone) = ask_gone(c, run, ask)? { return Ok(Some(gone)); }
-    let row: Option<RunNow> = c.query_row("select version, pid, started from run_state where run = ?", [run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
-    let Some((version, _, _)) = row.filter(|r| crate::procs::start_ms(r.1).is_some_and(|s| r.2 == 0 || s == r.2)) else { return Ok(un("that session is no longer running here")) };
+    if a.kind == ActionKind::Reply {
+        // a message waits for its session whatever the session does meanwhile: no version to name or consume, and
+        // the action id keeps it to one message
+        let Some(key) = a.target.session.as_deref() else { return Ok(un("a reply names its session")) };
+        return Ok(crate::mail::no_route(key.split('/').next().unwrap_or("")).map(|why| (Status::Unavailable, why)));
+    }
+    if a.kind == ActionKind::Answer {
+        // the terminal answering first moves the version too: an answer looks at its request before the version
+        let Some(ask) = a.target.ask_id.as_deref() else { return Ok(un("an answer names its request")) };
+        if let Some(gone) = ask_gone(c, run, ask)? { return Ok(Some(gone)); }
+    }
+    let row: Option<RunNow> = c.query_row("select version, pid, started, state, terminal_port is not null from run_state where run = ?", [run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?;
+    let Some((version, _, _, state, terminal)) = row.filter(|r| crate::procs::start_ms(r.1).is_some_and(|s| r.2 == 0 || s == r.2)) else { return Ok(un("that session is no longer running here")) };
     if version != a.state_version { return Ok(Some((Status::Expired, "the session changed since this was shown; look again".into()))); }
+    if a.kind == ActionKind::Stop { if let Some(no) = no_stop(terminal, &state) { return Ok(un(no)); } }
+    // consumed: a second tap on the same screen is refused, and a second Ctrl+C would exit the tool
     c.execute("update run_state set version = version + 1 where run = ?1 and version = ?2", params![run, version])?;
     Ok(None)
 }
 
 /// Just before dispatch: the grant, the deadline and the state the claim left (a hook moving the run since stops it).
 fn last_check(c: &Connection, p: &Phone, a: &Action) -> Result<Option<(Status, String)>> {
-    if let Some(no) = may_not_act(c, p)? { return Ok(un(no)); }
+    if let Some(no) = may_not_act(c, p, a.kind)? { return Ok(un(no)); }
     if a.expires_at <= now_ms() { return Ok(Some((Status::Expired, "the action expired before it could be delivered".into()))); }
+    if a.kind == ActionKind::Reply { return Ok(None); }
     let v: Option<i64> = c.query_row("select version from run_state where run = ?", [&a.target.run], |r| r.get(0)).optional()?;
     if v != Some(a.state_version + 1) { return Ok(Some((Status::Expired, "the session changed while this was on its way; look again".into()))); }
     Ok(None)
@@ -134,6 +194,14 @@ fn last_check(c: &Connection, p: &Phone, a: &Action) -> Result<Option<(Status, S
 fn dispatch(ctx: &Ctx, p: &Phone, a: &Action) -> (Status, String) {
     #[cfg(test)]
     DISPATCHED.with(|d| d.set(d.get() + 1));
+    match a.kind {
+        ActionKind::Answer => {}
+        ActionKind::Reply => return reply(ctx, p, a),
+        ActionKind::Stop => return match crate::terminal::stop(&ctx.data, &a.target.run) {
+            Ok(()) => (Status::Accepted, STOPPED.into()),
+            Err(e) => (Status::Unavailable, format!("{e:#}")),
+        },
+    }
     let (run, ask) = (&a.target.run, a.target.ask_id.as_deref().unwrap_or(""));
     // where the answer is written, the claim's preconditions are checked again
     let guard = hooks::Guard { version: a.state_version + 1, deadline: a.expires_at, phone: Some((p.id.clone(), p.generation.clone())) };
@@ -141,6 +209,19 @@ fn dispatch(ctx: &Ctx, p: &Phone, a: &Action) -> (Status, String) {
         Ok(true) => (Status::Accepted, ACCEPTED.into()),
         Ok(false) => ctx.db.read(|c| Ok(ask_gone(c, run, ask)?.or(last_check(c, p, a)?))).ok().flatten()
             .unwrap_or((Status::Unavailable, "the session no longer waits for this answer".into())),
+        Err(e) => (Status::Unavailable, format!("{e:#}")),
+    }
+}
+
+/// A reply, sent as `hrm tell` sends a message, from the owner through this phone. The message's id is kept with the
+/// receipt, which follows it from then on (`stored`).
+fn reply(ctx: &Ctx, p: &Phone, a: &Action) -> (Status, String) {
+    let from = crate::mail::Sender { key: String::new(), label: format!("you, from your phone {}", p.name) };
+    let sent = crate::mail::resolve(ctx, a.target.session.as_deref().unwrap_or(""))
+        .and_then(|to| crate::mail::send(ctx, &to, a.payload["text"].as_str().unwrap_or(""), &from))
+        .and_then(|m| { ctx.db.with(|c| Ok(c.execute("update phone_actions set mail_id = ?2 where action_id = ?1", params![a.action_id, m.id])?))?; Ok(m) });
+    match sent {
+        Ok(m) => delivery(&m),
         Err(e) => (Status::Unavailable, format!("{e:#}")),
     }
 }

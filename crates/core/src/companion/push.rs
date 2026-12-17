@@ -1,5 +1,6 @@
-//! Best-effort wakes to the enrolled phones through the push relay: one when a request opens, and one when a limit
-//! window goes low or a window that was low resets. A wake names its kind and nothing else.
+//! Best-effort wakes to the enrolled phones through the push relay: one when a request opens, one when a limit
+//! window goes low or a window that was low resets, and one when a session moved to another account at a limit. A
+//! wake names its kind and nothing else.
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use crate::{hooks::Run, phones, secrets, Ctx};
@@ -126,6 +127,20 @@ async fn send(ctx: Arc<Ctx>, url: Url, handles: Vec<Handle>, wakes: Vec<(Kind, S
             }
         })
         .await;
+}
+
+/// A session moved to another account at its limit (`switch::notices`, which the app's loop reads): one wake to every
+/// enrolled phone granted Summaries. `at` is the switch's time, so a provider keeps one alert for it. What moved
+/// and where is in the overview's `switches`.
+pub async fn notify_switch(ctx: Arc<Ctx>, at: i64) -> Result<()> {
+    if ctx.settings.push_relay_url.is_empty() {
+        return Ok(());
+    }
+    let url = wake_url(&ctx.settings.push_relay_url)?;
+    let reader = ctx.clone();
+    let handles = tokio::task::spawn_blocking(move || -> Result<Vec<Handle>> { Ok(with_secrets(reader.db.read(|c| Ok(handles(c, true)?))?)) }).await??;
+    send(ctx, url, handles, vec![(Kind::Switch, format!("switch-{at}"))]).await;
+    Ok(())
 }
 
 // ---------- limit alerts ----------

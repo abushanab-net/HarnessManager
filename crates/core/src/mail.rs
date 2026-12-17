@@ -136,7 +136,7 @@ pub fn resolve(ctx: &Ctx, addr: &str) -> Result<Address> {
 }
 
 /// A Claude Code sub-agent: it runs inside its parent's process, whose hooks speak for the parent.
-fn sub_agent(s: &crate::model::SessionMeta) -> bool {
+pub(crate) fn sub_agent(s: &crate::model::SessionMeta) -> bool {
     s.harness == "claude" && crate::harness::claude::sub_agent(std::path::Path::new(&s.source_path)).is_some()
 }
 
@@ -176,7 +176,7 @@ pub fn carry(ctx: &Ctx, m: &Mail) -> Result<()> {
 }
 
 /// Why a session of this tool takes no message: Harness Manager has no way to hand it one. None for a tool with a way.
-fn no_route(harness: &str) -> Option<String> {
+pub(crate) fn no_route(harness: &str) -> Option<String> {
     if matches!(harness, "claude" | "codex") { return None; }
     let tool = crate::harness::by_id(harness).map(|h| h.label()).unwrap_or(harness);
     Some(format!("{tool} sessions take no messages yet: Harness Manager can hand one to Claude Code and Codex sessions only"))

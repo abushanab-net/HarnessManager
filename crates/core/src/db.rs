@@ -317,6 +317,8 @@ impl Db {
             ("phones", "push_key_id", "text"),
             ("phones", "push_needs_reregistering", "integer not null default 0"),
             ("phone_actions", "generation", "text not null default ''"),
+            // the message a phone's reply became: its receipt follows it (companion/actions.rs)
+            ("phone_actions", "mail_id", "text not null default ''"),
             ("run_ask", "push_claimed", "integer not null default 0"),
             // the computer a tie or untie of yours was made on: it decides between two made at the same moment (links.rs)
             ("session_link", "device", "text not null default ''"),
