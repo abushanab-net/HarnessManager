@@ -123,8 +123,17 @@ pub fn archive_now(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_co
 pub fn archive_preview(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hrm_core::archive::preview(ctx, a["days"].as_u64().map(|d| d as u32)) }
 
 // a record written by the version before an update offers the version now running: not an offer
-pub fn self_latest(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
-    Ok(ctx.db.kv_get("self:latest")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).filter(|v| v["current"] == env!("CARGO_PKG_VERSION")).unwrap_or(Value::Null))
+pub fn self_latest(state: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
+    Ok(ctx.db.kv_get("self:latest")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).filter(|v| v["current"] == env!("CARGO_PKG_VERSION")).map(|v| crate::with_auto(state, v)).unwrap_or(Value::Null))
+}
+
+/// CHANGELOG.md as it was when this copy was built: What's new reads it, so it needs no network.
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+
+/// What changed in the versions after the one whose changes were last read; `seen` records that they were.
+pub fn whats_new(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    if a["seen"] == true { hrm_core::selfupdate::whats_new_seen(ctx, env!("CARGO_PKG_VERSION"))?; return Ok(json!(true)); }
+    hrm_core::selfupdate::whats_new(ctx, CHANGELOG, env!("CARGO_PKG_VERSION"))
 }
 
 pub fn open_folder(_: &AppState, _: &Ctx, a: &Value) -> Result<Value> {
@@ -151,4 +160,17 @@ pub fn open_url(_: &AppState, _: &Ctx, a: &Value) -> Result<Value> {
     #[cfg(all(unix, not(target_os = "macos")))]
     std::process::Command::new("xdg-open").arg(&url).spawn()?;
     Ok(json!(true))
+}
+
+#[cfg(test)]
+mod tests {
+    /// A release without an entry would show its users nothing after the update: CHANGELOG.md says how it is kept.
+    #[test]
+    fn the_changelog_has_the_version_being_built() {
+        let all = hrm_core::selfupdate::releases(super::CHANGELOG);
+        assert!(all.iter().any(|r| r.version == env!("CARGO_PKG_VERSION")), "CHANGELOG.md has no `## {}` entry", env!("CARGO_PKG_VERSION"));
+        for r in &all { assert!(r.groups.iter().any(|(_, items)| !items.is_empty()), "{} has no item", r.version); }
+        // newest first, as What's new lists them
+        assert!(all.windows(2).all(|w| hrm_core::apps::newer(&w[0].version, &w[1].version)), "the versions are not in order, newest first");
+    }
 }

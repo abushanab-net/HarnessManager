@@ -192,6 +192,7 @@ pub static OPS: &[Op] = &[
     op("archive_preview", settings::archive_preview, NO_LOCK | NO_CHANGE),
     op("archive_restore", sessions::archive_restore, NO_LOCK),
     op("self_latest", settings::self_latest, NO_LOCK | NO_CHANGE),
+    op("whats_new", settings::whats_new, NO_LOCK | NO_CHANGE),
     op("open_folder", settings::open_folder, NO_LOCK | NO_CHANGE),
     op("open_url", settings::open_url, NO_LOCK | NO_CHANGE),
 ];
