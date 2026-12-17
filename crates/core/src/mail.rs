@@ -334,16 +334,41 @@ pub fn family(ctx: &Ctx, key: &str) -> Result<Value> {
 // ---------- between computers ----------
 
 /// An outbound message, offered to the computer it goes to. A computer that does not answer keeps it queued here,
-/// for `retry` to offer again until it expires.
+/// for `exchange` to offer again until it expires.
 pub fn push(ctx: &Ctx, id: &str) {
     let Ok(Some(m)) = get(ctx, id) else { return };
     if m.device.is_empty() || m.state != "queued" { return; }
-    let name = crate::journal::device_names(ctx).get(&m.device).cloned().unwrap_or_else(|| m.device.clone());
-    let r = match crate::sync::peer::client::send_mail(ctx, &m.device, &envelope(ctx, &m)) {
-        Ok(r) => set(ctx, id, r["state"].as_str().unwrap_or("queued"), &format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("")),
-        Err(e) => set(ctx, id, "queued", &name, &crate::util::truncate(&format!("{name} did not take it yet: {e:#}"), 300)),
+    offer(ctx, &m, &computer(ctx, &m.device), |env| crate::sync::peer::client::send_mail(ctx, &m.device, env));
+}
+
+/// A computer's name as a message's route and note say it.
+fn computer(ctx: &Ctx, device: &str) -> String { crate::journal::device_names(ctx).get(device).cloned().unwrap_or_else(|| device.to_string()) }
+
+/// A queued outbound message offered to its computer (`name`) through `post`, and what that computer answered kept.
+fn offer(ctx: &Ctx, m: &Mail, name: &str, post: impl FnOnce(&Value) -> Result<Value>) {
+    let r = match post(&envelope(ctx, m)) {
+        Ok(r) => set(ctx, &m.id, r["state"].as_str().unwrap_or("queued"), &format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("")),
+        Err(e) => set(ctx, &m.id, "queued", name, &crate::util::truncate(&format!("{name} did not take it yet: {e:#}"), 300)),
     };
-    if let Err(e) = r { crate::log::warn(&format!("mail: {id}: {e:#}")); }
+    if let Err(e) = r { crate::log::warn(&format!("mail: {}: {e:#}", m.id)); }
+}
+
+/// How far a message got. A receipt never moves one back: a post through the hub or the folder is up to a minute
+/// old and read again at every round, so it can say less than the direct connection already brought.
+fn rank(state: &str) -> Option<u8> {
+    match state { "queued" => Some(0), "delivered" => Some(1), "acked" | "expired" | "failed" => Some(2), _ => None }
+}
+
+/// The receipt `r` (`{state, route, note}`) of outbound message `m` from the computer that took it (`name`): kept
+/// when it says something new and no less than what is known here. A state nobody knows is not kept.
+fn settle(ctx: &Ctx, m: &Mail, name: &str, r: &Value) {
+    let Some(state) = r["state"].as_str().filter(|s| rank(s).is_some() && rank(s) >= rank(&m.state)) else { return };
+    let (route, note) = (format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or(""));
+    if (state, route.as_str(), note) == (m.state.as_str(), m.route.as_str(), m.note.as_str()) { return; }
+    // as far as it is now, not as it was read: a hook's or another round's write since then is not undone either
+    let r = ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, route = ?3, note = ?4, updated = ?5 where id = ?1 and (state = 'queued' or (state = 'delivered' and ?2 <> 'queued'))",
+        params![m.id, state, route, note, now_ms()])?));
+    if let Err(e) = r { crate::log::warn(&format!("mail: {}: {e:#}", m.id)); }
 }
 
 fn envelope(ctx: &Ctx, m: &Mail) -> Value {
@@ -376,7 +401,7 @@ pub fn take_post(ctx: &Ctx, from: &str, post: &Value) {
         if get(ctx, id).ok().flatten().is_some() { continue; }
         if let Err(e) = receive(ctx, env) { crate::log::warn(&format!("mail: from {from}: {e:#}")); }
     }
-    let name = crate::journal::device_names(ctx).get(from).cloned().unwrap_or_else(|| from.to_string());
+    let name = computer(ctx, from);
     let mine: Vec<Mail> = ctx.db.read(|c| {
         let mut st = c.prepare(&format!("select {COLS} from mail where device = ?1 and state in ('queued', 'delivered') and origin = ''"))?;
         let v = st.query_map([from], row)?.collect::<rusqlite::Result<_>>()?;
@@ -384,14 +409,10 @@ pub fn take_post(ctx: &Ctx, from: &str, post: &Value) {
     }).unwrap_or_default();
     for m in mine {
         let r = &post["receipts"][&m.id];
-        let (state, route, note) = match r["state"].as_str() {
-            Some(s) if r["to"].as_str() == Some(me) => (s.to_string(), format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("").to_string()),
-            _ if post["takes_mail"] == false && m.state == "queued" => (m.state.clone(), m.route.clone(), format!("{name} does not take messages from your other computers: turn it on there in Computers")),
-            _ => continue,
-        };
-        if (state.as_str(), route.as_str(), note.as_str()) != (m.state.as_str(), m.route.as_str(), m.note.as_str()) {
-            let _ = ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, route = ?3, note = ?4, updated = ?5 where id = ?1", params![m.id, state, route, note, now_ms()])?));
-        }
+        if r["state"].is_string() && r["to"].as_str() == Some(me) { settle(ctx, &m, &name, r); continue; }
+        if post["takes_mail"] != false || m.state != "queued" { continue; }
+        let note = format!("{name} does not take messages from your other computers: turn it on there in Computers");
+        if note != m.note { let _ = set(ctx, &m.id, "queued", &m.route, &note); }
     }
 }
 
@@ -422,21 +443,45 @@ pub fn receipt(ctx: &Ctx, id: &str) -> Result<Option<Value>> {
     Ok(get(ctx, id)?.filter(|m| !m.origin.is_empty()).map(|m| json!({"state": m.state, "route": m.route, "note": m.note})))
 }
 
-/// The direct connection's tick: outbound messages offered again, and the receipts of those another computer took
-/// brought back until they are acknowledged or expire.
-pub fn retry(ctx: &Ctx) {
+/// The most receipts one request answers: far above the messages one computer has open for another in a day.
+const MAX_RECEIPTS: usize = 1000;
+
+/// The receipts of the messages `ids` in one answer (`/v1/mail/receipts`): `{id: receipt}` for those this computer took.
+pub fn receipts(ctx: &Ctx, ids: &[String]) -> Result<Value> {
+    let mut out = serde_json::Map::new();
+    for id in ids.iter().take(MAX_RECEIPTS) { if let Some(r) = receipt(ctx, id)? { out.insert(id.clone(), r); } }
+    Ok(Value::Object(out))
+}
+
+/// The direct connection's tick with one computer it reached, on the connection its pull already made (`c`): one
+/// request for the receipts of every message still open for that computer, until each is acknowledged or expires,
+/// and the queued ones it does not hold yet offered again. Nothing is asked while no message is open. A computer of
+/// a version before the one request (1.23.1 and earlier) is asked as it was then, a message at a time, on that same
+/// connection.
+pub fn exchange(ctx: &Ctx, device: &str, c: &crate::sync::peer::client::Client) {
     let _ = expire(ctx);
-    let out: Vec<Mail> = ctx.db.with(|c| {
+    let open: Vec<Mail> = ctx.db.with(|c| {
         c.execute_batch(TABLE)?;
-        let mut st = c.prepare(&format!("select {COLS} from mail where device <> '' and state in ('queued', 'delivered') and expires > ?"))?;
-        let v = st.query_map([now_ms()], row)?.collect::<rusqlite::Result<_>>()?;
+        let mut st = c.prepare(&format!("select {COLS} from mail where device = ?1 and state in ('queued', 'delivered') and expires > ?2 order by created"))?;
+        let v = st.query_map(params![device, now_ms()], row)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }).unwrap_or_default();
-    for m in out {
-        if m.state == "queued" { push(ctx, &m.id); continue; }
-        if let Ok(Some(r)) = crate::sync::peer::client::mail_receipt(ctx, &m.device, &m.id) {
-            let state = r["state"].as_str().unwrap_or(&m.state);
-            if state != m.state { let _ = ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, updated = ?3 where id = ?1", params![m.id, state, now_ms()])?)); }
+    if open.is_empty() { return; }
+    let name = computer(ctx, device);
+    let all = match c.mail_receipts(&open.iter().map(|m| m.id.as_str()).collect::<Vec<_>>()) {
+        Ok(all) => all,
+        Err(e) => { crate::log::info(&format!("mail: the receipts of {name}: {e:#}")); return }
+    };
+    for m in &open {
+        let r = match &all {
+            Some(all) => all.get(&m.id).cloned(),
+            None if m.state == "delivered" => c.json(&format!("/v1/mail/{}", m.id)).ok().flatten(),
+            None => None,
+        };
+        match r {
+            Some(r) => settle(ctx, m, &name, &r),
+            None if m.state == "queued" => offer(ctx, m, &name, |env| c.post_json("/v1/mail", env)),
+            None => {}
         }
     }
 }
@@ -572,7 +617,7 @@ mod tests {
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
         assert_eq!(n, 1, "the graph says who the parent is and whether it is family; naming the sessions reads their rows by key: {text}");
         let v: Value = serde_json::from_str(text).unwrap();
-        assert_eq!((v["state"].as_str(), v["route"].as_str(), text.contains('\n')), (Some("queued"), Some("hook"), false), "{text}");
+        assert_eq!((v["state"].as_str(), text.contains('\n')), (Some("queued"), false), "{text}");
         let m = get(&ctx, v["id"].as_str().unwrap()).unwrap().unwrap();
         assert_eq!((m.to.as_str(), m.from.as_str(), m.from_label.as_str()), ("claude/work/top", "claude/work/kid-2", "session \"the task of kid-2\" (claude, account work)"));
         let (n, r) = graphs(|| call("family", json!({})));
@@ -617,6 +662,37 @@ mod tests {
             assert!(receive(&ctx, &env).is_err(), "{env}");
         }
         assert!(receipt(&ctx, "m1").unwrap().is_none());
+    }
+
+    /// A message of this computer for a session on computer `dev-b`, as far as `state`.
+    fn outbound(ctx: &Ctx, state: &str) -> String {
+        let id = crate::util::uuid4();
+        ctx.db.with(|c| { c.execute_batch(TABLE)?; c.execute(&format!("insert into mail({COLS}) values(?,'claude/work/s-9','dev-b','','you',?,?,?,?,'B: hook','',0,'')"),
+            params![id, "stop and commit", now_ms(), now_ms() + KEPT_MS, state])?; Ok(()) }).unwrap();
+        id
+    }
+
+    /// A post through the hub or the folder is up to a minute old, and is read again at every round until the next
+    /// one: it can say less than the direct connection already brought. It never moves a message back.
+    #[test]
+    fn an_older_post_never_moves_a_message_back_and_a_state_nobody_knows_is_not_kept() {
+        let (_d, ctx) = ctx();
+        let id = outbound(&ctx, "delivered");
+        let post = |state: &str| json!({"mail": [], "takes_mail": true, "receipts": {id.clone(): {"to": ctx.db.device, "state": state, "route": "hook", "note": "waits for its session"}}});
+        let state = || get(&ctx, &id).unwrap().unwrap().state;
+        take_post(&ctx, "dev-b", &post("queued"));
+        assert_eq!(state(), "delivered", "the post was written before the session took it");
+        take_post(&ctx, "dev-b", &post("nonsense"));
+        assert_eq!(state(), "delivered");
+        take_post(&ctx, "dev-b", &post("acked"));
+        assert_eq!(state(), "acked");
+        take_post(&ctx, "dev-b", &post("delivered"));
+        assert_eq!(state(), "acked");
+        // the same receipt for a message still queued here is taken: where it waits there, and why
+        let q = outbound(&ctx, "queued");
+        take_post(&ctx, "dev-b", &json!({"mail": [], "receipts": {q.clone(): {"to": ctx.db.device, "state": "queued", "route": "hook", "note": "waits for its session"}}}));
+        let m = get(&ctx, &q).unwrap().unwrap();
+        assert_eq!((m.state.as_str(), m.route.as_str(), m.note.as_str()), ("queued", "dev-b: hook", "waits for its session"));
     }
 
     /// Two computers that share only the sync folder, never connected directly: a message for B's session waits in A's
