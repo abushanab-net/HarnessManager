@@ -499,6 +499,20 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     // the Claude Code session has not taken the Codex session's message yet, so its own message answers nothing
     let states: Vec<(String, String)> = db.prepare("select body, state from mail where from_key <> '' order by created").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
     assert_eq!(states, [("argo is at 3.1".to_string(), "queued".to_string()), ("thanks, now tag it".into(), "delivered".into())]);
+    // a server that ended in the middle of a delivery left its message queued: the next server to start carries it
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    db.execute("insert into mail(id, to_key, body, created, expires, claimed) values('left', 'codex/codex-main/c1', 'left behind', ?1, ?2, ?1)", [now - 120_000, now + 3_600_000]).unwrap();
+    Mcp::start(&e, "r-claude", &[]).end();
+    assert_eq!(db.query_row("select state, route from mail where id = 'left'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap(), ("delivered".into(), "codex queue".into()));
+    assert!(e.runs().pop().unwrap()["args"][4].as_str().unwrap().contains("left behind"));
+    // a delivery that fails behind the answer (here no Codex starts) is told to the session that sent the message
+    let missing = e.bin.join("no-codex.exe");
+    let mut cl = Mcp::start(&e, "r-claude", &[("HRM_BIN_CODEX", missing.to_str().unwrap())]);
+    let r = cl.call(json!({"name": "send", "arguments": {"to": "codex/codex-main/c1", "text": "and push it"}}));
+    assert!(r["content"][0]["text"].as_str().unwrap().contains("\"queued\""), "{r}");
+    cl.end();
+    let told: String = db.query_row("select body from mail where to_key = 'claude/a1/s1' and from_label = 'Harness Manager' and state = 'queued'", [], |r| r.get(0)).unwrap();
+    assert!(told.starts_with("Your message to codex/codex-main/c1 (\"and push it\") was not delivered: "), "{told}");
 }
 
 /// An `hrm mcp serve` as a tool starts it for the run `run`, spoken to one tool call at a time.

@@ -310,12 +310,49 @@ pub fn deliver(ctx: &Ctx, id: &str) -> Result<()> {
         // `keep` refuses these: this one came from another computer on a version that did not, and its sender is told
         None => Delivery { outcome: Outcome::Unsupported, route: "", note: no_route(harness).unwrap_or_default() },
     };
-    set(ctx, id, d.outcome.state(), d.route, &d.note)?;
+    if set(ctx, id, d.outcome.state(), d.route, &d.note)? && d.outcome.state() == "failed" { undelivered(ctx, &m, &d.note); }
     Ok(())
+}
+
+/// Who a delivery report is from (`undelivered`): Harness Manager itself, which nobody answers.
+const SELF: &str = "Harness Manager";
+
+/// The session of this computer that sent `m` is told that it was not delivered (`why`), by a message of its own.
+/// The MCP `send` answered `queued` before the delivery ran, so nothing else tells it, and a sender that waits for an
+/// answer would wait for nothing. A message is the one way it sees whatever it does next: beside its next tool
+/// result while it works (no request of its own), and it still reaches a session that has stopped. A report that
+/// fails is not reported in turn: it has no sender.
+fn undelivered(ctx: &Ctx, m: &Mail, why: &str) {
+    // you read the answer of `hrm tell` and the app; another computer's sender is told there, from the receipt
+    if m.from.is_empty() || !m.origin.is_empty() { return; }
+    let to = if m.device.is_empty() { m.to.clone() } else { format!("{}/{}", computer(ctx, &m.device), m.to) };
+    let text = format!("Your message to {to} (\"{}\") was not delivered{}", crate::util::truncate(&m.text, 80), if why.is_empty() { ".".to_string() } else { format!(": {why}") });
+    let (id, now) = (crate::util::uuid4(), now_ms());
+    let r = ctx.db.with(|c| Ok(c.execute(&format!("insert into mail({COLS}) values(?,?,'','',?,?,?,?,'queued','','',?,'')"), params![id, m.from, SELF, text, now, now + KEPT_MS, now])?))
+        .and_then(|_| deliver(ctx, &id));
+    if let Err(e) = r { crate::log::warn(&format!("mail: {}: {e:#}", m.id)); }
+}
+
+/// The messages of this computer that no delivery answered for: queued for over a minute and still without a route.
+/// The process that carried them ended first (an MCP server closed with its session, `hrm tell` was stopped), so
+/// the claim it made went stale, or it made none.
+pub fn stranded(ctx: &Ctx) -> Vec<String> {
+    ctx.db.read(|c| {
+        let mut st = c.prepare("select id from mail where device = '' and state = 'queued' and route = '' and expires > ?1 and created <= ?1 - ?2 and claimed <= ?1 - ?2 order by created")?;
+        let v = st.query_map(params![now_ms(), CLAIM_MS], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }).unwrap_or_default()
+}
+
+/// Each stranded message carried again, so it does not wait out its day: `deliver` claims it first, and two
+/// processes that retry carry it once. The MCP server does this (`mcp`), the one process that runs while agents work.
+pub fn retry(ctx: &Ctx) {
+    for id in stranded(ctx) { if let Err(e) = deliver(ctx, &id) { crate::log::warn(&format!("mail: {id}: {e:#}")); } }
 }
 
 /// One message as the receiving model reads it: who it is from, and where an answer goes.
 fn block(m: &Mail) -> String {
+    if m.from.is_empty() && m.from_label == SELF { return format!("Harness Manager reports:\n{}\n\n", m.text); }
     let reply = if m.from.is_empty() { String::new() } else { format!("; reply to {}", m.from) };
     format!("Message from {} (through Harness Manager{reply}):\n{}\n\n", m.from_label, m.text)
 }
@@ -448,8 +485,11 @@ fn computer(ctx: &Ctx, device: &str) -> String { crate::journal::device_names(ct
 /// A queued outbound message offered to its computer (`name`) through `post`, and what that computer answered kept.
 fn offer(ctx: &Ctx, m: &Mail, name: &str, post: impl FnOnce(&Value) -> Result<Value>) {
     let r = match post(&envelope(ctx, m)) {
-        Ok(r) => set(ctx, &m.id, r["state"].as_str().unwrap_or("queued"), &format!("{name}: {}", r["route"].as_str().unwrap_or("")), r["note"].as_str().unwrap_or("")),
-        Err(e) => set(ctx, &m.id, "queued", name, &crate::util::truncate(&format!("{name} did not take it yet: {e:#}"), 300)),
+        Ok(r) => {
+            let (state, note) = (r["state"].as_str().unwrap_or("queued"), r["note"].as_str().unwrap_or(""));
+            set(ctx, &m.id, state, &format!("{name}: {}", r["route"].as_str().unwrap_or("")), note).map(|kept| if kept && state == "failed" { undelivered(ctx, m, note) })
+        }
+        Err(e) => set(ctx, &m.id, "queued", name, &crate::util::truncate(&format!("{name} did not take it yet: {e:#}"), 300)).map(|_| ()),
     };
     if let Err(e) = r { crate::log::warn(&format!("mail: {}: {e:#}", m.id)); }
 }
@@ -469,7 +509,11 @@ fn settle(ctx: &Ctx, m: &Mail, name: &str, r: &Value) {
     // as far as it is now, not as it was read: a hook's or another round's write since then is not undone either
     let r = ctx.db.with(|c| Ok(c.execute("update mail set state = ?2, route = ?3, note = ?4, updated = ?5 where id = ?1 and (state = 'queued' or (state = 'delivered' and ?2 <> 'queued'))",
         params![m.id, state, route, note, now_ms()])?));
-    if let Err(e) = r { crate::log::warn(&format!("mail: {}: {e:#}", m.id)); }
+    match r {
+        Ok(1) if state == "failed" => undelivered(ctx, m, note),
+        Ok(_) => {}
+        Err(e) => crate::log::warn(&format!("mail: {}: {e:#}", m.id)),
+    }
 }
 
 fn envelope(ctx: &Ctx, m: &Mail) -> Value {
@@ -695,6 +739,66 @@ mod tests {
         deliver(&ctx, &id).unwrap();
         let m = get(&ctx, &id).unwrap().unwrap();
         assert!(m.state == "failed" && m.note.contains("OpenCode sessions take no messages yet"), "{m:?}");
+    }
+
+    /// `send` answers queued before a slow delivery ran: one that fails is told to the session that sent it, once.
+    #[test]
+    fn a_delivery_that_fails_is_told_to_the_session_that_sent_it() {
+        let (_d, ctx) = ctx();
+        let c = Connection::open(ctx.data.join("hm.db")).unwrap();
+        let reports = || c.query_row("select count(*) from mail where from_label = ?", [SELF], |r| r.get::<_, i64>(0)).unwrap();
+        // no account `a` to start Codex for: `codex queue` fails
+        let m = keep(&ctx, &at("codex", "t-1"), "bump argo to 3.1 before the tag", &from("claude/a/s-1")).unwrap();
+        deliver(&ctx, &m.id).unwrap();
+        assert_eq!(get(&ctx, &m.id).unwrap().unwrap().state, "failed");
+        let told = take(&c, "claude/a/s-1", "hook").unwrap();
+        let text = for_model(&told);
+        assert!(told.len() == 1 && text.starts_with("Harness Manager reports:\nYour message to codex/a/t-1 (\"bump argo to 3.1 before the tag\") was not delivered: "), "{text}");
+        assert!(!text.contains("reply to"), "nobody to answer: {text}");
+        deliver(&ctx, &m.id).unwrap();
+        assert_eq!(reports(), 1, "a message that already failed is not reported again");
+        // you read the answer yourself; and a report that fails (here to a Codex session) is not reported in turn
+        assert_eq!(send(&ctx, &at("codex", "t-1"), "from you", &Sender::you()).unwrap().state, "failed");
+        assert_eq!(reports(), 1);
+        let m = keep(&ctx, &at("codex", "t-1"), "from a Codex session", &from("codex/a/t-2")).unwrap();
+        deliver(&ctx, &m.id).unwrap();
+        assert_eq!((reports(), c.query_row("select state from mail where to_key = 'codex/a/t-2'", [], |r| r.get::<_, String>(0)).unwrap().as_str()), (2, "failed"));
+        // another computer that could not hand it over: told the same way, by its answer or by a later receipt
+        ctx.db.with(|c| Ok(c.execute("update mail set from_key = 'claude/a/s-1'", [])?)).unwrap();
+        let far = get(&ctx, &outbound(&ctx, "queued")).unwrap().unwrap();
+        offer(&ctx, &Mail { from: "claude/a/s-1".into(), ..far.clone() }, "studio", |_| Ok(json!({"state": "failed", "route": "", "note": "no session s-9 under work"})));
+        let told = take(&c, "claude/a/s-1", "hook").unwrap();
+        assert!(told.len() == 1 && told[0].text.starts_with("Your message to dev-b/claude/work/s-9 (\"stop and commit\") was not delivered: no session s-9"), "{told:?}");
+        let far = Mail { from: "claude/a/s-1".into(), ..get(&ctx, &outbound(&ctx, "delivered")).unwrap().unwrap() };
+        settle(&ctx, &far, "studio", &json!({"state": "failed", "route": "codex queue", "note": "it timed out"}));
+        settle(&ctx, &far, "studio", &json!({"state": "failed", "route": "codex queue", "note": "it timed out"}));
+        assert_eq!(take(&c, "claude/a/s-1", "hook").unwrap().len(), 1, "once, however often the receipt comes");
+    }
+
+    /// A process that ended in the middle of a delivery leaves its message queued without a route: it is carried
+    /// again a minute on, and does not wait out its day.
+    #[test]
+    fn a_message_left_behind_by_a_delivery_that_died_is_carried_again() {
+        let (_d, ctx) = ctx();
+        let c = Connection::open(ctx.data.join("hm.db")).unwrap();
+        let old = now_ms() - CLAIM_MS - 1;
+        let died = queue(&ctx, "codex/b/t-1", "its delivery died");
+        c.execute("update mail set created = ?2, claimed = ?2 where id = ?1", params![died, old]).unwrap();
+        let never = queue(&ctx, "codex/b/t-1", "kept, and never carried");
+        c.execute("update mail set created = ?2 where id = ?1", params![never, old]).unwrap();
+        let under_way = queue(&ctx, "codex/b/t-1", "another delivery holds it");
+        c.execute("update mail set created = ?2, claimed = ?3 where id = ?1", params![under_way, old, now_ms()]).unwrap();
+        let fresh = queue(&ctx, "codex/b/t-1", "just kept: its delivery is about to start");
+        let waits = queue(&ctx, "claude/a/closed", "waits for its session's hook");
+        c.execute("update mail set created = ?2, route = 'hook' where id = ?1", params![waits, old]).unwrap();
+        assert_eq!(stranded(&ctx), [died.clone(), never.clone()]);
+        retry(&ctx);
+        let state = |id: &str| { let m = get(&ctx, id).unwrap().unwrap(); (m.state, m.route) };
+        // carried: here no account `b` exists to start Codex for, so each has its answer, and it is not asked again
+        for id in [&died, &never] { assert_eq!(state(id), ("failed".into(), "codex queue".into())); }
+        for id in [&under_way, &fresh] { assert_eq!(state(id), ("queued".into(), String::new())); }
+        assert_eq!(state(&waits), ("queued".into(), "hook".into()));
+        assert!(stranded(&ctx).is_empty());
     }
 
     /// Fix 3b: a delivery under way holds its message, so a second offer of it carries nothing and no hook takes it.

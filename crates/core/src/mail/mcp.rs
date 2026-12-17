@@ -46,6 +46,7 @@ pub(super) fn exe() -> String { crate::launch::hrm_exe().display().to_string() }
 
 /// Serve on standard input and output until the tool closes them, then until the last message is carried.
 pub fn serve(ctx: &Ctx) -> Result<()> {
+    retry(ctx);
     let mut out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
         let line = line?;
@@ -63,16 +64,23 @@ pub fn serve(ctx: &Ctx) -> Result<()> {
 /// The deliveries still under way behind a `send`.
 static CARRYING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
-/// `m` carried on a thread of its own, on its own connection to the database, so `send` answers at once where the
-/// way can take half a minute (`codex queue`, another computer). How it went lands in the message's row.
-fn later(ctx: &Ctx, m: super::Mail) {
+/// `work` on a thread of its own, on its own connection to the database, so `send` answers at once where the way
+/// can take half a minute (`codex queue`, another computer). How it went lands in the message's row, and a failure
+/// is told to the sender (`undelivered`).
+fn later(ctx: &Ctx, work: impl FnOnce(&Ctx) -> Result<()> + Send + 'static) {
     let (data, home) = (ctx.data.clone(), ctx.home.clone());
     let h = std::thread::spawn(move || {
-        if let Err(e) = Ctx::open_at(&data, &home).and_then(|ctx| super::carry(&ctx, &m)) { crate::log::warn(&format!("mail: {}: {e:#}", m.id)); }
+        if let Err(e) = Ctx::open_at(&data, &home).and_then(|ctx| work(&ctx)) { crate::log::warn(&format!("mail: {e:#}")); }
     });
     let mut v = CARRYING.lock().unwrap_or_else(|e| e.into_inner());
     v.retain(|h| !h.is_finished());
     v.push(h);
+}
+
+/// The messages a process left behind when it ended in the middle of a delivery (`stranded`), carried again behind
+/// the call that noticed them: when a session starts its server, and at each tool call.
+fn retry(ctx: &Ctx) {
+    if !super::stranded(ctx).is_empty() { later(ctx, |c| { super::retry(c); Ok(()) }); }
 }
 
 /// Wait for the deliveries under way: a tool that closes the server right after its last `send` loses none.
@@ -96,7 +104,7 @@ fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
     json!([
         {"name": "family", "description": "How this session's family is doing: each related session with its tool, account, computer, state (working, waiting, done, open, closed), what an open one last asked and answered, its last report and how many messages wait for it (`unread`). `plan: true` is a Claude Code session in plan mode: it takes a message, but cannot answer or report until it leaves that mode.", "inputSchema": obj(json!({}), &[])},
-        {"name": "send", "description": "Send a message to a session of this family. `to`: `parent`, or a session as `family` lists it (<tool>/<account>/<session id>, with <computer>/ in front for another computer). It arrives at the session's next step, or wakes it if it waits. The answer comes at once and says `queued`: Harness Manager carries the message after that, so there is nothing to wait for. Claude Code and Codex sessions take messages; a session can send 30 in an hour. When you finish work `parent` gave you, send it the result. Unlike Claude Code's own agent messaging, this reaches sessions under other accounts, tools and computers.", "inputSchema": obj(json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"])},
+        {"name": "send", "description": "Send a message to a session of this family. `to`: `parent`, or a session as `family` lists it (<tool>/<account>/<session id>, with <computer>/ in front for another computer). It arrives at the session's next step, or wakes it if it waits. The answer comes at once and says `queued`: Harness Manager carries the message after that, so there is nothing to wait for, and tells you in a message if it could not be delivered. Claude Code and Codex sessions take messages; a session can send 30 in an hour. When you finish work `parent` gave you, send it the result. Unlike Claude Code's own agent messaging, this reaches sessions under other accounts, tools and computers.", "inputSchema": obj(json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"])},
         {"name": "inbox", "description": "The messages sent to this session in the last day that it has not answered. New ones are handed to you by themselves, so there is no need to call this in a loop or wait for one.", "inputSchema": obj(json!({}), &[])},
         {"name": "report", "description": "Tell the family how far this session got: a short status, and optionally the milestone reached. Call it when you reach a milestone, finish, or are blocked.", "inputSchema": obj(json!({"status": {"type": "string"}, "milestone": {"type": "string"}}), &["status"])},
     ])
@@ -112,7 +120,7 @@ pub fn answer(ctx: &Ctx, req: &Value, me: impl Fn(&Ctx) -> Option<String>) -> Op
             "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": INSTRUCTIONS})),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
-        "tools/call" => Ok(match call(ctx, req["params"]["name"].as_str().unwrap_or(""), &req["params"]["arguments"], &me) {
+        "tools/call" => Ok(match { retry(ctx); call(ctx, req["params"]["name"].as_str().unwrap_or(""), &req["params"]["arguments"], &me) } {
             // on one line: the model pays for every space and line break of an indented answer
             Ok(v) => json!({"content": [{"type": "text", "text": serde_json::to_string(&v).unwrap_or_default()}]}),
             Err(e) => json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true}),
@@ -145,7 +153,7 @@ fn call(ctx: &Ctx, name: &str, args: &Value, me: &impl Fn(&Ctx) -> Option<String
             // a tool that answers at once (Claude Code: one write here, and its note says whether the session runs)
             // is carried now; the other ways can take half a minute, so they go behind this answer
             let m = if to.device.is_empty() && super::tool(&to.harness).is_some_and(|t| t.quick()) { super::carry(ctx, &m)?; super::get(ctx, &m.id)?.unwrap_or(m) }
-                else { later(ctx, m.clone()); super::Mail { note: "Harness Manager carries it now.".into(), ..m } };
+                else { let carried = m.clone(); later(ctx, move |c| super::carry(c, &carried)); super::Mail { note: "Harness Manager carries it now.".into(), ..m } };
             Ok(json!({"state": m.state, "route": m.route, "note": m.note}))
         }
         "inbox" => Ok(json!(super::inbox(ctx, &me)?.into_iter().map(|m| json!({"from": m.from, "from_label": m.from_label, "text": m.text, "sent": m.created})).collect::<Vec<_>>())),
