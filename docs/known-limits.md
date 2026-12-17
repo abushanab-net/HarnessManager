@@ -35,7 +35,7 @@ issue with the label `known-limit`.
 | KL-25 | Messages | A Claude Code session in plan mode takes a message but cannot answer or report | Cannot; workaround | — |
 | KL-26 | Messages | A session of OpenCode, Antigravity, Pi or Oh My Pi takes no message | Fixable | — |
 | KL-27 | Switch at a limit | A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal | Fixable | — |
-| KL-28 | Switch at a limit | The phone is not told of a switch, and the window only while it is open | Fixable | — |
+| KL-28 | Switch at a limit | A switch alerts the phone only while the app runs, and the window says it only while it is open | Fixable | — |
 
 ## Sessions: sub-agents, forks and sessions started inside another
 
@@ -234,13 +234,18 @@ what Codex records then. Claude Code's signal was checked against real refused t
 **What to do.** Resume as from the session's menu does the same by hand. To fix it, read the rollout of a Codex
 session that reached its limit and match what it records in `switch::limit_in`.
 
-### KL-28. The phone is not told of a switch, and the window only while it is open
+### KL-28. A switch alerts the phone only while the app runs, and the window says it only while it is open
 
 **What happens.** A switch is said in both terminals, kept as an event and shown as a message in the window. The
-phone gets no notification of it, and a window that is hidden in the tray shows the message to nobody.
+phone's Home lists the last day's switches whenever it reads the computer: what moved, or why a session stayed. A
+push alert ("A session moved to another account") is sent only for a session that moved, only while the desktop app
+runs (the tray counts), and only through a push relay that knows this kind of alert. A window that is hidden in the
+tray shows the message to nobody.
 
-**Why.** The push relay carries one kind of notice today, a session that needs you, and the app has no system
+**Why.** The app's own loop sends the alerts, so a switch `hrm run` makes while the app is closed has nobody to
+send it. A push relay deployed before this version refuses a kind it does not know. The app has no system
 notification of its own.
 
-**What to do.** The session's page shows "continued from account …", and the first terminal says where the session
-went once its tool closes. A second kind of push, and a tray notice, are the fix.
+**What to do.** Update the push relay together with the desktop. Alert or not, the phone's Home and the session's
+page ("continued from account …") say what happened, and the first terminal says where the session went once its
+tool closes. A tray notice on the desktop is the fix that remains.
