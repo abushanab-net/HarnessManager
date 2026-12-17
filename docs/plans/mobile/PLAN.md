@@ -243,7 +243,8 @@ POST /c1/actions
 ## Contract: the hub, for phones
 
 **Experimental, and off.** The hub mailbox ships switched off: the desktop setting `phones_via_hub` (default false,
-`configure {phones_via_hub}`) gates everything phone-related on the hub on the desktop side. Off, the desktop sends
+`configure {phones_via_hub}`) gates everything phone-related on the hub on the desktop side. `hrm phones pair --hub` turns it
+on and shows a hub invite (`mailbox::pair_start`); the window has no control for it yet. Off, the desktop sends
 the hub no phone invite, runs no mailbox pass and sends no snapshot; only a deletion already owed there (a phone
 paired through the hub while it was on, revoked since) is still sent. Direct pairing, the push relay and the
 computers' own sync through the hub work as before, on or off. What follows is the contract as built; its hardening
@@ -377,10 +378,21 @@ before it is turned on by default is WP-M5b below.
 - A new service, `crates/push-relay` (axum, Docker, next to the hub). It holds the APNs key and the FCM service
   account. It stores `relay_handle → (platform, device token)` and nothing else.
 - `POST /v1/register {platform, token}` → `{relay_handle, secret}` (from the phone).
-  `POST /v1/wake {relay_handle, kind: "needs"|"live", collapse_id}` signed with HMAC(secret), from the computer
-  or the hub. `DELETE /v1/register/{handle}`.
-- A wake becomes "A session needs you" (alert) or a Live Activity / data message with no content. The relay keeps no
-  log of handles against senders, rate-limits each handle, and drops tokens the providers reject.
+  `POST /v1/wake {relay_handle, kind: "needs"|"live"|"low"|"reset", collapse_id}` signed with HMAC(secret), from the
+  computer or the hub. `DELETE /v1/register/{handle}`.
+- A wake carries its kind and no content. On Android it is a data message `{kind}`: the app words the alert itself
+  ("A session needs you", "An account is running low", "An account has room again") and applies the rules kept on
+  the phone (which kinds, quiet hours). On iOS the relay sends the same words as an alert, or a Live Activity update
+  for `live`. The relay keeps no log of handles against senders, rate-limits each handle, and drops tokens the
+  providers reject.
+- The phone learns the relay from its computer: `GET /c1/hello` carries `push_relay_url` (the computer's setting, read
+  as saved). With notifications allowed, the phone registers its device token there (`companion_proto::push::register`)
+  and sends the pair with `PUT /c1/push`.
+- Limit wakes (`companion/push.rs`, the app's minute tick): `low` when a window open now has less than 20% left and
+  was not told low in this period; `reset` when a window told low reaches its reset or reads as a new period with
+  room. A window never told low gets no reset wake. Each kind goes at most once in 15 minutes and covers every window
+  that crossed together; what is owed after that waits. Only phones granted Summaries are woken. What was told is kept
+  in the database (`kv` `push:limits`), so a restart tells nothing twice.
 - The desktop app compares open request IDs on its one-second session heartbeat and sends a best-effort wake for each newly observed request. A request answered between observations needs no wake. The hook only records and waits for the request.
 - The phone shares one handle and signing secret for its device token across the owner's enrolled computers. Each desktop keeps its signing secret in its credential store. Removing a computer is a rotation trigger: the phone registers the same device token again, which retires the old handle, and sends the new pair over `PUT /c1/push` to every remaining computer, including offline ones when they reconnect. Local revocation alone cannot invalidate a lost computer's copy.
 - A desktop receiving 404 or 410 for its current registration clears it and returns `push_needs_reregistering: true` on that phone's `GET /c1/hello`. If the phone has already rotated, it supplies its current pair to that computer. Otherwise it registers once and distributes the replacement to all remaining computers. A signed PUT clears the flag, as does an intentional DELETE.

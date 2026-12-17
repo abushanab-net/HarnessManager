@@ -48,6 +48,10 @@ pub struct Hello {
     pub server_time: i64,
     #[serde(default)]
     pub push_needs_reregistering: bool,
+    /// The origin of the push relay this computer wakes phones through (its `push_relay_url`), for the phone to
+    /// register its device token with; None when the computer sends no wakes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_relay_url: Option<String>,
     /// The other computers this one knows (paired, or seen through the hub or a shared folder), for the Computers
     /// screen; empty without Summaries.
     #[serde(default)]
