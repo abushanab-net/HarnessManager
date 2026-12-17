@@ -48,12 +48,14 @@
 <tr><th>#</th><th>Decision</th><th>Status</th><th>What changed</th></tr>
 <tr><td>1</td><td>The accounts and limits layer, no workbench</td><td><span class="s off">Not started</span></td><td>Testing Harness Manager accounts under T3 Code and Orca means installing both apps here. I will ask before installing.</td></tr>
 <tr><td>2</td><td>Automatic switch at a limit</td><td><span class="s done">Merged</span></td><td>Setting <code>switch_at_limit</code>, off by default. A session <code>hrm run</code> started resumes in a new terminal as the next account of the same tool with room, and both terminals and the app say so. At most one switch per run, and never to a pay-per-use account. The Codex signal is not yet checked against a real refusal (KL-27).</td></tr>
-<tr><td>3</td><td>Phone: confirm fix, push, hub reach, limit alerts</td><td><span class="s you">Waits on Firebase</span></td><td>Built on both sides; the desktop half is merged. The fingerprint fix was wider than reported: cancelling the prompt also approved. Push needs the steps below. The phone branch builds in CI once its pin to the desktop protocol moves, after the desktop branch is pushed.</td></tr>
+<tr><td>3</td><td>Phone: confirm fix, push, hub reach, limit alerts</td><td><span class="s you">Waits on the relay</span></td><td>Built on both sides; the desktop half is merged. The fingerprint fix was wider than reported: cancelling the prompt also approved. Push needs the steps below. The phone branch builds in CI once its pin to the desktop protocol moves, after the desktop branch is pushed.</td></tr>
 <tr><td>4</td><td>Phone: Reply and Stop, folded families</td><td><span class="s run">Building</span></td><td>Also shows on the phone when an account switch happened (KL-28).</td></tr>
 <tr><td>5</td><td>Pause the game layer and new pages</td><td><span class="s off">Recorded</span></td><td>No lane extends progress, badges or new desktop pages.</td></tr>
 <tr><td>6</td><td>Ten heavy users for four weeks</td><td><span class="s off">Rejected</span></td><td>Dropped.</td></tr>
 </table>
 
+<h2>Firebase: done on 17 December</h2>
+<p class="box">Project <code>hrm-push-ma018d</code>, owned by s.abushanab@gmail.com, with the Android app <code>net.abushanab.harnessmanager</code>. <code>google-services.json</code>, <code>firebase.json</code>, <code>relay.key</code> and <code>config.json</code> are in <code>C:\Users\sabus\.hrm-push</code>, readable by your Windows user only. The key has left Downloads. <code>ANDROID_GOOGLE_SERVICES_JSON</code> is set in both repositories, and the file is in both phone worktrees, where git ignores it. What is left for push: deploy the relay (step 5) and point the desktops at it (step 6).</p>
 <h2>Firebase: what is needed and why</h2>
 <p>Android delivers a notification to a closed app only through Google's push service, Firebase Cloud Messaging. Harness Manager's relay sits between your computers and that service, so the phone never has to keep a connection open. For that to work, three things have to exist. FCM costs nothing, and the project needs no billing account.</p>
 <div class="box">
