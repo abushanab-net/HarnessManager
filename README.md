@@ -128,6 +128,18 @@ you are on. The **?** button replays the page's tour.
   Today (approve once, deny, or one of the question's options) while the terminal prompt stays answerable;
   after `request_seconds` (5 minutes) only the terminal answers it. A Claude subscription account can also start with
   Claude Code's own Remote Control.
+- **Switch at a limit:** off by default. With **Settings › Sessions › Switch account at a limit**
+  (`hrm settings switch_at_limit true`), a Claude Code or Codex session started from Harness Manager that stops at
+  its account's limit is resumed in a new terminal under the next account of the same tool that has room: the
+  account Use next names among your subscriptions, through the same copy Resume as makes. Harness Manager reads
+  the limit from the session's own log (Claude Code records the refused turn, Codex the account's limits after each
+  answer), so a session started elsewhere is never touched. The new terminal says which account the session came
+  from, the first terminal says where it went once its tool closes, the window shows a message, and the session's
+  page reads "continued from account …". The first session stays open as it is. A session never moves to another
+  tool, to an API key or to a routed account, and `-p` and `exec` runs are left to their caller. An account that
+  reached its limit is not chosen again before its reset, and one that just took a session over hands none on for
+  15 minutes. When no other account has room, the session stays where it is and the same places say so. You are
+  responsible for using your own accounts within each provider's terms.
 - **Sessions that talk to each other:** a session and the ones it started may run under other accounts and tools.
   **⋯ → Family status** shows each of them with its state (working, waiting for you, done, open or closed), what it
   last asked and answered while it is open, what it reported, and the day's messages; `hrm family <session>` prints the same.

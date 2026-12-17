@@ -34,6 +34,8 @@ issue with the label `known-limit`.
 | KL-24 | Messages | A Claude Code sub-agent takes no message of its own | Cannot; workaround | — |
 | KL-25 | Messages | A Claude Code session in plan mode takes a message but cannot answer or report | Cannot; workaround | — |
 | KL-26 | Messages | A session of OpenCode, Antigravity, Pi or Oh My Pi takes no message | Fixable | — |
+| KL-27 | Switch at a limit | A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal | Fixable | — |
+| KL-28 | Switch at a limit | The phone is not told of a switch, and the window only while it is open | Fixable | — |
 
 ## Sessions: sub-agents, forks and sessions started inside another
 
@@ -217,3 +219,28 @@ waits at its prompt, but nothing records that state for these tools, so it waite
 
 **What to do.** Type the message in the session's own terminal. A way for one of these tools gets built when it is
 needed.
+## Switch at a limit
+
+### KL-27. A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal
+
+**What happens.** With **Switch account at a limit** on, a Codex session is switched when the newest `rate_limits`
+reading in its rollout shows a window at 100% that has not reset, and the rollout has been quiet for ten seconds. A
+Codex that refuses a turn without writing such a reading is not switched; one that writes 100% while its turn still
+runs a long command is switched while it works.
+
+**Why.** Harness Manager starts Codex without hooks, and no rollout of a refused Codex turn was at hand to read
+what Codex records then. Claude Code's signal was checked against real refused turns.
+
+**What to do.** Resume as from the session's menu does the same by hand. To fix it, read the rollout of a Codex
+session that reached its limit and match what it records in `switch::limit_in`.
+
+### KL-28. The phone is not told of a switch, and the window only while it is open
+
+**What happens.** A switch is said in both terminals, kept as an event and shown as a message in the window. The
+phone gets no notification of it, and a window that is hidden in the tray shows the message to nobody.
+
+**Why.** The push relay carries one kind of notice today, a session that needs you, and the app has no system
+notification of its own.
+
+**What to do.** The session's page shows "continued from account …", and the first terminal says where the session
+went once its tool closes. A second kind of push, and a tray notice, are the fix.
