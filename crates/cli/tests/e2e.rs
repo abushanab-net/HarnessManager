@@ -499,6 +499,20 @@ fn sessions_group_by_repository_across_claude_and_codex() {
     // the Claude Code session has not taken the Codex session's message yet, so its own message answers nothing
     let states: Vec<(String, String)> = db.prepare("select body, state from mail where from_key <> '' order by created").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
     assert_eq!(states, [("argo is at 3.1".to_string(), "queued".to_string()), ("thanks, now tag it".into(), "delivered".into())]);
+    // a server that ended in the middle of a delivery left its message queued: the next server to start carries it
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    db.execute("insert into mail(id, to_key, body, created, expires, claimed) values('left', 'codex/codex-main/c1', 'left behind', ?1, ?2, ?1)", [now - 120_000, now + 3_600_000]).unwrap();
+    Mcp::start(&e, "r-claude", &[]).end();
+    assert_eq!(db.query_row("select state, route from mail where id = 'left'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap(), ("delivered".into(), "codex queue".into()));
+    assert!(e.runs().pop().unwrap()["args"][4].as_str().unwrap().contains("left behind"));
+    // a delivery that fails behind the answer (here no Codex starts) is told to the session that sent the message
+    let missing = e.bin.join("no-codex.exe");
+    let mut cl = Mcp::start(&e, "r-claude", &[("HRM_BIN_CODEX", missing.to_str().unwrap())]);
+    let r = cl.call(json!({"name": "send", "arguments": {"to": "codex/codex-main/c1", "text": "and push it"}}));
+    assert!(r["content"][0]["text"].as_str().unwrap().contains("\"queued\""), "{r}");
+    cl.end();
+    let told: String = db.query_row("select body from mail where to_key = 'claude/a1/s1' and from_label = 'Harness Manager' and state = 'queued'", [], |r| r.get(0)).unwrap();
+    assert!(told.starts_with("Your message to codex/codex-main/c1 (\"and push it\") was not delivered: "), "{told}");
 }
 
 /// An `hrm mcp serve` as a tool starts it for the run `run`, spoken to one tool call at a time.
@@ -912,7 +926,7 @@ fn moving_the_account_list_takes_the_accounts_along_and_keeps_a_list_already_the
 #[test]
 fn routed_profile_starts_the_router_and_gets_its_address_and_token() {
     let mut e = Env::new();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let port = router_port();
     e.ok(&["settings", "router_port", &port]);
     e.extra.push(("HRM_API_KEY".into(), "sk-provider".into()));
     e.ok(&["provider", "add", "openrouter", "--base-url", "https://openrouter.ai/api/v1", "--format", "openai", "--models", "deepseek/deepseek-v4,z-ai/glm-5", "--no-test"]);
@@ -950,6 +964,19 @@ fn routed_profile_starts_the_router_and_gets_its_address_and_token() {
 }
 
 /// A one-shot HTTP server: answers the first request with `body` and returns the request it saw.
+/// A port for a test's router: below the ports a system hands out by itself, with nothing listening, and never
+/// bound here. A port taken with `bind(0)` and let go went to the next listener the test opened (its own mock
+/// endpoint), which then answered where the router was to start: "another program is using port ...", once in a
+/// few runs.
+fn router_port() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        // ten ports a process: two test runs at once on one computer seldom share them, and a taken one is skipped
+        let port = 6100 + ((std::process::id() % 380) * 10 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) % 3800;
+        if std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap(), std::time::Duration::from_millis(200)).is_err() { return port.to_string(); }
+    }
+}
+
 fn mock_once(body: &'static str) -> (String, std::thread::JoinHandle<String>) { mock_reply("200 OK", body) }
 
 fn mock_reply(status: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
@@ -1043,8 +1070,15 @@ fn codex_api_key_profile_passes_the_key_in_the_environment() {
     // the mailbox's MCP server for this launch only, given HRM_RUN; nothing goes into config.toml
     let hrm = run["args"][1].as_str().unwrap().strip_prefix("mcp_servers.harness-manager.command=").unwrap().to_string();
     assert!(hrm.ends_with(if cfg!(windows) { "hrm.exe" } else { "hrm" }), "{hrm}");
-    assert_eq!(run["args"].as_array().unwrap()[2..], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]",
-        "-c", "mcp_servers.harness-manager.default_tools_approval_mode=approve", "exec", "hi"]).as_array().unwrap()[..]);
+    assert_eq!(run["args"].as_array().unwrap()[2..8], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]",
+        "-c", "mcp_servers.harness-manager.default_tools_approval_mode=approve"]).as_array().unwrap()[..]);
+    // `hrm hook` for a prompt, a tool call and the turn's end, and the trust of these three entries alone
+    let rest: Vec<&str> = run["args"].as_array().unwrap()[8..].iter().map(|a| a.as_str().unwrap()).collect();
+    assert_eq!(rest.len(), 10, "{rest:?}");
+    for (i, event) in ["UserPromptSubmit", "PostToolUse", "Stop"].iter().enumerate() {
+        assert!(rest[2 * i] == "-c" && rest[2 * i + 1].starts_with(&format!("hooks.{event}=[{{hooks=[{{type=\"command\",command=\"")) && rest[2 * i + 1].contains(" hook\",timeout=10"), "{rest:?}");
+    }
+    assert!(rest[7].starts_with("hooks.state={'") && rest[7].matches("trusted_hash=\"sha256:").count() == 3 && rest[8..] == ["exec", "hi"], "{rest:?}");
     assert!(e.fail(&["add", "oc-key", "--harness", "opencode", "--api-key"]).contains("does not take API keys"));
 }
 
@@ -1053,7 +1087,7 @@ fn codex_api_key_profile_passes_the_key_in_the_environment() {
 #[test]
 fn an_api_key_account_with_its_own_endpoint_or_an_intro_goes_through_the_router() {
     let mut e = Env::new();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let port = router_port();
     e.ok(&["settings", "router_port", &port]);
     e.extra.push(("HRM_API_KEY".into(), "sk-own".into()));
     // the endpoint says how much context its model takes; the tool, which does not know the model, is told

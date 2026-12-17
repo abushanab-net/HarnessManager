@@ -1,8 +1,8 @@
 //! `hrm mcp serve`: the mailbox as an MCP server (stdio, one JSON-RPC message a line) that Harness Manager adds to
-//! each session `hrm run` starts (`claude_args`, `codex_overrides`), so an agent can see its family, message a
+//! each session `hrm run` starts (each tool's `Messaging::attach`), so an agent can see its family, message a
 //! member, read its own messages and report its progress. It knows which run it serves by `HRM_RUN`, the variable
-//! `hrm run` put in the tool's environment, which the tool passes on to its MCP servers; the session is the one that
-//! run's hooks reported (Claude Code) or the thread that makes the call (Codex).
+//! `hrm run` put in the tool's environment, which the tool passes on to its MCP servers; which session of that run
+//! a call comes from is the tool's to say (`Messaging::identify`).
 
 use std::io::{BufRead, Write};
 use std::sync::Mutex;
@@ -21,58 +21,32 @@ pub fn me(ctx: &Ctx, thread: Option<&str>) -> Option<String> {
     who(ctx, &std::env::var(crate::hooks::RUN_VAR).ok()?, thread).ok()
 }
 
-/// The session of run `run` that a call comes from, or why it cannot be told. Claude Code: the session the run's
-/// hooks reported. Codex runs without hooks and one run can hold several threads, but it names the calling thread in
-/// every `tools/call` (`_meta.threadId`, set in `core/src/mcp_tool_call.rs` of Codex 0.178.0): that thread, kept on
-/// the run. A call without it is refused: a guess (the newest session of the folder) put a run under the wrong one.
+/// What a call is told while its run has named no session yet.
+pub(super) const NOT_YET: &str = "Harness Manager does not know which session this is yet: try again after this turn";
+
+/// The session of run `run` that a call comes from, or why it cannot be told: the run's tool says which of its
+/// sessions (`Messaging::identify`), and one the run did not name before is kept on it.
 fn who(ctx: &Ctx, run: &str, thread: Option<&str>) -> Result<String> {
     use rusqlite::OptionalExtension;
-    const NOT_YET: &str = "Harness Manager does not know which session this is yet: try again after this turn";
     let row: Option<(String, String, String)> = ctx.db.read(|c| Ok(c.query_row("select harness, profile, session_id from run_state where run = ?", [run],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?))?;
-    let Some((harness, profile, session)) = row else { bail!(NOT_YET) };
-    if harness != "codex" {
-        if session.is_empty() { bail!(NOT_YET); }
-        return Ok(format!("{harness}/{profile}/{session}"));
-    }
-    // it becomes part of the session's key: nothing but what a thread id holds
-    let Some(thread) = thread.filter(|t| !t.is_empty() && t.len() <= 64 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) else {
-        bail!("Codex did not name the thread that made this call (`_meta.threadId`), so Harness Manager cannot tell which session this is and does not guess. \
-            Codex 0.178.0 names it: update Codex, then start the session again.")
-    };
-    if thread != session {
-        // a thread this run did not name before: its account's sessions are read again, so the family knows it
-        ctx.db.with(|c| Ok(c.execute("update run_state set session_id = ?2 where run = ?1", [run, thread])?))?;
+    let Some((harness, profile, recorded)) = row else { bail!(NOT_YET) };
+    let Some(tool) = super::tool(&harness) else { bail!(NOT_YET) };
+    let session = tool.identify(&recorded, thread)?;
+    if session != recorded {
+        // a session this run did not name before: its account's sessions are read again, so the family knows it
+        ctx.db.with(|c| Ok(c.execute("update run_state set session_id = ?2 where run = ?1", [run, session.as_str()])?))?;
         if let Ok(reg) = ctx.registry() { let _ = crate::index::refresh_profiles(ctx, &reg, std::slice::from_ref(&profile), false, None); }
     }
-    Ok(format!("codex/{profile}/{thread}"))
+    Ok(format!("{harness}/{profile}/{session}"))
 }
 
 /// The command the tools start the server with: `hrm` by its full path.
-fn exe() -> String { crate::launch::hrm_exe().display().to_string() }
-
-/// `--mcp-config <file>` for a Claude Code launch while `session_hooks` is on: the file in the data folder, written
-/// when its content is not already that. Claude Code adds it to the account's own servers.
-pub fn claude_args(ctx: &Ctx) -> Result<Option<[String; 2]>> {
-    if !ctx.settings.session_hooks { return Ok(None); }
-    let path = ctx.data.join("claude-mcp.json");
-    let want = serde_json::to_string_pretty(&json!({"mcpServers": {NAME: {"type": "stdio", "command": exe(), "args": ["mcp", "serve"]}}}))?;
-    if crate::util::read_or_empty(&path)? != want { crate::util::write_atomic(&path, want.as_bytes())?; }
-    Ok(Some(["--mcp-config".into(), path.display().to_string()]))
-}
-
-/// The `-c` overrides that give a Codex launch the server while `session_hooks` is on, `HRM_RUN` passed on to it
-/// (Codex gives an MCP server only the variables it is told to). Not TOML, the path is read as plain text. Its tools
-/// run without an approval prompt, which would hold a `send` as it did in Claude Code (issue 28): `approve` is one
-/// of auto, prompt, writes and approve in Codex 0.178.0, which refuses a launch with a value it does not know.
-pub fn codex_overrides(ctx: &Ctx) -> Vec<String> {
-    if !ctx.settings.session_hooks { return vec![]; }
-    vec![format!("mcp_servers.{NAME}.command={}", exe()), format!("mcp_servers.{NAME}.args=[\"mcp\", \"serve\"]"),
-        format!("mcp_servers.{NAME}.env_vars=[\"{}\"]", crate::hooks::RUN_VAR), format!("mcp_servers.{NAME}.default_tools_approval_mode=approve")]
-}
+pub(super) fn exe() -> String { crate::launch::hrm_exe().display().to_string() }
 
 /// Serve on standard input and output until the tool closes them, then until the last message is carried.
 pub fn serve(ctx: &Ctx) -> Result<()> {
+    retry(ctx);
     let mut out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
         let line = line?;
@@ -90,16 +64,23 @@ pub fn serve(ctx: &Ctx) -> Result<()> {
 /// The deliveries still under way behind a `send`.
 static CARRYING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
-/// `m` carried on a thread of its own, on its own connection to the database, so `send` answers at once where the
-/// way can take half a minute (`codex queue`, another computer). How it went lands in the message's row.
-fn later(ctx: &Ctx, m: super::Mail) {
+/// `work` on a thread of its own, on its own connection to the database, so `send` answers at once where the way
+/// can take half a minute (`codex queue`, another computer). How it went lands in the message's row, and a failure
+/// is told to the sender (`undelivered`).
+fn later(ctx: &Ctx, work: impl FnOnce(&Ctx) -> Result<()> + Send + 'static) {
     let (data, home) = (ctx.data.clone(), ctx.home.clone());
     let h = std::thread::spawn(move || {
-        if let Err(e) = Ctx::open_at(&data, &home).and_then(|ctx| super::carry(&ctx, &m)) { crate::log::warn(&format!("mail: {}: {e:#}", m.id)); }
+        if let Err(e) = Ctx::open_at(&data, &home).and_then(|ctx| work(&ctx)) { crate::log::warn(&format!("mail: {e:#}")); }
     });
     let mut v = CARRYING.lock().unwrap_or_else(|e| e.into_inner());
     v.retain(|h| !h.is_finished());
     v.push(h);
+}
+
+/// The messages a process left behind when it ended in the middle of a delivery (`stranded`), carried again behind
+/// the call that noticed them: when a session starts its server, and at each tool call.
+fn retry(ctx: &Ctx) {
+    if !super::stranded(ctx).is_empty() { later(ctx, |c| { super::retry(c); Ok(()) }); }
 }
 
 /// Wait for the deliveries under way: a tool that closes the server right after its last `send` loses none.
@@ -123,7 +104,7 @@ fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
     json!([
         {"name": "family", "description": "How this session's family is doing: each related session with its tool, account, computer, state (working, waiting, done, open, closed), what an open one last asked and answered, its last report and how many messages wait for it (`unread`). `plan: true` is a Claude Code session in plan mode: it takes a message, but cannot answer or report until it leaves that mode.", "inputSchema": obj(json!({}), &[])},
-        {"name": "send", "description": "Send a message to a session of this family. `to`: `parent`, or a session as `family` lists it (<tool>/<account>/<session id>, with <computer>/ in front for another computer). It arrives at the session's next step, or wakes it if it waits. The answer comes at once and says `queued`: Harness Manager carries the message after that, so there is nothing to wait for. Claude Code and Codex sessions take messages; a session can send 30 in an hour. When you finish work `parent` gave you, send it the result. Unlike Claude Code's own agent messaging, this reaches sessions under other accounts, tools and computers.", "inputSchema": obj(json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"])},
+        {"name": "send", "description": "Send a message to a session of this family. `to`: `parent`, or a session as `family` lists it (<tool>/<account>/<session id>, with <computer>/ in front for another computer). It arrives at the session's next step, or wakes it if it waits. The answer comes at once and says `queued`: Harness Manager carries the message after that, so there is nothing to wait for, and tells you in a message if it could not be delivered. Claude Code and Codex sessions take messages; a session can send 30 in an hour. When you finish work `parent` gave you, send it the result. Unlike Claude Code's own agent messaging, this reaches sessions under other accounts, tools and computers.", "inputSchema": obj(json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"])},
         {"name": "inbox", "description": "The messages sent to this session in the last day that it has not answered. New ones are handed to you by themselves, so there is no need to call this in a loop or wait for one.", "inputSchema": obj(json!({}), &[])},
         {"name": "report", "description": "Tell the family how far this session got: a short status, and optionally the milestone reached. Call it when you reach a milestone, finish, or are blocked.", "inputSchema": obj(json!({"status": {"type": "string"}, "milestone": {"type": "string"}}), &["status"])},
     ])
@@ -153,6 +134,7 @@ pub fn answer(ctx: &Ctx, req: &Value, me: impl Fn(&Ctx) -> Option<String>) -> Op
 }
 
 fn call(ctx: &Ctx, name: &str, args: &Value, me: &impl Fn(&Ctx) -> Option<String>) -> Result<Value> {
+    retry(ctx);
     // why it is not known, in the words of `who`: a call here carries no thread, as the one that just failed
     let Some(me) = me(ctx) else { return Err(who(ctx, &std::env::var(crate::hooks::RUN_VAR).unwrap_or_default(), None).err().unwrap_or_else(|| anyhow::anyhow!("no session"))) };
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
@@ -169,10 +151,10 @@ fn call(ctx: &Ctx, name: &str, args: &Value, me: &impl Fn(&Ctx) -> Option<String
                 bail!("{} is not in this session's family; `hrm settings messages_any_session true` allows any session", to.key());
             }
             let m = super::keep(ctx, &to, &s("text"), &super::Sender { key: me.clone(), label: label(ctx, &me) })?;
-            // Claude Code's way is one write here, and its note says whether the session runs; the other ways can
-            // take half a minute, so they go behind this answer
-            let m = if to.device.is_empty() && to.harness == "claude" { super::carry(ctx, &m)?; super::get(ctx, &m.id)?.unwrap_or(m) }
-                else { later(ctx, m.clone()); super::Mail { note: "Harness Manager carries it now.".into(), ..m } };
+            // a tool that answers at once (Claude Code: one write here, and its note says whether the session runs)
+            // is carried now; the other ways can take half a minute, so they go behind this answer
+            let m = if to.device.is_empty() && super::tool(&to.harness).is_some_and(|t| t.quick()) { super::carry(ctx, &m)?; super::get(ctx, &m.id)?.unwrap_or(m) }
+                else { let carried = m.clone(); later(ctx, move |c| super::carry(c, &carried)); super::Mail { note: "Harness Manager carries it now.".into(), ..m } };
             Ok(json!({"state": m.state, "route": m.route, "note": m.note}))
         }
         "inbox" => Ok(json!(super::inbox(ctx, &me)?.into_iter().map(|m| json!({"from": m.from, "from_label": m.from_label, "text": m.text, "sent": m.created})).collect::<Vec<_>>())),
