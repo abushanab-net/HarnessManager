@@ -31,6 +31,8 @@ pub struct ItemPaths {
 pub trait Harness: Sync + Send {
     fn id(&self) -> &'static str;
     fn label(&self) -> &'static str;
+    /// How its sessions take and send messages (`mail::Messaging`). None: Harness Manager has no way to hand them one.
+    fn messaging(&self) -> Option<&'static dyn crate::mail::Messaging> { None }
     fn caps(&self) -> Caps;
     /// Program name looked up on PATH.
     fn binary(&self) -> &'static str;

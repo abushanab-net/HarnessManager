@@ -111,66 +111,28 @@ pub fn hook(input: &str) -> Result<Option<String>> {
     let secs = std::env::var(WAIT_VAR).ok().and_then(|s| s.parse().ok()).unwrap_or(0u32);
     let question = std::env::var(QUESTION_VAR).ok().and_then(|s| s.parse().ok()).unwrap_or(crate::phones::QUESTION_WITHOUT).min(crate::phones::QUESTION_WITH_PHONE);
     if let Some(d) = handle_asking(&c, &run, &v, Duration::from_secs(secs.into()), Duration::from_secs(question.into()))? { return Ok(Some(d.to_string())); }
-    Ok(deliver_mail(&c, &run, &v)?.map(|d| d.to_string()))
+    Ok(crate::mail::claude::hook(&c, &run, &v)?.map(|d| d.to_string()))
 }
 
 /// The session a hook event is about, as messages name it: `<tool>/<account>/<session id>`.
-fn session_key(c: &Connection, run: &str, v: &Value) -> Result<Option<String>> {
+pub(crate) fn session_key(c: &Connection, run: &str, v: &Value) -> Result<Option<String>> {
     let row: Option<(String, String, String)> = c.query_row("select harness, profile, session_id from run_state where run = ?", [run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
     let Some((harness, profile, known)) = row else { return Ok(None) };
     let session = v["session_id"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or(known);
     Ok((!session.is_empty()).then(|| format!("{harness}/{profile}/{session}")))
 }
 
-/// The messages waiting for the session (`mail`), handed over: at a tool call or a prompt beside it as context, at
-/// the turn's end as the reason it goes on. Each is taken once; Claude Code itself ends a chain of eight turn ends
-/// carried on by hooks.
-fn deliver_mail(c: &Connection, run: &str, v: &Value) -> Result<Option<Value>> {
-    let event = v["hook_event_name"].as_str().unwrap_or("");
-    if !matches!(event, "PostToolUse" | "UserPromptSubmit" | "Stop") { return Ok(None); }
-    let Some(key) = session_key(c, run, v)? else { return Ok(None) };
-    if !crate::mail::waiting(c, &key)? { return Ok(None); }
-    let mail = crate::mail::take(c, &key, "hook")?;
-    if mail.is_empty() { return Ok(None); }
-    let text = crate::mail::for_model(&mail);
-    if event == "Stop" {
-        // the turn goes on: the session works again
-        c.execute("update run_state set version = version + 1, state = 'working', reason = '', ts = ?2 where run = ?1", params![run, now_ms()])?;
-        return Ok(Some(json!({"decision": "block", "reason": text})));
-    }
-    Ok(Some(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})))
-}
-
 /// How long the waiting hook (`wait`) waits for a message after a turn's end.
 pub const WAIT_SECONDS: u32 = 86_400;
 
 /// `hrm hook --wait`: started in the background at each turn's end (Claude Code's `asyncRewake`), it waits for a
-/// message for the session and answers it for the hook to print, which wakes the session (exit code 2). It steps
-/// aside when the session starts its next turn, when its run ends, or when a later turn's end started another.
+/// message for the session and answers it for the hook to print, which wakes the session (exit code 2): Claude
+/// Code's way to take a message while it waits (`mail::claude::wait_on`).
 pub fn wait(input: &str) -> Result<Option<String>> {
     let Ok(run) = std::env::var(RUN_VAR) else { return Ok(None) };
     let v: Value = serde_json::from_str(input).context("the hook's input is not JSON")?;
     let c = hook_connection(&crate::ctx::data_dir().join("hm.db"))?;
-    wait_on(&c, &run, &v, Duration::from_secs(WAIT_SECONDS.into()), Duration::from_secs(1))
-}
-
-pub fn wait_on(c: &Connection, run: &str, v: &Value, max: Duration, every: Duration) -> Result<Option<String>> {
-    let Some(key) = session_key(c, run, v)? else { return Ok(None) };
-    let (me, slot) = (format!("{}:{}", std::process::id(), crate::util::uuid4()), format!("mail:waiter:{run}"));
-    c.execute("insert or replace into kv(k, v) values(?1, ?2)", [&slot, &me])?;
-    let turn: Option<i64> = c.query_row("select turn from run_state where run = ?", [run], |r| r.get(0)).optional()?;
-    let end = Instant::now() + max;
-    while Instant::now() < end {
-        std::thread::sleep(every);
-        // a busy database is waited out: the next look comes a second later
-        let Ok(now) = c.query_row("select (select turn from run_state where run = ?1), (select v from kv where k = ?2)", [run, &slot],
-            |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?))) else { continue };
-        if now.0.is_none() || now.0 != turn || now.1.as_deref() != Some(&me) { return Ok(None); }
-        if !crate::mail::waiting(c, &key).unwrap_or(false) { continue; }
-        let mail = crate::mail::take(c, &key, "wake")?;
-        if !mail.is_empty() { return Ok(Some(crate::mail::for_model(&mail))); }
-    }
-    Ok(None)
+    crate::mail::claude::wait_on(&c, &run, &v, Duration::from_secs(WAIT_SECONDS.into()), Duration::from_secs(1))
 }
 
 /// The database as `hrm hook` writes it. An `hrm run` started before an update may still run, and its hooks run the
@@ -988,6 +950,7 @@ mod tests {
         let tell = |text: &str| { crate::mail::send(&ctx, &crate::mail::Address { device: String::new(), harness: "claude".into(), profile: "work".into(), id: "s-1".into() }, text, &crate::mail::Sender::you()).unwrap() };
         let ev = |name: &str| json!({"hook_event_name": name, "session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": "ls"}});
         assert_eq!(handle(&c, &run, &ev("PostToolUse"), Duration::ZERO).unwrap(), None);
+        use crate::mail::claude::{hook as deliver_mail, wait_on};
         assert_eq!(deliver_mail(&c, &run, &ev("PostToolUse")).unwrap(), None, "nothing waits");
         let m = tell("use the v2 schema");
         assert_eq!((m.state.as_str(), m.route.as_str()), ("queued", "hook"));
