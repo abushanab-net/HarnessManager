@@ -409,6 +409,44 @@ fn desktop_snapshots_wake_once_and_report_permanent_rejection_to_the_enrolled_ph
 }
 
 #[test]
+fn limit_wakes_reach_the_phones_with_summaries_once_and_the_hello_names_the_relay() {
+    use axum::{body::Bytes, routing::post, Router};
+    use companion_proto::push as wire;
+    let dir = tempfile::tempdir().unwrap();
+    let d = desk(dir.path(), "limits");
+    let rt = phone_rt();
+    let p = pair(&rt, &d, json!({}));
+    assert_eq!(rt.block_on(p.c.hello()).unwrap().push_relay_url, None, "no relay set: the phone is given none to register with");
+    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let relay = format!("http://{}", listener.local_addr().unwrap());
+    let ctx = Arc::new(crate::service::settings_set(&d.ctx, "push_relay_url", json!(relay)).unwrap());
+    assert_eq!(rt.block_on(p.c.hello()).unwrap().push_relay_url.as_deref(), Some(relay.as_str()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let server = Router::new().route(wire::WAKE_PATH, post(move |body: Bytes| { tx.send(serde_json::from_slice::<Value>(&body).unwrap()).unwrap(); async { axum::http::StatusCode::NO_CONTENT } }));
+    rt.spawn(async move { axum::serve(listener, server).await.unwrap() });
+    // one phone with Summaries, one without: a limit is a summary
+    let (seen, blind) = ("ab".repeat(24), "cd".repeat(24));
+    rt.block_on(p.c.push_register_signed(&seen, &hex::encode([7u8; 32]))).unwrap();
+    let q = pair(&rt, &d, json!({"summaries": false}));
+    rt.block_on(q.c.push_register_signed(&blind, &hex::encode([8u8; 32]))).unwrap();
+    let now = now_ms();
+    let low = vec![("work|week".to_string(), 12, Some(now + 3_600_000))];
+    rt.block_on(super::push::wake_limits(ctx.clone(), low.clone(), now)).unwrap();
+    let wake = rx.try_recv().unwrap();
+    assert_eq!((wake["relay_handle"].as_str(), wake["kind"].as_str()), (Some(seen.as_str()), Some("low")));
+    assert_eq!(wake["collapse_id"], json!(format!("low-{}", now / 60_000)), "the kind and the minute: nothing of the account");
+    assert!(rx.try_recv().is_err(), "the phone without Summaries is not woken");
+    // read again, and after a restart (the state is in the database): told once
+    rt.block_on(super::push::wake_limits(ctx.clone(), low.clone(), now + 60_000)).unwrap();
+    let again = Arc::new(Ctx::open_at(&ctx.data, &ctx.home).unwrap());
+    rt.block_on(super::push::wake_limits(again.clone(), low, now + 120_000)).unwrap();
+    assert!(rx.try_recv().is_err());
+    rt.block_on(super::push::wake_limits(again, vec![("work|week".to_string(), 100, None)], now + 3_600_000)).unwrap();
+    assert_eq!(rx.try_recv().unwrap()["kind"], "reset");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn a_desktop_upgrade_moves_existing_secrets_and_retires_them_on_repair_or_revocation() {
     let dir = tempfile::tempdir().unwrap();
     let d = desk(dir.path(), "upgrade");
