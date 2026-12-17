@@ -293,6 +293,13 @@ jobs:
           pubspec=$(sed -n 's/^version: *//p' "$RUNNER_TEMP/app/pubspec.yaml" | tr -d '\r')
           [ "$pubspec" = "$version+$code" ] || { echo "::error::$APP_REPO $TAG has version $pubspec in pubspec.yaml; it must be $version+$code"; exit 1; }
           { echo "VERSION=$version"; echo "BUILD_NUMBER=$code"; echo "RELEASE_ID=$RELEASE_ID"; } >> "$GITHUB_ENV"
+      # push alerts: the owner's Firebase project file for the app's build, from a secret and in no repository.
+      # Without the secret the APKs are built with push off
+      - name: Firebase project file
+        working-directory: ${{ runner.temp }}/app
+        env: { GOOGLE_SERVICES_JSON: '${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}' }
+        run: |
+          [ -z "$GOOGLE_SERVICES_JSON" ] || printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
       - name: Keystore
         env: { KEYSTORE_BASE64: '${{ secrets.ANDROID_KEYSTORE_BASE64 }}' }
         run: |
