@@ -32,6 +32,8 @@ issue with the label `known-limit`.
 | KL-22 | Messages | A message for another computer that is not connected directly takes up to a minute, while both apps run | Workaround | — |
 | KL-23 | Messages | A Codex session takes a message only at its next turn: an idle one is not woken | Cannot today; workaround | — |
 | KL-24 | Messages | A Claude Code sub-agent takes no message of its own | Cannot; workaround | — |
+| KL-25 | Messages | A Claude Code session in plan mode takes a message but cannot answer or report | Cannot; workaround | — |
+| KL-26 | Messages | A session of OpenCode, Antigravity, Pi or Oh My Pi takes no message | Fixable | — |
 
 ## Sessions: sub-agents, forks and sessions started inside another
 
@@ -183,3 +185,29 @@ fix once Codex marks it stable.
 both.
 
 **What to do.** Tell the session that started it; it can pass the message on to its sub-agent.
+
+### KL-25. A Claude Code session in plan mode takes a message but cannot answer or report
+
+**What happens.** A message reaches a session in plan mode as in any other mode: the hook hands it over. The
+session cannot call `send` or `report` there, so it does not answer, and nothing tells the sender why. Family status
+marks such a session **Plan mode** (`plan` in `hrm family --json` and in the `family` tool), so a person or an agent
+can see it before sending.
+
+**Why.** In plan mode Claude Code refuses Harness Manager's tools at once. None of them is marked read-only, and the
+allow rule Harness Manager starts Claude Code with does not change that (tested on 17 December 2026). Whether a tool
+marked read-only, such as `family` could be, runs in plan mode is not tested.
+
+**What to do.** Take the session out of plan mode (Shift+Tab in its terminal), or wait until it leaves it: it can
+answer then.
+
+### KL-26. A session of OpenCode, Antigravity, Pi or Oh My Pi takes no message
+
+**What happens.** Tell is not offered on these sessions, and `hrm tell` and an agent's `send` refuse one at once,
+with the reason.
+
+**Why.** Harness Manager has no way to hand these tools a message: no hook of theirs that it uses, and no queue
+command. Until 1.23.1 such a message was kept for a terminal Harness Manager owns, to be typed in while the session
+waits at its prompt, but nothing records that state for these tools, so it waited a day and expired.
+
+**What to do.** Type the message in the session's own terminal. A way for one of these tools gets built when it is
+needed.
