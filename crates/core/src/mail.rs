@@ -41,7 +41,7 @@ pub const BATCH_CHARS: usize = 9000;
 pub const HOURLY_CAP: i64 = 30;
 /// How long a delivery holds a message for itself: longer than `codex queue` may take, so one that died lets go.
 const CLAIM_MS: i64 = 60_000;
-/// How long a row stays, for `hrm mail` and the hourly cap.
+/// How long a row stays after its message was sent (`expire`).
 const PURGE_MS: i64 = 7 * KEPT_MS;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
