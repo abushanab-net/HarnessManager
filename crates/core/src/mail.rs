@@ -2,8 +2,9 @@
 //! carries it by the way that session's tool can take it. Each tool's way is its own file behind `Messaging`:
 //! - Claude Code (`claude`): `hrm hook`, which runs in every session `hrm run` started, hands it over at the next
 //!   tool call or turn end (`take`), and a background hook started at each turn end wakes an idle session with it.
-//! - Codex (`codex`): `codex queue`, which Codex takes at the session's next turn; an open session that waits at its
-//!   prompt starts that turn by itself (known limit KL-23 has the test).
+//! - Codex (`codex`): the same hook for a session at work, at its next tool call or turn end; else `codex queue`,
+//!   which Codex takes at the session's next turn, and an open session that waits at its prompt starts that turn by
+//!   itself (known limit KL-23 has the test).
 //! - Any other tool: no way yet, so the message is refused when it is sent (`no_route`).
 //! - Another computer's session: to that computer, which carries it the same way: over the direct connection at once,
 //!   else through the hub or the sync folder within a minute (`post`/`take_post`), and only while it takes messages
@@ -392,6 +393,16 @@ pub fn take(c: &Connection, key: &str, route: &str) -> rusqlite::Result<Vec<Mail
 /// Where a message is one session ?1 can take at ?2: its own, queued, not expired, and not held by a delivery under
 /// way (`claim`).
 fn takeable() -> String { format!("to_key = ?1 and device = '' and state = 'queued' and expires > ?2 and claimed <= ?2 - {CLAIM_MS}") }
+
+/// Whether a delivery under way holds a message for session `key` (`claim`).
+pub fn held(c: &Connection, key: &str) -> rusqlite::Result<bool> {
+    c.prepare(&format!("select 1 from mail where to_key = ?1 and device = '' and state = 'queued' and expires > ?2 and claimed > ?2 - {CLAIM_MS}"))?.exists(params![key, now_ms()])
+}
+
+/// The messages of one hand-over as the model of session `key` reads them (`Messaging::render`).
+pub fn render(key: &str, mail: &[Mail]) -> String {
+    tool(key.split('/').next().unwrap_or("")).map_or_else(|| for_model(mail), |t| t.render(mail))
+}
 
 /// Whether session `key` has a message waiting (the hook asks before it takes).
 pub fn waiting(c: &Connection, key: &str) -> rusqlite::Result<bool> {

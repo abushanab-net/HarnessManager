@@ -1070,8 +1070,15 @@ fn codex_api_key_profile_passes_the_key_in_the_environment() {
     // the mailbox's MCP server for this launch only, given HRM_RUN; nothing goes into config.toml
     let hrm = run["args"][1].as_str().unwrap().strip_prefix("mcp_servers.harness-manager.command=").unwrap().to_string();
     assert!(hrm.ends_with(if cfg!(windows) { "hrm.exe" } else { "hrm" }), "{hrm}");
-    assert_eq!(run["args"].as_array().unwrap()[2..], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]",
-        "-c", "mcp_servers.harness-manager.default_tools_approval_mode=approve", "exec", "hi"]).as_array().unwrap()[..]);
+    assert_eq!(run["args"].as_array().unwrap()[2..8], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]",
+        "-c", "mcp_servers.harness-manager.default_tools_approval_mode=approve"]).as_array().unwrap()[..]);
+    // `hrm hook` for a prompt, a tool call and the turn's end, and the trust of these three entries alone
+    let rest: Vec<&str> = run["args"].as_array().unwrap()[8..].iter().map(|a| a.as_str().unwrap()).collect();
+    assert_eq!(rest.len(), 10, "{rest:?}");
+    for (i, event) in ["UserPromptSubmit", "PostToolUse", "Stop"].iter().enumerate() {
+        assert!(rest[2 * i] == "-c" && rest[2 * i + 1].starts_with(&format!("hooks.{event}=[{{hooks=[{{type=\"command\",command=\"")) && rest[2 * i + 1].contains(" hook\",timeout=10"), "{rest:?}");
+    }
+    assert!(rest[7].starts_with("hooks.state={'") && rest[7].matches("trusted_hash=\"sha256:").count() == 3 && rest[8..] == ["exec", "hi"], "{rest:?}");
     assert!(e.fail(&["add", "oc-key", "--harness", "opencode", "--api-key"]).contains("does not take API keys"));
 }
 
