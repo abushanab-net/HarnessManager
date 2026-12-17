@@ -105,7 +105,8 @@ pub fn answer(ctx: &Ctx, req: &Value, me: impl Fn(&Ctx) -> Option<String>) -> Op
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
         "tools/call" => Ok(match call(ctx, req["params"]["name"].as_str().unwrap_or(""), &req["params"]["arguments"], &me) {
-            Ok(v) => json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}]}),
+            // on one line: the model pays for every space and line break of an indented answer
+            Ok(v) => json!({"content": [{"type": "text", "text": serde_json::to_string(&v).unwrap_or_default()}]}),
             Err(e) => json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true}),
         }),
         m => Err(json!({"code": -32601, "message": format!("no method {m}")})),
@@ -146,7 +147,7 @@ fn label(ctx: &Ctx, key: &str) -> String {
     let mut it = key.splitn(3, '/');
     let (harness, profile, id) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
     let f = crate::service::SessionFilter { profile: Some(profile.into()), id: Some(id.into()), ..Default::default() };
-    let title = crate::service::sessions(ctx, &f).ok().and_then(|v| v.into_iter().find(|s| s.harness == harness)).map(|s| s.title).filter(|t| !t.is_empty());
+    let title = crate::service::sessions_in(ctx, &f, &Default::default()).ok().and_then(|v| v.into_iter().find(|s| s.harness == harness)).map(|s| s.title).filter(|t| !t.is_empty());
     match title {
         Some(t) => format!("session \"{}\" ({harness}, account {profile})", crate::util::truncate(&t, 80)),
         None => format!("session {key}"),

@@ -93,7 +93,7 @@ pub fn resolve(ctx: &Ctx, addr: &str) -> Result<Address> {
     if parts.iter().any(|p| p.is_empty()) { bail!("'{addr}' is not a session: give it as <account>/<session id>, <tool>/<account>/<session id> or <computer>/<tool>/<account>/<session id>"); }
     let local = |harness: Option<&str>, profile: &str, id: &str| -> Result<Address> {
         let reg = ctx.registry()?;
-        let s = crate::service::session_row(ctx, &reg, profile, id).with_context(|| format!("no session {id} under {profile}"))?;
+        let s = crate::service::session_row_in(ctx, &reg, profile, id, Some(&Default::default())).with_context(|| format!("no session {id} under {profile}"))?;
         if harness.is_some_and(|h| h != s.harness) { bail!("{profile} is a {} account, not {}", s.harness, harness.unwrap_or("")); }
         if sub_agent(&s) { bail!("a Claude Code sub-agent runs inside the session that started it, and takes no message of its own: tell that session"); }
         // the session may live on another computer (an account of the same name, or one only there): the message goes there
@@ -112,7 +112,7 @@ pub fn resolve(ctx: &Ctx, addr: &str) -> Result<Address> {
         [a, id] => local(None, a, id),
         [id] => {
             let f = crate::service::SessionFilter { id: Some(id.into()), ..Default::default() };
-            let mut found: Vec<(String, String)> = crate::service::sessions(ctx, &f)?.into_iter().filter(|s| s.device == ctx.db.device).map(|s| (s.harness, s.profile)).collect();
+            let mut found: Vec<(String, String)> = crate::service::sessions_in(ctx, &f, &Default::default())?.into_iter().filter(|s| s.device == ctx.db.device).map(|s| (s.harness, s.profile)).collect();
             found.sort();
             found.dedup();
             match &found[..] {
@@ -294,7 +294,8 @@ pub fn report(ctx: &Ctx, key: &str, status: &str, milestone: Option<&str>) -> Re
 }
 
 /// How a session's family is doing: each member from its top down, with its state (working, waiting, done, open
-/// or closed), what it last asked and answered, what it last reported and the messages it has not acknowledged.
+/// or closed), what an open one last asked and answered, what it last reported and the messages it has not
+/// acknowledged. The index is read once for the graph, and the members' rows by key.
 pub fn family(ctx: &Ctx, key: &str) -> Result<Value> {
     let g = crate::service::family_graph(ctx)?;
     if !g.knows(key) { bail!("no session {key} in the index"); }
@@ -303,17 +304,19 @@ pub fn family(ctx: &Ctx, key: &str) -> Result<Value> {
     let runs = crate::hooks::runs(ctx).unwrap_or_default();
     let names = crate::journal::device_names(ctx);
     let open_mail = list(ctx, None)?;
+    let reg = ctx.registry()?;
+    let mut rows = crate::service::sessions_of(ctx, &reg, &g, &members.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>())?;
     let mut out = vec![];
     for (k, depth) in members {
         let mut it = k.splitn(3, '/');
         let (harness, profile, id) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
-        let f = crate::service::SessionFilter { profile: Some(profile.into()), id: Some(id.into()), ..Default::default() };
-        let Some(s) = crate::service::sessions(ctx, &f)?.into_iter().find(|s| s.harness == harness) else { continue };
+        let Some(s) = rows.remove(&k) else { continue };
         let run = runs.iter().find(|r| r.profile == profile && r.session_id == id);
         let state = run.map(|r| r.state.clone()).unwrap_or_else(|| if s.open || g.is_open(&k) { "open".into() } else { "closed".into() });
         let (mut asked, mut answered) = (String::new(), String::new());
-        if s.device == ctx.db.device && !s.archived {
-            if let Ok(t) = crate::service::transcript(ctx, profile, id) {
+        // its log is a whole file to read: only for a session that is open, whose last words say where it stands
+        if state != "closed" && s.device == ctx.db.device && !s.archived {
+            if let Ok(t) = crate::service::transcript_of(ctx, &reg, s.clone()) {
                 if let Some(turn) = t.turns.iter().rev().find(|t| !t.prompt.trim().is_empty()) { asked = crate::util::truncate(turn.prompt.trim(), 200); }
                 if let Some(a) = t.turns.iter().rev().find_map(|t| t.answer.last()) { answered = crate::util::truncate(a.trim(), 300); }
             }
@@ -523,6 +526,88 @@ mod tests {
         report(&ctx, "claude/a/s", "tests pass", Some("step 2 of 3")).unwrap();
         let v: Value = serde_json::from_str(&ctx.db.kv_get("mail:report:claude/a/s").unwrap().unwrap()).unwrap();
         assert_eq!((v["status"].as_str(), v["milestone"].as_str()), (Some("tests pass"), Some("step 2 of 3")));
+    }
+
+    /// Account `work` with three Claude Code sessions, `kid-1` and `kid-2` tied below `top`, and `kid-1` at work in a run.
+    fn family_of_three(ctx: &Ctx) {
+        let mut reg = ctx.registry().unwrap();
+        reg.add_profile(crate::registry::Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
+            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+        ctx.save_registry(&reg).unwrap();
+        let dir = ctx.home.join(".claude").join("projects").join("app");
+        std::fs::create_dir_all(&dir).unwrap();
+        for id in ["top", "kid-1", "kid-2"] {
+            std::fs::write(dir.join(format!("{id}.jsonl")), format!("{}\n", json!({"type": "user", "sessionId": id, "cwd": "/app", "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": format!("the task of {id}")}}))).unwrap();
+        }
+        assert_eq!(crate::service::sessions(ctx, &Default::default()).unwrap().len(), 3);
+        for kid in ["claude/work/kid-1", "claude/work/kid-2"] { crate::links::put_yours(ctx, kid, "claude/work/top").unwrap(); }
+        ctx.db.with(|c| Ok(c.execute("insert into run_state(run, pid, started, profile, harness, session_id, state) values('r1', ?, 0, 'work', 'claude', 'kid-1', 'working')", [std::process::id()])?)).unwrap();
+    }
+
+    /// How many times `f` read the whole index for the family graph.
+    fn graphs<T>(f: impl FnOnce() -> T) -> (u32, T) {
+        let before = crate::service::GRAPHS.with(|n| n.get());
+        let v = f();
+        (crate::service::GRAPHS.with(|n| n.get()) - before, v)
+    }
+
+    #[test]
+    fn the_family_reads_the_index_once_and_the_log_of_an_open_session_only() {
+        let (_d, ctx) = ctx();
+        family_of_three(&ctx);
+        let (n, f) = graphs(|| family(&ctx, "claude/work/kid-2").unwrap());
+        assert_eq!(n, 1, "one read of the index for the graph, whatever the family's size");
+        let m: Vec<(&str, &str, &str, bool)> = f["members"].as_array().unwrap().iter().map(|m| (m["key"].as_str().unwrap(), m["state"].as_str().unwrap(), m["asked"].as_str().unwrap(), m["you"] == true)).collect();
+        assert_eq!(m, [("claude/work/top", "closed", "", false), ("claude/work/kid-1", "working", "the task of kid-1", false), ("claude/work/kid-2", "closed", "", true)], "{f}");
+        assert_eq!((f["root"].as_str(), f["members"][0]["title"].as_str(), f["members"][1]["depth"].as_u64()), (Some("claude/work/top"), Some("the task of top"), Some(1)));
+        assert!(family(&ctx, "claude/work/nope").is_err());
+    }
+
+    #[test]
+    fn a_send_from_a_session_reads_the_index_once_and_its_answer_is_json_on_one_line() {
+        let (_d, ctx) = ctx();
+        family_of_three(&ctx);
+        let call = |name: &str, args: Value| mcp::answer(&ctx, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}), |_: &Ctx| Some("claude/work/kid-2".to_string())).unwrap();
+        let (n, r) = graphs(|| call("send", json!({"to": "parent", "text": "done: the tests pass"})));
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(n, 1, "the graph says who the parent is and whether it is family; naming the sessions reads their rows by key: {text}");
+        let v: Value = serde_json::from_str(text).unwrap();
+        assert_eq!((v["state"].as_str(), v["route"].as_str(), text.contains('\n')), (Some("queued"), Some("hook"), false), "{text}");
+        let m = get(&ctx, v["id"].as_str().unwrap()).unwrap().unwrap();
+        assert_eq!((m.to.as_str(), m.from.as_str(), m.from_label.as_str()), ("claude/work/top", "claude/work/kid-2", "session \"the task of kid-2\" (claude, account work)"));
+        let (n, r) = graphs(|| call("family", json!({})));
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!((n, text.contains('\n'), serde_json::from_str::<Value>(text).unwrap()["members"][0]["unread"].as_u64()), (1, false, Some(1)), "{text}");
+        // a session outside the family is still refused
+        std::fs::write(ctx.home.join(".claude").join("projects").join("app").join("other.jsonl"), format!("{}\n", json!({"type": "user", "sessionId": "other", "cwd": "/app", "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "x"}}))).unwrap();
+        crate::index::refresh(&ctx, crate::index::Scope::All).unwrap();
+        let r = call("send", json!({"to": "claude/work/other", "text": "hi"}));
+        assert!(r["result"]["isError"] == true && r["result"]["content"][0]["text"].as_str().unwrap().contains("is not in this session's family"), "{r}");
+    }
+
+    /// The rows the family asks for by key: only the sessions named (an id two accounts share is not enough), and
+    /// this computer's own copy of one another computer has too.
+    #[test]
+    fn rows_by_key_are_the_sessions_named_and_this_computers_copy_first() {
+        let (_d, ctx) = ctx();
+        family_of_three(&ctx);
+        let mut far = crate::service::sessions(&ctx, &crate::service::SessionFilter { id: Some("top".into()), ..Default::default() }).unwrap().remove(0);
+        (far.title, far.last_active_at) = ("the copy elsewhere".into(), far.last_active_at + 1000);
+        ctx.db.with(|c| Ok(crate::db::upsert_session(c, &crate::db::session_key(&far), &far, "another-computer")?)).unwrap();
+        far.profile = "elsewhere".into();
+        ctx.db.with(|c| Ok(crate::db::upsert_session(c, &crate::db::session_key(&far), &far, "another-computer")?)).unwrap();
+        let (reg, g) = (ctx.registry().unwrap(), crate::service::family_graph(&ctx).unwrap());
+        let rows = crate::service::sessions_of(&ctx, &reg, &g, &["claude/work/top".into(), "claude/work/kid-1".into(), "claude/work/gone".into()]).unwrap();
+        let mut keys: Vec<&str> = rows.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["claude/work/kid-1", "claude/work/top"]);
+        let top = &rows["claude/work/top"];
+        assert_eq!((top.device.as_str(), top.title.as_str(), top.children.as_ref().map(|c| c.n)), (ctx.db.device.as_str(), "the task of top", Some(2)));
+        assert_eq!(rows["claude/work/kid-1"].link.as_ref().map(|l| l.parent.as_str()), Some("claude/work/top"));
+        // a session only named needs no graph: its row comes without its family
+        let (n, a) = graphs(|| resolve(&ctx, "work/kid-1").unwrap());
+        assert_eq!((n, a.key().as_str(), a.device.as_str()), (0, "claude/work/kid-1", ""));
+        assert_eq!(graphs(|| resolve(&ctx, "kid-2").unwrap().key()), (0, "claude/work/kid-2".to_string()));
     }
 
     #[test]
