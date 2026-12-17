@@ -263,7 +263,8 @@ pub(crate) fn add_column(conn: &Connection, table: &str, col: &str, ty: &str) ->
 /// `hrm run` started before an update keeps running, and its hooks run the updated `hrm` before anything migrates.
 pub(crate) fn hook_columns(conn: &Connection) -> rusqlite::Result<()> {
     // the newest column is added last: when it is there, so are the others (one probe per hook, not eight)
-    if conn.prepare("select 1 from pragma_table_info('run_state') where name = 'parent_run'")?.exists([])? { return Ok(()); }
+    if conn.prepare("select 1 from pragma_table_info('mail') where name = 'claimed'")?.exists([])? { return Ok(()); }
+    conn.execute_batch(crate::mail::TABLE)?;
     for (table, col, ty) in [
         ("run_state", "terminal_port", "integer"),
         ("run_state", "terminal_token", "blob"),
@@ -276,6 +277,10 @@ pub(crate) fn hook_columns(conn: &Connection) -> rusqlite::Result<()> {
         ("run_ask", "turn", "integer not null default 0"),
         // the `hrm run` whose session this one was started inside (its HRM_RUN was already set)
         ("run_state", "parent_run", "text not null default ''"),
+        // Claude Code's permission mode as its hooks last gave it: `family` says when a session is in plan mode
+        ("run_state", "mode", "text not null default ''"),
+        // when a delivery took the message (ms), so a second one leaves it alone meanwhile (mail.rs `claim`)
+        ("mail", "claimed", "integer not null default 0"),
     ] {
         if !conn.prepare("select 1 from pragma_table_info(?1) where name = ?2")?.exists([table, col])? {
             add_column(conn, table, col, ty)?;
