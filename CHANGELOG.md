@@ -16,6 +16,8 @@ How it is kept:
 
 ## Unreleased
 
+## 1.25.0 - 2026-12-18
+
 ### Changes
 
 - After an update, Harness Manager shows What's new once: the changes and fixes of every version since the one you had.
