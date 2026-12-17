@@ -12,8 +12,8 @@ are what other packages rely on. The plan's review page is `docs/plans/mobile/pl
 - **Away from home through the owner's hub from day one**, on top of direct LAN / VPN.
 - **Push through a small relay that we operate** for the store builds. Payloads carry no content ("A session needs
   you"); the phone fetches the details after unlock.
-- **Grants per computer:** Summaries and Transcripts on by default, **Control** granted on the computer. In wave 1
-  Control answers requests; a phone's Reply and Stop come later, with their own design (WP-M8).
+- **Grants per computer:** Summaries and Transcripts on by default, **Control** granted on the computer. Control
+  answers requests, replies to a session and stops a running turn (Reply and Stop since WP-M8, below).
 - **Question window:** 60 s when a phone that may answer (Control and Transcripts) is paired, 15 s otherwise. A phone answers a permission request up to 300 s
   after it opened; the desktop waits as long as `request_seconds` says (up to 15 min), as in 1.13.2.
 - **Game layer: balanced.** XP, harvest, streak, levels (Connected → Organized → Planner → Strategist), badges with
@@ -49,7 +49,7 @@ are what other packages rely on. The plan's review page is `docs/plans/mobile/pl
 | `core/sync/peer/listener.rs`: mutual TLS with a `Paired` client-certificate verifier | The companion API is served by the same listener, with phone certificates in their own table |
 | `core/sync/peer/mdns.rs` | The phone finds a computer showing a code on the LAN |
 | `core/hooks.rs`: `run_ask` rows, `answer()` updates only an open, unexpired row of a live hook | Answering from the phone goes through `answer()` unchanged |
-| `core/terminal.rs`: `reply()` and `stop()` for an owned Windows terminal | Reply and Stop from the phone, in WP-M8 (wave 2); unchanged in wave 1 |
+| `core/terminal.rs`: `reply()` and `stop()` for an owned Windows terminal | Stop from the phone (WP-M8). A phone's Reply is a message (`core/mail.rs`), not typed into the terminal |
 | `hub` + `core/sync/hub.rs`: device records, encrypted chunks, presence, `/v1/events` WebSocket | The phone mailbox is added to the hub |
 | `app/src-tauri/src/main.rs`: the session heartbeat runs in the background, not in the window | Requests wait for the phone while the app is in the tray |
 
@@ -210,9 +210,21 @@ POST /c1/actions
 → { "action_id", "status": "accepted" | "already_handled" | "expired" | "unavailable" | "unknown", "detail", "at": ms }
 ```
 
-- **Wave 1 actions are `answer` only.** `reply` and `stop` (kept in `companion-proto` for WP-M8) are `unavailable`
-  with the detail "Reply and Stop from a phone are not available yet", and no setting turns them on. Each session's
-  `actions` says the same. The desktop's own Reply and Stop and `hrm reply` / `hrm stop` are unchanged.
+- **`reply`** (`target: {"run": "", "session": "<harness>/<profile>/<id>"}`, `payload: {"text"}`) is a message to
+  the session, sent as `hrm tell` sends one (`mail::resolve`, then `mail::send`) and marked as the owner's, through
+  the phone. It needs Control and Transcripts. It names no state version and consumes none: the session takes a
+  message at its next step, whatever it does meanwhile, and the action id keeps it to one message. Its receipt carries
+  `delivery`, the message's state when the receipt is read (`queued`, `delivered`, `expired`, `failed`), so the phone
+  asks for the receipt again to see how far it got. A session of a tool Harness Manager cannot hand a message to, a
+  Claude Code sub-agent and an archived session refuse it, in the action and in the session's `actions`.
+- **`stop`** (`target: {"run"}`, `payload: {}`) is Ctrl+C typed into the terminal of a run that owns it
+  (`terminal::stop`), the interrupt each tool handles itself. It needs Control only. It is refused unless the run
+  owns its terminal and its hooks say a turn runs or a request waits (at an idle prompt Ctrl+C exits Codex and asks
+  Claude Code to exit), and it names and consumes the state version, so a second tap on the same screen is
+  `expired`. Nothing is killed, and a session Harness Manager did not start in its own terminal is never touched.
+  Codex and the other tools report no state yet, so today only a Claude Code run is offered Stop.
+- Every item of `GET /c1/sessions` carries `actions` (`reply`, `stop`), each with the reason when this phone may
+  not. The desktop's own Reply and Stop and `hrm reply` / `hrm stop` are unchanged.
 - The origin rechecks grant, run, request and state version immediately before it acts, serialises actions per run,
   and keeps each receipt 24 h in `phone_actions(action_id primary key, phone_id, kind, target, status, detail, at)`.
   One transaction claims the action: it consumes the state version (a second action on the same screen is `expired`)
@@ -457,8 +469,13 @@ of WP-M5:
 Leave warnings saved by earlier builds of this branch (a shared map under `hub:leave_owed`, then `{url, text}`) are
 not read by the per-hub keys; no released version ever wrote them, so nothing migrates them.
 
-**WP-M8 phone Reply and Stop** gets its own design before any code; wave 1's five reviews tried to bolt it onto the
-answer path and taught these inputs:
+**WP-M8 phone Reply and Stop** (owner decision of 17 Dec 2026: reuse the delivery `hrm tell` already has). Reply
+no longer types into a terminal: it is a message the session's own hook or `codex queue` takes, so the inputs below
+about typed bytes, queued input and local typing do not apply to it. Stop still is a keystroke, and the
+check-to-write gap stays for it as a known residual: the state is checked when the action is claimed, and a turn
+can end before Ctrl+C lands. That is why Stop is offered only for a state the hooks report, is refused on a state
+the phone was not shown, and is never sent twice for one screen. What wave 1's five reviews taught, kept for a later
+Stop that the tool itself acknowledges:
 
 - **The check-to-write gap.** Bytes typed into a terminal cannot be checked against the tool's turn at the instant
   they are written: whatever is checked first, a prompt can open (or the turn end) before the bytes land, so a reply

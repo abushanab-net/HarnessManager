@@ -255,7 +255,9 @@ copies the session into that account's folder and opens the terminal. Three rule
 limit is kept in `kv` (`switch:limit:<account>`) and not chosen before its reset; an account that took a session
 over (`switch:took:<account>`) hands none on for 15 minutes; one `hrm run` switches once. Each outcome, a switch or
 the reason there was none, is an `events` row of kind `switch` and a log line. The app's session watcher reads the
-new rows and shows each as a message; `hrm run` prints them when its tool leaves the terminal; the new terminal's
+new rows and shows each as a message, and wakes the paired phones for a session that moved
+(`companion::push::notify_switch`, push kind `switch`); the phone's overview lists the last day's rows
+(`Overview::switches`); `hrm run` prints them when its tool leaves the terminal; the new terminal's
 `hrm run` prints the line kept for it (`switch:note:<account>/<session>`) before the tool draws; and `resume_as`
 keeps `forked:` for the session's "continued from account …".
 
