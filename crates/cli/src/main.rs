@@ -1379,7 +1379,8 @@ fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
 /// when it can, and its limits and requests through the hub when it cannot. The app, running, serves that mailbox.
 fn phones_pair_hub(ctx: Ctx) -> Result<i32> {
     use qrcode::render::unicode::Dense1x2;
-    if ctx.settings.hub_url.is_empty() { bail!("this computer is on no hub; join one first (hrm hub join)"); }
+    // the app serves a phone's mailbox only while the hub is this computer's way to its other computers
+    if ctx.settings.sync_mode != "hub" || hrm_core::sync::hub::token(&ctx).is_none() { bail!("this computer is on no hub; join one first (hrm hub join)"); }
     // experimental and off until chosen: asking for a hub invite is choosing it
     let ctx = std::sync::Arc::new(if ctx.settings.phones_via_hub { ctx } else { hrm_core::journal::configure(&ctx.data, &ctx.home, &serde_json::json!({"phones_via_hub": true}))? });
     let h = hrm_core::companion::mailbox::pair_start(ctx, std::sync::Arc::new(|_: &str, _| {}))?;
