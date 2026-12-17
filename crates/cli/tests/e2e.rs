@@ -926,7 +926,7 @@ fn moving_the_account_list_takes_the_accounts_along_and_keeps_a_list_already_the
 #[test]
 fn routed_profile_starts_the_router_and_gets_its_address_and_token() {
     let mut e = Env::new();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let port = router_port();
     e.ok(&["settings", "router_port", &port]);
     e.extra.push(("HRM_API_KEY".into(), "sk-provider".into()));
     e.ok(&["provider", "add", "openrouter", "--base-url", "https://openrouter.ai/api/v1", "--format", "openai", "--models", "deepseek/deepseek-v4,z-ai/glm-5", "--no-test"]);
@@ -964,6 +964,19 @@ fn routed_profile_starts_the_router_and_gets_its_address_and_token() {
 }
 
 /// A one-shot HTTP server: answers the first request with `body` and returns the request it saw.
+/// A port for a test's router: below the ports a system hands out by itself, with nothing listening, and never
+/// bound here. A port taken with `bind(0)` and let go went to the next listener the test opened (its own mock
+/// endpoint), which then answered where the router was to start: "another program is using port ...", once in a
+/// few runs.
+fn router_port() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        // ten ports a process: two test runs at once on one computer seldom share them, and a taken one is skipped
+        let port = 6100 + ((std::process::id() % 380) * 10 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) % 3800;
+        if std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap(), std::time::Duration::from_millis(200)).is_err() { return port.to_string(); }
+    }
+}
+
 fn mock_once(body: &'static str) -> (String, std::thread::JoinHandle<String>) { mock_reply("200 OK", body) }
 
 fn mock_reply(status: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
@@ -1067,7 +1080,7 @@ fn codex_api_key_profile_passes_the_key_in_the_environment() {
 #[test]
 fn an_api_key_account_with_its_own_endpoint_or_an_intro_goes_through_the_router() {
     let mut e = Env::new();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let port = router_port();
     e.ok(&["settings", "router_port", &port]);
     e.extra.push(("HRM_API_KEY".into(), "sk-own".into()));
     // the endpoint says how much context its model takes; the tool, which does not know the model, is told
