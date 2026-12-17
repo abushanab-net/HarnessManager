@@ -2,7 +2,8 @@
 //! carries it by the way that session can take it:
 //! - Claude Code: `hrm hook`, which runs in every session `hrm run` started, hands it over at the next tool call or
 //!   turn end (`take`), and a background hook started at each turn end wakes an idle session with it (`hooks::wait`).
-//! - Codex: `codex queue`, which Codex takes at the session's next turn.
+//! - Codex: `codex queue`, which Codex takes at the session's next turn; an open session that waits at its prompt
+//!   starts that turn by itself (known limit KL-23 has the test).
 //! - Any other tool: no way yet, so the message is refused when it is sent (`no_route`).
 //! - Another computer's session: to that computer, which carries it the same way: over the direct connection at once,
 //!   else through the hub or the sync folder within a minute (`post`/`take_post`), and only while it takes messages

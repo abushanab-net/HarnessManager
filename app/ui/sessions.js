@@ -797,7 +797,7 @@ function renameSession(d) {
 /** Tell a session something (`to`: <tool>/<account>/<id>, with <computer>/ in front for another computer). It is
  * marked as coming through Harness Manager, so it can never approve a permission. Ctrl+Enter sends. */
 export function tellSession(to, title, harness) {
-  const how = harness === 'claude' ? 'Claude Code takes it at its next step, or wakes with it if it waits.' : 'Codex takes it at its next turn.';
+  const how = harness === 'claude' ? 'Claude Code takes it at its next step, or wakes with it if it waits.' : 'Codex takes it when its turn ends, or starts a turn with it if it waits at its prompt.';
   openDialog(`${dlgHead('Tell a session')}<p class="small">To <b>${esc(title || 'this session')}</b>. ${esc(how)} It reads as a message through Harness Manager, so it cannot approve anything.</p>
     <div class="form-field"><label for="tl-in">Message</label><textarea id="tl-in" rows="4" maxlength="8000" data-testid="tl-in"></textarea></div>
     <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="tl-ok" data-testid="tl-ok">Send</button></span></div>`, { size: 'sm', label: 'Tell a session' });
