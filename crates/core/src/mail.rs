@@ -191,12 +191,25 @@ pub fn deliver(ctx: &Ctx, id: &str) -> Result<()> {
             else { "It goes in when Harness Manager next runs this session." }),
         "codex" => {
             let args: Vec<String> = ["queue", "--thread", session, "--message", &for_model(std::slice::from_ref(&m))].iter().map(|s| s.to_string()).collect();
-            let out = crate::service::launch_spec(ctx, profile, &args).and_then(|s| {
+            let out = crate::service::launch_spec(ctx, profile, &args).and_then(|mut s| {
+                // a batch file takes no line break in an argument (issue 28): skip npm's shim, else keep the text on one line
+                if !s.unwrap_npm_shim() && crate::launch::is_batch(&s.program) {
+                    for a in &mut s.args { *a = a.replace(['\r', '\n'], " "); }
+                }
                 let mut c = s.command();
-                c.stdin(std::process::Stdio::null());
+                c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
                 #[cfg(windows)]
                 { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // no console window
-                Ok(c.output()?)
+                #[cfg(unix)]
+                { use std::os::unix::process::CommandExt; c.process_group(0); } // so the timeout ends what it started too
+                let mut child = c.spawn().with_context(|| format!("start {}", s.program.display()))?;
+                // a Codex that does not answer must not hold up `hrm tell` or the MCP `send`
+                let start = std::time::Instant::now();
+                while child.try_wait()?.is_none() {
+                    if start.elapsed() > std::time::Duration::from_secs(30) { kill_tree(&mut child); bail!("codex queue did not finish within 30 seconds"); }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Ok(child.wait_with_output()?)
             });
             match out {
                 Ok(o) if o.status.success() => set(ctx, id, "delivered", "codex queue", "Codex takes it at the session's next turn."),
@@ -212,6 +225,17 @@ pub fn deliver(ctx: &Ctx, id: &str) -> Result<()> {
             _ => set(ctx, id, "queued", "", "This tool takes a message only while the session waits at its prompt in a terminal Harness Manager owns."),
         },
     }
+}
+
+/// Stop `child` and every process it started: node behind npm's shim starts `codex.exe`, which would outlive it.
+fn kill_tree(child: &mut std::process::Child) {
+    let pid = child.id().to_string();
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; let _ = std::process::Command::new("taskkill").args(["/PID", &pid, "/T", "/F"]).creation_flags(0x0800_0000).output(); }
+    #[cfg(unix)]
+    { let _ = std::process::Command::new("kill").args(["-s", "KILL", "--", &format!("-{pid}")]).output(); }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// What the receiving model reads: who each message is from, and that none of them is the user.
@@ -417,6 +441,29 @@ pub fn retry(ctx: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The timeout of `codex queue` ends what the child started too: node behind npm's shim starts `codex.exe`.
+    #[test]
+    fn kill_tree_ends_the_grandchild_too() {
+        use std::io::BufRead;
+        #[cfg(windows)]
+        let mut c = { let mut c = std::process::Command::new("powershell");
+            c.args(["-NoProfile", "-Command", "$p = Start-Process ping.exe -ArgumentList '-n','60','127.0.0.1' -PassThru -WindowStyle Hidden; $p.Id; $p.WaitForExit()"]); c };
+        #[cfg(unix)]
+        let mut c = { use std::os::unix::process::CommandExt; let mut c = std::process::Command::new("sh"); c.args(["-c", "sleep 60 & echo $!; wait"]).process_group(0); c };
+        let mut child = c.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let grandchild = line.trim().to_string();
+        let alive = |pid: &str| if cfg!(windows) {
+            String::from_utf8_lossy(&std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap().stdout).contains(pid)
+        } else { std::process::Command::new("kill").args(["-0", pid]).status().unwrap().success() };
+        assert!(alive(&grandchild), "the grandchild {grandchild} runs");
+        kill_tree(&mut child);
+        let start = std::time::Instant::now();
+        while alive(&grandchild) && start.elapsed() < std::time::Duration::from_secs(5) { std::thread::sleep(std::time::Duration::from_millis(100)); }
+        assert!(!alive(&grandchild), "the grandchild {grandchild} was left running");
+    }
 
     fn ctx() -> (tempfile::TempDir, Ctx) {
         let d = tempfile::tempdir().unwrap();

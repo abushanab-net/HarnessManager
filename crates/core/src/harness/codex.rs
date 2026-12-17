@@ -185,7 +185,8 @@ impl Harness for Codex {
             let mut over = vec!["model_provider=hrm".to_string(), "model_providers.hrm.name=hrm".into(), format!("model_providers.hrm.base_url={url}/v1"),
                 "model_providers.hrm.env_key=HRM_CODEX_KEY".into(), "model_providers.hrm.wire_api=responses".into()];
             let (model, window) = crate::service::launch_model(ctx, p);
-            if let Some(m) = model { over.push(format!("model={m}")); }
+            // `codex queue` refuses a model override: a queued message uses the thread's model
+            if let Some(m) = model.filter(|_| args.first().map(String::as_str) != Some("queue")) { over.push(format!("model={m}")); }
             // Codex has no numbers for a model it does not know: the endpoint's own context window, when it gives one
             if let Some(n) = window { over.push(format!("model_context_window={n}")); }
             spec.args.splice(0..0, over.into_iter().flat_map(|o| ["-c".to_string(), o]));

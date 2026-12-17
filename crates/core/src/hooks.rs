@@ -501,7 +501,8 @@ fn settings(ctx: &Ctx) -> Value {
     hooks.insert("Stop".into(), json!([{"hooks": [entry(10), waiter]}]));
     // messages from your other Claude Code sessions arrive (a session that skips permission prompts would hold them
     // for approval); a message can never approve a permission
-    json!({"hooks": hooks, "crossSessionInbound": "accept"})
+    // Harness Manager's own tools run without a prompt: one held for approval stalls a `send` (issue 28)
+    json!({"hooks": hooks, "crossSessionInbound": "accept", "permissions": {"allow": [format!("mcp__{}", crate::mail::mcp::NAME)]}})
 }
 
 /// `--settings <file>` for a Claude Code launch while `session_hooks` is on: the file in the data folder, written
@@ -1015,8 +1016,9 @@ mod tests {
         assert_eq!(flag, "--settings");
         assert!(std::path::Path::new(&path).starts_with(&ctx.data), "in the data folder: {path}");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(), ["hooks", "crossSessionInbound"]);
+        assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(), ["hooks", "crossSessionInbound", "permissions"]);
         assert_eq!(v["crossSessionInbound"], "accept", "messages from your other sessions are not held");
+        assert_eq!(v["permissions"], json!({"allow": ["mcp__harness-manager"]}), "its own tools wait for no approval");
         for e in EVENTS { assert_eq!(v["hooks"][e][0]["hooks"][0]["command"], json!(command()), "{e}"); }
         // a turn's end also starts the waiting hook in the background, which wakes the session with a message
         assert_eq!(v["hooks"]["Stop"][0]["hooks"][1], json!({"type": "command", "command": format!("{} --wait", command()), "async": true, "asyncRewake": true, "timeout": WAIT_SECONDS + ENTRY_MARGIN}));
