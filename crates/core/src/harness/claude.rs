@@ -277,6 +277,7 @@ pub fn parse_utilization(v: &Value, fetched_at: Option<i64>, source: &str) -> Qu
 impl Harness for Claude {
     fn id(&self) -> &'static str { "claude" }
     fn label(&self) -> &'static str { "Claude Code" }
+    fn messaging(&self) -> Option<&'static dyn crate::mail::Messaging> { Some(&crate::mail::claude::Claude) }
     fn caps(&self) -> Caps {
         Caps { parallel_accounts: true, api_key: true, quota: true, usage: true, sessions: true, mcp: true, skills: true, prompts: true, routable: true }
     }
@@ -310,18 +311,9 @@ impl Harness for Claude {
             "respawn" | "rm" | "setup-token" | "stop" | "ultrareview" | "update" | "upgrade"
         ));
         if !subcommand {
-            match crate::hooks::settings_args(ctx, args) {
-                Ok(Some(s)) => {
-                    spec.args.splice(0..0, s);
-                    // with the hooks only: they tell the server which session it serves. First: `--mcp-config` takes
-                    // every value up to the next option
-                    match crate::mail::mcp::claude_args(ctx) {
-                        Ok(Some(m)) => { spec.args.splice(0..0, m); }
-                        Ok(None) => {}
-                        Err(e) => crate::log::warn(&format!("{}: the Harness Manager MCP server was skipped: {e:#}", p.name)),
-                    }
-                }
-                Ok(None) => {}
+            // the hooks, and with them the mailbox for agents (mail/claude.rs)
+            match crate::mail::Messaging::attach(&crate::mail::claude::Claude, ctx, p, args) {
+                Ok(ours) => { spec.args.splice(0..0, ours); }
                 Err(e) => crate::log::warn(&format!("{}: Claude Code hooks were skipped: {e:#}", p.name)),
             }
         }
