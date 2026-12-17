@@ -58,7 +58,16 @@ Silent install on Windows:
 ```
 
 The app updates itself: it checks for a new version at launch and every hour, and installs only updates
-signed by the release key.
+signed by the release key. The notice of a new version opens Settings › Updates, where **Update and restart**
+installs it. The first start after an update shows **What's new** once: the changes of every version since the
+one you had, read from the [CHANGELOG.md](CHANGELOG.md) the app carries, so it needs no network.
+
+**Install updates automatically** (Settings › Updates, off by default; `hrm settings auto_update true`) downloads
+a new version in the background and installs it once nothing would be cut short: no session started from
+Harness Manager is open, no `hrm` command is running, no phone action is being delivered, the app is not saving
+or syncing, and its window is not in front. It looks again every minute and never stops a session to install.
+Until then Settings › Updates says what it waits for. The install closes Harness Manager and opens it again, and
+the window says so at least a minute before.
 
 ### Use hrm in a terminal
 
@@ -509,7 +518,9 @@ changes more than documentation. On Windows it builds once, then runs the Rust t
 three across-computers switches) at the same time; on macOS and Linux it runs the tests of `hrm-core` and the
 hub. The jobs run on the project's self-hosted runners, named by the `RUNNER_*` repository variables; a missing
 variable fails the job. Pull requests from forks run on GitHub's own runners, so outside code never runs on the
-project's machines. To release, tag a commit on `develop` (`git tag v1.0.1; git push origin v1.0.1`):
+project's machines. Before a release, the commit that sets the version gives it an entry in
+[CHANGELOG.md](CHANGELOG.md) (the file says how): the app shows those entries after the update, and a test
+fails when the version has none. To release, tag a commit on `develop` (`git tag v1.0.1; git push origin v1.0.1`):
 `.github/workflows/release.yml` runs `ci.yml` first and builds nothing unless it passes. It then builds
 Windows (x64, and ARM64 as an experimental build), macOS and Linux into a draft release, signs the update
 files, pushes the hub's image to `ghcr.io`, publishes the release with the `latest.json` that installed copies

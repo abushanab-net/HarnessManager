@@ -148,3 +148,9 @@
 .ph-grant { align-items: flex-start; padding: 8px 0 0; border-top: 1px solid var(--line-subtle); line-height: 18px; color: var(--ink-muted); }
 .ph-grant input { margin-top: 2px; flex: none; }
 .ph-grant b { display: block; color: var(--ink-primary); font-weight: 600; }
+
+/* What's new (settings.js whatsNew): each version's number with its date, then its changes in the well the
+   restore dialog lists its counts in */
+.wn-rel { display: flex; flex-direction: column; gap: 6px; }
+.wn-rel h3 { display: flex; align-items: baseline; gap: 8px; font-size: var(--fs-body); font-weight: 700; color: var(--ink-primary); }
+.wn-rel > b { font-size: var(--fs-small); color: var(--ink-secondary); }

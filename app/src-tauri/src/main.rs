@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,17 @@ struct AppState {
     settings_mtime: Mutex<Option<std::time::SystemTime>>,
     /// The direct connection's listener, mDNS and pairing; set once the window exists to tell.
     peers: std::sync::OnceLock<Arc<hrm_core::sync::peer::Runtime>>,
+    /// Where the automatic install of a downloaded update stands (`watch_self_update`): null, or its state
+    /// ("waiting" or "installing"), the version and why it waits.
+    self_auto: Mutex<Value>,
 }
+
+/// Work the app is in the middle of: a background round, a change asked through the window. An automatic update
+/// waits while there is any (`install_blockers`).
+static WORKING: AtomicUsize = AtomicUsize::new(0);
+struct Working;
+impl Working { fn start() -> Working { WORKING.fetch_add(1, Ordering::SeqCst); Working } }
+impl Drop for Working { fn drop(&mut self) { WORKING.fetch_sub(1, Ordering::SeqCst); } }
 
 impl AppState {
     fn peers(&self) -> Result<&Arc<hrm_core::sync::peer::Runtime>> { self.peers.get().context("the direct connection is not up yet") }
@@ -198,9 +208,9 @@ fn dispatch(state: &AppState, op: &str, a: &Value) -> Result<Value> {
     (o.run)(state, ctx, a)
 }
 
-/// Harness Manager's own newer version, from the newest release's latest.json (HRM_UPDATE_URL in tests).
-/// `install` downloads and installs it, then restarts (the Windows installer closes the app itself).
-async fn self_update(app: &tauri::AppHandle, install: bool) -> Result<Value> {
+/// Harness Manager's own newer version, from the newest release's latest.json (HRM_UPDATE_URL in tests): what the
+/// window is told, and the update itself when there is one.
+async fn self_check(app: &tauri::AppHandle) -> Result<(Value, Option<tauri_plugin_updater::Update>)> {
     use tauri_plugin_updater::UpdaterExt;
     let mut b = app.updater_builder();
     if let Some(u) = hrm_core::testenv::var("HRM_UPDATE_URL") { b = b.endpoints(vec![u.parse()?])?; }
@@ -208,28 +218,119 @@ async fn self_update(app: &tauri::AppHandle, install: bool) -> Result<Value> {
     let found = b.build()?.check().await?;
     let seen = json!({"at": hrm_core::util::now_ms(), "current": current, "version": found.as_ref().map(|u| u.version.clone()), "notes": found.as_ref().and_then(|u| u.body.clone())});
     let _ = app.state::<Arc<AppState>>().ctx().db.kv_set("self:latest", &seen.to_string());
-    let Some(up) = found else { return Ok(json!({"current": current})) };
-    if install {
+    Ok((match &found { Some(up) => json!({"current": current, "version": up.version, "notes": up.body}), None => json!({"current": current}) }, found))
+}
+
+/// The check the window asks for. `install` downloads and installs what it finds, then restarts (the Windows
+/// installer closes the app itself).
+async fn self_update(app: &tauri::AppHandle, install: bool) -> Result<Value> {
+    let (v, found) = self_check(app).await?;
+    // the hourly watch looks again at its next step, so what it tells the window agrees with this answer
+    CHECK_NOW.store(true, Ordering::SeqCst);
+    if let (true, Some(up)) = (install, found) {
         up.download_and_install(|_, _| {}, || {}).await?;
         app.restart();
     }
-    Ok(json!({"current": current, "version": up.version, "notes": up.body}))
+    Ok(with_auto(&app.state::<Arc<AppState>>(), v))
+}
+static CHECK_NOW: AtomicBool = AtomicBool::new(false);
+
+/// A check's answer with where the automatic install stands.
+fn with_auto(st: &AppState, mut v: Value) -> Value {
+    v["auto"] = st.self_auto.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    v
 }
 
 /// The port the tests drive the window through (HRM_DEVTOOLS_PORT): a number only, so the value can never carry
 /// browser flags of its own.
 fn devtools_port() -> Option<u16> { hrm_core::testenv::var("HRM_DEVTOOLS_PORT")?.parse().ok() }
 
+/// Why an automatic install must wait, each reason as the window says it; empty when nothing is in the way.
+fn install_blockers(app: &tauri::AppHandle, ctx: &Ctx) -> Vec<String> {
+    use hrm_core::selfupdate;
+    // what cannot be read counts as in the way
+    let mut b = match selfupdate::busy(ctx) { Ok(b) => b, Err(e) => return vec![format!("what is running could not be read ({e:#})")] };
+    b.commands = selfupdate::hrm_commands(ctx);
+    b.working = WORKING.load(Ordering::SeqCst);
+    b.window_in_use = app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(true));
+    selfupdate::blockers(&b)
+}
+
+/// Install a downloaded update and start again. It returns only when the install failed.
+fn install_downloaded(app: &tauri::AppHandle, ctx: &Ctx, up: &tauri_plugin_updater::Update, bytes: &[u8]) -> Result<()> {
+    // held to the end of the process: no write of the account list and no journal chunk is half-way when it ends
+    // (a round of the hub's events thread is not counted in WORKING; each lock is waited for 10 s at most)
+    let _registry = ctx.lock_registry();
+    let _journal = hrm_core::util::NamedLock::take(&format!("journal-{}", ctx.settings.device_id));
+    // on Windows the installer takes over here and ends this process itself
+    up.install(bytes)?;
+    app.restart()
+}
+
 /// Look for a new Harness Manager at launch and then every hour; the window offers it, or drops an old offer.
-/// The tests' copy looks only when they give it a release to find.
+/// With Install updates automatically on (Settings > Updates), the version found is downloaded here and installed
+/// once nothing would be cut short (`selfupdate::blockers`), looked at every minute; until then the window says
+/// what it waits for. Nothing is stopped to make room. The tests' copy looks only when they give it a release to find.
 fn watch_self_update(app: tauri::AppHandle) {
+    use hrm_core::selfupdate;
     if devtools_port().is_some() && hrm_core::testenv::var("HRM_UPDATE_URL").is_none() { return; }
-    std::thread::spawn(move || loop {
-        match tauri::async_runtime::block_on(self_update(&app, false)) {
-            Ok(v) => { let _ = app.emit("self-update", v); }
-            Err(e) => hrm_core::log::warn(&format!("update check: {e:#}")),
+    // the tests' dry run (HRM_UPDATE_DRY, the seconds between two looks): nothing is downloaded and nothing installed
+    let dry = hrm_core::testenv::var("HRM_UPDATE_DRY").and_then(|s| s.parse::<u64>().ok());
+    std::thread::spawn(move || {
+        let st = app.state::<Arc<AppState>>().inner().clone();
+        // the version on offer, its installer once downloaded, and whether the last look found nothing in the way
+        // shortcut: the installer waits in memory (some 20 MB), for days if the computer is never idle; a file in the data folder if that ever matters
+        let (mut offer, mut bytes, mut clear) = (None::<tauri_plugin_updater::Update>, None::<Vec<u8>>, false);
+        // when the release was last asked for, its answer, and what the window was last told
+        let (mut checked, mut seen, mut told) = (None::<Instant>, Value::Null, Value::Null);
+        loop {
+            if CHECK_NOW.swap(false, Ordering::SeqCst) || checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600)) {
+                checked = Some(Instant::now());
+                match tauri::async_runtime::block_on(self_check(&app)) {
+                    Ok((v, found)) => {
+                        // another version than the one downloaded: that download is of no use any more
+                        if found.as_ref().map(|u| &u.version) != offer.as_ref().map(|u| &u.version) { bytes = None; clear = false; }
+                        (seen, offer) = (v, found);
+                    }
+                    Err(e) => hrm_core::log::warn(&format!("update check: {e:#}")),
+                }
+            }
+            let ctx = st.ctx();
+            let (mut auto, mut install) = (Value::Null, false);
+            if !ctx.settings.auto_update { clear = false; }
+            else if let Some(up) = offer.clone() {
+                if bytes.is_none() {
+                    match if dry.is_some() { Ok(vec![]) } else { tauri::async_runtime::block_on(up.download(|_, _| {}, || {})) } {
+                        Ok(b) => bytes = Some(b),
+                        // tried again after the next hourly look, not every minute; Update and restart stays on offer
+                        Err(e) => { hrm_core::log::warn(&format!("update download: {e:#}")); offer = None; }
+                    }
+                }
+                if bytes.is_some() {
+                    let why = install_blockers(&app, &ctx);
+                    install = selfupdate::install_now(&why, clear);
+                    clear = why.is_empty();
+                    auto = json!({"state": if install { "installing" } else { "waiting" }, "version": up.version, "why": why});
+                }
+            }
+            *st.self_auto.lock().unwrap_or_else(|e| e.into_inner()) = auto;
+            let say = with_auto(&st, seen.clone());
+            if !seen.is_null() && say != told { let _ = app.emit("self-update", &say); told = say; }
+            if let (true, None, Some(up), Some(b)) = (install, dry, &offer, &bytes) {
+                // the window has a moment to say that it closes
+                std::thread::sleep(Duration::from_secs(3));
+                // something started in that moment: it waits again, and the next look says why
+                if !install_blockers(&app, &ctx).is_empty() { clear = false; }
+                else {
+                    hrm_core::log::info(&format!("update: installing {}", up.version));
+                    if let Err(e) = install_downloaded(&app, &ctx, up, b) { hrm_core::log::warn(&format!("update install: {e:#}")); }
+                    // it failed: Update and restart stays on offer, and the next hourly look starts over
+                    (offer, bytes, clear) = (None, None, false);
+                }
+            }
+            drop(ctx);
+            std::thread::sleep(Duration::from_secs(dry.unwrap_or(60)));
         }
-        std::thread::sleep(std::time::Duration::from_secs(3600));
     });
 }
 
@@ -247,6 +348,8 @@ async fn call(app: tauri::AppHandle, state: tauri::State<'_, Arc<AppState>>, op:
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let flags = ops::flags(&op);
+        // a change in progress: an automatic update waits for it
+        let _working = (flags & ops::NO_CHANGE == 0).then(Working::start);
         if flags & ops::NO_CHANGE == 0 { st.epoch.fetch_add(1, Ordering::SeqCst); st.pages.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
         let r = if flags & ops::PAGE != 0 { cached(&st, &op, &args) } else { dispatch(&st, &op, &args) };
         r.map_err(|e| format!("{e:#}"))
@@ -415,7 +518,9 @@ fn main() {
     hrm_core::util::adopt_shell_path();
     let ctx = Arc::new(Ctx::open().unwrap_or_else(|e| fatal(&format!("Harness Manager could not start:\n\n{e:#}"))));
     let first = { let _l = ctx.lock_registry(); hrm_core::import::first_run(&ctx).ok().flatten().map(|r| serde_json::to_value(r).unwrap()) };
-    let state = Arc::new(AppState { ctx: Mutex::new(ctx), pages: Mutex::new(HashMap::new()), epoch: AtomicU64::new(0), first_run: Mutex::new(first), settings_mtime: Mutex::new(None), peers: std::sync::OnceLock::new() });
+    // before the update check writes its record: the version that ran before this one is still in the last one
+    if let Err(e) = hrm_core::selfupdate::remember_version(&ctx, env!("CARGO_PKG_VERSION")) { hrm_core::log::warn(&format!("what's new: {e:#}")); }
+    let state = Arc::new(AppState { ctx: Mutex::new(ctx), pages: Mutex::new(HashMap::new()), epoch: AtomicU64::new(0), first_run: Mutex::new(first), settings_mtime: Mutex::new(None), peers: std::sync::OnceLock::new(), self_auto: Mutex::new(Value::Null) });
     let mut builder = tauri::Builder::default();
     // one copy runs: opening it again (Start menu, a shortcut) shows the window the tray keeps. The tests' copy
     // skips this, so they can run while the installed app sits in the tray.
@@ -450,6 +555,7 @@ fn main() {
             // each loop's round is guarded: a panic is logged and the next round runs, where it once ended the thread
             std::thread::spawn(move || loop {
                 hrm_core::log::round("background refresh", || {
+                    let _working = Working::start();
                     let ctx = st.ctx();
                     // the servers the tools already have are in the list from the first start, without an Import click
                     if std::mem::take(&mut first) {
@@ -503,6 +609,7 @@ fn main() {
                     let h4 = app.handle().clone();
                     std::thread::spawn(move || loop {
                         hrm_core::log::round("direct connection", || {
+                            let _working = Working::start();
                             let ctx = st3.ctx();
                             rt.tick(&ctx);
                             if ctx.settings.direct_connection {
