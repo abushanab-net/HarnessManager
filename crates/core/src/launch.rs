@@ -31,6 +31,22 @@ impl LaunchSpec {
         c
     }
 
+    /// An npm `.cmd` shim only runs `node <script>`: run that directly. Windows refuses a batch file an
+    /// argument with a line break and caps its command line at 8191 characters. False when it is no such shim.
+    pub fn unwrap_npm_shim(&mut self) -> bool {
+        let Some(dir) = self.program.parent().filter(|_| is_batch(&self.program)) else { return false };
+        let Ok(text) = std::fs::read_to_string(&self.program) else { return false };
+        // npm's cmd-shim ends with: "%_prog%"  "%dp0%\node_modules\<pkg>\bin\<script>.js" %*
+        let Some(rel) = text.rsplit_once("\"%dp0%\\").and_then(|(_, r)| r.split_once('"')).map(|(p, _)| p) else { return false };
+        let script = dir.join(rel);
+        let local = dir.join("node.exe");
+        let Some(node) = local.is_file().then_some(local).or_else(|| which("node")) else { return false };
+        if !script.is_file() { return false; }
+        self.args.insert(0, script.display().to_string());
+        self.program = node;
+        true
+    }
+
     /// Run in this console and return the exit code. Ctrl+C belongs to the child.
     pub fn run(&self) -> Result<i32> {
         ignore_ctrl_c();
@@ -49,6 +65,11 @@ impl LaunchSpec {
         let _ = (ctx, run);
         self.run()
     }
+}
+
+/// A `.cmd` or `.bat` file, which Windows runs through cmd.exe.
+pub fn is_batch(p: &Path) -> bool {
+    p.extension().is_some_and(|s| s.eq_ignore_ascii_case("cmd") || s.eq_ignore_ascii_case("bat"))
 }
 
 #[cfg(windows)]
@@ -247,5 +268,34 @@ mod unix_tests {
         let q = super::sh_quote("/Applications/Harness Manager.app/it's");
         let out = std::process::Command::new("sh").args(["-c", &format!("printf %s {q}")]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "/Applications/Harness Manager.app/it's");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(windows)] // npm writes .cmd shims on Windows only
+    fn npm_shim_runs_its_script_with_node() {
+        let d = tempfile::tempdir().unwrap();
+        let script = d.path().join(r"node_modules/@openai/codex/bin/codex.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "").unwrap();
+        std::fs::write(d.path().join("node.exe"), "").unwrap();
+        let shim = d.path().join("codex.cmd");
+        std::fs::write(&shim, "@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n").unwrap();
+        let mut s = LaunchSpec { program: shim.clone(), args: vec!["queue".into(), "a\nb".into()], ..Default::default() };
+        assert!(s.unwrap_npm_shim());
+        assert_eq!(s.program, d.path().join("node.exe"));
+        assert!(Path::new(&s.args[0]).is_file(), "{:?}", s.args);
+        assert_eq!(&s.args[1..], ["queue", "a\nb"]);
+
+        // another batch file, or a program that is not one, is left alone
+        std::fs::write(&shim, "@echo off\r\n\"%~dp0codex.exe\" %*\r\n").unwrap();
+        let mut s = LaunchSpec { program: shim, ..Default::default() };
+        assert!(!s.unwrap_npm_shim());
+        let mut s = LaunchSpec { program: d.path().join("codex.exe"), ..Default::default() };
+        assert!(!s.unwrap_npm_shim());
     }
 }

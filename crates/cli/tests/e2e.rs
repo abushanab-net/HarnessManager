@@ -1028,6 +1028,10 @@ fn an_api_key_account_with_its_own_endpoint_or_an_intro_goes_through_the_router(
     assert!(asked.join().unwrap().to_lowercase().starts_with("get /api/oauth/usage/models "));
     let run = e.runs().pop().unwrap();
     assert!(run["args"].as_array().unwrap().iter().any(|a| a == "model_context_window=262144") && run["args"].as_array().unwrap().iter().any(|a| a == "model=local-m"), "{run}");
+    // `codex queue` refuses a model override (a queued message uses the thread's model): a message must still go in
+    e.ok(&["run", "cx-own", "--", "queue", "--thread", "t1", "--message", "hi"]);
+    let run = e.runs().pop().unwrap();
+    assert!(!run["args"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("model=")), "{run}");
     // a subscription login never passes the router, so it has no intro to change
     assert!(e.fail(&["add", "sub", "--intro", "x", "--no-login"]).contains("never passes through the router"));
     e.ok(&["router", "stop"]);
