@@ -5530,7 +5530,7 @@ description: Bulk skill ${i}
     assert.ok(!names.includes('claude-main'), 'not the account it is in');
     const same = items.filter((x) => x[1].startsWith('Resume as ')), cross = items.filter((x) => !x[1].startsWith('Resume as '));
     assert.ok(same.every((x) => !x[0].startsWith('codex') && !x[0].startsWith('agy')), 'Resume as: only accounts of its tool: ' + names);
-    assert.ok(cross.every((x) => x[1].startsWith('Codex as ')), 'then Codex, which a Claude Code session can be handed to: ' + JSON.stringify(cross));
+    assert.ok(cross.length && cross.every((x) => / as /.test(x[1]) && !x[1].startsWith('Claude Code as ')), 'then the other tools, which a Claude Code session can be handed to: ' + JSON.stringify(cross));
     assert.deepEqual(items.slice(0, same.length), same, 'its own tool first');
     await shot('08b-session-resume-as');
     const to = names[0];

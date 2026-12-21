@@ -14,6 +14,8 @@ use crate::Ctx;
 pub mod agy;
 pub mod claude;
 pub mod codex;
+pub mod copilot;
+pub mod dsh;
 pub mod omp;
 pub mod opencode;
 pub mod parse;
@@ -22,7 +24,7 @@ pub mod pi;
 /// Where a harness keeps the things Harness Manager can sync into it.
 #[derive(Debug, Clone)]
 pub struct ItemPaths {
-    /// MCP config file and its format: "claude-json", "codex-toml", "opencode-json", "agy-json".
+    /// MCP config file and its format: "claude-json", "codex-toml", "opencode-json", "agy-json", "copilot-json", "dsh-patch".
     pub mcp: Option<(PathBuf, &'static str)>,
     pub skills: Option<PathBuf>,
     pub prompt: Option<PathBuf>,
@@ -87,7 +89,7 @@ pub trait Harness: Sync + Send {
 }
 
 pub fn all() -> &'static [&'static dyn Harness] {
-    static ALL: [&dyn Harness; 6] = [&claude::Claude, &codex::Codex, &opencode::OpenCode, &agy::Agy, &pi::PI, &omp::OMP];
+    static ALL: [&dyn Harness; 8] = [&claude::Claude, &codex::Codex, &opencode::OpenCode, &agy::Agy, &pi::PI, &omp::OMP, &copilot::Copilot, &dsh::Dsh];
     &ALL
 }
 

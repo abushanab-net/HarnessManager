@@ -185,7 +185,7 @@ fn every_route_answers_a_phone_with_its_grants_and_nothing_outside_them() {
     crate::recommend::INSTALLED_FOR_TEST.lock().unwrap().push((d.ctx.data.clone(), "claude".into()));
     let mut reg = d.ctx.registry().unwrap();
     reg.add_profile(crate::registry::Profile { name: "claude-main".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
-        base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+        base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
     d.ctx.save_registry(&reg).unwrap();
     let cwd = t.path().join("app");
     std::fs::create_dir_all(&cwd).unwrap();
@@ -852,7 +852,7 @@ fn a_turn_too_large_for_a_page_comes_cut_to_fit() {
     let rt = phone_rt();
     let mut reg = d.ctx.registry().unwrap();
     reg.add_profile(crate::registry::Profile { name: "claude-main".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
-        base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+        base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
     d.ctx.save_registry(&reg).unwrap();
     let cwd = t.path().join("big");
     std::fs::create_dir_all(&cwd).unwrap();
@@ -1071,7 +1071,7 @@ fn session_file(ctx: &Ctx, cwd: &std::path::Path, id: &str, prompt: &str) -> std
 fn claude_account(ctx: &Ctx) {
     let mut reg = ctx.registry().unwrap();
     reg.add_profile(crate::registry::Profile { name: "claude-main".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
-        base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+        base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
     ctx.save_registry(&reg).unwrap();
 }
 
@@ -1268,9 +1268,9 @@ fn a_phones_reply_is_a_message_to_its_session_and_its_receipt_follows_it() {
     assert_eq!((late.status, late.delivery.as_deref()), (Status::Expired, Some("expired")));
     // a tool Harness Manager cannot hand a message to: refused before anything is kept or sent
     let before = dispatched();
-    let r = act(&p, &reply_to("opencode/oc/x1", "rp-3", "hi"));
+    let r = act(&p, &reply_to("agy/ag/x1", "rp-3", "hi"));
     assert!(r.status == Status::Unavailable && r.detail.contains("take no messages yet") && dispatched() == before, "{r:?}");
-    let mut other = crate::model::SessionMeta { harness: "opencode".into(), ..Default::default() };
+    let mut other = crate::model::SessionMeta { harness: "agy".into(), ..Default::default() };
     assert_eq!(super::session_actions(&p, &other, None).reply, companion_proto::api::Allowed { ok: false, reason: Some(r.detail.clone()) }, "and the list says so first");
     other.harness = "codex".into();
     assert!(super::session_actions(&p, &other, None).reply.ok);

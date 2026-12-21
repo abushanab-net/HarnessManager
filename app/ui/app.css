@@ -148,7 +148,7 @@ mark { background: var(--warn-soft); color: inherit; }
 .pc-dot.mr { margin-right: 5px; }
 .ticon { display: inline-block; flex: none; vertical-align: middle; }
 /* OpenCode's official icon is one ink, black as a file: on a dark theme it is shown in white, wherever toolIcon draws it */
-html[data-theme="dark"] img.ticon[src$="opencode.svg"] { filter: invert(1); }
+html[data-theme="dark"] img.ticon[src$="opencode.svg"], html[data-theme="dark"] img.ticon[src$="copilot.svg"] { filter: invert(1); }
 /* ---------- the one notice channel (core.js bar): a notice that stays is a banner under the top bar; a toast floats
    at the foot of the window and goes by itself; in a dialog a failure is a banner above its buttons ---------- */
 #notice:empty { display: none; }
@@ -1171,9 +1171,9 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .b-matrix th { position:sticky; top:0; z-index:2; background:var(--bg-panel); }
 .b-matrix th:first-child { width:36%; }
 .b-matrix th:last-child { width:106px; }
-.b-matrix:has(th:nth-child(9)) th:first-child { width:33%; }
-.b-matrix:has(th:nth-child(9)) th:nth-child(2) { width:13%; }
-.b-matrix:has(th:nth-child(9)) th:last-child { width:48px; }
+.b-matrix:not([data-testid=mcp-matrix]):has(th:nth-child(9)) th:first-child { width:33%; }
+.b-matrix:not([data-testid=mcp-matrix]):has(th:nth-child(9)) th:nth-child(2) { width:13%; }
+.b-matrix:not([data-testid=mcp-matrix]):has(th:nth-child(9)) th:last-child { width:48px; }
 .b-matrix :is(td,th) { padding:10px 8px; }
 .b-matrix .b-tool-cell { text-align:center; font-size: var(--fs-small); }
 .b-tool-cell > span { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:52px; }

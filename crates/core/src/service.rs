@@ -63,6 +63,7 @@ pub struct ProfileView {
     pub daily_cap_usd: Option<f64>,
     pub intro: Option<String>,
     pub remote_control: bool,
+    pub chrome: bool,
     pub created_at: i64,
 }
 
@@ -132,6 +133,7 @@ pub fn profile_view(ctx: &Ctx, p: &Profile) -> ProfileView {
         daily_cap_usd: p.daily_cap_usd,
         intro: p.intro.clone(),
         remote_control: p.remote_control,
+        chrome: p.chrome,
         created_at: p.created_at,
     }
 }
@@ -207,6 +209,15 @@ pub fn refresh_quotas(ctx: &Ctx, force: bool) -> Vec<(String, String)> {
             errors.push((p.name.clone(), format!("{e:#}")));
         }
     }
+    // DeepSeek API-key accounts: the prepaid balance, from DeepSeek with the key Harness Manager holds; it costs nothing
+    let ds = harness::dsh::Dsh;
+    for p in reg.profiles.iter().filter(|p| p.harness == "dsh" && p.kind == Kind::ApiKey && p.base_url.is_none()) {
+        if !force && ds.quota(ctx, p).and_then(|q| q.fetched_at).map(|t| now_ms() - t < max_age).unwrap_or(false) { continue; }
+        if let Err(e) = ds.live_balance(ctx, p) {
+            crate::log::warn(&format!("DeepSeek balance for {}: {e:#}", p.name));
+            errors.push((p.name.clone(), format!("{e:#}")));
+        }
+    }
     // Antigravity answers /usage itself, locally and at no cost, so it needs no opt-in; only the signed-in account can be
     // read. It runs a program that can take seconds, so on its own thread, one at a time: the refresh round never waits.
     static AGY_READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -232,7 +243,8 @@ pub fn quota_live(ctx: &Ctx, name: &str) -> Result<Quota> {
     match (p.harness.as_str(), p.kind) {
         ("claude", Kind::Subscription) => harness::claude::Claude.live_quota(ctx, p),
         ("agy", Kind::Subscription) => harness::agy::Agy.live_quota(ctx, p),
-        _ => bail!("live limits are only available for Claude and Antigravity subscription accounts"),
+        ("dsh", Kind::ApiKey) => harness::dsh::Dsh.live_balance(ctx, p),
+        _ => bail!("live limits are only available for Claude and Antigravity subscription accounts, and DeepSeek API-key accounts (their balance)"),
     }
 }
 
@@ -283,7 +295,7 @@ pub fn add_profile(ctx: &Ctx, req: AddRequest) -> Result<ProfileView> {
         name: req.name.trim().into(), label: None, harness: req.harness.clone(), kind: req.kind,
         email: req.email.map(|e| e.trim().to_string()).filter(|e| !e.is_empty()),
         main: req.main, base_url: req.base_url.filter(|s| !s.is_empty()), model: req.model.filter(|s| !s.is_empty()),
-        route: req.route, daily_cap_usd: None, intro: req.intro.map(|t| t.trim().to_string()), remote_control: false, created_at: 0,
+        route: req.route, daily_cap_usd: None, intro: req.intro.map(|t| t.trim().to_string()), remote_control: false, chrome: false, created_at: 0,
     };
     reg.add_profile(p.clone())?;
     if let Some(k) = req.api_key.filter(|k| !k.trim().is_empty()) {
@@ -350,6 +362,17 @@ pub fn set_remote_control(ctx: &Ctx, name: &str, on: bool) -> Result<()> {
     let p = reg.profiles.iter_mut().find(|p| p.name == name).context("no such profile")?;
     if on && !(p.harness == "claude" && p.kind == Kind::Subscription) { bail!("Remote Control is for Claude Code accounts that sign in with a subscription"); }
     p.remote_control = on;
+    ctx.save_registry(&reg)
+}
+
+/// Claude Code's `--chrome` at every start of a Claude subscription account (Claude in Chrome); one start opts out
+/// with `--no-chrome`. Claude Code keeps it off for an API key or a setup token, so those cannot turn it on.
+pub fn set_chrome(ctx: &Ctx, name: &str, on: bool) -> Result<()> {
+    let _lock = ctx.lock_registry();
+    let mut reg = ctx.registry()?;
+    let p = reg.profiles.iter_mut().find(|p| p.name == name).context("no such profile")?;
+    if on && !(p.harness == "claude" && p.kind == Kind::Subscription) { bail!("Claude in Chrome is for Claude Code accounts that sign in with a subscription"); }
+    p.chrome = on;
     ctx.save_registry(&reg)
 }
 
@@ -430,6 +453,10 @@ pub fn bypass_flag(harness: &str) -> Option<&'static str> {
     match harness {
         "claude" => Some("--dangerously-skip-permissions"),
         "codex" => Some("--dangerously-bypass-approvals-and-sandbox"),
+        "copilot" => Some("--allow-all"),
+        "agy" => Some("--dangerously-skip-permissions"),
+        // OpenCode 2's flag: it approves what no rule denies
+        "opencode" => Some("--auto"),
         _ => None,
     }
 }
@@ -660,7 +687,7 @@ fn filter_sql(ctx: &Ctx, f: &SessionFilter) -> (String, Vec<rusqlite::types::Val
 }
 
 /// Tools whose sessions are one text file each, which the conversation search reads.
-const TEXT_TOOLS: &str = "'claude', 'codex', 'pi', 'omp'";
+const TEXT_TOOLS: &str = "'claude', 'codex', 'pi', 'omp', 'dsh', 'copilot'";
 
 /// What the conversation search found for the text last searched: index key -> its file holds it. One search reads
 /// the sessions a few times (its rows, its total, each tool's count): each file is read once, and again after a minute.
@@ -700,8 +727,8 @@ fn files_holding(files: &[PathBuf], needle: &str) -> std::collections::HashSet<P
     let longest = forms.iter().map(Vec::len).max().unwrap_or(0);
     let holds = |path: &Path| -> bool {
         let Ok(file) = std::fs::File::open(path) else { return false };
-        // Codex compresses its older rollouts
-        let mut file: Box<dyn Read> = if path.extension().is_some_and(|x| x == "zst") { match zstd::Decoder::new(file) { Ok(d) => Box::new(d), Err(_) => return false } } else { Box::new(file) };
+        // Codex compresses its older rollouts, DeepSeek Harness all its logs
+        let mut file: Box<dyn Read> = if crate::harness::parse::is_zst(path) { match zstd::Decoder::new(file) { Ok(d) => Box::new(d), Err(_) => return false } } else { Box::new(file) };
         let mut buf = vec![0u8; (4 << 20).max(longest * 2)];
         let mut keep = 0;
         loop {
@@ -1037,12 +1064,27 @@ pub fn rename_session(ctx: &Ctx, profile: &str, session_id: &str, name: &str) ->
     if s.device != ctx.db.device || s.archived { bail!("only a session of this computer that is not archived can be renamed"); }
     // by its file: a link moved by hand no longer says sub-agent
     if p.harness == "claude" && crate::harness::claude::sub_agent(Path::new(&s.source_path)).is_some() { bail!("a sub-agent has no name of its own in its tool; rename the session that started it"); }
+    // DeepSeek Harness: through its web server, which writes the name into the session's log itself, open or not
+    if p.harness == "dsh" {
+        crate::mail::dsh::rename(ctx, profile, &s.id, &name)?;
+        let key = format!("dsh|{profile}|{}", s.source_path);
+        if let Some((mtime, len, mut meta)) = ctx.db.sessions_cached_for(&key)?.remove(&key) { meta.title = name.clone(); ctx.db.put_session(&key, &meta, mtime, len)?; }
+        crate::log::info(&format!("sessions: {profile}/{session_id} renamed"));
+        return Ok(());
+    }
     if s.open { bail!("the session is open: rename it once it is closed, or with /rename inside it"); }
     let (file, line) = match p.harness.as_str() {
         "claude" => (PathBuf::from(&s.source_path), serde_json::json!({"type": "custom-title", "customTitle": name, "sessionId": s.id})),
         "codex" => (harness::of(p).home(ctx, p).join("session_index.jsonl"),
             serde_json::json!({"id": s.id, "thread_name": name, "updated_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)})),
-        _ => bail!("{} sessions cannot be renamed; Claude Code and Codex ones can", harness::of(p).label()),
+        // Pi names a session with an entry chained to the last one, as its /name writes it
+        "pi" => {
+            let file = PathBuf::from(&s.source_path);
+            let last = crate::harness::parse::read_text(&file)?.lines().rev().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?["id"].as_str().map(String::from));
+            let id: String = crate::util::uuid4().chars().filter(|c| c.is_ascii_hexdigit()).take(8).collect();
+            (file, serde_json::json!({"type": "session_info", "id": id, "parentId": last, "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true), "name": name}))
+        }
+        _ => bail!("{} sessions cannot be renamed; Claude Code, Codex and Pi ones can", harness::of(p).label()),
     };
     // appended, as the tools do: a last line without its end gets one first
     let mut f = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&file).with_context(|| format!("open {}", file.display()))?;
@@ -2181,7 +2223,7 @@ mod tests {
         let ctx = ctx(&t);
         let mut reg = ctx.registry().unwrap();
         for (name, harness, kind) in [("codex-1", "codex", Kind::Subscription), ("claude-key", "claude", Kind::ApiKey)] {
-            reg.add_profile(Profile { name: name.into(), label: None, harness: harness.into(), kind, email: None, main: false, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+            reg.add_profile(Profile { name: name.into(), label: None, harness: harness.into(), kind, email: None, main: false, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
         }
         ctx.save_registry(&reg).unwrap();
         for name in ["codex-1", "claude-key"] { assert!(refused(quota_live(&ctx, name)).contains("only available for Claude and Antigravity subscription accounts"), "{name}"); }
@@ -2245,7 +2287,7 @@ mod tests {
     fn two_codex_accounts(ctx: &Ctx) -> (PathBuf, PathBuf) {
         let mut reg = ctx.registry().unwrap();
         for (name, main) in [("codex-main", true), ("codex-work", false)] {
-            reg.add_profile(Profile { name: name.into(), label: None, harness: "codex".into(), kind: Kind::Subscription, email: None, main, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+            reg.add_profile(Profile { name: name.into(), label: None, harness: "codex".into(), kind: Kind::Subscription, email: None, main, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
         }
         ctx.save_registry(&reg).unwrap();
         let skills = |name: &str| { let p = reg.get(name).unwrap(); harness::of(p).item_paths(ctx, p).skills.unwrap() };

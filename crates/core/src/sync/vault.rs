@@ -482,7 +482,7 @@ mod tests {
     fn an_item_applies_only_to_its_own_account_and_a_deletion_of_one_not_here_still_clears() {
         let mut reg = Registry::default();
         let p = |name: &str, kind: Kind, at: i64| Profile { name: name.into(), label: None, harness: "claude".into(), kind, email: None, main: false, base_url: None, model: None,
-            route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: at };
+            route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: at };
         reg.profiles = vec![p("work", Kind::ApiKey, 5), p("sub", Kind::Subscription, 7)];
         assert!(matches!(here(&reg, "key:work#5", false), Here::Apply(t) if t == secrets::key_target("work")));
         assert!(matches!(here(&reg, "key:work#9", false), Here::Other), "another account named work: shown, not dropped");
@@ -514,7 +514,7 @@ mod tests {
     fn account(ctx: &Ctx, name: &str, at: i64) -> Profile {
         let mut reg = ctx.registry().unwrap();
         reg.add_profile(Profile { name: name.into(), label: None, harness: "claude".into(), kind: Kind::ApiKey, email: None, main: false, base_url: None, model: None,
-            route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: at }).unwrap();
+            route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: at }).unwrap();
         ctx.save_registry(&reg).unwrap();
         reg.get(name).unwrap().clone()
     }

@@ -443,12 +443,18 @@ action('acct-fold', (el) => {
   show();
 });
 // ---------- account detail ----------
-const STARTED_WITH = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', opencode: 'XDG_CONFIG_HOME', agy: 'its own login', pi: 'PI_CODING_AGENT_DIR', omp: 'PI_CODING_AGENT_DIR' };
+const STARTED_WITH = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', opencode: 'XDG_CONFIG_HOME', agy: 'its own login', pi: 'PI_CODING_AGENT_DIR', omp: 'PI_CODING_AGENT_DIR', copilot: 'COPILOT_HOME', dsh: 'DSH_HOME' };
 const USAGE_PAGES = { codex: 'https://chatgpt.com/settings/usage', claude: 'https://claude.ai/settings/usage' };
 const quotaHandoffs = new Map();
 
 function quotaDetails(a, now, installed) {
   const q = a.p.quota || {}, c = q.credits, r = q.unused_reset, codex = a.tool === 'codex';
+  // a DeepSeek API key's prepaid balance, read from DeepSeek with the saved key (Refresh limits reads it now)
+  if (a.tool === 'dsh' && a.kind === 'api_key') {
+    const bal = !c ? 'Not read yet' : c.balance == null ? 'Not reported' : `${c.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${c.currency || ''}`.trim() + (c.has_credits === false ? ' · too low for calls' : '');
+    const at = c && c.fetched_at;
+    return `<div class="quota-details" data-testid="quota-details"><dl class="facts-grid"><dt>Prepaid balance</dt><dd data-testid="dsh-balance">${esc(bal)}<small class="muted" ${at ? `title="${esc(new Date(at).toLocaleString())}"` : ''}>DeepSeek${at ? ' · ' + agoText(at, now) : ''}${at && !freshCredits(c, now) ? ' · Stale' : ''}</small></dd></dl></div>`;
+  }
   if (a.kind !== 'subscription' || !USAGE_PAGES[a.tool] || (a.needsLogin && !a.measured && !c && !r)) return '';
   const read = (source, at, stale = false) => `<small class="muted" ${at ? `title="${esc(new Date(at).toLocaleString())}"` : ''}>${esc(source || 'No matching reading')}${at ? ' · ' + agoText(at, now) : ''}${stale ? ' · Stale' : ''}</small>`;
   const usageRead = c ? read(quotaSource(c.source), c.fetched_at, !freshCredits(c, now))
@@ -540,6 +546,7 @@ view('account', async (sheet, params) => {
     // nothing read: the Limits card says why, with the action that fixes it, in one line across the page (no empty box beside the login)
     const unread = a.needsLogin ? [`— Not read: ${p.identity.logged_in ? 'the login has expired' : 'this account is not logged in'}.`, `<button class="btn" data-act="login" data-name="${esc(name)}" data-testid="limits-fix">Log in</button>`]
       : p.kind === 'routed' ? ['A routed account has no plan limits; a daily spend cap is the most it may spend in a day.', `<a class="btn" href="#account?name=${encodeURIComponent(name)}&tab=settings" data-testid="limits-fix">Daily spend cap…</a>`]
+      : dshKey(p) && !p.base_url ? ['An API key is billed per token and has no plan limits; its prepaid balance is below.', `<button class="btn" data-act="limits-refresh" data-name="${esc(name)}" data-testid="limits-fix">Read balance</button>`]
       : p.kind !== 'subscription' ? ['An API key is billed per token and has no plan limits.', '']
       : !PLAN_TOOLS.includes(p.harness) ? [esc(p.harness_label) + ' has no plan limits to read: usage only.', '']
       : ['— Not read yet: limits show up after this account runs on this computer.', `<button class="btn" data-act="limits-refresh" data-name="${esc(name)}" data-testid="limits-fix">Refresh limits</button>`];
@@ -565,6 +572,7 @@ view('account', async (sheet, params) => {
       ${p.kind === 'routed' ? `<section class="panel-card"><h2 class="panel-title">Daily spend cap</h2>${row(field('pf-cap', 'Cap in USD', p.daily_cap_usd ?? '', 'number', 'min="0" step="0.5" placeholder="no cap" data-testid="cap-input"'), 'save-cap', 'Save', 'cap-save')}<span class="muted">The most the router spends for this account in a day, at API list prices. At the cap it stops answering for it until midnight. Empty: no cap.</span></section>` : ''}
       ${p.kind !== 'subscription' && INTRO_TOOLS.includes(p.harness) ? `<section class="panel-card"><h2 class="panel-title">How the tool names itself</h2>${row(introFields('pf-intro', p.intro), 'save-intro', 'Save', 'intro-save')}<span class="muted">${esc(INTRO_NOTE)}</span></section>` : ''}
       ${p.harness === 'claude' && p.kind === 'subscription' ? `<section class="panel-card"><h2 class="panel-title">Remote Control</h2><span>${p.remote_control ? 'On: Claude Code starts with Remote Control.' : 'Off.'}</span><span class="muted">Adds <span class="mono">--remote-control</span> at every start, so the session can also be followed and answered in Anthropic's Claude app.</span><div><button class="btn-secondary" data-act="set-remote-control" data-name="${esc(name)}" data-on="${p.remote_control ? '' : '1'}" data-testid="remote-control">${p.remote_control ? 'Turn off' : 'Turn on'}</button></div></section>` : ''}
+      ${p.harness === 'claude' && p.kind === 'subscription' ? `<section class="panel-card"><h2 class="panel-title">Claude in Chrome</h2><span>${p.chrome ? 'On: Claude Code starts with Claude in Chrome.' : 'Off.'}</span><span class="muted">Adds <span class="mono">--chrome</span> at every start, so Claude can use your browser. Needs the Claude in Chrome extension signed in to this same claude.ai account. One start can still opt out with <span class="mono">--no-chrome</span>.</span><div><button class="btn-secondary" data-act="set-chrome" data-name="${esc(name)}" data-on="${p.chrome ? '' : '1'}" data-testid="chrome">${p.chrome ? 'Turn off' : 'Turn on'}</button></div></section>` : ''}
       ${p.harness === 'claude' && !p.main ? `<section class="panel-card"><h2 class="panel-title">Shared with the main profile</h2><span>CLAUDE.md, rules, skills, plugins and MCP servers follow the main profile. Login, history and usage stay with this account.</span><div><button class="btn-secondary" data-act="sync-now">Sync now</button></div></section>` : ''}
       <section class="panel-card"><h2 class="panel-title">${p.main ? 'Hide main profile' : 'Remove account'}</h2><span class="muted">${p.main ? "Stops managing the tool's own profile. Its folder and login are never deleted." : 'Removes it from Harness Manager. Its folder stays unless you choose to delete it.'}</span><div><button class="btn-secondary negT" data-act="remove-account" data-name="${esc(name)}" data-main="${p.main ? 1 : ''}" data-testid="remove-account">${p.main ? 'Hide main profile…' : 'Remove account…'}</button></div></section></div>`;
   }
@@ -669,6 +677,7 @@ action('open-session', (el) => go('session', { profile: el.dataset.profile, id: 
 action('resume', (el) => attempt(() => call('resume', { profile: el.dataset.profile, id: el.dataset.id, cwd: el.dataset.cwd }), 'Resumed in a new terminal'));
 action('sync-now', () => mutate(() => call('sync', {}), 'Accounts are in step'));
 action('set-remote-control', (el) => { const on = !!el.dataset.on; mutate(() => call('set_remote_control', { name: el.dataset.name, on }), on ? 'Remote Control is on from the next start.' : 'Remote Control is off from the next start.'); });
+action('set-chrome', (el) => { const on = !!el.dataset.on; mutate(() => call('set_chrome', { name: el.dataset.name, on }), on ? 'Claude in Chrome is on from the next start.' : 'Claude in Chrome is off from the next start.'); });
 action('save-cap', (el) => { const v = document.getElementById('pf-cap').value.trim(); mutate(() => call('set_cap', { name: el.dataset.name, cap: v === '' ? null : +v }), 'Saved'); });
 action('save-email', (el) => mutate(() => call('update', { name: el.dataset.name, email: document.getElementById('pf-email').value }), 'Saved'));
 action('save-label', (el) => mutate(() => call('set_label', { name: el.dataset.name, label: document.getElementById('pf-label').value }), 'Renamed'));
@@ -714,7 +723,9 @@ async function refreshNow() {
 const LIVE_TOOLS = ['claude', 'agy'];
 /** One account's limits, now: read live where the core can ask for them; another tool's from what the tool wrote,
  * which is what the top bar's refresh reads (for every account). */
-const refreshLimits = (p) => (LIVE_TOOLS.includes(p.harness) && p.kind === 'subscription' ? mutate(() => call('quota_live', { name: p.name }), 'Limits read') : refreshNow());
+const dshKey = (p) => p.harness === 'dsh' && p.kind === 'api_key';
+const refreshLimits = (p) => (dshKey(p) ? mutate(() => call('quota_live', { name: p.name }), 'Balance read')
+  : LIVE_TOOLS.includes(p.harness) && p.kind === 'subscription' ? mutate(() => call('quota_live', { name: p.name }), 'Limits read') : refreshNow());
 const mi = (ico, label) => icon(ico, true) + esc(label);
 /** The ⋯ of an account, on its row and on its page: every action besides the row's one button, Remove… last. */
 action('account-menu', (el) => {
@@ -723,6 +734,7 @@ action('account-menu', (el) => {
   openMenu(el, [
     { html: mi('folder', 'Start in a folder…'), testid: 'am-folder', run: () => startDialog(name) },
     ...(sub && !needsLogin && PLAN_TOOLS.includes(p.harness) ? [{ html: mi('refresh', 'Refresh limits'), testid: 'am-refresh', run: () => refreshLimits(p) }] : []),
+    ...(dshKey(p) && !p.base_url ? [{ html: mi('refresh', 'Read balance'), testid: 'am-balance', run: () => refreshLimits(p) }] : []),
     { html: mi('tag', 'Rename'), testid: 'am-rename', run: () => fieldDialog('Rename ' + (p.label || name), `<label for="fd-in">Name</label><input id="fd-in" value="${esc(p.label || '')}" placeholder="${esc(name)}" maxlength="60" data-testid="fd-in">`,
       `How this account is shown. Its folder and the command line keep the id <span class="mono">${esc(name)}</span>.`, (v) => call('set_label', { name, label: v })) },
     { html: mi('settings', 'Edit'), testid: 'am-edit', run: () => go('account', { name, tab: 'settings' }) },
@@ -751,7 +763,7 @@ action('refresh-now', refreshNow);
 
 // ---------- add account ----------
 const add = { harness: 'claude', kind: 'subscription' };
-const PREFIX = { claude: '.claude-', codex: '.codex-', opencode: '.opencode-', agy: '.agy-', pi: '.pi-', omp: '.omp-' };
+const PREFIX = { claude: '.claude-', codex: '.codex-', opencode: '.opencode-', agy: '.agy-', pi: '.pi-', omp: '.omp-', copilot: '.copilot-', dsh: '.dsh-' };
 // The line a tool names itself with: null keeps the tool's own, '' removes it, a text replaces it (Claude Code and Codex, through the router).
 const INTRO_TOOLS = ['claude', 'codex'];
 const introFields = (id, intro, mode = intro == null ? 'keep' : intro === '' ? 'remove' : 'replace') => { return `<div class="form-field"><label for="${id}-mode">Opening line</label><select id="${id}-mode" data-testid="${id}-mode">${[['keep', "The tool's own"], ['remove', 'Removed'], ['replace', 'Replaced with']].map(([k, l]) => `<option value="${k}" ${k === mode ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div class="form-field"><label for="${id}">Replacement</label><input id="${id}" value="${esc(intro || '')}" placeholder="You are a coding assistant." data-testid="${id}"></div>`; };
@@ -759,7 +771,7 @@ const introFields = (id, intro, mode = intro == null ? 'keep' : intro === '' ? '
 const introOf = (id) => { const m = document.getElementById(id + '-mode'), t = (document.getElementById(id)?.value || '').trim(); return !m || m.value === 'keep' ? null : m.value === 'remove' ? '' : t || undefined; };
 const INTRO_NOTE = `Claude Code and Codex open every request with a line that names them ("You are Claude Code, …"). Removed or replaced, the tool's own ids leave the request too: the billing line, the device and session ids. The request then goes through the local router.`;
 
-const KIND_TEXT = { subscription: { claude: 'Pro, Max, Team or Enterprise. You sign in in the browser.', codex: 'ChatGPT Plus, Pro or Team. You sign in in the browser.', opencode: 'OpenCode signs in to its providers in a terminal.', agy: 'Google sign-in. Antigravity keeps one login at a time; Start swaps it.', pi: 'Pi signs in to a provider with /login inside the tool.', omp: 'Oh My Pi signs in to a provider with /login inside the tool.' }, api_key: 'Pay per use. The key is kept in {store}.', routed: 'Sent through the local router to a route of providers.' };
+const KIND_TEXT = { subscription: { claude: 'Pro, Max, Team or Enterprise. You sign in in the browser.', codex: 'ChatGPT Plus, Pro or Team. You sign in in the browser.', opencode: 'OpenCode signs in to its providers in a terminal.', agy: 'Google sign-in. Antigravity keeps one login at a time; Start swaps it.', pi: 'Pi signs in to a provider with /login inside the tool.', omp: 'Oh My Pi signs in to a provider with /login inside the tool.', copilot: 'A GitHub account with Copilot. You sign in in the browser.', dsh: 'DeepSeek Harness keeps its own model keys: add them in its Settings › Models, which Start opens.' }, api_key: 'Pay per use. The key is kept in {store}.', routed: 'Sent through the local router to a route of providers.' };
 const supports = (h) => [['subscription', 'Subscription', true], ['api_key', 'API key', !!h.caps.api_key], ['routed', 'Routed', !!h.caps.routable]];
 
 function addDialog() {

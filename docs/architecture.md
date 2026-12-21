@@ -31,7 +31,7 @@ own launch environment.
 
 | Word | Meaning | Example |
 |---|---|---|
-| Tool (harness) | A coding tool Harness Manager runs | Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi |
+| Tool (harness) | A coding tool Harness Manager runs | Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, GitHub Copilot, DeepSeek Harness |
 | Account (profile) | One account of one tool, with its own folder | `work-max` (Claude Code) |
 | Kind | How the account pays | `subscription` (the vendor's login), `api_key`, `routed` |
 | Main profile | The tool's own default folder, such as `~/.claude` | added on first start for each tool found |
@@ -83,20 +83,22 @@ changes and saves the account list holds a named lock across the three (`Ctx::lo
 
 Each tool is one module in `crates/core/src/harness/` behind the `Harness` trait in `harness/mod.rs`:
 `claude.rs`, `codex.rs`, `opencode.rs`, `agy.rs` (Antigravity), `pi.rs` (Pi, and the session parser Oh My Pi
-shares) and `omp.rs`. The trait gives each tool's capabilities (`caps()`), its account folder (`home()`,
+shares), `omp.rs`, `copilot.rs` (GitHub Copilot CLI) and `dsh.rs` (DeepSeek Harness). The trait gives each tool's capabilities (`caps()`), its account folder (`home()`,
 `~/.<prefix>-<name>` or the default folder for main), a launch spec and a login spec, identity, limits, usage
 import, session folders, sessions and transcripts, running consoles, where MCP servers, skills and prompts go
 (`item_paths()`), `activate()` for a tool with one login slot, and `materialize()` for resuming a session from
-another computer. `harness::all()` lists the six adapters; adding a tool is one module and one line there.
+another computer. `harness::all()` lists the eight adapters; adding a tool is one module and one line there.
 
 | Tool | Account folder and environment | Limits | API key / routed |
 |---|---|---|---|
 | Claude Code | `CLAUDE_CONFIG_DIR=~/.claude-<name>` | `.claude.json`'s saved numbers; live from Anthropic when turned on | both |
-| Codex | `CODEX_HOME=~/.codex-<name>` | `rate_limits` in its session logs | API key |
-| OpenCode | `XDG_CONFIG_HOME` / `XDG_DATA_HOME` under `~/.opencode-<name>`, `--standalone` for every account but main | none | neither |
+| Codex | `CODEX_HOME=~/.codex-<name>` | `rate_limits` in its session logs | both |
+| OpenCode | `XDG_CONFIG_HOME` / `XDG_DATA_HOME` under `~/.opencode-<name>`, `--standalone` for every account but main | none | both (OpenCode 2, `OPENCODE_CONFIG_CONTENT`) |
 | Antigravity | One login slot for the computer; accounts take turns (`agy.rs`) | `agy -p /usage`, signed-in account only | neither |
 | Pi | `PI_CODING_AGENT_DIR` | none | both |
-| Oh My Pi | `PI_CODING_AGENT_DIR` | none | neither |
+| Oh My Pi | `PI_CODING_AGENT_DIR` | none | both (`models.yml`) |
+| GitHub Copilot | `COPILOT_HOME=~/.copilot-<name>`; the `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` it would prefer are cleared for every account but main | premium requests, from its `copilot-user-cache.json` | both (`COPILOT_PROVIDER_*`) |
+| DeepSeek Harness | `DSH_HOME=~/.dsh-<name>`; launched as `dsh --profile <profile> --patch <overlay>`, the overlays Harness Manager's own (`hrm-privacy.patch.yml`, `hrm-mcp.patch.yml`) | prepaid balance (API key, `/user/balance`) | API key (`DEEPSEEK_API_KEY`) |
 
 Antigravity keeps its login in the credential store under one name. On Windows, starting another account saves
 the login in the slot back to its owner and puts the other account's copy in (`agy::can_swap()` is
@@ -227,7 +229,7 @@ Under the conversation of such a session is a reply box: Enter sends one line wi
 `terminal::stop` (Ctrl+C). `Run::terminal` says whether the run owns its terminal (`own_terminal` when it started);
 without it the box is off and says so. A line sent shows as pending until the transcript has it as a prompt.
 
-A Claude subscription account can also start with Claude Code's own `--remote-control` (`Profile::remote_control`).
+A Claude subscription account can also start with Claude Code's own `--remote-control` (`Profile::remote_control`), and with `--chrome` for Claude in Chrome (`Profile::chrome`), which a start that names `--chrome` or `--no-chrome` itself overrides.
 
 ## Switch at a limit
 
@@ -514,6 +516,7 @@ stay). When a build fails or is cancelled, the draft is deleted.
 - macOS and Linux builds are made by every release, but only the core and the hub are tested there. Launch at
   sign-in and the Antigravity account swap are Windows only, and on Linux the terminal launcher tries only
   `x-terminal-emulator`.
-- OpenCode, Pi and Oh My Pi show no limits; Antigravity shows no usage.
+- OpenCode, Pi and Oh My Pi show no limits; Antigravity shows no usage. GitHub Copilot shows no limits, usage or
+  sessions yet: its accounts, MCP servers, skills and prompt file are managed.
 - Logins do not travel between computers: each computer signs in on its own. Whether a copied login survives
   the other computer renewing it is still to be measured per tool (issue #3); key sync covers API keys only.

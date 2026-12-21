@@ -24,7 +24,7 @@ fn source(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile, meta: &Value
     let home = h.home(ctx, p);
     let rel = |path: &Path| path.strip_prefix(&home).unwrap_or(path).display().to_string().replace('\\', "/");
     match h.id() {
-        "claude" | "codex" | "pi" | "omp" => {
+        "claude" | "codex" | "pi" | "omp" | "copilot" => {
             let path = Path::new(meta["source_path"].as_str().unwrap_or(""));
             let Some((mtime, len)) = crate::util::file_sig(path) else { return Ok(None) };
             if len > limit { bail!("too big"); }
@@ -88,7 +88,7 @@ pub fn own_zst(ctx: &Ctx, harness_id: &str, profile: &str, id: &str) -> Result<V
 /// For a session resumed with another account (`transcripts::resume_as`); no size cap, nothing leaves the computer.
 pub(crate) fn own_plain(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile, meta: &crate::model::SessionMeta) -> Result<(Vec<u8>, &'static str, String)> {
     // a log file: read whole, whatever its size (the carry's cap is for the shared folder)
-    if matches!(h.id(), "claude" | "codex" | "pi" | "omp") {
+    if matches!(h.id(), "claude" | "codex" | "pi" | "omp" | "copilot") {
         let path = Path::new(&meta.source_path);
         let bytes = if path.extension().map(|e| e == "zst").unwrap_or(false) { harness::parse::read_text(path)?.into_bytes() } else { std::fs::read(path).with_context(|| format!("read {}", path.display()))? };
         let home = h.home(ctx, p);
@@ -121,7 +121,7 @@ pub fn carry_to(ctx: &Ctx, cap: i64, put: &dyn Fn(&str, &str, &[u8]) -> Result<(
         // unchanged since it was carried, skipped or removed at the cap: nothing to do until it changes
         let stamp = match h.id() {
             "opencode" => meta["last_active_at"].as_i64().unwrap_or(0),
-            "claude" | "codex" | "pi" | "omp" => match crate::util::file_sig(Path::new(meta["source_path"].as_str().unwrap_or(""))) { Some((m, _)) => m, None => continue },
+            "claude" | "codex" | "pi" | "omp" | "copilot" => match crate::util::file_sig(Path::new(meta["source_path"].as_str().unwrap_or(""))) { Some((m, _)) => m, None => continue },
             _ => continue,
         };
         if carried_stamp == Some(stamp) { continue; }

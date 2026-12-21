@@ -38,8 +38,9 @@ impl OpenCode {
 impl Harness for OpenCode {
     fn id(&self) -> &'static str { "opencode" }
     fn label(&self) -> &'static str { "OpenCode" }
+    fn messaging(&self) -> Option<&'static dyn crate::mail::Messaging> { Some(&crate::mail::opencode::OpenCode) }
     fn caps(&self) -> Caps {
-        Caps { parallel_accounts: true, api_key: false, quota: false, usage: true, sessions: true, mcp: true, skills: true, prompts: true, routable: false }
+        Caps { parallel_accounts: true, api_key: true, quota: false, usage: true, sessions: true, mcp: true, skills: true, prompts: true, routable: true }
     }
     fn binary(&self) -> &'static str { "opencode" }
     fn default_home(&self, ctx: &Ctx) -> PathBuf { ctx.home.join(".config").join("opencode") }
@@ -53,7 +54,7 @@ impl Harness for OpenCode {
 
     fn launch(&self, ctx: &Ctx, p: &Profile, args: &[String]) -> Result<LaunchSpec> {
         let mut spec = LaunchSpec { program: resolve_program(self.id(), self.binary())?, args: args.to_vec(), ..Default::default() };
-        spec.env_unset = vec!["XDG_CONFIG_HOME".into(), "XDG_DATA_HOME".into(), "OPENCODE_CONFIG_DIR".into()];
+        spec.env_unset = vec!["XDG_CONFIG_HOME".into(), "XDG_DATA_HOME".into(), "OPENCODE_CONFIG_DIR".into(), "HRM_OC_KEY".into()];
         base_env(ctx, &mut spec);
         if !p.main {
             let h = self.home(ctx, p);
@@ -61,15 +62,47 @@ impl Harness for OpenCode {
             spec.env_set.push(("XDG_DATA_HOME".into(), h.join("data").display().to_string()));
             spec.args.insert(0, "--standalone".into());
         }
+        // OPENCODE_CONFIG_CONTENT, which OpenCode merges over the account's own config: Harness Manager's plugin
+        // (`mail::opencode`), and for an API key or a route a provider of its own for this launch, with the key in
+        // HRM_OC_KEY, so nothing is written to disk. Only a --standalone launch passes the environment on, which
+        // every account but main is.
+        let mut conf = serde_json::json!({});
+        if !p.main { if let Some(e) = crate::mail::opencode::plugin_entry(ctx)? { conf["plugins"] = serde_json::json!([e]); } }
+        if p.kind == Kind::Subscription {
+            if conf != serde_json::json!({}) { spec.env_set.push(("OPENCODE_CONFIG_CONTENT".into(), conf.to_string())); }
+            return Ok(spec);
+        }
+        // shortcut: OpenCode 2's config shape (`providers`, `package`); OpenCode 1 reads `provider` and ignores this — add it if someone still runs 1.x.
+        if p.main { bail!("the main OpenCode account runs on its own logins; add another account for an API key or a route"); }
+        let (package, url, key, model) = if p.kind == Kind::Routed {
+            let (url, token) = crate::service::router_endpoint(ctx, p)?;
+            ("anthropic-compatible", format!("{url}/v1"), token, crate::service::launch_model(ctx, p).0)
+        } else {
+            let key = crate::secrets::get_key(&crate::secrets::key_target(&p.name)).ok_or_else(|| anyhow::anyhow!("no API key saved for '{}'. Run `hrm key set {}`.", p.name, p.name))?;
+            match &p.base_url {
+                Some(url) => ("openai-compatible", url.clone(), key, p.model.clone()),
+                None => ("anthropic-compatible", "https://api.anthropic.com/v1".into(), key, p.model.clone()),
+            }
+        };
+        let Some(model) = model else { bail!("'{}' needs a model for OpenCode: hrm add {} --model <id>", p.name, p.name) };
+        conf["model"] = serde_json::json!(format!("hrm/{model}"));
+        conf["providers"] = serde_json::json!({"hrm": {"name": "Harness Manager",
+            "package": format!("@opencode/ai/providers/{package}"), "env": ["HRM_OC_KEY"], "settings": {"baseURL": url}, "models": {model: {}}}});
+        spec.env_set.push(("OPENCODE_CONFIG_CONTENT".into(), conf.to_string()));
+        spec.env_set.push(("HRM_OC_KEY".into(), key));
         Ok(spec)
     }
 
     fn login(&self, ctx: &Ctx, p: &Profile) -> Result<LaunchSpec> {
-        if p.kind != Kind::Subscription { bail!("OpenCode keeps its own provider keys; log in with `hrm login {}`", p.name); }
+        if p.kind != Kind::Subscription { bail!("'{}' uses an API key; save it with `hrm key set {}`", p.name, p.name); }
         self.launch(ctx, p, &["auth".into(), "login".into()])
     }
 
     fn identity(&self, ctx: &Ctx, p: &Profile) -> Identity {
+        if p.kind != Kind::Subscription {
+            let has = p.kind == Kind::Routed || crate::secrets::get_key(&crate::secrets::key_target(&p.name)).is_some();
+            return Identity { logged_in: has, plan: Some(if p.kind == Kind::Routed { "Routed".into() } else { "API key".into() }), ..Default::default() };
+        }
         let auth = read_json(&self.data_dir(ctx, p).join("auth.json")).unwrap_or(Value::Null);
         let mut providers: Vec<String> = auth.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
         // OpenCode 2.x: logins in the database
@@ -247,6 +280,22 @@ impl Harness for OpenCode {
     }
     fn resumes_elsewhere(&self) -> bool { true }
 
+    /// OpenCode 2: a session at work now, its last busy mark after its last idle one (`session_v2`), while an OpenCode
+    /// process runs (a crashed one leaves a session looking busy), by that process's folder when it has one.
+    // shortcut: only a session in the middle of a turn shows; an open one waiting at its prompt has no mark of its own.
+    fn running(&self, ctx: &Ctx, p: &Profile) -> Vec<RunningConsole> {
+        let procs = crate::procs::by_name(&[self.binary()], None);
+        if procs.is_empty() { return vec![]; }
+        let Some(db) = self.open_db(ctx, p) else { return vec![] };
+        let busy: Vec<(String, String, i64)> = db.prepare("select id, coalesce(directory, ''), time_busy from session_v2 where time_busy is not null and time_busy > coalesce(time_idle, -1) and time_archived is null")
+            .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()).unwrap_or_default();
+        let norm = |s: &str| crate::projects::normalize(s).to_lowercase();
+        busy.into_iter().map(|(id, dir, at)| {
+            let (pid, cwd) = procs.iter().find(|(_, _, c)| c.as_deref().is_some_and(|c| norm(c) == norm(&dir))).or(procs.first()).map(|(pid, _, c)| (*pid, c.clone())).unwrap_or((0, None));
+            RunningConsole { pid, started_at: Some(at), cwd, session_id: Some(id) }
+        }).collect()
+    }
+
     fn item_paths(&self, ctx: &Ctx, p: &Profile) -> ItemPaths {
         let c = self.config_dir(ctx, p);
         ItemPaths { mcp: Some((c.join("opencode.json"), "opencode-json")), skills: Some(c.join("skills")), prompt: Some(c.join("AGENTS.md")) }
@@ -263,10 +312,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_api_key_account_gets_a_provider_of_its_own_for_the_launch_and_nothing_on_disk() {
+        std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id()));
+        std::env::set_var("HRM_BIN_OPENCODE", "opencode-test-bin");
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        let p = Profile { name: "oc-key-test".into(), label: None, harness: "opencode".into(), kind: Kind::ApiKey, email: None, main: false, base_url: None, model: Some("claude-sonnet-5-5".into()), route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
+        assert!(OpenCode.launch(&ctx, &p, &[]).err().unwrap().to_string().contains("hrm key set"));
+        let target = crate::secrets::key_target(&p.name);
+        crate::secrets::set_key(&target, "sk-test").unwrap();
+        let spec = OpenCode.launch(&ctx, &p, &[]);
+        let _ = crate::secrets::delete_prefix(&target);
+        let spec = spec.unwrap();
+        assert_eq!(spec.args.first().map(String::as_str), Some("--standalone"), "only a standalone launch passes the environment on");
+        let conf: Value = serde_json::from_str(&spec.env_set.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap().1).unwrap();
+        assert_eq!(conf["model"], "hrm/claude-sonnet-5-5");
+        assert_eq!(conf["providers"]["hrm"]["package"], "@opencode/ai/providers/anthropic-compatible");
+        assert_eq!(conf["providers"]["hrm"]["settings"]["baseURL"], "https://api.anthropic.com/v1");
+        assert!(!conf.to_string().contains("sk-test"), "the key travels in HRM_OC_KEY, not in the config");
+        assert!(spec.env_set.iter().any(|(k, v)| k == "HRM_OC_KEY" && v == "sk-test"));
+        assert!(OpenCode.login(&ctx, &p).is_err());
+    }
+
+    #[test]
     fn the_session_list_follows_the_database_also_when_it_was_remembered() {
         let t = tempfile::tempdir().unwrap();
         let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
-        let p = Profile { name: "opencode-main".into(), label: None, harness: "opencode".into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 };
+        let p = Profile { name: "opencode-main".into(), label: None, harness: "opencode".into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
         let file = OpenCode.data_dir(&ctx, &p).join("opencode.db");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let db = Connection::open(&file).unwrap();
