@@ -1072,14 +1072,14 @@ fn codex_api_key_profile_passes_the_key_in_the_environment() {
     assert!(hrm.ends_with(if cfg!(windows) { "hrm.exe" } else { "hrm" }), "{hrm}");
     assert_eq!(run["args"].as_array().unwrap()[2..8], json!(["-c", "mcp_servers.harness-manager.args=[\"mcp\", \"serve\"]", "-c", "mcp_servers.harness-manager.env_vars=[\"HRM_RUN\"]",
         "-c", "mcp_servers.harness-manager.default_tools_approval_mode=approve"]).as_array().unwrap()[..]);
-    // `hrm hook` for a prompt, a tool call and the turn's end, and the trust of these three entries alone
+    // `hrm hook` for a prompt, a tool call, the turn's end and a permission request, and the trust of these four entries alone
     let rest: Vec<&str> = run["args"].as_array().unwrap()[8..].iter().map(|a| a.as_str().unwrap()).collect();
-    assert_eq!(rest.len(), 10, "{rest:?}");
-    for (i, event) in ["UserPromptSubmit", "PostToolUse", "Stop"].iter().enumerate() {
-        assert!(rest[2 * i] == "-c" && rest[2 * i + 1].starts_with(&format!("hooks.{event}=[{{hooks=[{{type=\"command\",command=\"")) && rest[2 * i + 1].contains(" hook\",timeout=10"), "{rest:?}");
+    assert_eq!(rest.len(), 12, "{rest:?}");
+    for (i, event) in ["UserPromptSubmit", "PostToolUse", "Stop", "PermissionRequest"].iter().enumerate() {
+        assert!(rest[2 * i] == "-c" && rest[2 * i + 1].starts_with(&format!("hooks.{event}=[{{hooks=[{{type=\"command\",command=\"")) && rest[2 * i + 1].contains(" hook\",timeout="), "{rest:?}");
     }
-    assert!(rest[7].starts_with("hooks.state={'") && rest[7].matches("trusted_hash=\"sha256:").count() == 3 && rest[8..] == ["exec", "hi"], "{rest:?}");
-    assert!(e.fail(&["add", "oc-key", "--harness", "opencode", "--api-key"]).contains("does not take API keys"));
+    assert!(rest[9].starts_with("hooks.state={'") && rest[9].matches("trusted_hash=\"sha256:").count() == 4 && rest[10..] == ["exec", "hi"], "{rest:?}");
+    assert!(e.fail(&["add", "agy-key", "--harness", "agy", "--api-key"]).contains("does not take API keys"));
 }
 
 /// An API-key account with an endpoint of its own, or an intro to change, goes through the router by itself:
