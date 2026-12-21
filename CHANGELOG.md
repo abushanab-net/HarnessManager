@@ -16,6 +16,43 @@ How it is kept:
 
 ## Unreleased
 
+### Changes
+
+- **GitHub Copilot is a tool.**
+  - **Accounts:** they run side by side, each in its own `COPILOT_HOME`, signed in with `copilot login`, or on an
+    API key or through the router (Copilot's custom provider, with no GitHub sign-in).
+  - **Sessions:** its sessions, transcripts, tokens and cost are read, and so is each account's monthly
+    premium-request limit (from Copilot's own cache, so no request is made).
+  - **Library:** MCP servers, skills and `copilot-instructions.md` are synced into it.
+  - **Resume:** a session can be resumed under another account or on another computer.
+- **DeepSeek Harness is a tool.**
+  - **Accounts:** they run side by side, each in its own `DSH_HOME`, with a DeepSeek API key, the keys saved in the
+    tool, or through the router (0.3).
+  - **Start:** it opens its web UI.
+  - **Sessions:** its sessions, transcripts, tokens and cost are read from its session logs, and the sessions open
+    now are marked.
+  - **Library:** skills and MCP servers are synced into it.
+  - **Uploads:** sessions Harness Manager starts don't upload their logs to DeepSeek.
+  - **Balance:** an API-key account shows its prepaid balance (Read balance, or `hrm list`).
+- **Messages, live states and approvals in the app** now reach GitHub Copilot (a plugin for each run, with the
+  `harness-manager` MCP tools), Pi and Oh My Pi (an extension), OpenCode (a server plugin, for every account but
+  main) and DeepSeek Harness 0.3 (its web server's API, while it runs from Harness Manager).
+  - **Approvals:** answered in the app for Copilot, OpenCode and Codex (its `PermissionRequest` hook). With no answer,
+    the tool asks in its terminal as before.
+- **API-key and routed accounts** for OpenCode 2 (a provider for that launch alone) and Oh My Pi (an `hrm`
+  provider in `models.yml`, left alone when it's YAML you wrote).
+- **Skip permission prompts** covers GitHub Copilot (`--allow-all`), Antigravity, OpenCode (`--auto`) and DeepSeek
+  Harness (full access for new sessions).
+- **Hand-off:** a session can be handed to GitHub Copilot, OpenCode, Antigravity, Pi and Oh My Pi accounts, not
+  only Claude Code and Codex.
+- **Rename:** Pi and DeepSeek Harness sessions can be renamed.
+- **Open sessions:** OpenCode sessions at work are marked open.
+- **Search:** conversation search covers Copilot and DeepSeek Harness sessions.
+- **The Harness Manager block** at the end of a tool's prompt file is worded per tool: it promises the MCP tools
+  only where they come with the launch, and points the other tools at `hrm family` and `hrm tell`.
+- **Claude in Chrome:** a Claude subscription account can start with it every time. Turn it on in the account's
+  settings; one start can still opt out with `--no-chrome`.
+
 ## 1.25.0 - 2026-12-18
 
 ### Changes

@@ -324,7 +324,12 @@ impl Harness for Claude {
         }
         match p.kind {
             // last: `--remote-control [name]` would take a prompt after it as the session's name
-            Kind::Subscription => if p.remote_control && !subcommand { spec.args.push("--remote-control".into()); },
+            Kind::Subscription if !subcommand => {
+                // first, before a prompt; a start that names --chrome or --no-chrome itself keeps its own choice
+                if p.chrome && !args.iter().any(|a| a == "--chrome" || a == "--no-chrome") { spec.args.insert(0, "--chrome".into()); }
+                if p.remote_control { spec.args.push("--remote-control".into()); }
+            }
+            Kind::Subscription => {}
             Kind::ApiKey if !p.own_route() => {
                 let key = crate::secrets::get_key(&crate::secrets::key_target(&p.name))
                     .ok_or_else(|| anyhow::anyhow!("no API key saved for '{}'. Run `hrm key set {}`.", p.name, p.name))?;
@@ -769,7 +774,7 @@ mod account_tests {
     fn the_login_and_the_cached_limits_follow_the_account_file_as_it_changes() {
         let t = tempfile::tempdir().unwrap();
         let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
-        let p = Profile { name: "claude-main".into(), label: None, harness: "claude".into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 };
+        let p = Profile { name: "claude-main".into(), label: None, harness: "claude".into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
         let file = Claude.claude_json(&ctx, &p);
         let doc = |uuid: &str, email: &str| json!({"projects": {"C:\\work": {"history": ["one", "two"]}}, "oauthAccount": {"accountUuid": uuid, "emailAddress": email},
             "cachedUsageUtilization": {"accountUuid": "u1", "fetchedAtMs": 5, "utilization": {"seven_day": {"utilization": 12.0}}}}).to_string();

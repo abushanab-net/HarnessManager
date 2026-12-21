@@ -97,9 +97,24 @@ const OMP: Installer = Installer {
     npm: &["@oh-my-pi/pi-coding-agent"], winget: "", brew: "", scoop: "", choco: "",
     self_update: "", auto_updates: false,
 };
+const COPILOT: Installer = Installer {
+    win_dirs: &[], unix_dirs: &["~/.local/bin"],
+    win_install: "", unix_install: "curl -fsSL https://gh.io/copilot-install | bash",
+    site: "https://github.com/github/copilot-cli",
+    npm: &["@github/copilot"], winget: "GitHub.Copilot", brew: "--cask copilot-cli", scoop: "", choco: "",
+    self_update: "update", auto_updates: true,
+};
+// DeepSeek Harness: the command line ships on npm (the desktop app carries its own copy)
+const DSH: Installer = Installer {
+    win_dirs: &[], unix_dirs: &[],
+    win_install: "", unix_install: "",
+    site: "https://github.com/deepseek-ai/deepseek-harness",
+    npm: &["@deepseek-ai/dsh"], winget: "", brew: "", scoop: "", choco: "",
+    self_update: "", auto_updates: false,
+};
 
 fn installer(id: &str) -> Option<&'static Installer> {
-    match id { "claude" => Some(&CLAUDE), "codex" => Some(&CODEX), "opencode" => Some(&OPENCODE), "agy" => Some(&AGY), "pi" => Some(&PI), "omp" => Some(&OMP), _ => None }
+    match id { "claude" => Some(&CLAUDE), "codex" => Some(&CODEX), "opencode" => Some(&OPENCODE), "agy" => Some(&AGY), "pi" => Some(&PI), "omp" => Some(&OMP), "copilot" => Some(&COPILOT), "dsh" => Some(&DSH), _ => None }
 }
 
 /// One file of a tool on this computer.
@@ -324,7 +339,7 @@ pub fn newest(id: &str, installed: Option<&str>) -> Result<String> {
             let v = json(http(&format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json"))?)?;
             v["version"].as_str().map(String::from).context("no version in the manifest")
         }
-        "pi" | "omp" => {
+        "pi" | "omp" | "copilot" | "dsh" => {
             let v = json(http(&format!("https://registry.npmjs.org/{}/latest", installer(id).and_then(|i| i.npm.first()).unwrap_or(&"")))?)?;
             v["version"].as_str().map(String::from).context("no version in the answer")
         }

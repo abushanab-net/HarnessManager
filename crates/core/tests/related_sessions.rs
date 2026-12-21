@@ -31,7 +31,7 @@ fn ctx() -> (tempfile::TempDir, Ctx) {
     let ctx = Ctx::open_at(&dir.path().join("data"), &home).unwrap();
     let mut reg = ctx.registry().unwrap();
     for (name, h) in [("claude-main", "claude"), ("codex-main", "codex")] {
-        reg.add_profile(Profile { name: name.into(), label: None, harness: h.into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+        reg.add_profile(Profile { name: name.into(), label: None, harness: h.into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
     }
     ctx.save_registry(&reg).unwrap();
     refresh(&ctx, Scope::All).unwrap();
@@ -174,7 +174,7 @@ fn ties_of_your_own_hold_refuse_a_loop_and_a_detach_stands_alone() {
 #[test]
 fn opencode_child_sessions_stay_out_with_families_off_as_they_did_before() {
     let (_d, mut ctx) = ctx();
-    let p = Profile { name: "opencode-main".into(), label: None, harness: "opencode".into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 };
+    let p = Profile { name: "opencode-main".into(), label: None, harness: "opencode".into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
     let mut reg = ctx.registry().unwrap();
     reg.add_profile(p.clone()).unwrap();
     ctx.save_registry(&reg).unwrap();

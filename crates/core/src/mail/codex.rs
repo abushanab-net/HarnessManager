@@ -1,5 +1,5 @@
 //! Codex's part of messaging (`Messaging`). A launch gets the MCP server, whose calls name the thread they come
-//! from, and `hrm hook` for three events, trusted for that launch alone (`hook_overrides`). A session whose hook
+//! from, and `hrm hook` for four events, trusted for that launch alone (`hook_overrides`). A session whose hook
 //! reported it at work takes a message through that hook, at its next tool call or when its turn ends
 //! (`claude::hook`: Codex's hooks take Claude Code's answers). Any other session gets it through `codex queue`, a
 //! Codex process of its own: one that waits at its prompt starts a turn with it (known limit KL-23 has the test), a
@@ -16,11 +16,11 @@ pub struct Codex;
 /// The way a message went, as its row says it.
 const ROUTE: &str = "codex queue";
 
-/// The events Codex reports to `hrm hook`: a prompt (the session works), a tool call, the turn's end (it is done).
-/// They are the three moments a message is handed over. With each, the name Codex keys it by, and whether its
-/// answer goes in as context beside something (the turn's end gives a reason to go on instead). No permission
-/// request: Codex's approvals stay in Codex.
-const EVENTS: [(&str, &str, bool); 3] = [("UserPromptSubmit", "user_prompt_submit", true), ("PostToolUse", "post_tool_use", true), ("Stop", "stop", false)];
+/// The events Codex reports to `hrm hook`: a prompt (the session works), a tool call, the turn's end (it is done),
+/// which are the three moments a message is handed over, and an approval Codex is about to ask for, which waits for
+/// an answer in the app (Codex's `PermissionRequest` takes Claude Code's `decision`; no answer shows Codex's own
+/// prompt). With each, the name Codex keys it by, and whether its answer goes in as context beside something.
+const EVENTS: [(&str, &str, bool); 4] = [("UserPromptSubmit", "user_prompt_submit", true), ("PostToolUse", "post_tool_use", true), ("Stop", "stop", false), ("PermissionRequest", "permission_request", false)];
 
 /// Seconds a hook entry may run. `hrm hook` answers in well under one, and waits a second at most at a turn's end.
 const TIMEOUT: u32 = 10;
@@ -121,8 +121,10 @@ fn hook_overrides(ctx: &Ctx) -> Vec<String> {
     let command = serde_json::to_string(&crate::hooks::entry_command(ctx)).unwrap_or_default();
     // where Codex says an entry from the command line comes from (`config_toml_source_path`), which starts its key
     let source = if cfg!(windows) { r"C:\<session-flags>\config.toml" } else { "/<session-flags>/config.toml" };
-    let mut v: Vec<String> = EVENTS.iter().map(|(event, _, context)| format!("hooks.{event}=[{{hooks=[{{type=\"command\",command={command},timeout={TIMEOUT}{}}}]}}]", if *context { ",additionalContextLimit=0" } else { "" })).collect();
-    let trusted: Vec<String> = EVENTS.iter().map(|(_, label, context)| format!("'{source}:{label}:0:0'={{trusted_hash=\"{}\"}}", trusted_hash(label, &command, *context))).collect();
+    // an approval waits for its answer in the app, as Claude Code's does (`hooks::settings`)
+    let timeout = |event: &str| if event == "PermissionRequest" { ctx.settings.request_seconds.saturating_add(30) } else { TIMEOUT };
+    let mut v: Vec<String> = EVENTS.iter().map(|(event, _, context)| format!("hooks.{event}=[{{hooks=[{{type=\"command\",command={command},timeout={}{}}}]}}]", timeout(event), if *context { ",additionalContextLimit=0" } else { "" })).collect();
+    let trusted: Vec<String> = EVENTS.iter().map(|(event, label, context)| format!("'{source}:{label}:0:0'={{trusted_hash=\"{}\"}}", trusted_hash(label, &command, *context, timeout(event)))).collect();
     v.push(format!("hooks.state={{{}}}", trusted.join(",")));
     v
 }
@@ -130,9 +132,9 @@ fn hook_overrides(ctx: &Ctx) -> Vec<String> {
 /// The hash Codex gives one of our entries (`hook_hash` and `version_for_toml` in its source): SHA-256 of the entry
 /// as JSON with its keys in order. `command`: the command as a JSON string. A Codex that hashes another way finds
 /// the entry untrusted: it does not run it and asks to review it, and messages go through `codex queue` as before.
-fn trusted_hash(label: &str, command: &str, context: bool) -> String {
+fn trusted_hash(label: &str, command: &str, context: bool, timeout: u32) -> String {
     let limit = if context { "\"additionalContextLimit\":0," } else { "" };
-    let entry = format!("{{\"event_name\":\"{label}\",\"hooks\":[{{{limit}\"async\":false,\"command\":{command},\"timeout\":{TIMEOUT},\"type\":\"command\"}}]}}");
+    let entry = format!("{{\"event_name\":\"{label}\",\"hooks\":[{{{limit}\"async\":false,\"command\":{command},\"timeout\":{timeout},\"type\":\"command\"}}]}}");
     format!("sha256:{}", crate::util::sha256_hex(entry.as_bytes()))
 }
 
@@ -169,7 +171,7 @@ mod tests {
         assert_eq!(Codex.capabilities(Some(&run)), Capabilities { mid_turn: true, turn_end: true, idle_wake: true, can_send: true });
         // one of Codex's own commands gets no server and no hook
         let p: Profile = serde_json::from_value(serde_json::json!({"name": "b", "harness": "codex", "kind": "subscription"})).unwrap();
-        assert_eq!(Codex.attach(&ctx, &p, &["exec".into(), "hi".into()]).unwrap().len(), 16, "four overrides for the server, three hooks and their trust, each behind its -c");
+        assert_eq!(Codex.attach(&ctx, &p, &["exec".into(), "hi".into()]).unwrap().len(), 18, "four overrides for the server, four hooks and their trust, each behind its -c");
         assert!(Codex.attach(&ctx, &p, &["queue".into()]).unwrap().is_empty());
     }
 
@@ -204,13 +206,17 @@ mod tests {
     #[test]
     fn the_trusted_hash_of_a_hook_entry_is_the_one_codex_gives_it() {
         let command = "\"C:/x/hrm.exe hook\"";
-        assert_eq!(trusted_hash("user_prompt_submit", command, true), "sha256:888be846ec14af968e95990c6d7dda941c7d9db2e29c275c5b2fc698e7861160");
-        assert_eq!(trusted_hash("post_tool_use", command, true), "sha256:18d62268c782fdba0138502effcbab0c8f3901f785cc1bf05d9c09c0cb2e6527");
-        assert_eq!(trusted_hash("stop", command, false), "sha256:376061bb6e120a72b57706d2cfa70209ba0e68fc741460d756029f89b3ad6e7d");
+        assert_eq!(trusted_hash("user_prompt_submit", command, true, 10), "sha256:888be846ec14af968e95990c6d7dda941c7d9db2e29c275c5b2fc698e7861160");
+        assert_eq!(trusted_hash("post_tool_use", command, true, 10), "sha256:18d62268c782fdba0138502effcbab0c8f3901f785cc1bf05d9c09c0cb2e6527");
+        assert_eq!(trusted_hash("stop", command, false, 10), "sha256:376061bb6e120a72b57706d2cfa70209ba0e68fc741460d756029f89b3ad6e7d");
         let (_d, ctx) = ctx();
         let over = hook_overrides(&ctx);
         assert!(over[1].starts_with("hooks.PostToolUse=[{hooks=[{type=\"command\",command=\"") && over[1].ends_with("hook\",timeout=10,additionalContextLimit=0}]}]"), "{}", over[1]);
-        assert!(over[2].ends_with("timeout=10}]}]") && over[3].starts_with("hooks.state={'") && over[3].matches("trusted_hash=\"sha256:").count() == 3, "{over:?}");
+        assert!(over[2].ends_with("timeout=10}]}]") && over[4].starts_with("hooks.state={'") && over[4].matches("trusted_hash=\"sha256:").count() == 4, "{over:?}");
+        // an approval waits for the app's answer as long as Claude Code's does
+        let held = ctx.settings.request_seconds.saturating_add(30);
+        assert!(over[3].starts_with("hooks.PermissionRequest=[") && over[3].ends_with(&format!("timeout={held}}}]}}]")), "{}", over[3]);
+        assert!(over[4].contains(&trusted_hash("permission_request", &serde_json::to_string(&crate::hooks::entry_command(&ctx)).unwrap(), false, held)));
     }
 
     /// The timeout of `codex queue` ends what the child started too: node behind npm's shim starts `codex.exe`.

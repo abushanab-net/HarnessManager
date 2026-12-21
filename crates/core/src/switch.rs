@@ -339,11 +339,11 @@ mod tests {
         ProfileView { name: name.into(), label: name.to_uppercase(), harness: tool.into(), harness_label: tool.into(), kind, main: false, expected_email: None,
             identity: Identity { logged_in: true, ..Default::default() }, email_mismatch: false, quota: Some(Quota { tiers, ..Default::default() }).filter(|q| !q.tiers.is_empty()),
             running: vec![], tokens_7d: 0, days_7d: vec![], sessions_7d: 0, last_used: None, home: String::new(), caps: crate::harness::all()[0].caps(), base_url: None,
-            model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }
+            model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }
     }
 
     fn profile(name: &str, tool: &str) -> Profile {
-        Profile { name: name.into(), label: None, harness: tool.into(), kind: Kind::Subscription, email: None, main: false, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }
+        Profile { name: name.into(), label: None, harness: tool.into(), kind: Kind::Subscription, email: None, main: false, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }
     }
 
     #[test]

@@ -37,7 +37,7 @@ fn key_of(p: &Profile) -> String { format!("{}#{}", p.name, p.created_at) }
 /// The fields an offer compares and `bring` updates: what defines the account, not how it runs here.
 fn defining(p: &Profile) -> Value {
     json!({"label": p.label, "kind": p.kind, "email": p.email, "base_url": p.base_url, "model": p.model, "route": p.route,
-        "daily_cap_usd": p.daily_cap_usd, "intro": p.intro, "remote_control": p.remote_control})
+        "daily_cap_usd": p.daily_cap_usd, "intro": p.intro, "remote_control": p.remote_control, "chrome": p.chrome})
 }
 
 fn differs(here: &Profile, there: &Profile) -> Vec<String> {
@@ -313,8 +313,8 @@ pub fn bring(ctx: &Ctx, names: &[String], rename: &BTreeMap<String, String>, lib
         match state(&reg, &p).map(|s| s.0) {
             Some("differs") => {
                 let q = reg.profiles.iter_mut().find(|q| q.name == p.name).expect("state found it");
-                (q.label, q.kind, q.email, q.base_url, q.model, q.route, q.daily_cap_usd, q.intro, q.remote_control) =
-                    (p.label.clone(), p.kind, p.email.clone(), p.base_url.clone(), p.model.clone(), p.route.clone(), p.daily_cap_usd, p.intro.clone(), p.remote_control);
+                (q.label, q.kind, q.email, q.base_url, q.model, q.route, q.daily_cap_usd, q.intro, q.remote_control, q.chrome) =
+                    (p.label.clone(), p.kind, p.email.clone(), p.base_url.clone(), p.model.clone(), p.route.clone(), p.daily_cap_usd, p.intro.clone(), p.remote_control, p.chrome);
                 updated.push(p.name.clone());
             }
             Some(st) => {
@@ -377,7 +377,7 @@ mod tests {
 
     fn prof(name: &str, at: i64) -> Profile {
         Profile { name: name.into(), label: None, harness: "claude".into(), kind: Kind::Subscription, email: None, main: false, base_url: None, model: None,
-            route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: at }
+            route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: at }
     }
 
     #[test]

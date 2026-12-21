@@ -25,7 +25,7 @@ fn ctx() -> (tempfile::TempDir, Ctx, Profile, Profile) {
     copy_tree(&fixtures().join("pi"), &home.join(".pi").join("agent").join("sessions"));
     copy_tree(&fixtures().join("omp"), &home.join(".omp").join("agent").join("sessions"));
     let ctx = Ctx::open_at(&dir.path().join("data"), &home).unwrap();
-    let p = |name: &str, h: &str| Profile { name: name.into(), label: None, harness: h.into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 };
+    let p = |name: &str, h: &str| Profile { name: name.into(), label: None, harness: h.into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
     (dir, ctx, p("pi-main", "pi"), p("omp-main", "omp"))
 }
 
@@ -130,11 +130,27 @@ fn both_tools_are_registered_with_their_homes_and_caps() {
     assert!(o.home(&ctx, &omp_main).ends_with(Path::new(".omp").join("agent")));
     let work = Profile { name: "work".into(), main: false, ..pi_main.clone() };
     assert!(h.home(&ctx, &work).ends_with(".pi-work"));
-    assert!(h.caps().api_key && h.caps().routable && !o.caps().api_key && !o.caps().routable);
+    assert!(h.caps().api_key && h.caps().routable && o.caps().api_key && o.caps().routable, "both take a provider: models.json, models.yml");
     assert!(!h.caps().quota && !o.caps().quota);
     let ip = h.item_paths(&ctx, &pi_main);
     assert!(ip.mcp.unwrap().0.ends_with("mcp.json") && ip.skills.unwrap().ends_with("skills") && ip.prompt.unwrap().ends_with("AGENTS.md"));
     assert!(!h.identity(&ctx, &pi_main).logged_in, "no auth.json yet");
     std::fs::write(h.home(&ctx, &pi_main).join("auth.json"), r#"{"anthropic":{"type":"oauth"},"deepseek":{"type":"api_key","key":"x"}}"#).unwrap();
     assert_eq!(h.identity(&ctx, &pi_main).plan.as_deref(), Some("anthropic, deepseek"));
+}
+
+#[test]
+fn a_renamed_pi_session_gets_a_name_entry_its_reader_takes_as_the_title() {
+    let (_dir, ctx, pi_main, _) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(pi_main.clone()).unwrap();
+    ctx.save_registry(&reg).unwrap();
+    let list = hrm_core::service::sessions(&ctx, &Default::default()).unwrap();
+    let s = list.iter().find(|s| s.harness == "pi").expect("a Pi session in the index");
+    hrm_core::service::rename_session(&ctx, "pi-main", &s.id, "  Release   notes ").unwrap();
+    let text = std::fs::read_to_string(&s.source_path).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!((last["type"].as_str(), last["name"].as_str()), (Some("session_info"), Some("Release notes")));
+    assert!(last["parentId"].is_string(), "chained to the entry before it: {last}");
+    assert_eq!(pi::parse_session(&text, "pi", "pi-main", Path::new(&s.source_path), false).meta.title, "Release notes");
 }

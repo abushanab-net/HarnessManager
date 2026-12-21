@@ -76,3 +76,24 @@ fn remote_control_is_added_last_for_a_claude_subscription_account_only() {
     assert!(service::set_remote_control(&ctx, "keyed", true).is_err());
     let _ = hrm_core::secrets::delete_prefix(&format!("HRMTEST-hooks-{}", std::process::id()));
 }
+
+#[test]
+fn chrome_is_added_first_for_a_claude_subscription_account_unless_the_start_chose_itself() {
+    let (_dir, ctx) = ctx();
+    add(&ctx, "sub", "claude", Kind::Subscription, None);
+    let file = ctx.data.join("claude-hooks.json").display().to_string();
+    let mcp = ctx.data.join("claude-mcp.json").display().to_string();
+    let args = |a: &[&str]| service::launch_spec(&ctx, "sub", &a.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap().args;
+    service::set_chrome(&ctx, "sub", true).unwrap();
+    assert!(service::profile_view(&ctx, ctx.registry().unwrap().get("sub").unwrap()).chrome);
+    assert_eq!(args(&["fix the bug"]), ["--chrome", "--mcp-config", mcp.as_str(), "--settings", file.as_str(), "fix the bug"]);
+    // this one start said otherwise
+    assert_eq!(args(&["--no-chrome", "fix the bug"]), ["--mcp-config", mcp.as_str(), "--settings", file.as_str(), "--no-chrome", "fix the bug"]);
+    // a subcommand takes no session flags
+    assert_eq!(args(&["doctor"]), ["doctor"]);
+    service::set_chrome(&ctx, "sub", false).unwrap();
+    assert_eq!(args(&["fix the bug"]), ["--mcp-config", mcp.as_str(), "--settings", file.as_str(), "fix the bug"]);
+    add(&ctx, "keyed", "claude", Kind::ApiKey, Some("sk-ant-test"));
+    assert!(service::set_chrome(&ctx, "keyed", true).is_err());
+    let _ = hrm_core::secrets::delete_prefix(&format!("HRMTEST-hooks-{}", std::process::id()));
+}
