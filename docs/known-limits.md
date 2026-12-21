@@ -33,7 +33,7 @@ issue with the label `known-limit`.
 | KL-23 | Messages | A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn | Fixable; workaround | — |
 | KL-24 | Messages | A Claude Code sub-agent takes no message of its own | Cannot; workaround | — |
 | KL-25 | Messages | A Claude Code session in plan mode takes a message but cannot answer or report | Cannot; workaround | — |
-| KL-26 | Messages | A session of OpenCode, Antigravity, Pi or Oh My Pi takes no message | Fixable | — |
+| KL-26 | Messages | A session of Antigravity or the main OpenCode account takes no message; DeepSeek Harness only while its web server runs from Harness Manager | Fixable | — |
 | KL-27 | Switch at a limit | A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal | Fixable | — |
 | KL-28 | Switch at a limit | A switch alerts the phone only while the app runs, and the window says it only while it is open | Fixable | — |
 
@@ -211,7 +211,7 @@ marked read-only, such as `family` could be, runs in plan mode is not tested.
 **What to do.** Take the session out of plan mode (Shift+Tab in its terminal), or wait until it leaves it: it can
 answer then.
 
-### KL-26. A session of OpenCode, Antigravity, Pi or Oh My Pi takes no message
+### KL-26. A session of Antigravity or the main OpenCode account takes no message; DeepSeek Harness only while its web server runs from Harness Manager
 
 **What happens.** Tell is not offered on these sessions, and `hrm tell` and an agent's `send` refuse one at once,
 with the reason.
@@ -220,8 +220,14 @@ with the reason.
 command. Until 1.23.1 such a message was kept for a terminal Harness Manager owns, to be typed in while the session
 waits at its prompt, but nothing records that state for these tools, so it waited a day and expired.
 
-**What to do.** Type the message in the session's own terminal. A way for one of these tools gets built when it is
-needed.
+Antigravity has neither. DeepSeek Harness (0.3 and later) takes one through its web server's API, which signs in
+with a token the server prints only at start, so only a server `hrm run` started (and read that line from) can be
+reached; a message for an account with none fails at once, with the reason. The main OpenCode account's sessions run on OpenCode's shared background
+service, which keeps the environment it started with, so Harness Manager's plugin (`mail::opencode`) never loads
+there; every other OpenCode account takes messages.
+
+**What to do.** Type the message in the session's own terminal, or run OpenCode under an account other than main.
+For DeepSeek Harness, start the account from Harness Manager (Start opens its web UI).
 ## Switch at a limit
 
 ### KL-27. A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal
@@ -231,8 +237,8 @@ reading in its rollout shows a window at 100% that has not reset, and the rollou
 Codex that refuses a turn without writing such a reading is not switched; one that writes 100% while its turn still
 runs a long command is switched while it works.
 
-**Why.** Harness Manager starts Codex without hooks, and no rollout of a refused Codex turn was at hand to read
-what Codex records then. Claude Code's signal was checked against real refused turns.
+**Why.** Codex's hooks (`hrm hook`, KL-23) report when a turn starts and ends, not that it was refused, and no
+rollout of a refused Codex turn was at hand to read what Codex records then. Claude Code's signal was checked against real refused turns.
 
 **What to do.** Resume as from the session's menu does the same by hand. To fix it, read the rollout of a Codex
 session that reached its limit and match what it records in `switch::limit_in`.

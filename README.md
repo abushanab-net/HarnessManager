@@ -4,7 +4,7 @@
 
 # Harness Manager
 
-**Run Claude Code, Codex, OpenCode, Antigravity, Pi and Oh My Pi under several accounts on one computer, side by side.**<br>
+**Run Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, GitHub Copilot and DeepSeek Harness under several accounts on one computer, side by side.**<br>
 See every account's limits, usage and sessions in one window, and keep one set of MCP servers, skills and
 prompts for all of them.
 
@@ -101,8 +101,8 @@ you are on. The **?** button replays the page's tour.
 ## Features
 
 - **Accounts per tool, each in its own folder:** Claude Code (`CLAUDE_CONFIG_DIR`), Codex (`CODEX_HOME`),
-  OpenCode (`XDG_CONFIG_HOME` / `XDG_DATA_HOME`), Pi and Oh My Pi (`PI_CODING_AGENT_DIR`) accounts run in
-  parallel. Antigravity keeps one login, so starting another Antigravity account swaps the saved login (on
+  OpenCode (`XDG_CONFIG_HOME` / `XDG_DATA_HOME`), Pi and Oh My Pi (`PI_CODING_AGENT_DIR`), GitHub Copilot
+  (`COPILOT_HOME`) and DeepSeek Harness (`DSH_HOME`) accounts run in parallel. Antigravity keeps one login, so starting another Antigravity account swaps the saved login (on
   Windows). Accounts can be renamed and are grouped by tool.
 - **Limits:** Claude limits come from the numbers Claude Code saves, and can optionally be read live with
   the saved login while it is valid. Codex limits come from its session logs. Antigravity's come from `agy -p /usage`, which
@@ -273,25 +273,28 @@ you are on. The **?** button replays the page's tour.
 
 ## Supported tools
 
-| | Claude Code | Codex | OpenCode | Antigravity | Pi | Oh My Pi |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|
-| Several accounts at once | ✓ | ✓ | ✓ | one at a time | ✓ | ✓ |
-| Subscription login | ✓ | ✓ | ✓ | ✓ | `/login` in the tool | `/login` in the tool |
-| API-key account | ✓ | ✓ | | | ✓ | |
-| Through the local router | ✓ | | | | ✓ | |
-| Limits | 5-hour and weekly | 5-hour and weekly | | the signed-in account's | | |
-| Tokens and cost | ✓ | ✓ | ✓ | | ✓ | ✓ |
-| Sessions | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| MCP servers and skills | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Prompt file | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
+| | Claude Code | Codex | OpenCode | Antigravity | Pi | Oh My Pi | GitHub Copilot | DeepSeek Harness |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Several accounts at once | ✓ | ✓ | ✓ | one at a time | ✓ | ✓ | ✓ | ✓ |
+| Subscription login | ✓ | ✓ | ✓ | ✓ | `/login` in the tool | `/login` in the tool | `copilot login` | keys saved in the tool |
+| API-key account | ✓ | ✓ | ✓ (OpenCode 2) | | ✓ | ✓ | ✓ | ✓ |
+| Through the local router | ✓ | ✓ | ✓ (OpenCode 2) | | ✓ | ✓ | ✓ | ✓ (0.3) |
+| Limits | 5-hour and weekly | 5-hour and weekly | | the signed-in account's | | | premium requests | prepaid balance (API key) |
+| Tokens and cost | ✓ | ✓ | ✓ | | ✓ | ✓ | ✓ | ✓ |
+| Sessions | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| MCP servers and skills | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (MCP from 0.3) |
+| Prompt file | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `copilot-instructions.md` | |
 
 Pi and Oh My Pi share one session format, so one parser reads both; each account is its own
 `PI_CODING_AGENT_DIR`.
 
-**DeepSeek Harness (`dsh`)** is not supported yet. It runs as a desktop app, a web UI or headless, and does not
-document where it stores sessions or in what format, so there is nothing stable to read; its session logs are
-also uploaded to DeepSeek by default. It will be revisited when its session store is documented. DeepSeek's
-models are available today through the router preset above.
+**DeepSeek Harness (`dsh`)** has no terminal UI: Start opens its web UI (`dsh web`; a second account gets a port
+the system picks), and `hrm run <account> -- headless "job"` runs one job. Its session logs, which it uploads to
+DeepSeek by default when it uses DeepSeek's API, are not uploaded from sessions Harness Manager starts: it passes an
+overlay (`--patch`) that turns that off, and the tool's own YAML is never edited. From 0.3, MCP servers, routed
+accounts, messages, live states and renames work too. For messages, states and renames, Harness Manager talks to the
+web server's API with the launch token it prints, so they reach a server `hrm run` started. Before 0.3, MCP servers
+reach a profile only when it mounts `@deepseek-ai/dsh-mcp-manager` itself.
 
 To add a tool, write an adapter in `crates/core/src/harness/` next to `claude.rs` and `codex.rs`.
 

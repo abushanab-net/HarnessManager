@@ -515,8 +515,16 @@ fn fmt_reset(ms: Option<i64>) -> String {
 }
 
 fn quota_notes(harness: &str, kind: Kind, quota: Option<&hrm_core::model::Quota>, max_age_minutes: u32) -> String {
-    if kind != Kind::Subscription || !matches!(harness, "codex" | "claude") { return String::new(); }
     let now = hrm_core::util::now_ms();
+    if harness == "dsh" && kind == Kind::ApiKey {
+        let Some(c) = quota.and_then(|q| q.credits.as_ref()) else { return "balance not read yet".into() };
+        let stale = if c.fetched_at.is_some_and(|at| now - at <= i64::from(max_age_minutes) * 60_000) { "" } else { " (stale)" };
+        return match c.balance {
+            Some(b) => format!("balance {b:.2} {}{stale}{}", c.currency.as_deref().unwrap_or(""), if c.has_credits == Some(false) { ", too low for calls" } else { "" }),
+            None => format!("balance not reported{stale}"),
+        };
+    }
+    if kind != Kind::Subscription || !matches!(harness, "codex" | "claude") { return String::new(); }
     let credits = quota.and_then(|q| q.credits.as_ref());
     let value = match credits {
         Some(c) if c.unlimited == Some(true) => "unlimited".into(),
@@ -758,7 +766,11 @@ fn real_main(cli: Cli) -> Result<i32> {
             let reg = ctx.registry()?;
             let run = hrm_core::hooks::start_run(&ctx, reg.get(&name)?, &mut spec.env_set);
             let switched = run.as_deref().and_then(|r| hrm_core::switch::watch(&ctx, r, reg.get(&name).ok()?, &args));
-            let code = spec.run_session(&ctx, run.as_deref());
+            // a DeepSeek Harness web server: its address and token are kept, and its session's state is read (`run_web`)
+            let code = match (run.as_deref(), reg.get(&name)) {
+                (Some(r), Ok(p)) if p.harness == "dsh" && hrm_core::harness::dsh::serves_web(&spec) => hrm_core::harness::dsh::run_web(&ctx, p, &spec, r),
+                _ => spec.run_session(&ctx, run.as_deref()),
+            };
             if let Some(r) = run { hrm_core::hooks::end_run(&ctx, &r); }
             // the tool has left the terminal: what happened at its limit, where the session was
             for line in switched.iter().flat_map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone()) { eprintln!("Harness Manager: {line}"); }

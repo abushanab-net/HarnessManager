@@ -25,6 +25,10 @@ use crate::Ctx;
 
 pub mod claude;
 pub mod codex;
+pub mod copilot;
+pub mod dsh;
+pub mod opencode;
+pub mod pi;
 pub mod mcp;
 
 /// What one tool brings to messages, in a file of its own: what a launch gets, which session a call is from, how a
@@ -740,16 +744,16 @@ mod tests {
     #[test]
     fn a_tool_without_a_way_to_take_a_message_is_refused_at_once() {
         let (_d, ctx) = ctx();
-        for (tool, label) in [("opencode", "OpenCode"), ("agy", "Antigravity"), ("pi", "Pi")] {
+        for (tool, label) in [("agy", "Antigravity")] {
             let e = send(&ctx, &at(tool, "s"), "hello", &Sender::you()).unwrap_err().to_string();
             assert!(e.starts_with(label) && e.contains("sessions take no messages yet"), "{tool}: {e}");
         }
         assert_eq!(ctx.db.with(|c| Ok(c.query_row("select count(*) from mail", [], |r| r.get::<_, i64>(0))?)).unwrap(), 0, "nothing is kept");
         // one kept by an older version, or sent from a computer that runs one: its sender is told, not left waiting
-        let id = queue(&ctx, "opencode/a/s", "from an older version");
+        let id = queue(&ctx, "agy/a/s", "from an older version");
         deliver(&ctx, &id).unwrap();
         let m = get(&ctx, &id).unwrap().unwrap();
-        assert!(m.state == "failed" && m.note.contains("OpenCode sessions take no messages yet"), "{m:?}");
+        assert!(m.state == "failed" && m.note.contains("Antigravity sessions take no messages yet"), "{m:?}");
     }
 
     /// `send` answers queued before a slow delivery ran: one that fails is told to the session that sent it, once.
@@ -850,7 +854,7 @@ mod tests {
     fn family_of_three(ctx: &Ctx) {
         let mut reg = ctx.registry().unwrap();
         reg.add_profile(crate::registry::Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
-            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
         ctx.save_registry(&reg).unwrap();
         let dir = ctx.home.join(".claude").join("projects").join("app");
         std::fs::create_dir_all(&dir).unwrap();
@@ -989,7 +993,7 @@ mod tests {
         let _k = Keys(vec![a.settings.device_id.clone(), b.settings.device_id.clone()]);
         let mut reg = b.registry().unwrap();
         reg.add_profile(crate::registry::Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
-            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
         b.save_registry(&reg).unwrap();
         let cwd = t.path().join("app");
         let f = b.home.join(".claude").join("projects").join(crate::harness::claude::project_dir_name(&cwd)).join("s-9.jsonl");
@@ -1001,7 +1005,7 @@ mod tests {
         // home in this test): still addressed to B, where the session is
         let mut ra = a.registry().unwrap();
         ra.add_profile(crate::registry::Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: false,
-            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+            base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
         a.save_registry(&ra).unwrap();
         // B's session row, as sync brings it (this test's computers sync no sessions)
         let row = crate::service::sessions(&b, &crate::service::SessionFilter { id: Some("s-9".into()), ..Default::default() }).unwrap().remove(0);

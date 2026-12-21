@@ -261,8 +261,17 @@ fn open_in(cwd: Option<&Path>, session_cwd: &str) -> Result<PathBuf> {
     }
 }
 
-/// Tools a session of another tool can be handed to: each takes a first prompt on its command line.
-pub const HANDOFF_TO: [&str; 2] = ["claude", "codex"];
+/// Tools a session of another tool can be handed to: each takes a first prompt on its command line (`handoff_args`).
+pub const HANDOFF_TO: [&str; 7] = ["claude", "codex", "copilot", "opencode", "agy", "pi", "omp"];
+
+/// The arguments that start `harness` with `prompt` as its first message, in an interactive session.
+fn handoff_args(harness: &str, prompt: String) -> Vec<String> {
+    match harness {
+        "copilot" | "agy" => vec!["-i".into(), prompt],
+        "opencode" => vec!["--prompt".into(), prompt],
+        _ => vec![prompt],
+    }
+}
 
 /// A transcript as Markdown: each prompt, the tool steps, the answers (Export as Markdown, and a handoff's file).
 pub fn markdown(t: &Transcript) -> String {
@@ -283,7 +292,7 @@ pub fn markdown(t: &Transcript) -> String {
 fn handoff(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, cwd: Option<&Path>) -> Result<Value> {
     let reg = ctx.registry()?;
     let (from, to) = (reg.get(profile)?, reg.get(as_profile)?);
-    if !HANDOFF_TO.contains(&to.harness.as_str()) { bail!("a session continues in another tool only with a Claude Code or Codex account; {as_profile} is a {} account", harness::of(to).label()); }
+    if !HANDOFF_TO.contains(&to.harness.as_str()) { bail!("a session continues in another tool only with a Claude Code, Codex, GitHub Copilot, OpenCode, Antigravity, Pi or Oh My Pi account; {as_profile} is a {} account", harness::of(to).label()); }
     if crate::archive::is_archived(ctx, profile, id) { bail!("{}", crate::archive::REFUSAL); }
     let t = crate::service::transcript(ctx, profile, id)?;
     if t.meta.device != ctx.db.device { bail!("session not found"); }
@@ -293,7 +302,7 @@ fn handoff(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, cwd: Option<&Pa
     write_atomic(&path, markdown(&t).as_bytes())?;
     // one argument, plain words: it crosses a terminal's command line
     let prompt = format!("You are continuing a {} session that ran in this folder. Its conversation so far is in the file {} so read all of it first, then carry on from where it stopped.", harness::of(from).label(), path.display());
-    let args = vec![prompt];
+    let args = handoff_args(&to.harness, prompt);
     crate::service::start(ctx, as_profile, Some(root.clone()), &args)?;
     crate::log::info(&format!("transcripts: {profile}/{id} handed to {as_profile}"));
     Ok(json!({"ok": true, "profile": as_profile, "cwd": root, "args": args, "note": format!("{} reads the conversation from {}", harness::of(to).label(), path.display())}))
@@ -397,7 +406,7 @@ mod tests {
     }
 
     fn profile(name: &str, harness: &str) -> Profile {
-        Profile { name: name.into(), label: None, harness: harness.into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }
+        Profile { name: name.into(), label: None, harness: harness.into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }
     }
 
     fn add_profile(ctx: &Ctx, name: &str, harness: &str) {
@@ -540,6 +549,14 @@ mod tests {
         assert_eq!(harness::opencode::import_args(true, Path::new("x.json"), &root), vec!["session", "import", "x.json", "--directory", &root.display().to_string()]);
         assert_eq!(harness::opencode::import_args(false, Path::new("x.json"), &root), vec!["import", "x.json"]);
         assert!(harness::opencode::OpenCode.resumes_elsewhere());
+        // GitHub Copilot: the session's own folder under session-state, with a workspace.yaml naming this folder
+        let f = fetched("copilot", "0193a7e2-5b1c-7f00-8c5e-1a2b3c4d5e6f", "session-state/0193a7e2-5b1c-7f00-8c5e-1a2b3c4d5e6f/events.jsonl");
+        let m = harness::copilot::Copilot.materialize(&ctx, &profile("main", "copilot"), &root, &f).unwrap();
+        let dir = harness::copilot::Copilot.home(&ctx, &profile("main", "copilot")).join("session-state").join("0193a7e2-5b1c-7f00-8c5e-1a2b3c4d5e6f");
+        assert!(dir.join("events.jsonl").exists());
+        assert!(std::fs::read_to_string(dir.join("workspace.yaml")).unwrap().contains(&serde_json::to_string(&root.display().to_string()).unwrap()));
+        assert_eq!(m.launch_args, vec!["--resume=0193a7e2-5b1c-7f00-8c5e-1a2b3c4d5e6f".to_string()]);
+        assert!(harness::copilot::Copilot.materialize(&ctx, &profile("main", "copilot"), &root, &fetched("copilot", "../x", "")).is_err());
         // Antigravity: the default
         let err = harness::agy::Agy.materialize(&ctx, &profile("main", "agy"), &root, &fetched("agy", "c1", "")).unwrap_err().to_string();
         assert_eq!(err, "resuming elsewhere is not available for Antigravity");

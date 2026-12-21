@@ -83,15 +83,26 @@ impl PiLike {
         Ok(out)
     }
 
-    /// The `hrm` provider in the profile's `models.json`: an endpoint Pi talks to with the key it finds in
-    /// `$HRM_PI_KEY` at launch, so no key is written to disk.
+    /// The file a custom provider goes in: Pi's `models.json`; Oh My Pi's `models.yml`, or its `models.yaml` when
+    /// only that one exists (it reads the first it finds, as YAML, which takes JSON as it is).
+    fn models_file(&self, home: &Path) -> PathBuf {
+        if self.id != "omp" { return home.join("models.json"); }
+        let (yml, yaml) = (home.join("models.yml"), home.join("models.yaml"));
+        if !yml.exists() && yaml.exists() { yaml } else { yml }
+    }
+
+    /// The `hrm` provider in the profile's models file: an endpoint the tool talks to with the key it finds in
+    /// `HRM_PI_KEY` at launch, so no key is written to disk. Pi names it `$HRM_PI_KEY`; Oh My Pi takes the bare name
+    /// (and would send `$HRM_PI_KEY` itself as the key).
     fn write_provider(&self, home: &Path, base_url: &str, api: &str, model: &str) -> Result<()> {
-        let path = home.join("models.json");
+        let path = self.models_file(home);
         // the user's own providers are in this file: one that cannot be read or is not what Pi writes is left as it is, as the MCP writer leaves a config
         let text = crate::util::read_or_empty(&path)?;
         let mut v: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(&text).with_context(|| format!("{} is not valid JSON; left unchanged", path.display()))? };
         if !v.is_object() || v.get("providers").is_some_and(|p| !p.is_object() && !p.is_null()) { bail!("{} is not a list of providers; left unchanged", path.display()); }
-        v["providers"]["hrm"] = json!({"baseUrl": base_url, "api": api, "apiKey": "$HRM_PI_KEY", "models": [{"id": model}]});
+        // an Oh My Pi file in YAML proper fails to parse as JSON above and is left as it is
+        let key = if self.id == "omp" { "HRM_PI_KEY" } else { "$HRM_PI_KEY" };
+        v["providers"]["hrm"] = json!({"baseUrl": base_url, "api": api, "apiKey": key, "models": [{"id": model}]});
         write_atomic(&path, serde_json::to_string_pretty(&v)?.as_bytes())
     }
 }
@@ -114,19 +125,39 @@ mod provider_tests {
         let v = read_json(&path).unwrap();
         assert!(v["providers"]["mine"].is_object() && v["providers"]["hrm"]["models"][0]["id"] == "m", "{v}");
     }
+
+    #[test]
+    fn oh_my_pi_gets_its_provider_in_models_yml_written_as_json_and_a_yaml_file_is_left_alone() {
+        let t = tempfile::tempdir().unwrap();
+        super::super::omp::OMP.write_provider(t.path(), "http://127.0.0.1:1", "anthropic-messages", "m").unwrap();
+        let v = read_json(&t.path().join("models.yml")).unwrap();
+        assert_eq!(v["providers"]["hrm"]["apiKey"], "HRM_PI_KEY", "Oh My Pi reads a bare variable name");
+        // the user's own YAML: not JSON, so never rewritten; and models.yaml is the file when only it exists
+        let u = tempfile::tempdir().unwrap();
+        let yaml = "providers:\n  mine:\n    baseUrl: https://llm.example.com\n";
+        std::fs::write(u.path().join("models.yaml"), yaml).unwrap();
+        assert!(super::super::omp::OMP.write_provider(u.path(), "http://127.0.0.1:1", "anthropic-messages", "m").is_err());
+        assert_eq!(std::fs::read_to_string(u.path().join("models.yaml")).unwrap(), yaml);
+        assert!(!u.path().join("models.yml").exists(), "a models.yml would hide the user's models.yaml");
+    }
 }
 
 impl Harness for PiLike {
     fn id(&self) -> &'static str { self.id }
     fn label(&self) -> &'static str { self.label }
     fn caps(&self) -> Caps { self.caps.clone() }
+    fn messaging(&self) -> Option<&'static dyn crate::mail::Messaging> { Some(&crate::mail::pi::Pi) }
     fn binary(&self) -> &'static str { self.binary }
     fn default_home(&self, ctx: &Ctx) -> PathBuf { ctx.home.join(self.home_dir) }
     fn dir_prefix(&self) -> &'static str { self.id }
 
     fn launch(&self, ctx: &Ctx, p: &Profile, args: &[String]) -> Result<LaunchSpec> {
         let mut spec = LaunchSpec { program: resolve_program(self.id, self.binary)?, args: args.to_vec(), ..Default::default() };
-        spec.env_unset = vec!["PI_CODING_AGENT_DIR".into(), "HRM_PI_KEY".into()];
+        // Harness Manager's extension for this run: session states and messages (`mail::pi`), told which tool it is in
+        spec.args.splice(0..0, crate::mail::Messaging::attach(&crate::mail::pi::Pi, ctx, p, args)?);
+        spec.env_set.push(("HRM_PI_TOOL".into(), self.id.into()));
+        // Oh My Pi honours PI_CODING_AGENT_DIR only for its default profile
+        spec.env_unset = vec!["PI_CODING_AGENT_DIR".into(), "HRM_PI_KEY".into(), "OMP_PROFILE".into(), "PI_PROFILE".into()];
         base_env(ctx, &mut spec);
         let home = self.home(ctx, p);
         if !p.main { spec.env_set.push(("PI_CODING_AGENT_DIR".into(), home.display().to_string())); }

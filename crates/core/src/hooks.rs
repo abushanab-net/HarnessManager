@@ -73,7 +73,8 @@ pub fn state_of(v: &Value) -> Option<(&'static str, String)> {
         }
         "Notification" => match v["notification_type"].as_str()? {
             "permission_prompt" | "agent_needs_input" | "elicitation_dialog" => Some(("waiting", s("message"))),
-            "idle_prompt" => Some(("done", String::new())),
+            // Claude Code's prompt for the next message; GitHub Copilot's agent waiting at its prompt
+            "idle_prompt" | "agent_idle" => Some(("done", String::new())),
             _ => None,
         },
         "UserPromptSubmit" | "PostToolUse" => Some(("working", String::new())),
@@ -110,8 +111,13 @@ pub fn hook(input: &str) -> Result<Option<String>> {
     let c = hook_connection(&crate::ctx::data_dir().join("hm.db"))?;
     let secs = std::env::var(WAIT_VAR).ok().and_then(|s| s.parse().ok()).unwrap_or(0u32);
     let question = std::env::var(QUESTION_VAR).ok().and_then(|s| s.parse().ok()).unwrap_or(crate::phones::QUESTION_WITHOUT).min(crate::phones::QUESTION_WITH_PHONE);
-    if let Some(d) = handle_asking(&c, &run, &v, Duration::from_secs(secs.into()), Duration::from_secs(question.into()))? { return Ok(Some(d.to_string())); }
-    Ok(crate::mail::claude::hook(&c, &run, &v)?.map(|d| d.to_string()))
+    // GitHub Copilot reads Claude Code's answers in plain top-level fields; it, and Pi's and Oh My Pi's extension,
+    // take nothing a prompt's hook answers, so no message is handed over there
+    let harness = c.query_row("select harness from run_state where run = ?", [&run], |r| r.get::<_, String>(0)).optional()?.unwrap_or_default();
+    let form = |d: Value| if harness == "copilot" { crate::mail::copilot::answer(d) } else { d };
+    if let Some(d) = handle_asking(&c, &run, &v, Duration::from_secs(secs.into()), Duration::from_secs(question.into()))? { return Ok(Some(form(d).to_string())); }
+    if matches!(harness.as_str(), "copilot" | "pi" | "omp") && v["hook_event_name"] == "UserPromptSubmit" { return Ok(None); }
+    Ok(crate::mail::claude::hook(&c, &run, &v)?.map(|d| form(d).to_string()))
 }
 
 /// The session a hook event is about, as messages name it: `<tool>/<account>/<session id>`.
@@ -727,7 +733,7 @@ mod tests {
         assert!(h.join().unwrap().is_some());
         assert!(version() > asked);
         let mut env = vec![];
-        let p = Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 };
+        let p = Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
         start_run(&ctx, &p, &mut env);
         assert!(env.contains(&(QUESTION_VAR.to_string(), crate::phones::QUESTION_WITHOUT.to_string())), "{env:?}");
     }
@@ -921,7 +927,7 @@ mod tests {
         a_phone(&ctx);
         let question = settings(&ctx)["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"].as_u64().unwrap();
         assert!(question >= u64::from(crate::phones::QUESTION_WITH_PHONE + ENTRY_MARGIN), "the tool would end the hook before an answer taken at the window's end prints: {question}");
-        let p = Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 };
+        let p = Profile { name: "work".into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
         let mut env = vec![];
         start_run(&ctx, &p, &mut env);
         assert!(env.contains(&(WAIT_VAR.to_string(), "900".to_string())), "{env:?}");

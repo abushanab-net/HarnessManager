@@ -47,6 +47,7 @@ pub static OPS: &[Op] = &[
     op("quota_live", accounts::quota_live, NO_LOCK),
     op("set_cap", accounts::set_cap, 0),
     op("set_remote_control", accounts::set_remote_control, 0),
+    op("set_chrome", accounts::set_chrome, 0),
     op("set_label", accounts::set_label, 0),
     op("set_key", accounts::set_key, 0),
     op("start", accounts::start, NO_LOCK),
