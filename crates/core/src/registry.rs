@@ -53,6 +53,9 @@ pub struct Profile {
     /// Claude subscription accounts: start Claude Code with `--remote-control`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_control: bool,
+    /// Claude subscription accounts: start Claude Code with `--chrome` (Claude in Chrome).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chrome: bool,
     #[serde(default)]
     pub created_at: i64,
 }

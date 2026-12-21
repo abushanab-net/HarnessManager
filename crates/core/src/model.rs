@@ -62,6 +62,9 @@ pub struct UsageCredits {
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) account_uuid: Option<String>,
+    /// The balance's currency where the vendor names one (DeepSeek: USD or CNY); none means credits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

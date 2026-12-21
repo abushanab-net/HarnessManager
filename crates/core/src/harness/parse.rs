@@ -84,6 +84,9 @@ pub fn i64_at(v: &Value, path: &[&str]) -> i64 {
     cur.as_i64().unwrap_or(0)
 }
 
+/// Zstandard-compressed: Codex's `.zst` rollouts, DeepSeek Harness's `.zstd` session logs.
+pub fn is_zst(path: &Path) -> bool { path.extension().map(|e| e == "zst" || e == "zstd").unwrap_or(false) }
+
 /// Whole file as text; `.zst` files are decompressed (Codex stores rollouts that way).
 pub fn read_text(path: &Path) -> Result<String> {
     let bytes = read_plain(path)?;
@@ -93,7 +96,7 @@ pub fn read_text(path: &Path) -> Result<String> {
 /// Whole file as its bytes, `.zst` decompressed: what a copy keeps, so a restore puts back exactly what was there.
 pub fn read_plain(path: &Path) -> Result<Vec<u8>> {
     let raw = std::fs::read(path)?;
-    Ok(if path.extension().map(|e| e == "zst").unwrap_or(false) { zstd::decode_all(&raw[..])? } else { raw })
+    Ok(if is_zst(path) { zstd::decode_all(&raw[..])? } else { raw })
 }
 
 /// The lines of a log as they are asked for, the file never held whole (`.zst` decompressed as it is read); text
@@ -101,7 +104,7 @@ pub fn read_plain(path: &Path) -> Result<Vec<u8>> {
 pub fn lines(path: &Path) -> Result<impl Iterator<Item = std::io::Result<String>>> {
     use std::io::BufRead;
     let f = std::fs::File::open(path)?;
-    let r: Box<dyn Read> = if path.extension().map(|e| e == "zst").unwrap_or(false) { Box::new(zstd::Decoder::new(f)?) } else { Box::new(f) };
+    let r: Box<dyn Read> = if is_zst(path) { Box::new(zstd::Decoder::new(f)?) } else { Box::new(f) };
     Ok(std::io::BufReader::with_capacity(1 << 16, r).split(b'\n').map(|l| l.map(|b| String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))))
 }
 
@@ -109,7 +112,7 @@ pub fn lines(path: &Path) -> Result<impl Iterator<Item = std::io::Result<String>
 pub fn first_line(path: &Path) -> Option<String> {
     use std::io::BufRead;
     let f = std::fs::File::open(path).ok()?;
-    let r: Box<dyn Read> = if path.extension().map(|e| e == "zst").unwrap_or(false) { Box::new(zstd::Decoder::new(f).ok()?) } else { Box::new(f) };
+    let r: Box<dyn Read> = if is_zst(path) { Box::new(zstd::Decoder::new(f).ok()?) } else { Box::new(f) };
     std::io::BufReader::new(r).lines().next()?.ok()
 }
 
@@ -171,7 +174,7 @@ pub fn refresh_session_later(ctx: &Ctx, key: String, path: std::path::PathBuf, m
 /// query), and the file's size and time come from the directory listing.
 pub fn for_new_lines_sig(profile: &str, path: &Path, mtime: i64, len: u64, cur: Option<(i64, i64, i64, String)>, mut f: impl FnMut(&str)) -> Result<Option<NewCursor>> {
     let key = path.display().to_string();
-    let compressed = path.extension().map(|e| e == "zst").unwrap_or(false);
+    let compressed = is_zst(path);
     if let Some((_, m, l, _)) = &cur {
         if *m == mtime && *l == len as i64 {
             return Ok(None);

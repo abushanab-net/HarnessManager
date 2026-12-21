@@ -29,7 +29,7 @@ fn ctx(tools: &[&str]) -> (tempfile::TempDir, Ctx) {
     let ctx = Ctx::open_at(&dir.path().join("data"), &dir.path().join("home")).unwrap();
     let mut reg = ctx.registry().unwrap();
     for t in tools {
-        reg.add_profile(Profile { name: format!("{t}-main"), label: None, harness: t.to_string(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, created_at: 0 }).unwrap();
+        reg.add_profile(Profile { name: format!("{t}-main"), label: None, harness: t.to_string(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
     }
     ctx.save_registry(&reg).unwrap();
     (dir, ctx)
@@ -60,6 +60,10 @@ fn fixture(tool: &str) -> String {
         "agy" => json!({"mcpServers": {
             "github": {"command": "npx", "args": ["-y", "server-github"], "env": {"GITHUB_TOKEN": "ghp_x"}, "disabled": true},
             "docs": {"serverUrl": "https://d.example/mcp", "headers": {"X-Team": "a"}, "disabledTools": ["search"]}}}).to_string(),
+        // Copilot's own name for stdio, and the tools it may call, which are its own
+        "copilot" => json!({"mcpServers": {
+            "github": {"type": "local", "command": "npx", "args": ["-y", "server-github"], "env": {"GITHUB_TOKEN": "ghp_x"}, "tools": ["*"], "disableToolCache": true},
+            "docs": {"type": "http", "url": "https://d.example/mcp", "headers": {"X-Team": "a"}, "tools": ["search"]}}}).to_string(),
         _ => json!({"numStartups": 5, "mcpServers": {
             "github": {"command": "npx", "args": ["-y", "server-github"], "env": {"GITHUB_TOKEN": "ghp_x"}, "timeout": 30000},
             "docs": {"type": "http", "url": "https://d.example/mcp", "headers": {"X-Team": "a"}, "oauth": {"clientId": "abc"}}}}).to_string(),
@@ -77,7 +81,7 @@ fn meaning(tool: &str, text: &str) -> Value {
     if tool == "codex" { of(text.parse::<toml_edit::DocumentMut>().unwrap().as_item()) } else { serde_json::from_str(text).unwrap() }
 }
 
-const TOOLS: [&str; 4] = ["claude", "codex", "opencode", "agy"];
+const TOOLS: [&str; 5] = ["claude", "codex", "opencode", "agy", "copilot"];
 
 #[test]
 fn import_then_sync_leaves_each_tools_config_as_it_was() {
@@ -133,7 +137,8 @@ fn a_changed_server_updates_only_its_own_keys_in_each_tools_entry() {
             _ => { want[list]["github"]["args"] = g; want[list]["github"]["env"]["GITHUB_TOKEN"] = json!("ghp_y"); want[list]["docs"]["url"] = d; }
         }
         // Claude Code's entry had no "type"; it is one of the keys written
-        if tool == "claude" { want[list]["github"]["type"] = json!("stdio"); }
+        // Copilot's "local" is written as "stdio", the same to it
+        if tool == "claude" || tool == "copilot" { want[list]["github"]["type"] = json!("stdio"); }
         assert_eq!(meaning(tool, &now), want, "{tool}: {now}");
         if tool == "codex" { assert!(now.contains("[mcp_servers.github.env]\nGITHUB_TOKEN = \"ghp_y\"") && now.contains("model = \"gpt-6\""), "the env table keeps its form: {now}"); }
     }

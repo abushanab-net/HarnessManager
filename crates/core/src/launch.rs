@@ -73,12 +73,12 @@ pub fn is_batch(p: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn ignore_ctrl_c() {
+pub(crate) fn ignore_ctrl_c() {
     // The harness handles Ctrl+C itself; hrm must stay alive until it exits.
     unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
 }
 #[cfg(not(windows))]
-fn ignore_ctrl_c() {}
+pub(crate) fn ignore_ctrl_c() {}
 
 /// Resolve a harness binary: `HRM_BIN_<ID>` (tests point this at the fake harness), else PATH.
 pub fn resolve_program(harness_id: &str, default_name: &str) -> Result<PathBuf> {

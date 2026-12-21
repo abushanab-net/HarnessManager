@@ -39,6 +39,14 @@ fn to_claude(s: &McpServer) -> Value {
     }
 }
 
+/// Copilot CLI: Claude's entry plus the tools it may call, all of them (only a new entry gets it: a list set in the
+/// tool stays, as it is not an owned key).
+fn to_copilot(s: &McpServer) -> Value {
+    let mut v = to_claude(s);
+    v["tools"] = json!(["*"]);
+    v
+}
+
 fn to_opencode(s: &McpServer) -> Value {
     if s.transport == "stdio" {
         let mut cmd = vec![s.command.clone().unwrap_or_default()];
@@ -108,6 +116,8 @@ fn from_entry(format: &str, name: &str, v: &Value) -> McpServer {
             s.transport = if v["type"] == "remote" { "http" } else { "stdio" }.into();
         }
         "codex-toml" => { s.headers = map(&v["http_headers"]); s.transport = by_url.into(); }
+        // Copilot's own name for a stdio server
+        "copilot-json" if v["type"] == "local" => s.transport = "stdio".into(),
         _ => s.transport = v["type"].as_str().unwrap_or(by_url).into(),
     }
     s
@@ -172,8 +182,27 @@ fn merge_toml(e: &mut dyn toml_edit::TableLike, new: &toml_edit::Table, keys: &[
     }
 }
 
+/// DeepSeek Harness: the overlay is Harness Manager's alone (`harness::dsh`), so it is written whole from the list.
+fn write_dsh_patch(ctx: &Ctx, path: &Path, wanted: &[&McpServer], rep: &mut SyncReport) -> Result<()> {
+    let target = path.display().to_string();
+    let owned: BTreeSet<String> = ctx.db.ledger(&target, "mcp")?.into_iter().collect();
+    if wanted.is_empty() && owned.is_empty() && !path.exists() { return Ok(()); }
+    let (rows, skipped) = harness::dsh::mcp_rows(wanted);
+    for n in &skipped { rep.skipped.push(format!("{}: {n} (SSE is not supported there)", path.display())); }
+    let out = serde_json::to_string_pretty(&rows)?;
+    if std::fs::read_to_string(path).ok().as_deref() != Some(out.as_str()) {
+        if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
+        write_atomic(path, out.as_bytes())?;
+    }
+    let written: BTreeSet<String> = wanted.iter().map(|s| s.name.clone()).filter(|n| !skipped.contains(n)).collect();
+    for n in &written { ctx.db.ledger_set(&target, "mcp", n, true)?; rep.written.push(format!("{}: {n}", path.display())); }
+    for n in owned.difference(&written) { ctx.db.ledger_set(&target, "mcp", n, false)?; rep.removed.push(format!("{}: {n}", path.display())); }
+    Ok(())
+}
+
 /// Write `wanted` into one MCP config file, removing only entries the ledger says are ours.
 fn write_mcp_file(ctx: &Ctx, path: &Path, format: &str, wanted: &[&McpServer], rep: &mut SyncReport) -> Result<()> {
+    if format == "dsh-patch" { return write_dsh_patch(ctx, path, wanted, rep); }
     let target = path.display().to_string();
     let owned: BTreeSet<String> = ctx.db.ledger(&target, "mcp")?.into_iter().collect();
     let wanted_names: BTreeSet<String> = wanted.iter().map(|s| s.name.clone()).collect();
@@ -233,6 +262,7 @@ fn write_mcp_file(ctx: &Ctx, path: &Path, format: &str, wanted: &[&McpServer], r
             let s = &localized(s, cur.as_ref());
             let new = match format {
                 "opencode-json" => to_opencode(s),
+                "copilot-json" => to_copilot(s),
                 "agy-json" => match to_agy(s) { Some(v) => v, None => { rep.skipped.push(format!("{}: {} (SSE is not supported there)", path.display(), s.name)); continue; } },
                 _ => to_claude(s),
             };
@@ -331,6 +361,8 @@ pub fn import_mcp_from(ctx: &Ctx, reg: &mut Registry, prof: &crate::registry::Pr
     let harness_id = prof.harness.as_str();
     let h = harness::of(prof);
     let Some((file, fmt)) = h.item_paths(ctx, prof).mcp else { return Ok((vec![], vec![])) };
+    // Harness Manager's own overlay: nothing in it is the tool's to bring in (its own servers are in YAML, not read here)
+    if fmt == "dsh-patch" { return Ok((vec![], vec![])); }
     let entries = if fmt == "codex-toml" {
         let doc: toml_edit::DocumentMut = std::fs::read_to_string(&file).unwrap_or_default().parse()?;
         toml_json(doc.as_item())["mcp_servers"].take()
@@ -379,7 +411,7 @@ pub fn import_mcp_all(ctx: &Ctx, reg: &mut Registry) -> Vec<Value> {
     for p in profiles {
         let h = harness::of(&p);
         let Some((file, fmt)) = h.item_paths(ctx, &p).mcp else { continue };
-        if !seen.insert(file.clone()) { continue; }
+        if fmt == "dsh-patch" || !seen.insert(file.clone()) { continue; }
         let part = match fmt { "codex-toml" => "[mcp_servers]", "opencode-json" => "\"mcp\"", _ => "top-level mcpServers" };
         let shown = file.strip_prefix(&ctx.home).map(|r| format!("~\\{}", r.display())).unwrap_or_else(|_| file.display().to_string());
         let label = if p.main { h.label().to_string() } else { format!("{} · {}", h.label(), p.label.clone().unwrap_or_else(|| p.name.clone())) };
@@ -780,7 +812,7 @@ pub fn enable_prompt(ctx: &Ctx, reg: &mut Registry, id: &str) -> Result<()> {
         }
     }
     let body = reg.prompts.iter().find(|p| p.id == id).map(|p| p.body.clone()).unwrap();
-    let out = if ctx.settings.agent_hint { with_hint(&body) } else { body.clone() };
+    let out = if ctx.settings.agent_hint { with_hint(&body, &harness_id) } else { body.clone() };
     for f in &files {
         write_atomic(f, out.as_bytes())?;
         ctx.db.kv_set(&format!("prompt:{}", f.display()), &body)?;
@@ -797,8 +829,21 @@ const HINT_END: &str = "<!-- hrm:accounts:end -->";
 const HINT_BODY: &str = "<!-- Written by Harness Manager; `hrm settings agent_hint false` removes it. -->\n\
 ## Accounts (Harness Manager)\n\
 - When asked which account has room, run `hrm list --refresh --json` and compare the limit windows for the requested tool. The percentages are the share used, not left, and a missing limit means unknown, not free.\n\
-- Run work under another account only when the user has authorized that account for the task. See `hrm help run` for how to invoke it.\n\
-- Sessions Harness Manager starts have its `harness-manager` MCP tools: `family` shows how the related sessions (the one that started this one, the ones it started) are doing, `send` messages one of them, `inbox` and `ack` read the messages sent to you, `report` tells the family how far you got. Without them: `hrm family <session>` and `hrm tell <session> <text>`.";
+- Run work under another account only when the user has authorized that account for the task. See `hrm help run` for how to invoke it.";
+/// The last line, for a tool whose sessions Harness Manager starts with its MCP tools (`Harness::messaging`).
+const HINT_MCP: &str = "- Sessions Harness Manager starts have its `harness-manager` MCP tools: `family` shows how the related sessions (the one that started this one, the ones it started) are doing, `send` messages one of them, `inbox` and `ack` read the messages sent to you, `report` tells the family how far you got. Without them: `hrm family <session>` and `hrm tell <session> <text>`.";
+/// The last line for a tool whose sessions take messages through Harness Manager's hook or extension, with no MCP tools.
+const HINT_TAKES: &str = "- `hrm family <session>` shows how the related sessions (the one that started this one, the ones it started) are doing, and `hrm tell <session> <text>` messages one of them. Messages sent to this session arrive by themselves; it has no `harness-manager` MCP tools, so answer with `hrm tell`.";
+/// The last line for the other tools, which get no MCP tools and take no messages (KL-26).
+const HINT_CLI: &str = "- `hrm family <session>` shows how the related sessions (the one that started this one, the ones it started) are doing, and `hrm tell <session> <text>` messages one of them that takes messages. This tool's sessions get no `harness-manager` MCP tools and take no messages.";
+/// The tools whose launches carry the `harness-manager` MCP server.
+const MCP_TOOLS: [&str; 3] = ["claude", "codex", "copilot"];
+
+/// The block's text for one tool.
+fn hint_body(harness_id: &str) -> String {
+    let takes = harness::by_id(harness_id).and_then(|h| h.messaging()).is_some();
+    format!("{HINT_BODY}\n{}", if MCP_TOOLS.contains(&harness_id) { HINT_MCP } else if takes { HINT_TAKES } else { HINT_CLI })
+}
 
 /// A prompt file's text without the hrm block: the text as its owner wrote it, to the byte. The block goes with
 /// the blank line put before it and the line end after it.
@@ -813,9 +858,11 @@ pub fn strip_hint(text: &str) -> String {
     format!("{}{}", &text[..start], &text[end..])
 }
 
-/// `base` (a text with no hrm block) with the block after it, a blank line between. `strip_hint` undoes it exactly.
-pub fn with_hint(base: &str) -> String {
-    if base.is_empty() { format!("{HINT_START}\n{HINT_BODY}\n{HINT_END}\n") } else { format!("{base}\n\n{HINT_START}\n{HINT_BODY}\n{HINT_END}\n") }
+/// `base` (a text with no hrm block) with the block for `harness_id` after it, a blank line between. `strip_hint`
+/// undoes it exactly.
+pub fn with_hint(base: &str, harness_id: &str) -> String {
+    let body = hint_body(harness_id);
+    if base.is_empty() { format!("{HINT_START}\n{body}\n{HINT_END}\n") } else { format!("{base}\n\n{HINT_START}\n{body}\n{HINT_END}\n") }
 }
 
 /// Put every account's prompt file in step with the `agent_hint` setting: on, the file ends with the block (added,
@@ -829,7 +876,7 @@ pub fn apply_hint(ctx: &Ctx, reg: &Registry) -> Result<Vec<String>> {
             if !seen.insert(f.clone()) || !f.parent().map(|d| d.is_dir()).unwrap_or(false) { continue; }
             let live = match crate::util::read_or_empty(&f) { Ok(t) => t, Err(e) => { crate::log::info(&format!("the hrm block: {e:#}")); continue; } };
             let base = strip_hint(&live);
-            let want = if ctx.settings.agent_hint { with_hint(&base) } else { base };
+            let want = if ctx.settings.agent_hint { with_hint(&base, h) } else { base };
             if want == live { continue; }
             if want.is_empty() { std::fs::remove_file(&f).with_context(|| format!("could not remove {}", f.display()))?; } else { write_atomic(&f, want.as_bytes())?; }
             changed.push(f.display().to_string());
@@ -843,4 +890,16 @@ pub fn add_prompt(reg: &mut Registry, harness_id: &str, title: &str, body: &str)
     let id = format!("p{}", crate::util::now_ms());
     reg.prompts.push(Prompt { id: id.clone(), harness: harness_id.into(), title: title.into(), body: body.into(), enabled: false });
     Ok(id)
+}
+
+#[cfg(test)]
+mod hint_tests {
+    #[test]
+    fn the_block_promises_mcp_tools_only_to_the_tools_that_get_them() {
+        assert!(super::with_hint("", "claude").contains("have its `harness-manager` MCP tools: "));
+        let oc = super::with_hint("rules", "opencode");
+        assert!(oc.contains("arrive by themselves; it has no `harness-manager` MCP tools") && !oc.contains("have its `harness-manager` MCP tools"), "{oc}");
+        assert_eq!(super::strip_hint(&oc), "rules");
+        assert!(super::with_hint("", "agy").contains("take no messages"));
+    }
 }
