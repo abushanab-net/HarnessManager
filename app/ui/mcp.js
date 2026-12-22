@@ -102,13 +102,14 @@ function draw() {
 async function mcpView(sheet) {
   sheet.className = 'sheet';
   const [d, sync, last, hs] = await Promise.all([call('items'), call('sync_last').catch(() => null), call('mcp_last_import').catch(() => null), tools()]);
+  if (!sheet.isConnected) return; // the reader moved on: draw() finds the sheet by its id, and it is another page's now
   cache = { d, hs, sync, last };
   S.pageFind = () => { mp.page = 0; draw(); };
   draw();
 }
 view('mcp', mcpView);
 // the old add / edit route: the list, with the dialog open
-view('mcp-edit', async (sheet, params) => { history.replaceState(null, '', '#library?tab=mcp'); await mcpView(sheet); editMcp(params.name || ''); });
+view('mcp-edit', async (sheet, params) => { history.replaceState(null, '', '#library?tab=mcp'); await mcpView(sheet); if (sheet.isConnected) editMcp(params.name || ''); });
 action('mcp-page', (el) => { mp.page = +el.dataset.v; draw(); toMatrixTop(); });
 action('mcp-per', (el) => { mp.per = +el.value; mp.page = 0; draw(); });
 

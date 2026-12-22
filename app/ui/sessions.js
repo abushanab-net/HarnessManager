@@ -496,10 +496,12 @@ view('session', async (sheet, params) => {
   const [t, ss, tl] = await Promise.all([call('transcript', { profile: params.profile, id: params.id, device: params.device }), call('session_stats', { profile: params.profile, id: params.id }).catch(() => null), S.cache.tags ? null : call('tag_list').catch(() => [])]);
   if (tl) S.cache.tags = tl;
   if (!S.state) await loadState();
+  if (!sheet.isConnected) return; // the reader moved on while it was read, maybe to another session
   const run = !params.device && runOf(params.profile, params.id);
   if (rv.sessionKey !== key) { rv.sessionKey = key; rv.open = new Set(); rv.more = new Set(); rv.follow = t.meta.open || !!run || !!(params.device && t.meta.open_elsewhere); rv.mode = 'all'; }
   // its family, when it has one: the timeline on the parent's page, the banner on a child's
   const fam = params.device ? null : await call('session_family', { key: `${t.meta.harness}/${params.profile}/${params.id}` }).catch(() => null);
+  if (!sheet.isConnected) return;
   read = { t, ss, params, fam: fam && fam.members.length > 1 ? fam : null };
   S.cache.transcript = t;
   drawSession(sheet);
@@ -512,9 +514,10 @@ view('session', async (sheet, params) => {
 let read = null;
 function showSession() {
   const p = S.route.params;
-  if (read && S.route.view === 'session' && S.drawn === location.hash && sessionDetailKey(read.params) === sessionDetailKey(p)) drawSession(document.getElementById('sheet')); else render();
+  if (read && S.route.view === 'session' && S.drawn === location.hash && sessionDetailKey(read.params) === sessionDetailKey(p)) drawSession(document.getElementById('sheet'), true); else render();
 }
-function drawSession(sheet) {
+/** `hold`: the reader changed only what is shown, so a reply or an answer not sent yet stays in its field. */
+function drawSession(sheet, hold = false) {
   const { t, ss, params } = read;
   const m = t.meta, pcs = S.cache.computers;
   if (read.fam) m.linked = read.fam.root !== `${m.harness}/${m.profile}/${m.id}`;
@@ -614,7 +617,7 @@ function drawSession(sheet) {
       actions: `<span data-tour="modes">${seg('Show', [['all', 'All'], ['changes', 'Changes'], ['failed', 'Failed']], rv.mode, (v) => `data-act="rv-mode" data-v="${v}" data-testid="mode-${v}"`)}</span>` })}
     <div class="a-sess"><div class="a-sess-main">${read.fam ? famBlock(read.fam, `${m.harness}/${m.profile}/${m.id}`) : ''}<section class="panel-card a-conv" data-testid="conv-panel" data-tour="conversation"><h2 class="b-sr">Conversation</h2>
       <div class="a-chat" id="chat" data-testid="chat" tabindex="0" aria-label="Conversation; scroll to read">${body || (pending || r ? '' : '<div class="a-empty">This session has no messages yet.</div>')}${pending}${waits ? `<div class="a-stopped" data-key="stopped" data-testid="stopped"><span>${icon('clock', true)}Stopped here${r.ts ? ' at ' + hm(r.ts) : ''}, waiting for your answer</span></div>` : ''}<div class="a-toend" id="toend" hidden><button class="btn" data-act="follow-end" data-testid="follow-end">↓ Latest${live ? ' · follow live' : ''}</button></div></div></section>
-      ${r ? `<section class="card a-q ${waits ? 'waits' : ''}" aria-label="${waits ? 'Waiting for you' : 'Reply to the session'}" data-testid="session-ask">${waits ? askCard(r) : ''}${replyBar(r)}</section>` : ''}</div>${rail}</div></div>`);
+      ${r ? `<section class="card a-q ${waits ? 'waits' : ''}" aria-label="${waits ? 'Waiting for you' : 'Reply to the session'}" data-testid="session-ask">${waits ? askCard(r) : ''}${replyBar(r)}</section>` : ''}</div>${rail}</div></div>`, hold);
   // a live session opens at its end, following; a redraw keeps the reader's place (patch), or the end while following
   const chat = document.getElementById('chat');
   if (rv.follow) chat.scrollTop = chat.scrollHeight;
