@@ -471,6 +471,51 @@ fn discover_lists_each_skill_in_a_repository_from_one_download() {
     assert_eq!(a[0]["url"], "https://github.com/o/demo/tree/HEAD/skills/hello");
 }
 
+/// The main account's settings and servers as `sync_claude` reads them, and an account's folder.
+fn mirrored(dir: &std::path::Path, settings: &str, servers: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let (main, main_json, prof) = (dir.join("home").join(".claude"), dir.join("home").join(".claude.json"), dir.join("prof"));
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::write(main.join("settings.json"), settings).unwrap();
+    std::fs::write(&main_json, servers).unwrap();
+    (main, main_json, prof)
+}
+
+#[test]
+fn the_mirrors_own_state_holds_no_secret_and_an_older_one_is_moved_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, main_json, prof) = mirrored(dir.path(), r#"{"env": {"MY_KEY": "sk-setting", "B": "1"}, "theme": "dark"}"#, r#"{"mcpServers": {"gh": {"command": "gh", "env": {"TOKEN": "sk-server"}}, "old": {"command": "old"}}}"#);
+    // the state as earlier versions kept it, with what they mirrored
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::copy(main.join("settings.json"), prof.join("settings.json")).unwrap();
+    std::fs::copy(&main_json, prof.join(".claude.json")).unwrap();
+    let state = prof.join(".mirror-state.json");
+    std::fs::write(&state, r#"{"settings": {"env": {"MY_KEY": "sk-setting", "B": "1"}, "theme": "dark"}, "mcp": ["gh", "old"], "mcp_cfg": {"gh": {"command": "gh", "env": {"TOKEN": "sk-server"}}, "old": {"command": "old"}}}"#).unwrap();
+    let read = |f: &str| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(prof.join(f)).unwrap()).unwrap();
+    // the main account changes: what the account had from the mirror follows, by the older state
+    std::fs::write(main.join("settings.json"), r#"{"env": {"MY_KEY": "sk-setting", "B": "2"}, "theme": "light"}"#).unwrap();
+    std::fs::write(&main_json, r#"{"mcpServers": {"gh": {"command": "gh2", "env": {"TOKEN": "sk-server"}}}}"#).unwrap();
+    hrm_core::shared::sync_claude(&main, &main_json, &prof).unwrap();
+    assert_eq!((read("settings.json")["env"]["B"].clone(), read("settings.json")["theme"].clone()), ("2".into(), "light".into()));
+    assert_eq!((read(".claude.json")["mcpServers"]["gh"]["command"].clone(), read(".claude.json")["mcpServers"]["old"].clone()), ("gh2".into(), serde_json::Value::Null));
+    let kept = std::fs::read_to_string(&state).unwrap();
+    assert!(!kept.contains("sk-setting") && !kept.contains("sk-server"), "{kept}");
+    // and by the new one: the same keys in another order are no change of the account's, another value is
+    std::fs::write(prof.join("settings.json"), r#"{"theme": "mine", "env": {"B": "2", "MY_KEY": "sk-setting"}}"#).unwrap();
+    std::fs::write(main.join("settings.json"), r#"{"env": {"MY_KEY": "sk-setting", "B": "3"}, "theme": "dark"}"#).unwrap();
+    hrm_core::shared::sync_claude(&main, &main_json, &prof).unwrap();
+    assert_eq!((read("settings.json")["env"]["B"].clone(), read("settings.json")["theme"].clone()), ("3".into(), "mine".into()));
+}
+
+#[test]
+fn an_account_does_not_get_the_main_ones_cloud_provider_or_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = r#"{"env": {"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_MODEL": "m", "ANTHROPIC_BASE_URL": "u", "EDITOR": "vi"}}"#;
+    let (main, main_json, prof) = mirrored(dir.path(), env, "{}");
+    hrm_core::shared::sync_claude(&main, &main_json, &prof).unwrap();
+    let own: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(prof.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(own["env"], serde_json::json!({"EDITOR": "vi"}));
+}
+
 #[test]
 fn store_folders_not_in_the_list_are_shown_and_adopted_with_the_ticks_their_links_show() {
     let (_d, ctx) = ctx();
