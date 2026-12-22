@@ -9,7 +9,7 @@ import { esc, icon } from './lib.js';
 export const PAGE = {
   home: 'Today', sessions: 'Sessions', session: 'Sessions', projects: 'Projects', project: 'Projects', pinned: 'Projects', accounts: 'Accounts', account: 'Accounts', usage: 'Usage',
   library: 'Library', computers: 'Computers', mcp: 'MCP servers', 'mcp-edit': 'MCP servers', skills: 'Skills', prompts: 'System prompts',
-  routing: 'API keys & routing', apps: 'Apps', cli: 'CLI reference', settings: 'Settings',
+  routing: 'Connections', apps: 'Apps', cli: 'CLI reference', settings: 'Settings',
 };
 
 /** The Daybook rail has six destinations; every view belongs to one, which is the item lit while the view shows.

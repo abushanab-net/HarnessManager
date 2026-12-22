@@ -30,7 +30,12 @@ export function fmtAbsoluteReset(at, now = Date.now()) {
   return at - now < 18 * 3600e3 && at >= now ? `Today ${hhmm}` : `${t.toLocaleDateString('en-US', { weekday: 'short' })} ${hhmm}`;
 }
 const emailOf = (p) => p.identity.email || p.expected_email || '';
-const planOf = (p) => (p.kind === 'api_key' ? ['API key', 'warn'] : p.kind === 'routed' ? [`Routed · ${p.route || ''}`, 'r2'] : !p.identity.logged_in ? ['Not logged in', 'neg'] : p.identity.needs_login ? ['Login expired', 'neg'] : [p.identity.plan || 'Logged in', 'ac']);
+/** What a routed account goes through, in words: its connections in their order, or the name of a route the user made. */
+export function routeText(p) {
+  const r = ((S.state && S.state.routes) || []).find((x) => x.id === p.route), names = (S.state && S.state.connections) || {};
+  return r && r.auto ? r.providers.map((id) => names[id] || id).join(', then ') : p.route || '';
+}
+const planOf = (p) => (p.kind === 'api_key' ? ['API key', 'warn'] : p.kind === 'routed' ? [`Routed · ${routeText(p)}`, 'r2'] : !p.identity.logged_in ? ['Not logged in', 'neg'] : p.identity.needs_login ? ['Login expired', 'neg'] : [p.identity.plan || 'Logged in', 'ac']);
 /** The setting: limits as what is left (the default) or what is used. */
 export const showUsed = () => !!(S.state && S.state.settings && S.state.settings.quota_display === 'used');
 
@@ -77,7 +82,7 @@ export function acctView(p, x = {}, now = Date.now(), pcs = null) {
   const [plan, planTone] = planOf(p);
   return { p, id: p.name, name: p.label, tool: p.harness, kind: p.kind, plan, planTone, email: emailOf(p), folder: p.home, isMain: !!p.main, needsLogin, measured: windows.length > 0,
     added: p.created_at ? new Date(p.created_at).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '', readAt: (p.quota && p.quota.fetched_at) || null, windows, far,
-    cap: c ? { limitUsd: c.cap, spentUsd: c.spent, resetMs: mid - now } : null, route: p.route, openSessions: p.running.length + far.length, computers: on,
+    cap: c ? { limitUsd: c.cap, spentUsd: c.spent, resetMs: mid - now } : null, route: routeText(p), openSessions: p.running.length + far.length, computers: on,
     noPlan: !PLAN_TOOLS.includes(p.harness) || p.kind !== 'subscription', mismatch: !!p.email_mismatch };
 }
 /** Every shown account, as acctView draws it. */

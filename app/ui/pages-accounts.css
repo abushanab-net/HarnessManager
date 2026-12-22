@@ -142,9 +142,33 @@ svg.pn-run { display: block; width: 100%; height: 54px; overflow: visible; }
 .account-columns.solo .facts-grid { grid-template-columns: 110px minmax(0, 1fr) 110px minmax(0, 1fr); }
 .account-chart .stack-lbl { white-space: nowrap; }
 
-/* ---- Add account: the dialog as it is, on the type scale (13 px for what is read and typed, 12 px for labels and notes) ---- */
-.modal-card[aria-label="Add account"] .modal-head h2 { font-size: var(--fs-section); }
-.modal-card[aria-label="Add account"] :is(.tool-pick-name, .kind-pick-card b, .form-field input, .form-field select, .btn-primary, .btn-secondary) { font-size: var(--fs-body); }
+/* ---- Add account (add-account.js): the tool, how it connects, the sign-in or the test ---- */
+.aa-steps { display: flex; align-items: center; gap: 6px; font-size: var(--fs-small); font-weight: 600; color: var(--ink-muted); }
+.aa-steps i { width: 22px; height: 5px; border-radius: 3px; background: var(--bg-well); box-shadow: var(--inset-sm); } .aa-steps i.on { background: var(--ac); box-shadow: none; } .aa-steps span { margin-left: 4px; }
+.aa-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.aa-tool { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 10px 14px; border-radius: 14px; background: var(--bg-panel-hi); box-shadow: var(--raise-sm); text-align: left; transition: box-shadow .12s; }
+.aa-tool:hover { box-shadow: var(--raise-sm), 0 0 0 2px var(--ac-mid); } .aa-tool:active { background: var(--bg-well); box-shadow: var(--inset-sm); }
+.aa-tool .grow { min-width: 0; } .aa-tool b { display: block; font-size: var(--fs-body); } .aa-tool small, .aa-how small, .aa-pick small, .aa-order small, .aa-check small, .modal-card .form-field small { font-size: var(--fs-small); color: var(--ink-muted); } .aa-tool > svg { color: var(--ink-muted); flex: none; }
+.aa-note { font-size: 13px; color: var(--ink-secondary); }
+.aa-hows { display: grid; gap: 10px; }
+.aa-how { border-radius: 16px; background: var(--bg-panel-hi); box-shadow: var(--raise-sm); } .aa-how.on { background: var(--tint-panel); box-shadow: inset 0 0 0 2px var(--ac); }
+.aa-how > button { display: flex; gap: 12px; align-items: flex-start; width: 100%; padding: 13px 15px; border-radius: 16px; text-align: left; } .aa-how b { display: block; font-size: var(--fs-body); } .aa-how > button small { color: var(--ink-secondary); }
+.aa-dot { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--bg-well); box-shadow: var(--inset-sm); display: grid; place-items: center; }
+.on > .aa-dot, .on > button > .aa-dot { background: var(--ac); box-shadow: none; } .on > .aa-dot::after, .on > button > .aa-dot::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--on-ac); }
+.aa-in { display: grid; gap: 12px; padding: 0 15px 15px 45px; min-width: 0; }
+.aa-picks, .aa-order { display: grid; gap: 6px; }
+.aa-pick, .aa-order > div { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 7px 12px; border-radius: 12px; background: var(--bg-panel); box-shadow: var(--raise-sm); text-align: left; font-size: 13.5px; } .aa-pick.on { box-shadow: inset 0 0 0 2px var(--ac-mid); } .aa-pick:disabled { box-shadow: none; cursor: not-allowed; color: var(--ink-secondary); }
+.aa-pick .grow, .aa-order .grow { min-width: 0; overflow-wrap: anywhere; } .aa-pick .pill { flex: none; }
+.aa-order > div { padding-right: 6px; gap: 6px; } .aa-order .n { color: var(--ac-ink); width: 18px; } .aa-order .aa-up svg { transform: rotate(180deg); }
+.aa-chips { display: flex; flex-wrap: wrap; gap: 6px; } .aa-chips button { height: 32px; padding: 0 12px; border-radius: 10px; background: var(--bg-panel); box-shadow: var(--raise-sm); font-size: 13px; font-weight: 600; color: var(--ink-secondary); } .aa-chips button.on { background: var(--ac-soft); color: var(--ac-ink); box-shadow: inset 0 0 0 1.5px var(--ac-mid); }
+.aa-check { display: flex; gap: 9px; align-items: flex-start; font-size: 13.5px; font-weight: 600; cursor: pointer; } .aa-check input { flex: none; width: 18px; height: 18px; accent-color: var(--ac); } .aa-check small { display: block; font-weight: 400; }
+.aa-msg { display: flex; gap: 9px; align-items: flex-start; padding: 10px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.45; background: var(--ac-soft); color: var(--ac-ink); overflow-wrap: anywhere; } .aa-msg > span:last-child { min-width: 0; } .aa-msg svg { flex: none; margin-top: 2px; }
+.aa-msg.ok { background: var(--pos-soft); color: var(--pos); } .aa-msg.warn { background: var(--warn-soft); color: var(--warn); } .aa-msg.bad { background: var(--neg-soft); color: var(--neg); }
+.aa-spin { flex: none; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; border: 2.5px solid var(--ac-mid); border-top-color: transparent; }
+@media (prefers-reduced-motion: no-preference) { .aa-spin { animation: aa-spin 1s linear infinite; } @keyframes aa-spin { to { transform: rotate(1turn); } } }
+.aa-adv { font-size: 13px; color: var(--ink-secondary); } .aa-adv summary { cursor: pointer; font-weight: 600; } .aa-adv > div { display: grid; gap: 8px; margin-top: 8px; }
+.aa-sum { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px; padding: 12px 14px; border-radius: 14px; background: var(--bg-well); box-shadow: var(--inset-sm); font-size: 13.5px; } .aa-sum dt { color: var(--ink-secondary); } .aa-sum dd { font-weight: 600; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .aa-tools { grid-template-columns: minmax(0, 1fr); } .aa-in { padding-left: 15px; } }
 
 /* ---- the page of one account (Daybook): its limits as the roster's block meters, each with its reset ---- */
 .account-limits { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px 24px; }

@@ -263,6 +263,12 @@ pub struct AddRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub route: Option<String>,
+    /// A routed account without a route: the providers it uses, in the order they are tried. It gets a route of its own.
+    #[serde(default)]
+    pub connections: Vec<String>,
+    /// Those of `connections` that are not saved yet, saved with the account or not at all.
+    #[serde(default)]
+    pub new_connections: Vec<NewConnection>,
     /// See `Profile::intro`: absent keeps the tool's own line, empty removes it, a text replaces it.
     #[serde(default)]
     pub intro: Option<String>,
@@ -270,6 +276,17 @@ pub struct AddRequest {
     pub main: bool,
 }
 
+/// A provider to save, with the key typed for it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewConnection {
+    #[serde(flatten)]
+    pub provider: Provider,
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// Add an account, with the connections it brings. All of it is saved, or none: a refusal or a failure on the way
+/// leaves no provider, route, account or key behind.
 pub fn add_profile(ctx: &Ctx, req: AddRequest) -> Result<ProfileView> {
     let h = harness::by_id(&req.harness).context("unknown harness")?;
     let caps = h.caps();
@@ -277,7 +294,9 @@ pub fn add_profile(ctx: &Ctx, req: AddRequest) -> Result<ProfileView> {
         Kind::ApiKey if !caps.api_key => bail!("{} does not take API keys", h.label()),
         Kind::Routed if !caps.routable => bail!("{} cannot be routed", h.label()),
         Kind::ApiKey if req.api_key.as_deref().unwrap_or("").trim().is_empty() => bail!("enter the API key"),
-        Kind::Routed if req.route.is_none() => bail!("choose a route"),
+        Kind::Routed if req.route.is_none() && req.connections.is_empty() => bail!("choose a route"),
+        Kind::Routed if req.route.is_some() && !req.connections.is_empty() => bail!("choose a route or connections, not both"),
+        k if k != Kind::Routed && !(req.connections.is_empty() && req.new_connections.is_empty()) => bail!("only a routed account uses connections"),
         Kind::Subscription if req.intro.is_some() => bail!("{}", NO_INTRO),
         _ => {}
     }
@@ -291,21 +310,62 @@ pub fn add_profile(ctx: &Ctx, req: AddRequest) -> Result<ProfileView> {
         bail!("Antigravity keeps one sign-in for the whole computer, and Harness Manager switches it between accounts on Windows only. On this computer Antigravity has one account: its own, {}.",
             reg.profiles.iter().find(|p| p.harness == "agy" && p.main).map(|p| p.name.as_str()).unwrap_or("agy-main"));
     }
+    let model = req.model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+    // the keys to save, each with where it goes
+    let mut keys: Vec<(String, String)> = vec![];
+    for c in req.new_connections {
+        let (mut pv, key) = (c.provider, c.key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()));
+        provider_check(&pv.id, &pv.format, &pv.base_url)?;
+        if !req.connections.contains(&pv.id) { bail!("the new connection '{}' is not one the account uses", pv.id); }
+        if reg.providers.iter().any(|x| x.id.eq_ignore_ascii_case(&pv.id)) { bail!("a connection named '{}' is already saved", pv.id); }
+        pv.models = models_of(&pv.models);
+        match key {
+            Some(k) => { pv.no_key = false; keys.push((pv.id.clone(), k)); }
+            None if pv.no_key => {}
+            None => bail!("enter the key of {}", pv.name),
+        }
+        reg.providers.push(pv);
+    }
+    let mut route = req.route;
+    if !req.connections.is_empty() {
+        for (i, id) in req.connections.iter().enumerate() {
+            if req.connections[..i].contains(id) { bail!("'{id}' is chosen twice"); }
+            if !reg.providers.iter().any(|x| &x.id == id) { bail!("no connection named '{id}'"); }
+            if let Some(m) = model.as_ref().filter(|_| i == 0) { list_model(&mut reg, id, m); }
+        }
+        // a random end: account names repeat between computers, and a synced account finds its route by this id
+        let id = format!("{}-{}", req.name.trim(), &random_token()[..8]);
+        reg.routes.push(Route { id: id.clone(), mode: "failover".into(), providers: req.connections, default_provider: None, auto: true });
+        route = Some(id);
+    }
     let p = Profile {
         name: req.name.trim().into(), label: None, harness: req.harness.clone(), kind: req.kind,
         email: req.email.map(|e| e.trim().to_string()).filter(|e| !e.is_empty()),
-        main: req.main, base_url: req.base_url.filter(|s| !s.is_empty()), model: req.model.filter(|s| !s.is_empty()),
-        route: req.route, daily_cap_usd: None, intro: req.intro.map(|t| t.trim().to_string()), remote_control: false, chrome: false, created_at: 0,
+        main: req.main, base_url: req.base_url.filter(|s| !s.is_empty()), model,
+        route, daily_cap_usd: None, intro: req.intro.map(|t| t.trim().to_string()), remote_control: false, chrome: false, created_at: 0,
     };
     reg.add_profile(p.clone())?;
-    if let Some(k) = req.api_key.filter(|k| !k.trim().is_empty()) {
-        crate::secrets::set_key(&crate::secrets::key_target(&p.name), k.trim())?;
-        // as the list keeps it: `add_profile` stamps its creation time, which the vault item is named by
-        crate::sync::vault::note_account(ctx, reg.get(&p.name)?, Some(k.trim()));
+    let own_key = req.api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let targets: Vec<(String, &str)> = keys.iter().map(|(id, k)| (crate::secrets::provider_target(id), k.as_str()))
+        .chain(own_key.iter().map(|k| (crate::secrets::key_target(&p.name), k.as_str()))).collect();
+    let saved = (|| {
+        for (target, k) in &targets { crate::secrets::set_key(target, k)?; }
+        h.prepare(ctx, &p)?;
+        ctx.save_registry(&reg)
+    })();
+    if let Err(e) = saved {
+        for (target, _) in &targets { let _ = crate::secrets::delete(target); }
+        return Err(e);
     }
-    h.prepare(ctx, &p)?;
-    ctx.save_registry(&reg)?;
+    // as the list keeps it: `add_profile` stamps its creation time, which the vault item is named by
+    if let Some(k) = &own_key { crate::sync::vault::note_account(ctx, reg.get(&p.name)?, Some(k)); }
+    for (id, k) in &keys { crate::sync::vault::note_provider(ctx, id, Some(k)); }
     Ok(profile_view(ctx, &p))
+}
+
+/// The router sends a provider only the models it lists (with none listed, any): the one an account chose joins the list.
+fn list_model(reg: &mut Registry, provider: &str, model: &str) {
+    if let Some(p) = reg.providers.iter_mut().find(|p| p.id == provider && !p.models.is_empty() && !p.models.iter().any(|m| m == model)) { p.models.push(model.into()); }
 }
 
 /// Remove a profile from the registry; `delete_home` also deletes its folder (never a main profile's).
@@ -351,6 +411,9 @@ pub fn update_profile(ctx: &Ctx, name: &str, email: Option<String>, base_url: Op
         if i.is_some() && p.kind == Kind::Subscription { bail!("{}", NO_INTRO); }
         p.intro = i.map(|t| t.trim().to_string());
     }
+    let (route, model) = (p.route.clone(), p.model.clone());
+    let first = reg.routes.iter().find(|r| r.auto && Some(&r.id) == route.as_ref()).and_then(|r| r.providers.first().cloned());
+    if let (Some(first), Some(m)) = (first, model) { list_model(&mut reg, &first, &m); }
     ctx.save_registry(&reg)
 }
 
@@ -1570,7 +1633,7 @@ pub fn endpoint_context(p: &Profile) -> Option<u64> {
 /// The context window a model list at `url` gives for `model`, when it answers in three seconds and says.
 fn context_at(url: &str, key: &str, model: &str) -> Option<u64> {
     let v: serde_json::Value = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).build().ok()?
-        .get(url).bearer_auth(key).header("x-api-key", key).send().ok()?.error_for_status().ok()?.json().ok()?;
+        .get(url).headers(key_headers(key, true, true)).send().ok()?.error_for_status().ok()?.json().ok()?;
     let m = v["data"].as_array()?.iter().find(|m| m["id"] == model)?;
     ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m[*k].as_u64())
 }
@@ -1598,7 +1661,7 @@ fn route_model(ctx: &Ctx, p: &Profile) -> Option<(Provider, String, String)> {
 pub fn launch_model(ctx: &Ctx, p: &Profile) -> (Option<String>, Option<u64>) {
     if p.kind != Kind::Routed { return (p.model.clone(), endpoint_context(p)); }
     let Some((prov, sent, named)) = route_model(ctx, p) else { return (p.model.clone(), None) };
-    let window = crate::secrets::get_key(&crate::secrets::provider_target(&prov.id))
+    let window = provider_key(&prov)
         .and_then(|key| context_at(&format!("{}{}/models", prov.base_url.trim_end_matches('/'), if prov.format == "anthropic" { "/v1" } else { "" }), &key, &sent));
     (Some(named), window)
 }
@@ -1717,6 +1780,67 @@ fn without_inherited_std<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(not(windows))]
 fn without_inherited_std<T>(f: impl FnOnce() -> T) -> T { f() }
 
+/// The key a provider is asked with: the saved one, "" for a server that takes none, None when it is missing here
+/// (the list syncs between computers, the keys do not).
+pub fn provider_key(p: &Provider) -> Option<String> {
+    crate::secrets::get_key(&crate::secrets::provider_target(&p.id)).or_else(|| p.no_key.then(String::new))
+}
+
+/// The headers that carry `key`; none for a server that takes no key.
+fn key_headers(key: &str, x_api_key: bool, bearer: bool) -> reqwest::header::HeaderMap {
+    let mut h = reqwest::header::HeaderMap::new();
+    if key.is_empty() { return h; }
+    if let Some(v) = key.parse().ok().filter(|_| x_api_key) { h.insert("x-api-key", v); }
+    if let Some(v) = format!("Bearer {key}").parse().ok().filter(|_| bearer) { h.insert("authorization", v); }
+    h
+}
+
+fn models_of(list: &[String]) -> Vec<String> { list.iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect() }
+
+/// What an address answered when it was asked for its models.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Served {
+    /// The address as a provider keeps it: with the `/v1` that was missing.
+    pub base_url: String,
+    pub format: String,
+    pub models: Vec<String>,
+    /// It is there, and wants a key (or another one).
+    pub needs_key: bool,
+}
+
+/// Ask an address which models it serves. `format` "" finds out: an address typed without its `/v1` is tried with it
+/// first, and the OpenAI format before the Anthropic one, whose model list looks the same.
+pub fn provider_models(base_url: &str, format: &str, key: &str) -> Result<Served> {
+    let base = base_url.trim().trim_end_matches('/');
+    provider_check("x", if format.is_empty() { "openai" } else { format }, base)?;
+    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(4)).timeout(std::time::Duration::from_secs(15)).build()?;
+    let with_v1 = format!("{base}/v1");
+    let bases: Vec<&str> = if format.is_empty() && !base.ends_with("/v1") { vec![&with_v1, base] } else { vec![base] };
+    let mut why = String::new();
+    let mut wants_key = None;
+    for b in bases {
+        let anthropic = format == "anthropic" || b.contains("anthropic");
+        let url = format!("{b}{}/models{}", if anthropic && !b.ends_with("/v1") { "/v1" } else { "" }, if anthropic { "?limit=1000" } else { "" });
+        let mut req = http.get(&url).headers(key_headers(key, anthropic, !(anthropic && b.contains("anthropic.com"))));
+        if anthropic { req = req.header("anthropic-version", "2023-06-01"); }
+        let served = |models: Vec<String>, needs_key| Served { base_url: if anthropic { b.trim_end_matches("/v1") } else { b }.into(), format: if anthropic { "anthropic" } else { "openai" }.into(), models, needs_key };
+        let r = match req.send() {
+            Ok(r) => r,
+            // nothing listens there: the same host would refuse the next path too
+            Err(e) => bail!("could not reach {base}: {}", if e.is_timeout() { "no answer in time" } else { "the connection failed" }),
+        };
+        let status = r.status();
+        if matches!(status.as_u16(), 401 | 403) { wants_key.get_or_insert_with(|| served(vec![], true)); continue; }
+        let list = r.json::<serde_json::Value>().ok().filter(|_| status.is_success())
+            .and_then(|v| v["data"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect::<Vec<_>>()));
+        match list {
+            Some(models) => return Ok(served(models, false)),
+            None => why = format!("{url} answered {}, not a list of models", status.as_u16()),
+        }
+    }
+    wants_key.with_context(|| why)
+}
+
 /// What a provider must be before its key is asked for or saved.
 pub fn provider_check(id: &str, format: &str, base_url: &str) -> Result<()> {
     if !valid_name(id) { bail!("'{id}' is not a valid id: use letters, digits, - and _"); }
@@ -1728,10 +1852,22 @@ pub fn provider_check(id: &str, format: &str, base_url: &str) -> Result<()> {
 /// Ask a provider for a few tokens the way the router would (same address, same headers), so a wrong address, key
 /// or model name shows before an account depends on it. With no model named it asks for the model list instead.
 /// `key` is the one typed; without it the saved one is used. Answers what replied and how fast.
-pub fn provider_test(p: &Provider, key: Option<&str>) -> Result<String> {
+pub fn provider_test(p: &Provider, key: Option<&str>) -> Result<String> { provider_try(p, key).map(|(said, _)| said) }
+
+/// `provider_test` for the tool that will use it: Codex speaks only the Responses API, so an endpoint without it fails.
+pub fn provider_test_for(p: &Provider, key: Option<&str>, harness: &str) -> Result<String> {
+    if harness == "codex" && p.format == "anthropic" { bail!("Codex cannot use this service: it takes the Anthropic format, and Codex needs the OpenAI Responses API"); }
+    match provider_try(p, key)? {
+        (_, Some(false)) if harness == "codex" => bail!("It answers, but Codex cannot use it: it does not serve the OpenAI Responses API"),
+        (said, _) => Ok(said),
+    }
+}
+
+/// What `provider_test` says, and whether `/responses` is served (None when that was not asked).
+fn provider_try(p: &Provider, key: Option<&str>) -> Result<(String, Option<bool>)> {
     provider_check(&p.id, &p.format, &p.base_url)?;
     let key = key.map(str::trim).filter(|k| !k.is_empty()).map(String::from)
-        .or_else(|| crate::secrets::get_key(&crate::secrets::provider_target(&p.id))).context("enter the provider's key")?;
+        .or_else(|| provider_key(p)).context("enter the provider's key")?;
     let (base, anthropic) = (p.base_url.trim_end_matches('/'), p.format == "anthropic");
     let model = p.models.iter().map(|m| m.trim()).find(|m| !m.is_empty());
     // a local server may load the model on the first request, so the answer is given time; the connection is not
@@ -1741,9 +1877,9 @@ pub fn provider_test(p: &Provider, key: Option<&str>) -> Result<String> {
         Some(m) => http.post(&url).json(&serde_json::json!({"model": m, "max_tokens": 16, "messages": [{"role": "user", "content": "Reply with: ok"}]})),
         None => http.get(&url),
     };
-    if anthropic { req = req.header("x-api-key", &key).header("anthropic-version", "2023-06-01"); }
+    if anthropic { req = req.header("anthropic-version", "2023-06-01"); }
     // as the router sends it: Anthropic takes a bearer for a login, never for a key
-    if !anthropic || !base.contains("anthropic.com") { req = req.bearer_auth(&key); }
+    req = req.headers(key_headers(&key, anthropic, !anthropic || !base.contains("anthropic.com")));
     let t = std::time::Instant::now();
     let r = req.send().map_err(|e| anyhow::anyhow!("could not reach {url}: {}", if e.is_timeout() { "no answer in time" } else if e.is_connect() { "the connection failed" } else { "the request failed" }))?;
     let status = r.status();
@@ -1751,26 +1887,34 @@ pub fn provider_test(p: &Provider, key: Option<&str>) -> Result<String> {
         let body: String = r.text().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
         bail!("{url} answered {}{}", status.as_u16(), if body.is_empty() { String::new() } else { format!(": {body}") });
     }
-    let Some(m) = model else { return Ok("The endpoint answered; no model was tried, since none is listed".into()) };
+    let Some(m) = model else { return Ok(("The endpoint answered; no model was tried, since none is listed".into(), None)) };
     let said = format!("{m} answered in {:.1} s", t.elapsed().as_secs_f32());
-    if anthropic { return Ok(said); }
+    if anthropic { return Ok((said, None)); }
     // Claude Code goes through Chat Completions, Codex through /responses, which many OpenAI-format providers lack
-    let codex = http.post(format!("{base}/responses")).bearer_auth(&key)
+    let codex = http.post(format!("{base}/responses")).headers(key_headers(&key, false, true))
         .json(&serde_json::json!({"model": m, "max_output_tokens": 16, "input": "Reply with: ok"})).send()
         .is_ok_and(|r| r.status().is_success());
-    Ok(format!("{said}; {}", if codex { "it also serves /responses, so Codex can use it" } else { "it does not serve /responses, so Codex cannot use it (Claude Code can)" }))
+    Ok((format!("{said}; {}", if codex { "it also serves /responses, so Codex can use it" } else { "it does not serve /responses, so Codex cannot use it (Claude Code can)" }), Some(codex)))
 }
 
 /// Add a router provider, or replace the one with its id. `key` goes to the credential store; without one the key
-/// saved before stays, and a provider that never had one is refused.
+/// saved before stays, and a provider that never had one is refused, unless it is one that takes none (`no_key`).
 pub fn provider_add(ctx: &Ctx, mut p: Provider, key: Option<&str>) -> Result<()> {
     provider_check(&p.id, &p.format, &p.base_url)?;
     let _lock = ctx.lock_registry();
     let mut reg = ctx.registry()?;
-    p.models = p.models.iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
-    if let Some(k) = key.filter(|k| !k.is_empty()) {
-        crate::secrets::set_key(&crate::secrets::provider_target(&p.id), k.trim())?;
-        crate::sync::vault::note_provider(ctx, &p.id, Some(k.trim()));
+    p.models = models_of(&p.models);
+    if let Some(k) = key.map(str::trim).filter(|k| !k.is_empty()) {
+        p.no_key = false;
+        crate::secrets::set_key(&crate::secrets::provider_target(&p.id), k)?;
+        crate::sync::vault::note_provider(ctx, &p.id, Some(k));
+    }
+    // a key saved before is not sent to a server that takes none
+    else if p.no_key {
+        if crate::secrets::get_key(&crate::secrets::provider_target(&p.id)).is_some() {
+            crate::secrets::delete(&crate::secrets::provider_target(&p.id))?;
+            crate::sync::vault::note_provider(ctx, &p.id, None);
+        }
     }
     else if crate::secrets::get_key(&crate::secrets::provider_target(&p.id)).is_none() { bail!("enter the provider's key"); }
     reg.providers.retain(|x| x.id != p.id);
@@ -2158,9 +2302,9 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let ctx = ctx(&t);
         let mut reg = ctx.registry().unwrap();
-        reg.providers.push(Provider { id: "one".into(), name: "One".into(), base_url: "https://one.example".into(), format: "openai".into(), models: vec![] });
+        reg.providers.push(Provider { id: "one".into(), name: "One".into(), base_url: "https://one.example".into(), format: "openai".into(), models: vec![], no_key: false });
         ctx.save_registry(&reg).unwrap();
-        let route = |id: &str, mode: &str, providers: &[&str]| Route { id: id.into(), mode: mode.into(), providers: providers.iter().map(|p| p.to_string()).collect(), default_provider: None };
+        let route = |id: &str, mode: &str, providers: &[&str]| Route { id: id.into(), mode: mode.into(), providers: providers.iter().map(|p| p.to_string()).collect(), default_provider: None, auto: false };
         assert!(refused(route_add(&ctx, route("r", "both", &["one"]))).contains("mode must be failover or aggregate"));
         assert!(refused(route_add(&ctx, route("r r", "failover", &["one"]))).contains("not a valid id"));
         assert!(refused(route_add(&ctx, route("r", "failover", &[]))).contains("at least one provider"));
@@ -2171,7 +2315,7 @@ mod tests {
         let routes = ctx.registry().unwrap().routes;
         assert_eq!((routes.len(), routes[0].mode.as_str()), (1, "aggregate"), "the same id replaces the route");
         // refused before its key is looked for or saved
-        let p = Provider { id: "two".into(), name: "Two".into(), base_url: "ftp://two.example".into(), format: "openai".into(), models: vec![] };
+        let p = Provider { id: "two".into(), name: "Two".into(), base_url: "ftp://two.example".into(), format: "openai".into(), models: vec![], no_key: false };
         assert!(refused(provider_add(&ctx, p, Some("k"))).contains("http://"));
 
         // tried as the router would ask it: the address and headers of its format, the first model, the key typed
@@ -2198,7 +2342,7 @@ mod tests {
             (port, t)
         };
         let serve = |status: &'static str| serve_all(&[status]);
-        let prov = |format: &str, port: u16, tail: &str, models: &[&str]| Provider { id: "t".into(), name: "T".into(), base_url: format!("http://127.0.0.1:{port}{tail}"), format: format.into(), models: models.iter().map(|m| m.to_string()).collect() };
+        let prov = |format: &str, port: u16, tail: &str, models: &[&str]| Provider { id: "t".into(), name: "T".into(), base_url: format!("http://127.0.0.1:{port}{tail}"), format: format.into(), models: models.iter().map(|m| m.to_string()).collect(), no_key: false };
         let (port, t) = serve("200 OK");
         assert!(provider_test(&prov("anthropic", port, "", &[" m-one ", "m-two"]), Some("sk-typed")).unwrap().starts_with("m-one answered in "));
         let got = t.join().unwrap();
@@ -2224,6 +2368,97 @@ mod tests {
         assert!(refused(provider_test(&prov("openai", dead, "/v1", &["gpt"]), Some("k"))).contains("the connection failed"));
         assert!(refused(provider_test(&prov("openai", dead, "/v1", &["gpt"]), None)).contains("enter the provider's key"));
         assert_eq!(ctx.registry().unwrap().providers.len(), 1);
+        // a server that takes no key is asked without one
+        let (port, t) = serve("200 OK");
+        assert!(provider_test(&Provider { no_key: true, ..prov("anthropic", port, "", &["m"]) }, None).is_ok());
+        let got = t.join().unwrap();
+        assert!(!got.contains("authorization") && !got.contains("x-api-key"), "{got}");
+        // for Codex, an endpoint without /responses fails
+        let (port, t) = serve_all(&["200 OK", "404 Not Found"]);
+        assert!(refused(provider_test_for(&prov("openai", port, "/v1", &["gpt"]), Some("k"), "codex")).contains("Codex cannot use it"));
+        t.join().unwrap();
+    }
+
+    /// Answers each request in turn with (status, body) and gives back the request lines and headers.
+    fn answers(list: Vec<(&'static str, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        (at, std::thread::spawn(move || list.into_iter().map(|(status, body)| {
+            let (mut s, _) = l.accept().unwrap();
+            let (mut got, mut buf) = (String::new(), [0u8; 4096]);
+            while !got.contains("\r\n\r\n") { let n = s.read(&mut buf).unwrap(); got.push_str(&String::from_utf8_lossy(&buf[..n])); }
+            write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+            got.to_lowercase()
+        }).collect()))
+    }
+
+    #[test]
+    fn an_address_is_asked_for_its_models_and_says_whether_it_wants_a_key() {
+        let list = r#"{"data": [{"id": "qwen"}, {"id": "llama"}]}"#;
+        let (at, t) = answers(vec![("200 OK", list)]);
+        let s = provider_models(&format!("{at}/"), "", "").unwrap();
+        assert_eq!((s.base_url, s.format.as_str(), s.models, s.needs_key), (format!("{at}/v1"), "openai", vec!["qwen".to_string(), "llama".into()], false));
+        assert!(!t.join().unwrap()[0].contains("authorization"));
+        // not under /v1: the address as it was typed
+        let (at, t) = answers(vec![("404 Not Found", "{}"), ("200 OK", list)]);
+        assert_eq!(provider_models(&at, "", "").unwrap().base_url, at);
+        t.join().unwrap();
+        let (at, t) = answers(vec![("401 Unauthorized", "{}"), ("404 Not Found", "{}")]);
+        let s = provider_models(&at, "", "").unwrap();
+        assert!(s.needs_key && s.base_url == format!("{at}/v1"));
+        t.join().unwrap();
+        let (at, t) = answers(vec![("200 OK", list)]);
+        assert_eq!(provider_models(&at, "anthropic", "k").unwrap().base_url, at);
+        let got = t.join().unwrap();
+        assert!(got[0].starts_with("get /v1/models?limit=1000 ") && got[0].contains("x-api-key: k"), "{got:?}");
+        let (at, t) = answers(vec![("200 OK", "<html>"), ("200 OK", "<html>")]);
+        assert!(refused(provider_models(&at, "", "")).contains("not a list of models"));
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn an_account_is_added_with_its_connections_or_not_at_all() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = ctx(&t);
+        // keys go to the store by id: this test's own
+        let (a, b) = (format!("a{}", &random_token()[..12]), format!("b{}", &random_token()[..12]));
+        let new = |id: &str, key: Option<&str>, no_key: bool| NewConnection { provider: Provider { id: id.into(), name: id.into(), base_url: "http://127.0.0.1:9/v1".into(), format: "openai".into(), models: vec!["m1".into()], no_key }, key: key.map(String::from) };
+        let req = |name: &str, model: &str, connections: &[&str], new_connections: Vec<NewConnection>| AddRequest { name: name.into(), harness: "claude".into(), kind: Kind::Routed, email: None, api_key: None, base_url: None, model: Some(model.into()), route: None,
+            connections: connections.iter().map(|c| c.to_string()).collect(), new_connections, intro: None, main: false };
+        let key = |id: &str| crate::secrets::get_key(&crate::secrets::provider_target(id));
+        let clean = |ctx: &Ctx| { let r = ctx.registry().unwrap(); r.providers.is_empty() && r.routes.is_empty() && r.profiles.is_empty() };
+        assert!(refused(add_profile(&ctx, req("one", "m1", &[&a], vec![new(&a, None, false)]))).contains("enter the key"));
+        assert!(refused(add_profile(&ctx, req("bad name", "m1", &[&a], vec![new(&a, Some("k"), false)]))).contains("not a valid name"));
+        assert!(refused(add_profile(&ctx, req("one", "m1", &["nobody"], vec![]))).contains("no connection named"));
+        assert!(clean(&ctx) && key(&a).is_none(), "a refused account leaves nothing");
+        // the folder cannot be made, after the key was saved: the key goes too
+        let home = crate::harness::by_id("claude").unwrap().home(&ctx, &Profile { name: "one".into(), label: None, harness: "claude".into(), kind: Kind::Routed, email: None, main: false, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 });
+        std::fs::create_dir_all(home.parent().unwrap()).unwrap();
+        std::fs::write(&home, "a file in the way").unwrap();
+        assert!(add_profile(&ctx, req("one", "m1", &[&a], vec![new(&a, Some("k"), false)])).is_err());
+        assert!(clean(&ctx) && key(&a).is_none(), "a failed account leaves nothing");
+        std::fs::remove_file(&home).unwrap();
+
+        add_profile(&ctx, req("one", "m1", &[&a, &b], vec![new(&a, Some(" k "), false), new(&b, None, true)])).unwrap();
+        assert_eq!((key(&a).as_deref(), key(&b)), (Some("k"), None));
+        // a saved connection is used again, with another model; its key is never replaced by an add
+        add_profile(&ctx, req("two", "m2", &[&a], vec![])).unwrap();
+        assert!(refused(add_profile(&ctx, req("three", "m1", &[&a], vec![new(&a, Some("other"), false)]))).contains("already saved"));
+        let reg = ctx.registry().unwrap();
+        assert_eq!(key(&a).as_deref(), Some("k"));
+        assert_eq!(reg.providers.iter().find(|p| p.id == a).unwrap().models, ["m1", "m2"]);
+        // the model changed later is served too
+        update_profile(&ctx, "two", None, None, Some("m3".into()), None).unwrap();
+        assert_eq!(ctx.registry().unwrap().providers.iter().find(|p| p.id == a).unwrap().models, ["m1", "m2", "m3"]);
+        let of = |n: &str| reg.routes.iter().find(|r| Some(&r.id) == reg.get(n).unwrap().route.as_ref()).unwrap().clone();
+        assert_eq!((of("one").providers, of("two").providers, of("one").auto), (vec![a.clone(), b.clone()], vec![a.clone()], true));
+        // removed: the accounts' own routes go with them, the connections stay until they are removed
+        assert!(refused(provider_remove(&ctx, &a)).contains("account one still uses"));
+        for n in ["one", "two"] { remove_profile(&ctx, n, false).unwrap(); }
+        assert!(ctx.registry().unwrap().routes.is_empty());
+        for id in [&a, &b] { provider_remove(&ctx, id).unwrap(); }
+        assert!(clean(&ctx) && key(&a).is_none());
     }
 
     #[test]

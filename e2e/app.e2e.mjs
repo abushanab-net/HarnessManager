@@ -698,7 +698,7 @@ try {
     assert.equal(await tabs(), null, 'no tabs on Today');
     // Library from the rail: its first tab, the tabs under the page's one head ("Library")
     await click('[data-testid=nav-library]');
-    await waitFor(async () => (await tabs()) === 'MCP servers*|Skills|System prompts|Apps|API keys & routing', 'Library opened on MCP servers, with its five tabs');
+    await waitFor(async () => (await tabs()) === 'MCP servers*|Skills|System prompts|Apps|Connections', 'Library opened on MCP servers, with its five tabs');
     await hasText('[data-testid=page-title]', 'Library');
     assert.equal(await exec('return document.title'), 'MCP servers · Harness Manager', 'the window is named after the tab');
     assert.equal(await exec("return document.querySelector('aside.rail a.active').dataset.testid"), 'nav-library', 'Library is lit');
@@ -759,8 +759,10 @@ try {
 
   await test('add a Claude account: in-app sign-in with a pasted code, then plan and limits', async () => {
     await click('[data-testid=add-account]');
+    await click('[data-testid=add-tool-claude]');
     await type('[data-testid=add-name]', 'work-max');
     await type('[data-testid=add-email]', 'alex@example.com');
+    await click('[data-testid=add-advanced] summary');
     await hasText('[data-testid=add-cli]', 'hrm add work-max --email alex@example.com');
     await shot('02-add-account');
     await click('[data-testid=add-create]');
@@ -797,6 +799,7 @@ try {
     const fakeLogins = () => Number(execFileSync('powershell', ['-NoProfile', '-Command',
       `@(Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${path.join(bin, 'claude.exe')}' }).Count`], { encoding: 'utf8' }).trim());
     await click('[data-testid=add-account]');
+    await click('[data-testid=add-tool-claude]');
     await type('[data-testid=add-name]', 'cancel-me');
     await click('[data-testid=add-create]');
     await $('[data-testid=login-code]');
@@ -1074,10 +1077,18 @@ try {
 
   await test('add an API-key account', async () => {
     await click('[data-testid=add-account]');
-    await click('[data-testid=kind-api_key]');
+    await click('[data-testid=add-tool-claude]');
+    await click('[data-testid=kind-key]');
     await type('[data-testid=add-name]', 'team-ci');
     await type('[data-testid=add-key]', 'sk-ant-e2e');
+    // kept to this account: no connection is made of it. The made-up key fails its test, and nothing is added until it is told to
+    await click('[data-testid=add-keep]');
     await click('[data-testid=add-create]');
+    await hasText('[data-testid=add-refused]', 'Nothing was added');
+    assert.ok(!JSON.parse(hrm('list', '--json')).some((p) => p.name === 'team-ci'), 'a refused key adds no account');
+    await click('[data-testid=add-untested]');
+    await click('[data-testid=login-done]');
+    assert.deepEqual(JSON.parse(hrm('provider', 'list', '--json')), []);
     await hasText('[data-testid=row-team-ci]', 'API key');
     hrm('run', 'team-ci');
     assert.equal(lastRun('team-ci').ANTHROPIC_API_KEY, 'sk-ant-e2e');
@@ -1086,9 +1097,12 @@ try {
   await test('the line a tool names itself with: replaced in the add dialog, removed on the account page, and the account then goes through the router', async () => {
     await nav('#accounts');
     await click('[data-testid=add-account]');
-    await click('[data-testid=kind-api_key]');
+    await click('[data-testid=add-tool-claude]');
+    await click('[data-testid=kind-key]');
     await type('[data-testid=add-name]', 'team-plain');
     await type('[data-testid=add-key]', 'sk-ant-e2e');
+    await click('[data-testid=add-keep]');
+    await click('[data-testid=add-advanced] summary');
     await select('[data-testid=ad-intro-mode]', 'replace');
     // nothing typed: said in the dialog, and nothing is created
     await click('[data-testid=add-create]');
@@ -1096,6 +1110,8 @@ try {
     await type('[data-testid=ad-intro]', 'You are a coding assistant.');
     await shot('02c-add-account-intro');
     await click('[data-testid=add-create]');
+    await click('[data-testid=add-untested]');
+    await click('[data-testid=login-done]');
     await hasText('[data-testid=row-team-plain]', 'API key');
     assert.equal(JSON.parse(hrm('show', 'team-plain', '--json')).intro, 'You are a coding assistant.');
     // the tool gets the router's address and token, never the key
@@ -1586,7 +1602,7 @@ try {
     await click('[data-testid=group-claude] [data-act=acct-fold]');
     await $('[data-testid=row-claude-main]');
     await click('[data-testid=add-account]');
-    await $('.modal-card .kind-pick-card.active');
+    await $('.modal-card .aa-tool');
     await exec("document.querySelector('[data-act=dialog-close]').click()");
     await nav('#session?profile=claude-main&id=s-main-1');
     await $('[data-testid=chat]');
@@ -1641,7 +1657,7 @@ try {
       '#session?profile=claude-main&id=s-main-1': ['Longhorn backup target for staging', 'Conversation'],
       '#computers': ['Computers', 'How your computers sync'],
       '#usage': ['Usage', 'Tokens per day', 'By project', 'By account', 'By model'],
-      '#library?tab=routes': ['Library', 'Local router', 'Routes', 'Providers', 'Recent requests through the router'],
+      '#library?tab=routes': ['Library', 'Local router', 'Routes', 'Connections', 'Recent requests through the router'],
       '#library?tab=mcp': ['Library', 'Write to each tool'], '#library?tab=skills': ['Library', 'Installed'], '#library?tab=prompts': ['Library', 'The file now'],
       '#library?tab=apps': ['Library', 'Installed', 'Harness Manager'],
       '#settings':['Settings', 'Appearance'], '#settings?tab=limits': ['Settings', 'Limits'], '#settings?tab=backups': ['Settings', 'Backups'], '#settings?tab=archive': ['Settings', 'Session archive'],
@@ -1832,6 +1848,41 @@ try {
     await hasText('[data-testid=row-capped]', '$5.00 daily cap');
     await shot('10b-accounts-cap');
     hrm('remove', 'capped');
+  });
+
+  await test('add an account on a server of your own: it is asked for its models, the account and its connection are saved together, and removing them leaves nothing', async () => {
+    const asked = [];
+    const own = http.createServer((q, s) => {
+      asked.push(`${q.method} ${q.url} ${q.headers.authorization || 'no key'}`);
+      s.writeHead(q.url === '/v1/responses' ? 404 : 200, { 'content-type': 'application/json' });
+      s.end(q.url === '/v1/models' ? '{"data":[{"id":"qwen-e2e"}]}' : '{"choices":[{"message":{"content":"ok"}}]}');
+    });
+    await new Promise((ok) => own.listen(0, '127.0.0.1', ok));
+    const list = () => JSON.parse(fs.readFileSync(path.join(data, 'profiles.json'), 'utf8'));
+    try {
+      await nav('#accounts');
+      await click('[data-testid=add-account]');
+      await click('[data-testid=add-tool-claude]');
+      await click('[data-testid=kind-server]');
+      await type('[data-testid=add-server]', `http://127.0.0.1:${own.address().port}`);
+      await page.keyboard.press('Tab');
+      await hasText('[data-testid=add-answer]', 'with 1 model. No key needed.');
+      await type('[data-testid=add-model]', 'qwen-e2e');
+      await type('[data-testid=add-name]', 'own-server');
+      await shot('02d-add-account-server');
+      await click('[data-testid=add-create]');
+      await hasText('[data-testid=login-status]', 'qwen-e2e answered in');
+      await click('[data-testid=login-done]');
+      await hasText('[data-testid=row-own-server]', '127.0.0.1');
+      assert.ok(asked.includes('POST /v1/chat/completions no key'), 'tested as the router asks it: ' + asked);
+      const p = list().profiles.find((x) => x.name === 'own-server'), r = list().routes.find((x) => x.id === p.route), c = list().providers.find((x) => x.id === r.providers[0]);
+      assert.deepEqual([p.kind, r.auto, c.no_key, c.models], ['routed', true, true, ['qwen-e2e']]);
+      hrm('remove', 'own-server', '--delete-home');
+      assert.ok(!list().routes.some((x) => x.id === p.route), 'its route goes with it');
+      hrm('provider', 'remove', c.id);
+    } finally { own.close(); }
+    await nav('#home');
+    await nav('#accounts');
   });
 
   // ---------- Accounts and the page of one account, as the 1.10 drawing (docs/project-review-2026-11/mockups/a-accounts.html) ----------
@@ -2173,9 +2224,10 @@ try {
   await test('add account: nothing in the dialog is under 12 px, and every control is at least 28 px tall', async () => {
     await nav('#accounts');
     await click('[data-testid=add-account]');
-    for (const kind of ['subscription', 'api_key', 'routed']) {
+    await click('[data-testid=add-tool-claude]');
+    for (const kind of ['plan', 'key', 'server']) {
       await click(`[data-testid=kind-${kind}]`);
-      await $(`[data-testid=kind-${kind}].active`);
+      await $(`.aa-how.on > [data-testid=kind-${kind}]`);
       const d = await exec(`const card = document.querySelector('.modal-card'), small = [], low = []; let read = 0;
         for (const el of card.querySelectorAll('*')) {
           const r = el.getBoundingClientRect();
@@ -2184,10 +2236,10 @@ try {
           if (el.matches('button, input, select') && r.height < 28) low.push(Math.round(r.height) + 'px ' + (el.dataset.testid || el.className || el.id));
         }
         return { small, low, read, title: getComputedStyle(card.querySelector('.modal-head h2')).fontSize, field: getComputedStyle(card.querySelector('#ad-name')).fontSize };`);
-      assert.ok(d.read > 20, kind + ': the dialog was measured');
+      assert.ok(d.read > 12, kind + ': the dialog was measured');
       assert.deepEqual(d.small, [], kind + ': text under 12 px');
       assert.deepEqual(d.low, [], kind + ': controls under 28 px');
-      assert.deepEqual([d.title, d.field], ['16px', '14px'], kind + ': on the type scale (its title the section size, 16; what is typed the body size, 14): ' + [d.title, d.field]);
+      assert.deepEqual([d.title, d.field], ['19px', '13.5px'], kind + ': the title and the fields of every other dialog: ' + [d.title, d.field]);
     }
     await click('.dlg .dh [data-act=dialog-close]');
   });
@@ -2723,7 +2775,7 @@ try {
         head: [...document.querySelectorAll('.page-head .actions .btn')].map((b) => b.textContent.trim() + (b.classList.contains('primary') ? ' (primary)' : b.classList.contains('tonal') ? ' (tonal)' : '')), cols: [...document.querySelectorAll('.acct-cols > *')].map((l) => l.textContent.replace(/\\s+/g, ' ').trim()) };`);
     const before = await rowOf();
     assert.deepEqual([before.cells, before.acts, before.spark, before.height, before.cols], [5, ['Start', '⋯'], false, true, ['Account', 'Limits, % left: week, model, 5 h', 'Week resets', 'What to expect', 'Action. By toolSoonest']], 'the roster\'s row: the account, its limits, what to expect, its actions: ' + JSON.stringify(before));
-    assert.deepEqual(before.head, ['Start in a folder…', 'API keys & routing', 'Add account (tonal)'], 'the head: Start in a folder…, the way to API keys & routing, and Add account in the tonal form (the one primary is New session in the top bar)');
+    assert.deepEqual(before.head, ['Start in a folder…', 'Connections', 'Add account (tonal)'], 'the head: Start in a folder…, the way to Connections, and Add account in the tonal form (the one primary is New session in the top bar)');
     // the row's menu, to compare with the pane's
     await click('[data-testid=menu-codex-main]');
     await $('.menu.acct-menu');
@@ -5069,6 +5121,7 @@ description: Bulk skill ${i}
   await test('the Claude sign-in dialog is drawn again only when what it shows changes', async () => {
     await nav('#accounts');
     await click('[data-testid=add-account]');
+    await click('[data-testid=add-tool-claude]');
     await type('[data-testid=add-name]', 'steady-me');
     await click('[data-testid=add-create]');
     try {
@@ -5248,10 +5301,10 @@ description: Bulk skill ${i}
     assert.equal(await exec('return document.activeElement.dataset.testid'), 'palette-open');
     // a dialog is modal: Ctrl K leaves it as it is
     await click('[data-testid=add-account]');
-    await $('[data-testid=add-name]');
+    await $('[data-testid=add-tool-claude]');
     await page.keyboard.press('Control+k');
     await sleep(200);
-    assert.ok(await exec("return !!document.querySelector('[data-testid=add-name]') && !document.querySelector('[data-testid=palette]')"), 'no palette over a dialog');
+    assert.ok(await exec("return !!document.querySelector('[data-testid=add-tool-claude]') && !document.querySelector('[data-testid=palette]')"), 'no palette over a dialog');
     await page.keyboard.press('Escape');
     // "/" moves to the page's filter when no field has the keys, and is not typed; in a field it is a character
     await exec("document.activeElement.blur(); document.getElementById('sheet').focus()");

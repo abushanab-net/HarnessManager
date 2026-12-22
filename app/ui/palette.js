@@ -29,7 +29,7 @@ const navIcon = (id) => icon(NAV[id] || id);
 // ---------- what it lists ----------
 // the six destinations of the rail, in its order: the "Go to" list with nothing typed
 const PAGES = [['home', 'What waits for you, what runs now, where you left off'], ['usage', 'Tokens and cost by day, account and model'], ['sessions', "Every tool's sessions"], ['projects', 'Your pinned projects, and every project with its tokens'], ['accounts', 'Limits and the state of each account'],
-  ['library', 'MCP servers, skills, system prompts, apps and routing'], ['settings', 'Theme, limits, updates, backups']];
+  ['library', 'MCP servers, skills, system prompts, apps and connections'], ['settings', 'Theme, limits, updates, backups']];
 // the pages inside them and beside them, found by typing: Library's tabs, Projects, Computers, the CLI reference
 const TAB_DESC = { mcp: 'shared with every tool', skills: 'shared with every tool', prompts: "each tool's instructions file", apps: 'the tools and their versions', routes: 'providers, routes, the router' };
 const MORE = [['computers', 'Pairing, the hub and sync'], ['cli', 'The hrm commands']];
@@ -58,14 +58,14 @@ function build() {
   for (const a of accts) if (a.needsLogin) act(toolIcon(a.tool, 18), 'Log in ' + a.name, `${label(a.tool)}, ${a.p.identity.needs_login ? 'login expired' : 'not logged in'}`, 'login', { name: a.id });
   act(SIGN.plus, 'New session', 'pick the folder and the account', 'session-new');
   for (const p of withRoot) if (p !== recent) inProject(p, false);
-  act(SIGN.plus, 'Add account', 'a subscription, an API key or a routed account', 'add-account');
+  act(SIGN.plus, 'Add account', 'a sign-in, an API key or your own server', 'add-account');
   act(navIcon('computers'), 'Pair a computer…', 'Computers', 'pair');
   if (syncOn(pcs)) act(navIcon('computers'), 'Sync now', 'with your other computers', 'computers-now');
   act(navIcon('settings'), 'Back up now', 'Settings › Backups', 'backup-now');
   act(SIGN.refresh, 'Refresh limits', 'read usage and limits now', 'refresh-now');
   act(navIcon('settings'), 'Check for updates', 'Harness Manager, Settings › Updates', 'self-check');
   act(icon('box'), 'Check for tool updates', 'Library › Apps', 'apps-check');
-  act(icon('key'), st.router && st.router.running ? 'Stop router' : 'Start router', 'Library › API keys & routing', st.router && st.router.running ? 'router-stop' : 'router-start');
+  act(icon('key'), st.router && st.router.running ? 'Stop router' : 'Start router', 'Library › Connections', st.router && st.router.running ? 'router-stop' : 'router-start');
   act(navIcon('settings'), 'Find tools again', 'Settings › Maintenance', 'detect');
   act(navIcon('settings'), 'Archive now', 'old sessions, Settings › Session archive', 'archive-now');
   act(navIcon('settings'), 'Open log', 'Settings › Log', 'log-open');

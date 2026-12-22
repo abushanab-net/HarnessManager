@@ -96,7 +96,7 @@ computer's journal until it is updated.
 ### KL-29. A computer on an older version keeps listing sessions under their former project
 
 **What happens.** Project merges, and a session's move to another project, reach your other computers. A computer on
-version 1.26.0 or older ignores both: it lists a session under its new project only after the session's next message.
+version 1.27.0 or older ignores both: it lists a session under its new project only after the session's next message.
 Sessions that such a computer filed under a deleted worktree's folder stay there until it is updated.
 
 **Workaround today.** Update Harness Manager on every computer that syncs.

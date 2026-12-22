@@ -26,6 +26,19 @@ How it is kept:
 - A session whose project changes is listed under the new project on your other computers too, without waiting for its next message.
 - The sessions of a deleted worktree or clone stay in their repository's project.
 
+## 1.27.0 - 2026-12-22
+
+### Changes
+
+- Add account now goes in three steps: pick the tool, choose how it connects (sign in, an API key, or your own server), then sign in or test it. The name is filled in for you.
+- An API key you add with an account is saved as a connection your other tools can pick too, unless you keep it to that one account.
+- Your own model server can be added by its address alone: it is asked for its models, and needs no key when it takes none. On the command line, `hrm provider add --no-key`.
+- An account can have backups, tried in the order you set, without making a route first. On the command line, `hrm add --connection`, more than once for backups.
+- A new account's key or server is tested before anything is saved, and a test or a step that fails leaves nothing behind.
+- A sign-in you cancel can be tried again, finished later, or the new account removed, and signing in with another email than you expected now asks what to do.
+- API keys & routing is now Connections, and shows which accounts use each one. Saving over an existing connection warns you first.
+- The model of an account that uses a connection can be changed in its settings.
+
 ## 1.26.0 - 2026-12-22
 
 ### Changes
