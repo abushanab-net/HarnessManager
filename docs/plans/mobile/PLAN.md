@@ -222,7 +222,9 @@ POST /c1/actions
   owns its terminal and its hooks say a turn runs or a request waits (at an idle prompt Ctrl+C exits Codex and asks
   Claude Code to exit), and it names and consumes the state version, so a second tap on the same screen is
   `expired`. Nothing is killed, and a session Harness Manager did not start in its own terminal is never touched.
-  Codex and the other tools report no state yet, so today only a Claude Code run is offered Stop.
+  Only a Claude Code run is offered Stop. No hook reports an interrupt made in the terminal, so its log is read first:
+  one that ends with an interrupt is at its prompt, and the Stop is refused. Codex reports its turns now, but not that
+  one was interrupted, and Ctrl+C at its prompt ends it: a phone is told to stop it at the computer.
 - Every item of `GET /c1/sessions` carries `actions` (`reply`, `stop`), each with the reason when this phone may
   not. The desktop's own Reply and Stop and `hrm reply` / `hrm stop` are unchanged.
 - The origin rechecks grant, run, request and state version immediately before it acts, serialises actions per run,

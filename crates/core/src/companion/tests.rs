@@ -1213,7 +1213,7 @@ fn a_phones_stop_reaches_only_an_owned_terminal_with_a_turn_running_and_only_onc
     ctx.db.with(|c| Ok(c.execute("update run_state set state = 'done' where run = ?", [&run])?)).unwrap();
     let r = stop(&p, &run, v + 1, "st-5");
     assert_eq!((r.status, r.detail.as_str(), dispatched()), (Status::Unavailable, super::actions::AT_PROMPT, before + 1));
-    assert_eq!(super::actions::no_stop(true, "waiting"), None, "a request that waits is a turn to stop");
+    assert_eq!(super::actions::no_stop("claude", true, "waiting"), None, "a request that waits is a turn to stop");
     // Stop needs Control and not Transcripts: that a session runs is a summary
     ctx.db.with(|c| Ok(c.execute("update run_state set state = 'working' where run = ?", [&run])?)).unwrap();
     crate::phones::set_grants(&ctx, &p.id, &json!({"transcripts": false})).unwrap();
@@ -1233,6 +1233,42 @@ fn a_phones_stop_reaches_only_an_owned_terminal_with_a_turn_running_and_only_onc
     let (run, ask, v) = waiting(&ctx, 60_000);
     let r = super::actions::act(&ctx, &enrolled(&ctx, true), &answer(&run, &ask, v, "st-8")).unwrap();
     assert_eq!(r.status, Status::Accepted, "answers are not affected");
+}
+
+/// The person pressed Esc in the terminal: no hook says so, and a phone still shows the turn running. Its Stop would
+/// be a Ctrl+C at the prompt, which can close the tool: Claude Code's log tells, and Codex takes no Stop from a phone.
+#[test]
+fn a_phones_stop_after_an_interrupt_at_the_terminal_reaches_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+    claude_account(&ctx);
+    let p = enrolled(&ctx, true);
+    let cwd = t.path().join("p");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = session_file(&ctx, &cwd, "s-int", "hello");
+    let (run, v) = working(&ctx);
+    let set = |state: &str, ts: i64| ctx.db.with(|c| Ok(c.execute("update run_state set profile = 'claude-main', session_id = 's-int', state = ?2, ts = ?3 where run = ?1", params![run, state, ts])?)).unwrap();
+    let add = |v: Value| { use std::io::Write; writeln!(std::fs::OpenOptions::new().append(true).open(&log).unwrap(), "{v}").unwrap() };
+    let stop = |v: i64, id: &str| super::actions::act(&ctx, &p, &act_now(ActionKind::Stop, &run, v, id, json!({}))).unwrap();
+    set("working", now_ms());
+    add(json!({"type": "user", "timestamp": chrono::Utc::now().to_rfc3339(), "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}));
+    add(json!({"type": "last-prompt", "lastPrompt": "hello"}));
+    let r = stop(v, "in-1");
+    assert_eq!((r.status, r.detail.as_str()), (Status::Unavailable, super::actions::AT_PROMPT));
+    let state = || crate::hooks::runs(&ctx).unwrap().into_iter().find(|r| r.run == run).unwrap().state;
+    assert_eq!(state(), "done", "and it is shown so from then on");
+    // the next prompt was just sent and is not in the log yet: a turn runs, so the Stop goes to the terminal
+    set("working", now_ms() + 60_000);
+    let r = stop(v + 1, "in-2");
+    assert_ne!(r.detail, super::actions::AT_PROMPT, "{r:?}");
+    assert_eq!(state(), "working");
+    // Codex: never from a phone, and the list says so
+    ctx.db.with(|c| Ok(c.execute("update run_state set harness = 'codex' where run = ?", [&run])?)).unwrap();
+    let before = dispatched();
+    let r = stop(v + 2, "in-3");
+    assert_eq!((r.status, r.detail.as_str(), dispatched()), (Status::Unavailable, super::actions::CODEX, before));
+    let r = crate::hooks::runs(&ctx).unwrap().into_iter().find(|r| r.run == run).unwrap();
+    assert_eq!(super::session_actions(&p, &crate::model::SessionMeta::default(), Some(&r)).stop.reason.as_deref(), Some(super::actions::CODEX));
 }
 
 /// A phone's reply is a message to its session, sent as `hrm tell` sends one and marked as the owner's, through the
