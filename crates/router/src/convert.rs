@@ -146,6 +146,12 @@ pub fn failure(resp: &Value) -> Option<String> {
     resp["choices"][0].is_null().then(|| "the reply has no choices".into())
 }
 
+/// The error a stream's chunk reports, as an object or a plain string, or as finish_reason "error".
+pub fn stream_error(chunk: &Value) -> Option<String> {
+    if !chunk["error"].is_null() { return failure(chunk); }
+    (chunk["choices"][0]["finish_reason"] == "error").then(|| "the provider reported an error".into())
+}
+
 /// OpenAI Chat Completions response -> Anthropic Messages response.
 pub fn openai_to_anthropic(resp: &Value, model: &str) -> Value {
     let choice = &resp["choices"][0];
@@ -194,7 +200,7 @@ fn sse(event: &str, data: Value) -> String { format!("event: {event}\ndata: {dat
 pub struct StreamConv {
     model: String,
     /// False until the first event of an answer went out.
-    pub started: bool,
+    started: bool,
     open: Option<usize>,
     /// "text" or "thinking" when the open block is one of those
     open_kind: &'static str,
@@ -209,13 +215,15 @@ pub struct StreamConv {
     pub output_tokens: i64,
     pub cache_read: i64,
     done: bool,
+    /// The provider said why it stopped: without that, or [DONE], the end of the stream is a cut-off.
+    pub stopped: bool,
     /// An error the provider reported inside the stream; the relay ends the answer with an error event.
     pub error: Option<String>,
 }
 
 impl StreamConv {
     pub fn new(model: &str) -> Self {
-        StreamConv { model: model.into(), started: false, open: None, open_kind: "", next: 0, tools: vec![], stop: "end_turn".into(), input_tokens: 0, output_tokens: 0, cache_read: 0, done: false, error: None }
+        StreamConv { model: model.into(), started: false, open: None, open_kind: "", next: 0, tools: vec![], stop: "end_turn".into(), input_tokens: 0, output_tokens: 0, cache_read: 0, done: false, stopped: false, error: None }
     }
 
     fn start(&mut self, out: &mut Vec<String>, id: &str) {
@@ -264,9 +272,7 @@ impl StreamConv {
         let mut out = vec![];
         if self.done { return out; }
         // OpenRouter and others report a provider failure mid-stream as an error chunk or finish_reason "error"
-        let failed = chunk["choices"][0]["finish_reason"] == "error";
-        if chunk["error"].is_object() || failed {
-            let msg = chunk["error"]["message"].as_str().unwrap_or("the provider reported an error").to_string();
+        if let Some(msg) = stream_error(chunk) {
             self.error = Some(msg);
             self.done = true;
             return out;
@@ -303,6 +309,7 @@ impl StreamConv {
         }
         if let Some(f) = choice["finish_reason"].as_str() {
             self.stop = stop_reason(f).into();
+            self.stopped = true;
         }
         out
     }
@@ -311,6 +318,7 @@ impl StreamConv {
         let mut out = vec![];
         if self.done { return out; }
         self.done = true;
+        self.stopped = true;
         self.start(&mut out, "hrm");
         self.flush_tools(&mut out);
         self.close(&mut out);
@@ -333,6 +341,18 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(c.error.as_deref(), Some("upstream overloaded"));
         assert!(c.finish().is_empty(), "no message_stop after an error");
+    }
+
+    #[test]
+    fn an_error_given_as_a_string_ends_the_stream_and_an_end_without_a_reason_is_told_apart() {
+        let mut c = StreamConv::new("m");
+        assert!(c.feed(&json!({"error": "overloaded"})).is_empty());
+        assert_eq!(c.error.as_deref(), Some("\"overloaded\""));
+        let mut c = StreamConv::new("m");
+        c.feed(&json!({"error": null, "choices": [{"delta": {"content": "Half"}, "finish_reason": null}]}));
+        assert!(c.error.is_none() && !c.stopped);
+        c.feed(&json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}));
+        assert!(c.stopped);
     }
 
     #[test]

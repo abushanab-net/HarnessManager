@@ -64,7 +64,7 @@ The phone needs no setting of its own. It reads the relay's address from its com
 
 ## The published image, and the home cluster
 
-A release tag `vX.Y.Z` publishes `ghcr.io/abushanab-net/hrm-push-relay:X.Y.Z` and `latest` from the release workflow, built from this Dockerfile on the home office runners. Nothing in the image is secret. To build it by hand from the repository root: `docker build -f deploy/push-relay/Dockerfile -t ghcr.io/abushanab-net/hrm-push-relay:dev .`
+A release tag `vX.Y.Z` publishes `ghcr.io/abushanab-net/hrm-push-relay:X.Y.Z` from the release workflow (`latest` moves once the release is published), built from this Dockerfile on the home office runners. Nothing in the image is secret. To build it by hand from the repository root: `docker build -f deploy/push-relay/Dockerfile -t ghcr.io/abushanab-net/hrm-push-relay:dev .`
 
 On Kubernetes the relay is one Deployment with exactly one replica (`strategy: Recreate`), because the replay window and the rate limits live in that one process and its SQLite file:
 
@@ -103,4 +103,4 @@ Keep keys outside the repository and readable by the container's UID/GID 65532. 
 
 SQLite persists only the random handle, platform and device token. The relay derives each handle's secret with HMAC-SHA256 under the signing key. Run one instance per database so one replay and rate-limit window covers every wake.
 
-Registering the same device token rotates its handle and secret. The device's wake limit survives rotation. At 10,000 registrations the relay returns 429 for a new token and still allows rotation and removal. An upgrade retains the newest handle for each token. An older database already over capacity can shrink or rotate its existing registrations. Failed signatures are limited to 30 per minute per in-memory bucket, shared by signed wakes and deletions.
+Registering the same device token rotates its handle and secret. The device's wake limit survives rotation. At 10,000 registrations the relay first drops those made more than 7 days ago that no push ever reached. If there are none, it returns 429 for a new token and still allows rotation and removal. An upgrade retains the newest handle for each token. An older database already over capacity can shrink or rotate its existing registrations. Failed signatures are limited to 30 per minute per in-memory bucket, shared by signed wakes and deletions. A right signature is accepted whatever the bucket holds.

@@ -522,8 +522,8 @@ data, set `HRM_HOME` and `HRM_PROFILES_HOME` to empty folders and `HRM_CRED_PREF
 changes more than documentation. On Windows it builds once, then runs the Rust tests and the UI tests (with the
 three across-computers switches) at the same time; on macOS and Linux it runs the tests of `hrm-core` and the
 hub. The jobs run on the project's self-hosted runners, named by the `RUNNER_*` repository variables; a missing
-variable fails the job. Pull requests from forks run on GitHub's own runners, so outside code never runs on the
-project's machines. Before a release, the commit that sets the version gives it an entry in
+variable fails the job. Pull requests from forks run on GitHub's own runners, and wait for the owner's approval.
+Before a release, the commit that sets the version gives it an entry in
 [CHANGELOG.md](CHANGELOG.md) (the file says how): the app shows those entries after the update, and a test
 fails when the version has none. To release, tag a commit on `develop` (`git tag v1.0.1; git push origin v1.0.1`):
 `.github/workflows/release.yml` runs `ci.yml` first and builds nothing unless it passes. It then builds

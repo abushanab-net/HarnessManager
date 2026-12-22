@@ -353,7 +353,7 @@ the hub and pulls the others', with presence, transcripts and rendezvous address
 Chunks, presence and transcripts are sealed with the ring key, a 32-byte secret shared by the owner's computers
 (carried in the pairing payload, or typed as the recovery key), so the hub stores what it cannot read; the
 signed device records are plain. Each request carries a bearer token: the admin token for the first join, a
-per-computer token minted at join and stored hashed after that. While the app runs, `hub::watch` keeps the
+per-computer token minted at join and stored hashed after that; it is checked before a request's body is read. While the app runs, `hub::watch` keeps the
 hub's events socket open and runs a round on each change, with a round every 30 s as the fallback. The service
 keeps SQLite at `<data>/hub.db` and the bytes under `<data>/blobs/` (`crates/hub/src/lib.rs`); its settings come
 from `HUB_ADMIN_TOKEN`, `HUB_DATA`, `HUB_BIND`, `HUB_MAX_BLOB_MB` and `HUB_RETAIN_MB` (`main.rs`).
@@ -495,16 +495,22 @@ one running (`selfupdate::since`), and the window shows them once.
 The Windows job builds once and runs the Rust tests and the UI suite in parallel; the macOS job checks the
 workspace builds and runs the tests of `hrm-core` and `hrm-hub`; the Linux job runs the same tests. Each job runs
 on a self-hosted runner named by a `RUNNER_*` repository variable and fails when the variable is missing; a pull
-request from a fork runs on GitHub-hosted runners instead, so outside code never runs on the project's machines.
+request from a fork runs on GitHub-hosted runners instead. A pull request can change that line of its own copy of the
+workflow, so what keeps outside code off the project's machines is set on GitHub: every run of an outside contributor
+waits for approval (read a change to `.github/` before approving it), and the runner groups should admit only this
+repository's own workflows. `RUNNER_MAC` can name another Mac for these jobs than the one that signs releases.
 
 `.github/workflows/release.yml` starts on a `vX.Y.Z` tag. It calls `ci.yml` first; only when that passes does it
 create a draft release and build Windows x64, Windows ARM64 (cross-compiled, allowed to fail), macOS (`.app`,
 then a `.dmg` made with `hdiutil`) and Linux (AppImage and deb) one after the other, because each build rewrites
 the release's `latest.json`. The version is taken from the tag and the updater files are signed. `CHANGELOG.md`
 must hold that version's entry before the tag: `the_changelog_has_the_version_being_built` fails in `ci.yml`
-otherwise, and nothing is built. The hub's Docker image goes to `ghcr.io` from the `homek8-general` runner. The
-release is then published with its `latest.json`, and all but the newest 2 releases are deleted (their tags
-stay). When a build fails or is cancelled, the draft is deleted.
+otherwise, and nothing is built. The builds start from a clean checkout. The Docker images of the hub and the
+push relay go to `ghcr.io` from the `homek8-general` runner under the version only. The release is then
+published with its `latest.json`, and all but the newest 2 releases are deleted (their tags stay). When a build
+fails or is cancelled, the draft is deleted. After the release is out, the `images` job puts the digest of each
+image on it (`image-hub.digest`, `image-relay.digest`) and moves `latest` to them; the edge server runs only the
+image a release names (`deploy/edge/hrm-deploy.sh`).
 
 ## Rules every change keeps
 
