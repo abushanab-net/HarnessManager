@@ -101,6 +101,35 @@ mod keep_tests {
     }
 
     #[test]
+    fn an_imported_backup_is_checked_first_kept_as_it_is_and_stays_out_of_the_sync_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let mut ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        ctx.settings.sync_mode = "folder".into();
+        ctx.settings.sync_folder = shared.display().to_string();
+        create(&ctx, "Manual").unwrap();
+        let there = || list_in(&folder_dir(&ctx).unwrap()).into_iter().map(|b| b.label).collect::<Vec<_>>();
+        let files = || std::fs::read_dir(dir(&ctx)).unwrap().count();
+        let from = t.path().join("from.zip");
+        // not a zip, a zip of something else, and a backup whose settings do not parse: nothing is kept
+        std::fs::write(&from, "a letter").unwrap();
+        assert!(import(&ctx, &from).unwrap_err().to_string().contains("not a zip"));
+        zip_of(&from, &[("letter.txt", "x")]);
+        assert!(import(&ctx, &from).unwrap_err().to_string().contains("no profiles.json"));
+        zip_of(&from, &[("profiles.json", "{}"), ("settings.json", "{")]);
+        assert!(import(&ctx, &from).unwrap_err().to_string().contains("settings are not valid"));
+        assert_eq!((files(), there()), (1, vec!["Manual".to_string()]));
+        zip_of(&from, &[("profiles.json", "{}"), ("settings.json", r#"{"theme": "dark"}"#)]);
+        let b = import(&ctx, &from).unwrap();
+        assert_eq!((b.label.as_str(), files()), ("Imported", 2));
+        assert_eq!(std::fs::read(dir(&ctx).join(&b.name)).unwrap(), std::fs::read(&from).unwrap());
+        assert_eq!(there(), ["Manual"], "a file from elsewhere is not this computer's backup there");
+        restore(&ctx, &b.name).unwrap();
+        assert!(there().contains(&"Before restore".to_string()), "the state before is");
+    }
+
+    #[test]
     fn a_restore_neither_turns_the_archive_on_nor_takes_back_an_account_left_out() {
         let t = tempfile::tempdir().unwrap();
         let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
@@ -424,12 +453,15 @@ pub fn create_now(ctx: &Ctx, label: Option<&str>, transcripts: Option<bool>) -> 
     Ok((create_with(ctx, label.unwrap_or("Manual"), with)?, with))
 }
 
-pub fn create_with(ctx: &Ctx, label: &str, with_transcripts: bool) -> Result<Backup> {
-    let label = clean_label(label)?;
+/// A file name for a backup made now; two in the same second get different ones.
+fn new_name(ctx: &Ctx, label: &str) -> String {
     let mut at = now_ms();
-    // two in the same second get different names
-    while dir(ctx).join(file_name(at, &label)).exists() { at += 1000; }
-    let name = file_name(at, &label);
+    while dir(ctx).join(file_name(at, label)).exists() { at += 1000; }
+    file_name(at, label)
+}
+
+pub fn create_with(ctx: &Ctx, label: &str, with_transcripts: bool) -> Result<Backup> {
+    let name = new_name(ctx, &clean_label(label)?);
     write_zip(ctx, &dir(ctx).join(&name), with_transcripts)?;
     crate::log::info(&format!("backup made: {name}"));
     // a copy beside the journal, so a fresh computer finds it; a folder out of reach does not fail the backup
@@ -532,26 +564,46 @@ pub fn rename(ctx: &Ctx, name: &str, label: &str) -> Result<String> {
     Ok(to)
 }
 
+/// What a restore puts back from a backup, read and checked: the account list, the settings, the saved state. A list
+/// that does not parse is not written over the one in use.
+fn parts(zip_path: &Path) -> Result<(crate::registry::Registry, Option<crate::ctx::Settings>, Value)> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path).with_context(|| format!("open {}", zip_path.display()))?)
+        .context("not a Harness Manager backup (not a zip)")?;
+    let mut text = |name: &str| entry_text(&mut z, name);
+    let reg = text("profiles.json")?.context("not a Harness Manager backup: it has no profiles.json")?;
+    let reg = crate::registry::Registry::from_text(&reg).context("the backup's account list is not valid")?;
+    let settings = text("settings.json")?.map(|s| serde_json::from_str(&s).context("the backup's settings are not valid")).transpose()?;
+    let state = match text("state.json")? { Some(s) => serde_json::from_str(&s).with_context(|| damaged("state.json"))?, None => json!({}) };
+    Ok((reg, settings, state))
+}
+
+/// A backup file from elsewhere, kept with the others as "Imported", for `restore` to put back. Checked first: a file
+/// that is not a backup is not kept. It is not this computer's history, so none of it goes into the sync folder; the
+/// backup `restore` makes of the state before does.
+pub fn import(ctx: &Ctx, from: &Path) -> Result<Backup> {
+    parts(from)?;
+    let (d, name) = (dir(ctx), new_name(ctx, "Imported"));
+    std::fs::create_dir_all(&d)?;
+    let tmp = d.join(format!("{name}.part"));
+    if let Err(e) = std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, d.join(&name))) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("copy {}", from.display()));
+    }
+    list(ctx).into_iter().find(|b| b.name == name).context("backup not found after copying it")
+}
+
 /// Put a backup back: the account list, settings, ledger and saved state, and the skill folders that are
 /// missing from the store (folders still there are left as they are). The state before is backed up first.
 /// Returns what was put back. The settings take effect when the context is opened again; who this computer is and
 /// how it syncs and archives stay as they are: a backup from another computer must not make this one a copy of it.
 pub fn restore_file(ctx: &Ctx, zip_path: &Path) -> Result<Value> {
-    let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path).with_context(|| format!("open {}", zip_path.display()))?)
-        .context("not a Harness Manager backup (not a zip)")?;
-    let mut text = |name: &str| entry_text(&mut z, name);
-    let reg_text = text("profiles.json")?.context("not a Harness Manager backup: it has no profiles.json")?;
-    // a list that does not parse is not written over the one in use
-    let mut reg = crate::registry::Registry::from_text(&reg_text).context("the backup's account list is not valid")?;
-    let settings = text("settings.json")?;
-    let state: Value = match text("state.json")? { Some(s) => serde_json::from_str(&s).with_context(|| damaged("state.json"))?, None => json!({}) };
+    let (mut reg, settings, state) = parts(zip_path)?;
     create(ctx, "Before restore")?;
     // a backup holds no env or header value (`null`, read as empty): this computer's value stays
     let here = ctx.registry()?;
     for s in &mut reg.mcp { if let Some(h) = here.mcp.iter().find(|h| h.name == s.name) { s.fill_unset(h); } }
     reg.save_restored(&ctx.registry_path())?;
-    if let Some(s) = settings {
-        let mut b: crate::ctx::Settings = serde_json::from_str(&s).context("the backup's settings are not valid")?;
+    if let Some(mut b) = settings {
         crate::ctx::change_settings(&ctx.data, |s| {
             let here = s.clone();
             (b.device_id, b.device_name, b.incarnation, b.registry_path) = (here.device_id, here.device_name, here.incarnation, here.registry_path);
