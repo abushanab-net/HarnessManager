@@ -128,10 +128,6 @@ pub fn ring_adopt(ctx: &Ctx, seed: &Value) {
 /// under another's name.
 fn bound(origin: &str, kind: &str, name: &str) -> Vec<u8> { format!("{origin}\n{kind}\n{name}").into_bytes() }
 
-/// Off in this version: 1.11 opens only a blob sealed without associated data, and would wait for good on every
-/// chunk sealed the bound way. This version opens both; the next one turns this on.
-const SEAL_BOUND: bool = false;
-
 pub(crate) fn seal(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|e| anyhow!("random bytes: {e}"))?;
@@ -139,10 +135,13 @@ pub(crate) fn seal(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> 
     Ok([nonce.as_slice(), &ct].concat())
 }
 
-/// `nonce ++ ciphertext`, bound to what it belongs to (`bound`) once `SEAL_BOUND` is on.
-pub fn encrypt(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> { seal(key, plain, if SEAL_BOUND { aad } else { &[] }) }
+/// `nonce ++ ciphertext`, bound to what it belongs to (`bound`). Versions from 1.11.3 on open it; 1.11.2 and earlier
+/// open only an unbound one, and stop at the first chunk of this version until they are updated.
+pub fn encrypt(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> { seal(key, plain, aad) }
 
-/// A blob bound to `aad`, or one sealed before blobs were bound, which is read for one more version.
+/// A blob bound to `aad`, or one sealed without a name, as every version up to 1.27 wrote them.
+/// shortcut: the second form is what lets a hub hand one computer's blob out as another's; drop it once no computer
+/// runs 1.27 or earlier and the blobs those left on the hub are gone
 pub fn decrypt(key: &[u8; 32], bytes: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() < 12 { bail!("short blob"); }
     let (nonce, cipher) = (Nonce::from(<[u8; 12]>::try_from(&bytes[..12])?), ChaCha20Poly1305::new_from_slice(key)?);
