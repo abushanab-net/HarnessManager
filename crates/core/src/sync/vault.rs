@@ -288,7 +288,7 @@ pub fn sealed(ctx: &Ctx) -> Option<Vec<u8>> { if ctx.settings.sync_keys { std::f
 /// Another computer's snapshot, as a transport brought it, merged into this one's: how many items changed. One
 /// sealed with another vault key is noted for the status and changes nothing.
 pub fn take(ctx: &Ctx, origin: &str, bytes: &[u8]) -> Result<usize> {
-    if !ctx.settings.sync_keys || origin == ctx.settings.device_id { return Ok(0); }
+    if !ctx.settings.sync_keys || origin == ctx.settings.device_id || crate::journal::forgotten(ctx, origin)? { return Ok(0); }
     let key = key(ctx)?;
     let theirs = match open(&key, origin, bytes)? {
         Opened::Snapshot(s) => s,

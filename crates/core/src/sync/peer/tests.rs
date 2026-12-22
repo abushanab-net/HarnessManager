@@ -220,6 +220,57 @@ fn forget_makes_the_next_hello_fail() {
     assert!(super::forget(&a.ctx, "B").is_err());
 }
 
+/// A computer that is forgotten stays away though another one still relays it, until the owner pairs with it again.
+#[test]
+fn a_forgotten_computer_stays_away_while_another_relays_it_and_comes_back_when_paired() {
+    let t = tempfile::tempdir().unwrap();
+    let (a, b, c) = (computer(t.path(), "A"), computer(t.path(), "B"), computer(t.path(), "C"));
+    pair(&a, &b);
+    pair(&b, &c);
+    let cid = c.ctx.settings.device_id.clone();
+    let spend = |id: &str, ts: i64| { c.ctx.db.insert_usage(&[row(id, ts)], &Prices::new()).unwrap(); c.rt.tick(&c.ctx); b.rt.tick(&b.ctx); a.rt.tick(&a.ctx); };
+    let known = || journal::status(&a.ctx).unwrap()["peers"].as_array().unwrap().iter().any(|p| p["id"] == cid.as_str());
+    spend("claude:c1", 1_000);
+    assert!(known() && count(&a.ctx, "select count(*) from usage") == 1);
+    let st = super::forget(&a.ctx, "C").unwrap();
+    assert_eq!((st["forgotten"][0]["id"].as_str(), st["forgotten"][0]["name"].as_str()), (Some(cid.as_str()), Some("C")));
+    spend("claude:c2", 2_000);
+    assert!(!known(), "B still lists it");
+    assert_eq!(count(&a.ctx, "select count(*) from usage"), 1, "what was merged stays, nothing new is taken");
+    // a record another transport brings says nothing either
+    assert!(!journal::learn_device(&a.ctx, &cid, &crate::sync::folder::device_record(&c.ctx).unwrap()).unwrap());
+    // paired again: back, with what was missed
+    pair(&c, &a);
+    a.rt.tick(&a.ctx);
+    assert!(known());
+    assert_eq!(count(&a.ctx, "select count(*) from usage"), 2);
+    assert!(journal::status(&a.ctx).unwrap()["forgotten"].as_array().unwrap().is_empty());
+    // or let back by hand, for one that is never paired
+    super::forget(&a.ctx, "C").unwrap();
+    super::remember(&a.ctx, "c").unwrap();
+    a.rt.tick(&a.ctx);
+    assert!(known());
+    assert!(super::remember(&a.ctx, "C").is_err());
+}
+
+/// On a hub a forgotten computer stays away while it is still listed; removed there and joined again with a new code,
+/// it is the owner's doing and it is let back.
+#[test]
+fn a_forgotten_computer_is_let_back_by_a_new_join_on_the_hub_not_by_still_being_there() {
+    let t = tempfile::tempdir().unwrap();
+    let a = computer(t.path(), "A");
+    a.ctx.db.with(|c| Ok(c.execute("insert into forgotten(device_id, name, at) values('dev-c', 'C', 1)", [])?)).unwrap();
+    let away = || journal::forgotten(&a.ctx, "dev-c").unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    assert!(away(), "it never left");
+    journal::back_on_hub(&a.ctx, "https://two", &["dev-a"]).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    assert!(away(), "gone from another hub says nothing about this one");
+    journal::back_on_hub(&a.ctx, "https://one", &["dev-a"]).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    assert!(!away());
+}
+
 #[test]
 fn c_unreachable_by_a_is_pulled_through_b_with_its_signature_verified() {
     let t = tempfile::tempdir().unwrap();

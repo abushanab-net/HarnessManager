@@ -394,6 +394,7 @@ pub trait Source {
 /// every chunk checked and applied. `None` when the source holds nothing of the origin; else the list and the
 /// sequence applied up to.
 pub fn pull(ctx: &Ctx, src: &dyn Source, origin: &str) -> Result<Option<(Value, i64)>> {
+    if forgotten(ctx, origin)? { return Ok(None); }
     let known: String = ctx.db.with(|c| Ok(c.query_row("select coalesce(incarnation, '') from peers where device_id=?", [origin], |r| r.get(0)).unwrap_or_default()))?;
     let cursor = |inc: &str| -> i64 { ctx.db.with(|c| Ok(c.query_row("select seq from cursors2 where device_id=? and incarnation=?", [origin, inc], |r| r.get(0)).unwrap_or(0))).unwrap_or(0) };
     let Some(mut man) = src.manifest(origin, &known, cursor(&known))? else { return Ok(None) };
@@ -434,11 +435,38 @@ pub fn take_presence(ctx: &Ctx, src: &dyn Source) -> Result<()> {
     Ok(())
 }
 
+/// Whether the owner forgot this computer (`peer::forget`). It is still named in the folder, on the hub and by the
+/// computers that relay it, so nothing of it is taken until the owner lets it back: by pairing with it
+/// (`pairing::store_peer`), by a new join on the hub after it was removed there (`back_on_hub`) or by hand (`remember`).
+pub fn forgotten(ctx: &Ctx, id: &str) -> Result<bool> { ctx.db.with(|c| Ok(c.prepare_cached("select 1 from forgotten where device_id = ?")?.exists([id])?)) }
+
+/// A forgotten computer let back: the next round meets it as a new one.
+pub fn remember(ctx: &Ctx, id: &str) -> Result<()> {
+    if ctx.db.with(|c| Ok(c.execute("delete from forgotten where device_id = ?", [id])?))? == 0 { bail!("no forgotten computer has the id {id}"); }
+    crate::log::info(&format!("computers: {id} is let back"));
+    Ok(())
+}
+
+/// A hub's list (`listed`, the ids on hub `base`) against the forgotten computers: one that was gone from that hub
+/// since and is on it again joined anew, with a code from a computer there, so it is let back. One that never left
+/// the hub stays forgotten.
+pub fn back_on_hub(ctx: &Ctx, base: &str, listed: &[&str]) -> Result<()> {
+    let gone: Vec<(String, String)> = ctx.db.with(|c| { let v = c.prepare("select device_id, left_hub from forgotten")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
+    for (id, left) in gone {
+        match (listed.contains(&id.as_str()), left == base) {
+            (true, true) => remember(ctx, &id)?,
+            (false, false) => { ctx.db.with(|c| Ok(c.execute("update forgotten set left_hub = ?2 where device_id = ?1", [id.as_str(), base])?))?; }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// What another computer says about itself (a `device.json`, from the folder or a peer), when it is signed by
 /// the key it carries: its name, incarnation, roots and key are kept, the record is cached for relay. The key
 /// is learned once and never replaced by a record.
 pub fn learn_device(ctx: &Ctx, id: &str, dev: &Value) -> Result<bool> {
-    if !store::safe_origin(id) || dev["id"].as_str() != Some(id) || !identity::record_ok(dev) { return Ok(false); }
+    if !store::safe_origin(id) || dev["id"].as_str() != Some(id) || !identity::record_ok(dev) || forgotten(ctx, id)? { return Ok(false); }
     let known = pubkey_of(ctx, id)?;
     if !known.is_empty() && dev["pubkey"].as_str() != Some(&known) {
         crate::log::warn(&format!("computers: {id} presents another key than the one paired; its record is ignored"));
@@ -448,7 +476,7 @@ pub fn learn_device(ctx: &Ctx, id: &str, dev: &Value) -> Result<bool> {
     // it says nothing new, and taking it would set the name and the incarnation back
     if !known.is_empty() && store::device(ctx, id).is_some_and(|kept| kept["updated_at"].as_i64().unwrap_or(0) > dev["updated_at"].as_i64().unwrap_or(0)) { return Ok(true); }
     ctx.db.with(|c| {
-        c.execute("insert into peers(device_id, name, os, app_version, incarnation, roots, pubkey, transport) values(?1,?2,?3,?4,?5,?6,?7,'relay')
+        c.execute("insert into peers(device_id, name, os, app_version, incarnation, roots, pubkey, transport) select ?1,?2,?3,?4,?5,?6,?7,'relay' where not exists (select 1 from forgotten where device_id=?1)
             on conflict(device_id) do update set name=coalesce(?2, name), os=coalesce(?3, os), app_version=coalesce(?4, app_version), incarnation=coalesce(?5, incarnation),
             roots=coalesce(?6, roots), pubkey=?7",
             params![id, dev["name"].as_str(), dev["os"].as_str(), dev["app_version"].as_str(), dev["incarnation"].as_str(), dev["roots"].is_object().then(|| dev["roots"].to_string()), dev["pubkey"].as_str()])?;
@@ -464,12 +492,13 @@ pub fn learn_device(ctx: &Ctx, id: &str, dev: &Value) -> Result<bool> {
 fn merge(ctx: &Ctx, root: &Path) -> Result<()> {
     let src = folder::Folder { ctx, root };
     for (id, dir) in folder::others(ctx, root) {
+        if forgotten(ctx, &id)? { continue; }
         let dev = crate::util::read_json(&dir.join("device.json")).unwrap_or(Value::Null);
         if dev.is_object() { learn_device(ctx, &id, &dev)?; }
         let pulled = pull(ctx, &src, &id).unwrap_or_else(|e| { crate::log::warn(&format!("journal: merging {id}: {e:#}")); None });
         let (man, applied) = (pulled.as_ref().map(|p| &p.0), pulled.as_ref().map(|p| p.1));
         ctx.db.with(|c| {
-            c.execute("insert into peers(device_id, name, os, app_version, incarnation, last_seen, last_seq, applied_seq, roots, transport, last_pull) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,'folder',?10)
+            c.execute("insert into peers(device_id, name, os, app_version, incarnation, last_seen, last_seq, applied_seq, roots, transport, last_pull) select ?1,?2,?3,?4,?5,?6,?7,?8,?9,'folder',?10 where not exists (select 1 from forgotten where device_id=?1)
                 on conflict(device_id) do update set name=coalesce(?2, name), os=coalesce(?3, os), app_version=coalesce(?4, app_version), incarnation=coalesce(?5, incarnation),
                 last_seen=max(coalesce(?6, 0), coalesce(last_seen, 0)), last_seq=max(coalesce(?7, 0), coalesce(last_seq, 0)), applied_seq=max(coalesce(?8, 0), coalesce(applied_seq, 0)), roots=coalesce(?9, roots), transport='folder', last_pull=coalesce(?10,last_pull)",
                 params![id, dev["name"].as_str(), dev["os"].as_str(), dev["app_version"].as_str(), dev["incarnation"].as_str().or(man.and_then(|m| m["incarnation"].as_str())),
@@ -584,7 +613,8 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
         "last_seq": p.last_seq, "applied_seq": p.applied_seq, "transport": p.transport, "presence_at": p.presence["at"], "running": if fresh(&p, now) { p.presence["running"].as_array().cloned().unwrap_or_default() } else { vec![] },
         "address": p.address, "path": p.path, "connected": p.connected.map(|t| now - t < CONNECTED_MS).unwrap_or(false), "last_pull": p.last_pull, "paired_at": p.paired_at,
         "relayed_by": p.relayed_by, "direct": !p.cert_pem.is_empty(), "mail_held": crate::mail::held_in_folder(ctx, &p.id), "error": p.last_error, "gap": if p.gap.is_object() { json!({"from": p.gap["from"], "to": p.gap["to"]}) } else { Value::Null }})).collect();
-    Ok(json!({"mode": s.sync_mode, "folder": s.sync_folder, "direct_connection": s.direct_connection,
+    let gone: Vec<Value> = ctx.db.read(|c| { let v = c.prepare("select device_id, name, at from forgotten order by name, device_id")?.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)?})))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
+    Ok(json!({"forgotten": gone, "mode": s.sync_mode, "folder": s.sync_folder, "direct_connection": s.direct_connection,
         "this": {"id": s.device_id, "name": s.device_name, "incarnation": s.incarnation, "last_seq": last_seq, "published_seq": published, "port": s.listen_port, "pubkey": identity::pubkey(ctx), "pairing": pairing},
         "last_run": last["at"], "error": last["error"], "peers": peers, "hub": crate::sync::hub::status(ctx), "keys": crate::sync::vault::status(ctx)}))
 }
@@ -721,6 +751,25 @@ mod tests {
         assert_eq!(count(&b, "select count(*) from usage"), 2);
         assert_eq!(count(&b, "select count(*) from quota_hist"), 1);
         assert_eq!(count(&b, "select count(*) from cursors2"), 1);
+    }
+
+    #[test]
+    fn a_forgotten_computer_does_not_come_back_from_the_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
+        let _k = keys(&[&a, &b]);
+        a.db.insert_usage(&[row("claude:1", 1_000)], &Prices::new()).unwrap();
+        for c in [&a, &b] { round(c).unwrap(); }
+        assert_eq!(count(&b, "select count(*) from peers"), 1);
+        peer::forget(&b, "A").unwrap();
+        a.db.insert_usage(&[row("claude:2", 2_000)], &Prices::new()).unwrap();
+        for c in [&a, &b] { round(c).unwrap(); }
+        assert_eq!((count(&b, "select count(*) from peers"), count(&b, "select count(*) from usage")), (0, 1));
+        peer::remember(&b, "A").unwrap();
+        round(&b).unwrap();
+        assert_eq!((count(&b, "select count(*) from peers"), count(&b, "select count(*) from usage")), (1, 2));
     }
 
     #[test]

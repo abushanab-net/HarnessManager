@@ -83,6 +83,8 @@ pub fn store_peer(ctx: &Ctx, p: &Value, address: &str) -> Result<Value> {
             on conflict(device_id) do update set name=?2, os=?3, app_version=?4, incarnation=?5, cert_pem=?6, pubkey=?7, paired_at=?8, address=?9, port=?10, transport='direct'",
             params![id, p["name"].as_str().unwrap_or(""), p["os"].as_str().unwrap_or(""), p["app_version"].as_str().unwrap_or(""), p["incarnation"].as_str().unwrap_or(""),
                 p["cert_pem"].as_str().unwrap_or(""), p["pubkey"].as_str().unwrap_or(""), now_ms(), address, port])?;
+        // paired again by the owner's hand: no longer a forgotten one
+        c.execute("delete from forgotten where device_id=?", [id])?;
         c.commit()?;
         Ok(())
     })?;

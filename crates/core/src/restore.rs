@@ -309,12 +309,12 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         for p in &h.peers {
             let id = p["device_id"].as_str().unwrap_or("");
             if id.is_empty() || id == me || adopted.as_ref().map(|(a, _)| a == id).unwrap_or(false) { continue; }
-            n[4] += tx.execute("insert or ignore into peers(device_id, name, os, app_version, incarnation, address, port, cert_pem, pubkey, roots, transport) values(?,?,?,?,?,?,?,?,?,?,'folder')",
+            n[4] += tx.execute("insert or ignore into peers(device_id, name, os, app_version, incarnation, address, port, cert_pem, pubkey, roots, transport) select ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'folder' where not exists (select 1 from forgotten where device_id=?1)",
                 params![id, p["name"].as_str(), p["os"].as_str(), p["app_version"].as_str(), p["incarnation"].as_str(), p["address"].as_str(), p["port"].as_i64(), p["cert_pem"].as_str(), p["pubkey"].as_str(), p["roots"].as_str()])?;
         }
         for (id, name) in &h.devices {
             if id == &me || adopted.as_ref().map(|(a, _)| a == id).unwrap_or(false) { continue; }
-            n[4] += tx.execute("insert or ignore into peers(device_id, name, transport) values(?,?,'folder')", params![id, name])?;
+            n[4] += tx.execute("insert or ignore into peers(device_id, name, transport) select ?1,?2,'folder' where not exists (select 1 from forgotten where device_id=?1)", params![id, name])?;
         }
         for r in h.archived.values() {
             n[5] += tx.execute("insert or ignore into archived(key, harness, profile, id, device, json, path, bytes, at) values(?,?,?,?,?,?,?,?,?)",

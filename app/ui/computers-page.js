@@ -39,7 +39,8 @@ view('computers', async (sheet) => {
   patch(sheet, `<div class="page-body b-page" data-b-page="computers">
     ${crumbHead('computers', ['#settings', 'Settings'], 'Computers and sync', status, `${phones ? `<button class="btn" data-act="phone-pair" data-testid="phone-pair-head">${icon('phone')}Pair a phone…</button>` : ''}<button class="btn tonal" data-act="pair" data-testid="pair-head">${icon('plus')}Pair a computer…</button>`)}
     ${c.error ? `<div role="alert" class="notice-bar warn" data-testid="sync-error">${icon('alert')}<span>${esc(c.error)}</span></div>` : ''}
-    <section class="card panel-card pctab" style="--cols: ${COLS}" aria-label="Computers" data-testid="computer-cards"><div class="thead" aria-hidden="true">${['Computer', 'System', 'App version', 'Last seen', 'Connection', 'Running', ''].map((h) => `<span>${h}</span>`).join('')}</div>${computers(c).map((d) => card(c, d, st)).join('')}</section>
+    <section class="card panel-card pctab" style="--cols: ${COLS}" aria-label="Computers" data-testid="computer-cards"><div class="thead" aria-hidden="true">${['Computer', 'System', 'App version', 'Last seen', 'Connection', 'Running', ''].map((h) => `<span>${h}</span>`).join('')}</div>${computers(c).map((d) => card(c, d, st)).join('')}
+      ${(c.forgotten || []).map((d) => `<p class="pc-note" data-testid="forgotten-${esc(d.id)}">Forgotten: <b>${esc(d.name || d.id)}</b>. Nothing is taken from it. <button class="btn sm" data-act="computers-remember" data-id="${esc(d.id)}" data-name="${esc(d.name || d.id)}">Let it back…</button></p>`).join('')}</section>
     ${phones ? phonesCard(phones) : ''}
     ${syncCard(c, st.settings, ts)}
   </div>`);
@@ -113,8 +114,12 @@ const addressDialog = (id, name, address) => ask('Address of ' + name, 'addr-' +
   `Where to reach ${esc(name)} when it is not on this network: a VPN name, with the port. Empty leaves it to this network.`, 'Save',
   (v) => { mutate(() => call('computers_set_peer', { id, address: v }), 'Saved'); });
 async function forget(id, name) {
-  if (await confirmDialog('Forget ' + name, `Forget <b>${esc(name)}</b>? This computer stops connecting to it and drops its certificate; what was merged from it stays. Pair again to reconnect.`, 'Forget')) mutate(() => call('computers_forget', { id }), 'Forgotten');
+  if (await confirmDialog('Forget ' + name, `Forget <b>${esc(name)}</b>? This computer stops connecting to it and drops its certificate, and takes nothing more of it from the folder, the hub or another computer; what was merged from it stays. Pair again to reconnect.<br><br>Lost it? Forget it on each of your other computers too, remove it from the hub (with the hub's admin token) and take away its access to the sync folder: until then it can still read what is there.`, 'Forget')) mutate(() => call('computers_forget', { id }), 'Forgotten');
 }
+action('computers-remember', async (el) => {
+  const { id, name } = el.dataset;
+  if (await confirmDialog('Let ' + name + ' back', `Let <b>${esc(name)}</b> back? This computer takes its history again from the folder, the hub or your other computers. For a direct connection, pair the two again.`, 'Let it back')) mutate(() => call('computers_remember', { id }), 'Let back: it returns with the next sync');
+});
 async function syncNow() {
   const r = await attempt(() => call('computers_now'));
   if (!r) return;

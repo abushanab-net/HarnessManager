@@ -480,9 +480,13 @@ pub fn round(ctx: &Ctx) -> Result<()> {
     let devices = hub.get_json("/v1/devices")?.unwrap_or(json!([]));
     let list: Vec<Value> = match &devices { Value::Array(a) => a.clone(), Value::Object(o) => o.values().cloned().collect(), _ => vec![] };
     let src = Sealed { hub: &hub, key: &key, me: &me };
+    let ids: Vec<&str> = list.iter().filter_map(|d| d["id"].as_str().or(d["device"]["id"].as_str())).collect();
+    // a list without this computer is not the whole one: nothing is read from who is missing in it
+    if ids.contains(&me.as_str()) { journal::back_on_hub(ctx, &hub.base, &ids)?; }
     for d in &list {
         let (rec, seen, last_seq) = split_device(d);
         let Some(id) = rec["id"].as_str().map(String::from).filter(|i| *i != me && !i.contains(['/', '\\'])) else { continue };
+        if journal::forgotten(ctx, &id)? { continue; }
         if !journal::learn_device(ctx, &id, &rec)? { crate::log::warn(&format!("hub: the record of {id} is not signed by its key; skipped")); continue; }
         let seen = [seen, rec["updated_at"].as_i64()].into_iter().flatten().max();
         ctx.db.with(|c| {

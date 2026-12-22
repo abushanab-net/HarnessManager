@@ -4429,6 +4429,12 @@ description: Bulk skill ${i}
       await click('#confirm-ok');
       await waitFor(async () => !(await exec(`return document.querySelector('[data-testid="pc-menu-${id2}"]')?.dataset.direct`)), 'no longer paired', 15000);
       assert.ok(!/Direct/.test(await exec(`return (document.querySelector('[data-testid=computer-${id2}] [data-testid=transport]') || { textContent: '' }).textContent`)), 'not reached directly any more');
+      // and it stays away until it is let back (a sync folder may still name it)
+      await hasText(`[data-testid="forgotten-${id2}"]`, 'Nothing is taken from it');
+      await click(`[data-testid="forgotten-${id2}"] [data-act=computers-remember]`);
+      await hasText('.modal-card', 'pair the two again');
+      await click('#confirm-ok');
+      await waitFor(async () => !(await exec(`return !!document.querySelector('[data-testid="forgotten-${id2}"]')`)), 'no longer among the forgotten', 15000);
       await shot('42c-forgotten');
     } finally { if (serve) serve.kill(); if (pair.exitCode === null) pair.kill(); }
   });
