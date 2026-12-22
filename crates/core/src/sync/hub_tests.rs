@@ -636,7 +636,7 @@ fn a_key_travels_through_the_hub_sealed_and_a_replaced_one_wins() {
     (a.ctx, shown) = vault::turn_on(&a.ctx, None).unwrap();
     (b.ctx, _) = vault::turn_on(&b.ctx, shown.as_deref()).unwrap();
     let id = format!("or-{}", crate::util::uuid4());
-    let p = crate::registry::Provider { id: id.clone(), name: id.clone(), base_url: "https://openrouter.ai/api/v1".into(), format: "openai".into(), models: vec![] };
+    let p = crate::registry::Provider { id: id.clone(), name: id.clone(), base_url: "https://openrouter.ai/api/v1".into(), format: "openai".into(), models: vec![], no_key: false };
     crate::service::provider_add(&a.ctx, p.clone(), Some("pk-hub-one")).unwrap();
     journal::round(&a.ctx).unwrap();
     let (_, blob) = hub.vaults.lock().unwrap().get(&a.ctx.settings.device_id).cloned().expect("A's vault on the hub");

@@ -497,7 +497,7 @@ fn vault_items(ctx: &Ctx) -> Vec<(String, bool)> {
 }
 
 fn provider(id: &str) -> crate::registry::Provider {
-    crate::registry::Provider { id: id.into(), name: id.into(), base_url: "https://openrouter.ai/api/v1".into(), format: "openai".into(), models: vec![] }
+    crate::registry::Provider { id: id.into(), name: id.into(), base_url: "https://openrouter.ai/api/v1".into(), format: "openai".into(), models: vec![], no_key: false }
 }
 
 #[test]

@@ -77,6 +77,7 @@ impl Profile {
             // an endpoint of its own knows its own models only: every request gets the account's model
             models: self.base_url.as_ref().and(self.model.clone()).into_iter().collect(),
             base_url: self.base_url.clone().unwrap_or_else(|| vendor.into()),
+            no_key: false,
         }
     }
 }
@@ -91,6 +92,9 @@ pub struct Provider {
     pub format: String,
     #[serde(default)]
     pub models: Vec<String>,
+    /// A server that takes requests without a key (one of the user's own). Off, a missing key is said to be missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_key: bool,
 }
 
 /// Endpoints whose shape is known, offered ready to add (the key is still the user's). DeepSeek, from
@@ -99,8 +103,8 @@ pub struct Provider {
 pub fn provider_presets() -> Vec<Provider> {
     let models = || vec!["deepseek-flash".to_string(), "deepseek-v4-pro".to_string()];
     vec![
-        Provider { id: "deepseek".into(), name: "DeepSeek".into(), base_url: "https://api.deepseek.com".into(), format: "openai".into(), models: models() },
-        Provider { id: "deepseek-anthropic".into(), name: "DeepSeek (Anthropic format)".into(), base_url: "https://api.deepseek.com/anthropic".into(), format: "anthropic".into(), models: models() },
+        Provider { id: "deepseek".into(), name: "DeepSeek".into(), base_url: "https://api.deepseek.com".into(), format: "openai".into(), models: models(), no_key: false },
+        Provider { id: "deepseek-anthropic".into(), name: "DeepSeek (Anthropic format)".into(), base_url: "https://api.deepseek.com/anthropic".into(), format: "anthropic".into(), models: models(), no_key: false },
     ]
 }
 
@@ -129,6 +133,9 @@ pub struct Route {
     /// Aggregate mode: requests without a provider prefix go here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
+    /// Made by Add account for the one account it names its providers for: not listed as a route, gone with the account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -433,7 +440,10 @@ impl Registry {
 
     /// Remove a router provider; refused while a route still sends requests to it.
     pub fn remove_provider(&mut self, id: &str) -> Result<()> {
-        if let Some(r) = self.routes.iter().find(|r| r.providers.iter().any(|p| p == id) || r.default_provider.as_deref() == Some(id)) { bail!("route {} still uses {id}; remove it from the route first", r.id); }
+        if let Some(r) = self.routes.iter().find(|r| r.providers.iter().any(|p| p == id) || r.default_provider.as_deref() == Some(id)) {
+            if let Some(p) = self.profiles.iter().find(|p| r.auto && p.route.as_ref() == Some(&r.id)) { bail!("account {} still uses {id}; remove the account first", p.name); }
+            bail!("route {} still uses {id}; remove it from the route first", r.id);
+        }
         self.providers.retain(|p| p.id != id);
         Ok(())
     }
@@ -449,6 +459,9 @@ impl Registry {
         let i = self.profiles.iter().position(|p| p.name == name).ok_or_else(|| anyhow::anyhow!("no profile named '{name}'"))?;
         self.targets.retain(|t| t.profile.as_deref() != Some(name));
         self.sharing.remove(name);
-        Ok(self.profiles.remove(i))
+        let p = self.profiles.remove(i);
+        let profiles = &self.profiles;
+        self.routes.retain(|r| !(r.auto && p.route.as_ref() == Some(&r.id)) || profiles.iter().any(|q| q.route == p.route));
+        Ok(p)
     }
 }
