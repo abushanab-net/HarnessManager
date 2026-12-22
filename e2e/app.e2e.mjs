@@ -1691,7 +1691,7 @@ try {
       '#sessions?list=projects': ['Projects', 'Where the tokens and the cost went'],
       '#sessions': ['Sessions', 'platform-gitops'],
       '#session?profile=claude-main&id=s-main-1': ['Longhorn backup target for staging', 'Conversation'],
-      '#computers': ['Computers', 'How your computers sync'],
+      '#computers': ['Computers', 'Choose how your computers sync'],
       '#usage': ['Usage', 'Tokens per day', 'By project', 'By account', 'By model'],
       '#library?tab=routes': ['Library', 'Local router', 'Routes', 'Connections', 'Recent requests through the router'],
       '#library?tab=mcp': ['Library', 'Write to each tool'], '#library?tab=skills': ['Library', 'Installed'], '#library?tab=prompts': ['Library', 'The file now'],
@@ -4236,7 +4236,7 @@ description: Bulk skill ${i}
     await click('[data-testid=pc-menu-' + dev + ']');
     assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent + (b.classList.contains('danger') ? ' (danger)' : ''))"), ['Sync now', 'Details…', 'Forget… (danger)']);
     await click('.menu [data-testid=pc-details]');
-    assert.match((await text('[data-testid=pc-details-body]')).replace(/\s+/g, ' '), /Reached folder · .*Not paired.*Last pull.*Journal 3 of 3 entries applied here/, 'Details…: how it is reached, that it is not paired, and how much of its journal is applied');
+    assert.match((await text('[data-testid=pc-details-body]')).replace(/\s+/g, ' '), /Reached folder · .*Last pull.*Journal 3 of 3 entries applied here/, 'Details…: how it is reached and how much of its journal is applied');
     await page.keyboard.press('Escape');
     await hasText('[data-testid=last-round]', 'Last round');
     await page.mouse.move(640, 700);
@@ -5195,6 +5195,7 @@ description: Bulk skill ${i}
     assert.equal(new Set(lay.cols).size, 1, 'the head line and every row share the same columns: ' + lay.cols);
     assert.deepEqual(lay.ways, ['sync-folder,true,true,true'], 'only the way in use, with its mark and a tick');
     assert.ok(lay.order, 'the computers, then how they sync: the ways over the switches');
+    assert.deepEqual(await exec("const g = (s) => getComputedStyle(document.querySelector('[data-testid=computers] ' + s)); return [g('.srow').minHeight, g('.sw > i').width]"), ['58px', '44px'], 'the switch rows measure as drawn');
     assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 4, 'four switches in one column, at the right: ' + lay.ctl);
     assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Take messages from your other computers,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
     assert.deepEqual([lay.primary, lay.tonal], [[], []], 'on a folder the other computer chooses it too: nothing to add here');

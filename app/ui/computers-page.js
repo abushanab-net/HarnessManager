@@ -177,7 +177,7 @@ function syncCard(c, s, ts) {
   const inUse = pill(icon('check', true) + 'In use', 'ok');
   const owed = hub.leave_owed ? `<p class="pc-note b-warn" data-testid="hub-leave-owed">${esc(hub.leave_owed)}</p>` : '';
   if (!folderOn && !useHub && !directly) {
-    const pick = (testid, ico, name, text, btn, rec) => `<div class="way" data-testid="${testid}">${icon(ico)}<div class="two"><div class="row"><b>${name}</b>${rec ? pill('Recommended', 'ok') : ''}</div><div class="muted">${text}</div></div><span class="racts">${btn}</span></div>`;
+    const pick = (testid, ico, name, text, btn, rec) => `<div class="way" data-testid="${testid}">${icon(ico)}<div class="two"><div class="row"><b>${name}</b>${rec ? pill(`${icon('spark', true)}Recommended`, 'ok') : ''}</div><div class="muted">${text}</div></div><span class="racts">${btn}</span></div>`;
     return `<section class="card panel-card set-pane" data-testid="computers">
     <div class="pane-head"><h2 class="section">Choose how your computers sync</h2></div>
     <p class="ways-note muted">One way at a time. Every computer must use the same one. You can change it later.</p>
