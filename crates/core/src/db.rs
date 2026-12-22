@@ -539,8 +539,7 @@ impl Db {
         let key = session_key(m);
         self.with(|c| {
             if upsert_session(c, &key, m, &self.device)? == 0 { return Ok(()); }
-            crate::journal::record(c, "session", &key, &serde_json::to_value(m)?)?;
-            Ok(())
+            crate::journal::record_session(c, &key, m)
         })
     }
 
@@ -649,7 +648,7 @@ impl Db {
                 let key = session_key(m);
                 if known.get(&key).is_some_and(|(at, path, pk, pn)| *at > m.last_active_at || (*at == m.last_active_at && (*path != m.source_path || (*pk == m.project_key && *pn == m.project_name)))) { continue; }
                 if upsert_session(&tx, &key, m, &self.device)? == 0 { continue; }
-                crate::journal::record(&tx, "session", &key, &serde_json::to_value(m)?)?;
+                crate::journal::record_session(&tx, &key, m)?;
             }
             tx.commit()?;
             Ok(())
