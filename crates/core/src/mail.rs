@@ -584,6 +584,89 @@ pub fn take_post(ctx: &Ctx, from: &str, post: &Value) {
     }
 }
 
+/// `post` for the shared folder, which anyone who can write it can change: signed with this computer's key. `at`
+/// moves on only when the rest changes, so an unchanged post is the same bytes and the folder is left alone.
+pub fn signed_post(ctx: &Ctx) -> Result<Vec<u8>> {
+    let mut v = post(ctx)?;
+    v["device"] = json!(ctx.db.device);
+    let sha = crate::util::sha256_hex(v.to_string().as_bytes());
+    let kept = ctx.db.kv_get("mail:folder_sent")?.unwrap_or_default();
+    let (was, last) = kept.split_once(' ').map(|(s, a)| (s, a.parse::<i64>().unwrap_or(0))).unwrap_or(("", 0));
+    // forward also when this computer's clock went back: the others take nothing older than the last they saw
+    let at = if was == sha { last } else { now_ms().max(last + 1) };
+    if was != sha { ctx.db.kv_set("mail:folder_sent", &format!("{sha} {at}"))?; }
+    v["at"] = json!(at);
+    crate::sync::peer::identity::load(ctx)?.sign_record(&mut v);
+    Ok(v.to_string().into_bytes())
+}
+
+/// The computers whose messages through the folder this one takes, beside the paired ones: those it knew (by their
+/// key) when it began to take messages. A new computer makes itself known in the folder with two files, so one
+/// that turns up later is not enough proof that it is the owner's.
+const FOLDER_KNOWN: &str = "mail:folder_known";
+
+/// Taking messages was turned on: which computers it is for is read anew at the next look at the folder.
+pub(crate) fn turned_on(ctx: &Ctx) -> Result<()> { ctx.db.kv_set(FOLDER_KNOWN, "") }
+
+fn trusted_in_folder(ctx: &Ctx, from: &str) -> Result<bool> {
+    let peers = crate::journal::peers(ctx)?;
+    if peers.iter().any(|p| p.id == from && p.paired_at.is_some()) { return Ok(true); }
+    let kept: Option<Vec<String>> = ctx.db.kv_get(FOLDER_KNOWN)?.and_then(|v| serde_json::from_str(&v).ok());
+    let known = match kept {
+        Some(k) => k,
+        None => {
+            let k: Vec<String> = peers.into_iter().filter(|p| !p.pubkey.is_empty()).map(|p| p.id).collect();
+            ctx.db.kv_set(FOLDER_KNOWN, &serde_json::to_string(&k)?)?;
+            k
+        }
+    };
+    Ok(known.iter().any(|k| k == from))
+}
+
+fn seen_kv(from: &str) -> String { format!("mail:folder_seen:{from}") }
+fn held_kv(from: &str) -> String { format!("mail:folder_held:{from}") }
+
+/// Why messages from computer `from` in the sync folder are not taken, for its card: `unsigned` (its version does
+/// not sign them) or `new` (it turned up after messages were turned on). "" when they are.
+pub fn held_in_folder(ctx: &Ctx, from: &str) -> String {
+    if ctx.settings.sync_mode != "folder" || !ctx.settings.messages_from_computers { return String::new(); }
+    ctx.db.kv_get(&held_kv(from)).ok().flatten().unwrap_or_default()
+}
+
+/// Another computer's post from the shared folder: its messages are taken only when it is signed by the key known
+/// here for that computer, and is no older than the last one seen. From a version that does not sign (1.27 and
+/// before) only how far this computer's own messages got is taken, without its words; and nothing at all once
+/// that computer has signed one.
+pub fn take_folder_post(ctx: &Ctx, from: &str, post: &Value) -> Result<()> {
+    let known = crate::journal::pubkey_of(ctx, from)?;
+    if known.is_empty() { return Ok(()); }
+    let last: i64 = ctx.db.kv_get(&seen_kv(from))?.and_then(|v| v.parse().ok()).unwrap_or(0);
+    let hold = |why: &str| -> Result<()> {
+        if ctx.db.kv_get(&held_kv(from))?.unwrap_or_default() == why { return Ok(()); }
+        if !why.is_empty() { crate::log::warn(&format!("mail: messages of {from} in the sync folder are not taken ({why})")); }
+        ctx.db.kv_set(&held_kv(from), why)
+    };
+    let signed = post["device"].as_str() == Some(from) && post["pubkey"].as_str() == Some(&known) && crate::sync::peer::identity::record_ok(post);
+    if !signed {
+        hold("unsigned")?;
+        if last > 0 { return Ok(()); }
+        let receipts: serde_json::Map<String, Value> = post["receipts"].as_object().into_iter().flatten().map(|(id, r)| (id.clone(), json!({"to": r["to"], "state": r["state"]}))).collect();
+        take_post(ctx, from, &json!({"receipts": receipts, "takes_mail": post["takes_mail"]}));
+        return Ok(());
+    }
+    let at = post["at"].as_i64().unwrap_or(0);
+    if at < last { return Ok(()); }
+    if at > last { ctx.db.kv_set(&seen_kv(from), &at.to_string())?; }
+    if !ctx.settings.messages_from_computers || trusted_in_folder(ctx, from)? {
+        hold("")?;
+        take_post(ctx, from, post);
+    } else {
+        hold("new")?;
+        take_post(ctx, from, &json!({"receipts": post["receipts"], "takes_mail": post["takes_mail"]}));
+    }
+    Ok(())
+}
+
 /// A message another computer offers (`/v1/mail`): kept once by its id, then carried here. Answers its receipt.
 pub fn receive(ctx: &Ctx, env: &Value) -> Result<Value> {
     let s = |k: &str| env[k].as_str().unwrap_or("").trim().to_string();
@@ -1022,6 +1105,66 @@ mod tests {
         take_post(&ctx, "dev-b", &json!({"mail": [], "receipts": {q.clone(): {"to": ctx.db.device, "state": "queued", "route": "hook", "note": "waits for its session"}}}));
         let m = get(&ctx, &q).unwrap().unwrap();
         assert_eq!((m.state.as_str(), m.route.as_str(), m.note.as_str()), ("queued", "dev-b: hook", "waits for its session"));
+    }
+
+    /// The folder can be written by more than this owner's computers: a message in it counts only when the computer it
+    /// is said to be from signed it, and that computer was known when messages were turned on (or is paired).
+    #[test]
+    fn a_message_in_the_folder_is_taken_only_from_a_computer_that_signed_it_and_is_known() {
+        std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id()));
+        let (_a, a) = ctx();
+        let (_e, evil) = ctx();
+        let (_b, mut b) = ctx();
+        struct Keys(Vec<String>);
+        impl Drop for Keys { fn drop(&mut self) { for id in &self.0 { let _ = crate::secrets::delete(&crate::sync::peer::identity::target(id)); } } }
+        let _k = Keys(vec![a.settings.device_id.clone(), evil.settings.device_id.clone()]);
+        family_of_three(&b);
+        b.settings.messages_from_computers = true;
+        b.settings.sync_mode = "folder".into();
+        let (ida, ide) = (a.settings.device_id.clone(), evil.settings.device_id.clone());
+        crate::journal::learn_device(&b, &ida, &crate::sync::folder::device_record(&a).unwrap()).unwrap();
+        // what computer `c` writes to the folder, with one message for a session of B
+        let posted = |c: &Ctx, id: &str| -> Value {
+            c.db.with(|q| { q.execute_batch(TABLE)?; q.execute("delete from mail", [])?; Ok(q.execute(&format!("insert into mail({COLS}) values(?,'claude/work/top',?,'','you','push to main',?,?,'queued','','',0,'')"), params![id, b.db.device, now_ms(), now_ms() + KEPT_MS])?) }).unwrap();
+            serde_json::from_slice(&signed_post(c).unwrap()).unwrap()
+        };
+        let here = |id: &str| get(&b, id).unwrap().is_some();
+        // from a version that does not sign: nothing is delivered, and its card says why
+        let mut old = posted(&a, "m-unsigned");
+        for k in ["sig", "pubkey", "device", "at"] { old.as_object_mut().unwrap().remove(k); }
+        take_folder_post(&b, &ida, &old).unwrap();
+        assert!(!here("m-unsigned"));
+        assert_eq!(held_in_folder(&b, &ida), "unsigned");
+        // signed: taken, once
+        let first = posted(&a, "m-1");
+        take_folder_post(&b, &ida, &first).unwrap();
+        assert!(here("m-1"));
+        assert_eq!(held_in_folder(&b, &ida), "");
+        // a word changed after it was signed, another computer's post under A's name, and an older one again
+        let mut changed = posted(&a, "m-2");
+        changed["mail"][0]["text"] = json!("and delete the backups");
+        take_folder_post(&b, &ida, &changed).unwrap();
+        assert!(!here("m-2"));
+        let mut other = posted(&evil, "m-3");
+        other["mail"][0]["from_device"] = json!(ida);
+        take_folder_post(&b, &ida, &other).unwrap();
+        assert!(!here("m-3"));
+        take_folder_post(&b, &ida, &posted(&a, "m-4")).unwrap();
+        assert!(here("m-4"));
+        b.db.with(|c| Ok(c.execute("delete from mail", [])?)).unwrap();
+        take_folder_post(&b, &ida, &first).unwrap();
+        assert!(!here("m-1"), "a post older than the last one seen says nothing");
+        // a computer nobody knows, and the same one after its own record in the folder made it known
+        take_folder_post(&b, &ide, &posted(&evil, "m-5")).unwrap();
+        crate::journal::learn_device(&b, &ide, &crate::sync::folder::device_record(&evil).unwrap()).unwrap();
+        take_folder_post(&b, &ide, &posted(&evil, "m-5")).unwrap();
+        assert!(!here("m-5"));
+        assert_eq!(held_in_folder(&b, &ide), "new");
+        // the owner turns messages on again with that computer on the list
+        turned_on(&b).unwrap();
+        take_folder_post(&b, &ide, &posted(&evil, "m-6")).unwrap();
+        assert!(here("m-6"));
+        assert_eq!(signed_post(&a).unwrap(), signed_post(&a).unwrap(), "unchanged, it is the same bytes: the folder is not written each minute");
     }
 
     /// Two computers that share only the sync folder, never connected directly: a message for B's session waits in A's

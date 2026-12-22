@@ -3771,17 +3771,19 @@ description: Bulk skill ${i}
   await test("computers: a card says when part of another computer's history is missing here", async () => {
     // the status as the backend gives it for two other computers: one whose journal was passed in part, one whole
     await exec(`const t = window.__TAURI__, real = t.core; window.__gapReal = real;
-      const peers = [{ id: 'pc-laptop', name: 'LAPTOP', gap: { from: 1, to: 40 } }, { id: 'pc-tablet', name: 'TABLET', gap: null }];
+      const peers = [{ id: 'pc-laptop', name: 'LAPTOP', gap: { from: 1, to: 40 } }, { id: 'pc-tablet', name: 'TABLET', gap: null }, { id: 'pc-old', name: 'OLD', gap: null, mail_held: 'unsigned' }, { id: 'pc-new', name: 'NEW', gap: null, mail_held: 'new' }];
       t.core = { ...real, invoke: (cmd, a, o) => real.invoke(cmd, a, o).then((r) => (a && a.op === 'computers_status' ? { ...r, peers } : r)) };`);
     try {
       await nav('#home');
       await nav('#computers');
       await $('[data-testid=gap-pc-laptop]');
       const d = await exec(`const q = (id) => document.querySelector('[data-testid=gap-' + id + ']'), ink = (e) => getComputedStyle(e).color;
-        return { laptop: q('pc-laptop').textContent, warns: ink(q('pc-laptop')) !== ink(document.querySelector('[data-testid=computer-pc-laptop] .pc-n')), tablet: !!q('pc-tablet'), lines: document.querySelectorAll('[data-testid=computer-cards] .pc-note').length,
+        return { laptop: q('pc-laptop').textContent, warns: ink(q('pc-laptop')) !== ink(document.querySelector('[data-testid=computer-pc-laptop] .pc-n')), tablet: !!q('pc-tablet'), lines: document.querySelectorAll('[data-testid=computer-cards] .pc-note[data-testid^=gap-]').length,
+          old: document.querySelector('[data-testid=held-pc-old]').textContent, fresh: document.querySelector('[data-testid=held-pc-new]').textContent, held: document.querySelectorAll('[data-testid^=held-]').length,
           inCard: !!q('pc-laptop').closest('[data-testid=computer-pc-laptop]'), px: parseFloat(getComputedStyle(q('pc-laptop')).fontSize) }`);
       assert.equal(d.laptop, "Part of this computer's history is missing here.", 'said as a fact, with no numbers');
       assert.ok(d.warns && d.inCard, 'on that computer\'s own card, in the warning tone');
+      assert.ok(d.old.includes('does not sign them') && d.fresh.includes('it is new here') && d.held === 2, 'a computer whose messages in the folder are not taken says why: ' + JSON.stringify(d));
       assert.ok(!d.tablet && d.lines === 1, 'a computer whose history is whole has no such line, nor has this one');
       assert.ok(d.px >= 12, 'nothing under 12 px');
       await shot('19b-computers-gap');
