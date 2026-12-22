@@ -5664,6 +5664,10 @@ description: Bulk skill ${i}
       assert.ok(!(await page.$('[data-testid=bring-notebook-solo]')), 'an account its owner keeps to itself is not offered');
       // the shared MCP server is offered beside it, its key left behind
       await hasText('[data-testid=bring-mcp-notebook-fs]', 'keys stay empty here');
+      // what it runs is said, and a server that runs a command is ticked by the owner, not beforehand
+      await hasText('[data-testid=bring-mcp-notebook-fs]', 'Runs npx server-fs');
+      assert.equal(await exec("return document.querySelector('[data-testid=bring-mcp-notebook-fs] input').checked"), false, 'a command is never ticked beforehand');
+      await click('[data-testid=bring-mcp-notebook-fs] input');
       await shot('account-sync-bring');
       await click('[data-testid=bring-ok]');
       // Log in to each: the brought account, not logged in here
@@ -5675,6 +5679,23 @@ description: Bulk skill ${i}
       await click('[data-testid=queue-done]');
       await $('[data-testid=row-notebook-work]');
       await hasText('[data-testid=from-notebook-work]', 'NOTEBOOK');
+      // its address changed there: both are shown, and it comes only after a second yes
+      const reg4 = path.join(data4, 'profiles.json'), doc4 = JSON.parse(fs.readFileSync(reg4, 'utf8'));
+      doc4.profiles.find((p) => p.name === 'notebook-work').base_url = 'https://other.example.net';
+      write(reg4, JSON.stringify(doc4));
+      hrm4('computers', 'now');
+      await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_now', args: {} })").catch(() => null);
+      await waitFor(async () => { await exec("return import('./core.js').then((c) => c.changed())"); return !!(await page.$('[data-testid=bring-open]')); }, 'the changed account is offered', 30000);
+      await click('[data-testid=bring-open]');
+      await hasText('[data-testid=bring-address-notebook-work]', 'https://other.example.net');
+      await click('[data-testid=bring-notebook-work] input');
+      await click('[data-testid=bring-ok]');
+      await hasText('#dialog-root', 'Send its key to a new address?');
+      const urlHere = () => (JSON.parse(fs.readFileSync(path.join(data, 'profiles.json'), 'utf8')).profiles.find((p) => p.name === 'notebook-work') || {}).base_url;
+      assert.equal(urlHere(), undefined, 'nothing changes before the second yes');
+      await click('#confirm-ok');
+      await waitFor(() => urlHere() === 'https://other.example.net', 'the address the owner agreed to');
+      await click('[data-testid=queue-done]');
       // this computer has not chosen what it shares: the owner picks, and the row says it is shared
       await click('[data-testid=share-choose-open]');
       await $('[data-testid=share-list]');
