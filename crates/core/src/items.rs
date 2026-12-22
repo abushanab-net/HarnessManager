@@ -347,6 +347,17 @@ pub fn sync(ctx: &Ctx, reg: &Registry) -> Result<SyncReport> {
     Ok(rep)
 }
 
+/// `sync` after values were changed or removed on purpose: an empty value otherwise keeps the one a tool's file has.
+/// `changed(server, "env" | "header", key)`: those that are empty now leave the tools' files.
+pub fn sync_cleared(ctx: &Ctx, reg: &Registry, changed: impl Fn(&str, &str, &str) -> bool) -> Result<SyncReport> {
+    let mut reg = reg.clone();
+    for McpServer { name, env, headers, .. } in &mut reg.mcp {
+        env.retain(|k, v| !v.is_empty() || !changed(name, "env", k));
+        headers.retain(|k, v| !v.is_empty() || !changed(name, "header", k));
+    }
+    sync(ctx, &reg)
+}
+
 /// Bring existing MCP servers of a harness's main profile under management.
 /// Import the main profile's MCP servers: (added, kept). A server whose name the library already uses for a
 /// different definition is kept as the tool's own: no target, no ownership, so sync never overwrites it.
