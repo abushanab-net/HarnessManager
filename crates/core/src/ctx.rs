@@ -201,21 +201,29 @@ impl Ctx {
 
     pub fn registry(&self) -> Result<Registry> { Registry::load(&self.registry_path()) }
 
+    /// The lock's name: `registry`, as every version has it, for the computer's own data folder. A data folder set
+    /// with `HRM_HOME` has its own list and so its own lock (the tests run many at once, each on another list).
+    fn registry_lock_name(&self) -> String {
+        if dirs::data_dir().is_some_and(|d| d.join("HarnessManager") == self.data) { return "registry".into(); }
+        let data = std::fs::canonicalize(&self.data).unwrap_or_else(|_| self.data.clone());
+        format!("registry-{}", &crate::util::sha256_hex(data.to_string_lossy().as_bytes())[..16])
+    }
+
     /// Refused on a thread that waited for the list's lock in vain: the list it read may be older than the one
     /// another writer has saved since, and saving it would undo that change.
     pub fn save_registry(&self, reg: &Registry) -> Result<()> {
-        if crate::util::NamedLock::missed("registry") { bail!("{LIST_BUSY}"); }
+        if crate::util::NamedLock::missed(&self.registry_lock_name()) { bail!("{LIST_BUSY}"); }
         reg.save(&self.registry_path())
     }
 
     /// Hold this across load, change and save of the registry, so two writers never lose each other's change. Never
     /// across a download or anything else that waits: after 10 s the others give up.
-    pub fn lock_registry(&self) -> crate::util::NamedLock { crate::util::NamedLock::take("registry") }
+    pub fn lock_registry(&self) -> crate::util::NamedLock { crate::util::NamedLock::take(&self.registry_lock_name()) }
 
     /// `lock_registry` for an operation that changes more than the list: refused before it starts, not at its save.
     pub fn lock_registry_to_change(&self) -> Result<crate::util::NamedLock> {
         let l = self.lock_registry();
-        if crate::util::NamedLock::missed("registry") { bail!("{LIST_BUSY}"); }
+        if crate::util::NamedLock::missed(&self.registry_lock_name()) { bail!("{LIST_BUSY}"); }
         Ok(l)
     }
 
