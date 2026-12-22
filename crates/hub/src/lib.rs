@@ -59,7 +59,8 @@ const JOIN_BODY_TIME: Duration = Duration::from_secs(15);
 const JOINS_AT_ONCE: usize = 256;
 /// "Last seen" is written at most this often per token, so not every request writes the database.
 const SEEN_EVERY_MS: i64 = 20_000;
-
+/// The least room a computer's transcripts get, whatever `retain_mb` says: the app itself carries up to 200 MB.
+const TRANSCRIPTS_MIN_MB: u64 = 256;
 /// A mailbox message is kept a week; one is 1 byte to 1 MiB (refused while it is read, past that), and one direction
 /// of a mailbox holds at most 16 MiB and 1000 messages (the oldest go first, the newest always stays). A listing
 /// gives at most 100 at a time. Message numbers run from 1 to 2^53, which every JSON reader holds exactly.
@@ -121,7 +122,7 @@ create table if not exists invites(code text primary key, expires_at integer not
 create table if not exists chunks(origin text not null, file text not null, incarnation text not null, from_seq integer not null, to_seq integer not null,
   sha256 text not null, sig text not null, bytes integer not null, at integer not null, primary key(origin, file));
 create table if not exists presence(id text primary key, at integer not null, blob blob not null);
-create table if not exists transcripts(origin text not null, key text not null, sha256 text not null, bytes integer not null, at integer not null, primary key(origin, key));
+create table if not exists transcripts(origin text not null, key text not null, sha256 text not null, bytes integer not null, at integer not null, stored integer not null default 0, primary key(origin, key));
 create table if not exists rendezvous(id text primary key, addresses text not null, at integer not null);
 create table if not exists phones(id text primary key, device text not null, code text not null, expires_at integer not null, token_hash text,
   joined_at integer, last_seen integer not null default 0, up_max integer not null default 0, down_max integer not null default 0);
@@ -157,6 +158,16 @@ pub async fn serve(cfg: Config) -> Result<(SocketAddr, axum_server::Handle<Socke
     // a database the first mailbox version made has no `bytes`: it is added and filled from the bodies, at once
     if !db.prepare("select 1 from pragma_table_info('mail') where name = 'bytes'")?.exists([])? {
         db.execute_batch("begin; alter table mail add column bytes integer not null default 0; update mail set bytes = length(body); commit;")?;
+    }
+    // a database from before the transcripts' quota does not know what each takes on the disk: read once from there
+    if !db.prepare("select 1 from pragma_table_info('transcripts') where name = 'stored'")?.exists([])? {
+        db.execute_batch("begin; alter table transcripts add column stored integer not null default 0")?;
+        let rows: Vec<(String, String)> = db.prepare("select origin, key from transcripts")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        for (origin, key) in rows {
+            let n = std::fs::metadata(blob_dir(&cfg.data_dir, &origin).join("transcripts").join(sha_hex(key.as_bytes()))).map(|m| m.len() as i64).unwrap_or(0);
+            db.execute("update transcripts set stored = ? where origin = ? and key = ?", params![n, origin, key])?;
+        }
+        db.execute_batch("commit")?;
     }
     let l = std::net::TcpListener::bind(cfg.bind)?;
     l.set_nonblocking(true)?;
@@ -419,6 +430,19 @@ impl Hub {
 
     fn blobs(&self, origin: &str) -> PathBuf { blob_dir(&self.cfg.data_dir, origin) }
 
+    /// Drop an origin's oldest transcripts until they fit its quota (what they take here, not what the sender says
+    /// they hold); the newest one always stays. The computer still has them: only the copy others open is gone.
+    fn retain_transcripts(&self, db: &Connection, origin: &str) -> rusqlite::Result<()> {
+        let cap = (self.cfg.retain_mb.max(TRANSCRIPTS_MIN_MB) * MB) as i64;
+        loop {
+            let (n, total): (i64, i64) = db.query_row("select count(*), coalesce(sum(stored), 0) from transcripts where origin = ?", [origin], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            if n <= 1 || total <= cap { return Ok(()); }
+            let key: String = db.query_row("select key from transcripts where origin = ? order by at, rowid limit 1", [origin], |r| r.get(0))?;
+            db.execute("delete from transcripts where origin = ? and key = ?", params![origin, key])?;
+            let _ = std::fs::remove_file(transcript_path(self, origin, &key));
+        }
+    }
+
     /// Drop an origin's oldest chunks until it holds at most `retain_mb`; the newest one always stays.
     fn retain(&self, db: &Connection, origin: &str) -> rusqlite::Result<()> {
         let cap = (self.cfg.retain_mb * MB) as i64;
@@ -660,12 +684,14 @@ async fn put_transcript(State(hub): St, headers: HeaderMap, Path((origin, key)):
     hub.own(&headers, &origin)?;
     let sha = header(&headers, "x-sha256")?.to_string();
     let bytes: i64 = header(&headers, "x-bytes")?.parse().map_err(|_| fail(StatusCode::BAD_REQUEST, "X-Bytes is not a number"))?;
+    let stored = body.len() as i64;
     let blob = stage(transcript_path(&hub, &origin, &key), body).await?;
     after_auth(&hub).await;
     let db = hub.lock();
     still(&db, &origin, &Hub::token_hash(&headers))?;
     blob.keep()?;
-    db.execute("insert or replace into transcripts(origin, key, sha256, bytes, at) values(?, ?, ?, ?, ?)", params![origin, key, sha, bytes, now_ms()]).map_err(internal)?;
+    db.execute("insert or replace into transcripts(origin, key, sha256, bytes, at, stored) values(?, ?, ?, ?, ?, ?)", params![origin, key, sha, bytes, now_ms(), stored]).map_err(internal)?;
+    hub.retain_transcripts(&db, &origin).map_err(internal)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
