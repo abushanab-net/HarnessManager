@@ -105,7 +105,8 @@ another computer. `harness::all()` lists the eight adapters; adding a tool is on
 
 Antigravity keeps its login in the credential store under one name. On Windows, starting another account saves
 the login in the slot back to its owner and puts the other account's copy in (`agy::can_swap()` is
-`cfg!(windows)`); Start refuses while Antigravity runs for a different account. On macOS and Linux it runs as its
+`cfg!(windows)`); Start refuses while Antigravity runs for a different account, or is being started for one
+(`agy:starter`). The swap holds a named lock and first lets a limits reading of Harness Manager's own finish. On macOS and Linux it runs as its
 main account only.
 
 ## How a start works
