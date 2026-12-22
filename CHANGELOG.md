@@ -20,11 +20,37 @@ How it is kept:
 
 - Merging a project into another holds on all your computers, and covers the sessions of every one of them.
 - Merge into another project picks the project from a list. In the projects list, a folder that has the name of a repository offers Merge… on its row.
+- Skip permission prompts, in Start in a folder and New session, opens as your setting says, and what you tick or untick holds for that session.
+- Another computer's sessions open, follow and resume from every page, Projects included.
+- Long sessions open at their last 60 turns, with the earlier ones a click away, and a slow page no longer holds up the next one.
+- Update and restart says what it would cut short, and waits up to a minute for work in progress.
+- A forgotten computer stays away until you pair with it again, it joins the hub again, or you let it back.
+- Accounts and MCP servers offered by another computer show the command or address they use. A server that runs a command is not ticked for you, and a changed address of an account you have needs a second yes.
+- None of these, in Bring your accounts, dismisses everything listed.
+- A phone shows a request's whole input before you approve it. One too long to show is answered at the computer, and Stop is not offered for Codex.
+- Restoring a backup leaves this computer's archive settings as they are.
+- The hub keeps the newest transcripts of each computer, up to `HUB_RETAIN_MB` (at least 256 MB).
+- A long session that is open takes less work to follow, and the sync journal no longer keeps every earlier record of a session.
 
 ### Fixes
 
 - A session whose project changes is listed under the new project on your other computers too, without waiting for its next message.
 - The sessions of a deleted worktree or clone stay in their repository's project.
+- The hub and the phone push relay hold up better against requests from strangers, and a removed computer stops hearing from the hub at once.
+- A provider's key is never sent to another host, and a streamed request also moves to the next provider when the first one refuses.
+- An answer that was cut off is no longer shown as finished.
+- The archive never writes one session's copy over another's, and timed deletion tries again for a copy it could not reach.
+- Merges of projects are taken only from your own computers, and Resume here opens the project's own clone.
+- Gaps in another computer's history fill themselves, and a computer cannot change another one's usage.
+- Messages through a sync folder are taken only from a computer you know. A computer on 1.27 or older has to be updated for its messages to arrive that way.
+- Restoring a large backup no longer blocks the rest of Harness Manager, backups use far less memory, and a damaged backup is named instead of restored as an empty one.
+- Two settings changed at the same moment are both kept, and an interrupted upgrade goes on at the next start.
+- A slow skill download no longer undoes other changes to the account list, and repositories with symbolic links install.
+- Other Claude accounts no longer take over the main account's model and cloud provider variables.
+- Two Antigravity accounts started at the same moment keep their logins apart, and reading limits no longer stops a start.
+- Large logs import with little memory.
+- On macOS and Linux, config files keep their permissions and links, new ones that can hold a secret are private, and tools installed with npm update and uninstall.
+- iPhones that were offline still get limit and switch alerts for an hour.
 
 ## 1.27.0 - 2026-12-22
 

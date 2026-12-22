@@ -45,6 +45,7 @@ create table if not exists tags(kind text not null, key text not null, tag text 
 create table if not exists tag_times(kind text not null, key text not null, ts integer not null, device text not null, primary key(kind, key));
 create table if not exists outbox(seq integer primary key autoincrement, ts integer not null, op text not null, key text not null, data text not null);
 create index if not exists outbox_key on outbox(op, key);
+create table if not exists outbox_trimmed(seq integer primary key);
 create table if not exists peers(device_id text primary key, name text, os text, app_version text, incarnation text, last_seen integer,
   last_seq integer, applied_seq integer, roots text, transport text, presence text);
 create table if not exists forgotten(device_id text primary key, name text not null, at integer not null, left_hub text not null default '');

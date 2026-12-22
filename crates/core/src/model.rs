@@ -227,6 +227,48 @@ pub struct Transcript {
     pub turns: Vec<Turn>,
 }
 
+impl Transcript {
+    /// Only the last `last` turns whole, and every turn from number `from` on, where a page that is open begins: turns
+    /// that came since must not empty the ones it shows. Of the ones before: the prompt, and each step's tool, state, time and changed
+    /// file, which a page counts and ties sub-agents to; not the replies, the thinking, the output and the diffs, which
+    /// are nearly all of a long session. A failed step stays as it is.
+    pub fn brief(mut self, last: usize, from: Option<usize>) -> Transcript {
+        let first = self.turns.len().saturating_sub(last).min(from.unwrap_or(usize::MAX));
+        for t in &mut self.turns[..first] {
+            (t.answer, t.answer_pos) = (vec![], vec![]);
+            t.steps.retain(|s| s.kind != "thinking");
+            for s in t.steps.iter_mut().filter(|s| s.status != "error") {
+                (s.input, s.result) = (String::new(), String::new());
+                if let Some(c) = &mut s.change { c.diff = String::new(); }
+            }
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod brief_tests {
+    use super::*;
+
+    #[test]
+    fn a_brief_transcript_keeps_the_last_turns_whole_and_what_is_counted_of_the_others() {
+        let step = |kind: &str, status: &str| Step { kind: kind.into(), tool: "Edit".into(), input: "in".into(), result: "out".into(), status: status.into(), id: "t1".into(), change: Some(Change { path: "a.rs".into(), added: 2, diff: "+x".into(), ..Default::default() }), ..Default::default() };
+        let turn = |n: usize| Turn { prompt: format!("p{n}"), steps: vec![step("thinking", ""), step("tool", "ok"), step("tool", "error")], answer: vec!["said".into()], answer_pos: vec![1], ..Default::default() };
+        let four = || Transcript { meta: SessionMeta::default(), turns: (0..4).map(turn).collect() };
+        let whole = |t: Transcript| t.turns.iter().filter(|x| !x.answer.is_empty()).count();
+        assert_eq!((whole(four().brief(2, Some(1))), whole(four().brief(2, Some(3)))), (3, 2), "from where the open page begins, and never fewer than the last ones");
+        let t = four().brief(2, None);
+        let j = |x: &Turn| serde_json::to_value(x).unwrap();
+        assert_eq!((j(&t.turns[2]), j(&t.turns[3])), (j(&turn(2)), j(&turn(3))));
+        let old = &t.turns[1];
+        assert_eq!((old.prompt.as_str(), old.answer.len(), old.steps.len()), ("p1", 0, 2));
+        let c = old.steps[0].change.as_ref().unwrap();
+        assert_eq!((old.steps[0].id.as_str(), old.steps[0].result.as_str(), c.path.as_str(), c.added, c.diff.as_str()), ("t1", "", "a.rs", 2, ""));
+        assert_eq!(old.steps[1].result, "out", "a failure is told whole");
+        assert_eq!(Transcript { meta: SessionMeta::default(), turns: vec![turn(0)] }.brief(60, None).turns[0].answer.len(), 1);
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Turn {
     pub prompt: String,

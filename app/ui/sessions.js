@@ -450,7 +450,7 @@ async function readPane(key, again = false) {
   if (pn.key !== key) Object.assign(pn, { key, t: null, ss: null, gone: false, at: null });
   pn.busy = true;
   const i = key.indexOf('/'), who = { profile: key.slice(0, i), id: key.slice(i + 1) };
-  const [t, ss] = await Promise.all([call('transcript', who).catch(() => null), call('session_stats', who).catch(() => null)]);
+  const [t, ss] = await Promise.all([call('transcript', { ...who, brief: TURNS }).catch(() => null), call('session_stats', who).catch(() => null)]);
   if (pn.key !== key) return; // another session was selected while this one was read
   Object.assign(pn, { busy: false, t: t || pn.t, ss: ss || pn.ss, gone: !t && !pn.t });
   if (S.route.view !== 'sessions' || !last || last.sel !== key) return;
@@ -471,13 +471,13 @@ function followPane(key, s, pcs) {
   watchFile(s, () => { const on = S.route.view === 'sessions' && !!last && last.sel === key && !!document.getElementById('pane'); if (!on) paneWatch = ''; return on; }, () => readPane(key, true));
 }
 // Open transcript on a running session: its page from the start, not following (Follow live opens it at its end)
-action('pane-transcript', (el) => { Object.assign(rv, { sessionKey: el.dataset.key, open: new Set(), more: new Set(), mode: 'all', follow: false, from: -1 }); location.hash = el.getAttribute('href'); });
+action('pane-transcript', (el) => { Object.assign(rv, { sessionKey: el.dataset.key, open: new Set(), more: new Set(), mode: 'all', follow: false, from: -1, whole: false }); location.hash = el.getAttribute('href'); });
 
 // ---------- read a session ----------
 // a header, five numbers, and the conversation as a chat with each turn's steps (folded) where they happened;
 // Changes and Failed list only those steps. open: the steps unfolded; more: the long runs shown in full;
 // follow: stay at the end of the conversation as a live session grows
-const rv = { mode: 'all', open: new Set(), more: new Set(), sessionKey: '', follow: false, pending: [], from: 0 };
+const rv = { mode: 'all', open: new Set(), more: new Set(), sessionKey: '', follow: false, pending: [], from: 0, whole: false };
 /** How many of the last turns a session's page draws at first; the ones before them wait behind a button. */
 const TURNS = 60;
 /** The task notifications a prompt is made of, or null when it is not one: what Claude Code says when a background agent or command ends. */
@@ -499,12 +499,12 @@ view('session', async (sheet, params) => {
   // a redraw of the shown session (live update, unfolding a step) keeps it on screen until the new one is ready
   if (rv.sessionKey !== key || !sheet.querySelector('#chat')) sheet.innerHTML = `<div class="page-body">${pageHead('sessions', 'Opening the session…')}</div>`;
   if (params.device && rv.sessionKey !== key) toast('Fetching the transcript…');
-  const [t, ss, tl] = await Promise.all([call('transcript', { profile: params.profile, id: params.id, device: params.device }), call('session_stats', { profile: params.profile, id: params.id }).catch(() => null), S.cache.tags ? null : call('tag_list').catch(() => [])]);
+  const [t, ss, tl] = await Promise.all([call('transcript', { profile: params.profile, id: params.id, device: params.device, ...(rv.sessionKey !== key ? { brief: TURNS } : rv.whole ? {} : { brief: TURNS, from: Math.max(0, rv.from) }) }), call('session_stats', { profile: params.profile, id: params.id }).catch(() => null), S.cache.tags ? null : call('tag_list').catch(() => [])]);
   if (tl) S.cache.tags = tl;
   if (!S.state) await loadState();
   if (!sheet.isConnected) return; // the reader moved on while it was read, maybe to another session
   const run = !params.device && runOf(params.profile, params.id);
-  if (rv.sessionKey !== key) { rv.sessionKey = key; rv.open = new Set(); rv.more = new Set(); rv.follow = t.meta.open || !!run || !!(params.device && t.meta.open_elsewhere); rv.mode = 'all'; rv.from = -1; }
+  if (rv.sessionKey !== key) { rv.sessionKey = key; rv.open = new Set(); rv.more = new Set(); rv.follow = t.meta.open || !!run || !!(params.device && t.meta.open_elsewhere); rv.mode = 'all'; rv.from = -1; rv.whole = false; }
   // where the drawn turns begin is set once, so nothing leaves the page while the reader follows it
   if (rv.from < 0) rv.from = Math.max(0, t.turns.length - TURNS);
   // its family, when it has one: the timeline on the parent's page, the banner on a child's
@@ -777,15 +777,26 @@ action('follow-end', () => {
   const chat = document.getElementById('chat');
   if (chat) chat.scrollTop = chat.scrollHeight;
 });
-action('earlier-turns', () => {
+/** The turns before the last ones come without their replies and output (Transcript::brief), since an open session is
+ * read again at every change: asked for once the reader wants them, and with every read from then on. */
+async function wholeTurns() {
+  if (rv.whole || !read || !read.t || read.t.turns.length <= TURNS) return true;
+  const key = rv.sessionKey, t = await attempt(() => call('transcript', { profile: read.params.profile, id: read.params.id, device: read.params.device }));
+  if (!t || rv.sessionKey !== key || !read) return false;
+  rv.whole = true; read.t = t; S.cache.transcript = t;
+  return true;
+}
+action('earlier-turns', async () => {
+  if (!(await wholeTurns())) return;
   // the reader keeps the place they are at: what is added goes above it
-  const chat = document.getElementById('chat'), below = chat.scrollHeight - chat.scrollTop;
+  const chat = document.getElementById('chat'); if (!chat) return;
+  const below = chat.scrollHeight - chat.scrollTop;
   rv.from = 0; rv.follow = false; showSession();
   chat.scrollTop = chat.scrollHeight - below;
 });
 action('more-steps', (el) => { rv.more.add(el.dataset.run); showSession(); });
 action('step-open', (el) => { const k = /^\d+$/.test(el.dataset.k) ? +el.dataset.k : el.dataset.k; if (rv.open.has(k)) rv.open.delete(k); else rv.open.add(k); showSession(); });
-action('rv-mode', (el) => { rv.mode = el.dataset.v; showSession(); });
+action('rv-mode', async (el) => { const v = el.dataset.v; if (v !== 'all' && !(await wholeTurns())) return; rv.mode = v; showSession(); });
 const terminals = () => [
   { label: 'Open sessions in Windows Terminal', run: () => setTerminal('wt') },
   { label: 'Open sessions in a console window', run: () => setTerminal('console') },

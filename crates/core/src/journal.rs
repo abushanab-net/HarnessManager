@@ -168,6 +168,39 @@ fn outbox_page(ctx: &Ctx, after: i64, upto: i64, most: i64) -> Result<Vec<Entry>
 /// An entry as its line of a chunk file.
 fn line(e: &Entry) -> String { format!("{}\n", serde_json::to_string(e).unwrap_or_default()) }
 
+/// How many entries between two sequence numbers, both left out, were taken off by `trim`.
+fn trimmed_between(ctx: &Ctx, after: i64, before: i64) -> Result<i64> { ctx.db.with(|c| Ok(c.query_row("select count(*) from outbox_trimmed where seq > ? and seq < ?", [after, before], |r| r.get(0))?)) }
+
+/// The entries `from` to `to` as a chunk's bytes; None when one is missing that `trim` did not take off.
+fn cut_again(ctx: &Ctx, from: i64, to: i64) -> Option<Vec<u8>> {
+    let es = outbox(ctx, from - 1, to).ok()?;
+    if es.len() as i64 + trimmed_between(ctx, from - 1, to + 1).ok()? != to - from + 1 { return None; }
+    // all of them taken off: a blank line, which every reader skips, so the range still has its file and shows no gap
+    Some(if es.is_empty() { "\n".into() } else { es.iter().map(line).collect::<String>() }.into_bytes())
+}
+
+/// The most entries `trim` takes off in one publish: a long history is worked off over some rounds, not under one lock.
+const TRIM: i64 = 5_000;
+
+/// Take off this computer's session records that a later record of the same session replaces, once both are published
+/// (up to `published`): a session is recorded whole each time it moves, and only the last record counts. The later one
+/// has to be a record too, not a removal: `record_missing` looks for one of every session here. What was taken off is
+/// kept by its number, so a chunk cut again says that nothing is missing (`cut_outbox`, `cut_again`).
+fn trim(ctx: &Ctx, published: i64) -> Result<usize> {
+    ctx.db.with(|c| {
+        let tx = c.transaction()?;
+        let old: Vec<i64> = tx.prepare_cached("select o.seq from outbox o where o.op = 'session' and o.seq < ?1
+            and exists (select 1 from outbox n where n.op = 'session' and n.key = o.key and n.seq > o.seq and n.seq <= ?1) limit ?2")?
+            .query_map([published, TRIM], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for seq in &old {
+            tx.prepare_cached("insert or ignore into outbox_trimmed values(?)")?.execute([seq])?;
+            tx.prepare_cached("delete from outbox where seq = ?")?.execute([seq])?;
+        }
+        tx.commit()?;
+        Ok(old.len())
+    })
+}
+
 /// How many entries are read from the outbox at a time: the first publish of a long history has over a million.
 const PAGE: i64 = 2_000;
 
@@ -183,9 +216,12 @@ fn cut_outbox(ctx: &Ctx, after: i64, page: i64, keep: &mut dyn FnMut(i64, i64, &
         if entries.is_empty() { break; }
         for e in &entries {
             let line = line(e);
+            // what `trim` took off just before this entry is in its chunk's range: a reader sees no gap. Entries lost
+            // in another way still show as one
+            let from = if e.seq > last + 1 && trimmed_between(ctx, last, e.seq)? == e.seq - last - 1 { last + 1 } else { e.seq };
             match &mut open {
                 Some((_, to, bytes)) if bytes.len() + line.len() <= CHUNK_BYTES => { *to = e.seq; bytes.extend_from_slice(line.as_bytes()); }
-                _ => { if let Some((from, to, bytes)) = open.replace((e.seq, e.seq, line.into_bytes())) { keep(from, to, &bytes)?; } }
+                _ => { if let Some((from, to, bytes)) = open.replace((from, e.seq, line.into_bytes())) { keep(from, to, &bytes)?; } }
             }
             last = e.seq;
             n += 1;
@@ -221,8 +257,9 @@ pub fn publish(ctx: &Ctx) -> Result<()> {
     // not beside another publisher: after its 10 s wait this one goes on without the lock, and then only adds its chunks
     if one.held() {
         let sign = |from: i64, to: i64, sha: &str| id.sign(identity::chunk_message(inc, from, to, sha).as_bytes());
-        let cut = |from: i64, to: i64| outbox(ctx, from - 1, to).ok().filter(|es| es.len() as i64 == to - from + 1).map(|es| es.iter().map(line).collect::<String>().into_bytes());
+        let cut = |from: i64, to: i64| cut_again(ctx, from, to);
         if let Err(e) = store::mend(ctx, &cut, &sign).and_then(|_| store::join_old(ctx, SMALL_KEPT, CHUNK_BYTES, &sign)) { crate::log::warn(&format!("journal: joining old chunks: {e:#}")); }
+        if let Err(e) = trim(ctx, last) { crate::log::warn(&format!("journal: taking off replaced records: {e:#}")); }
     }
     ctx.db.kv_set("journal:published_seq", &last.to_string())?;
     crate::log::info(&format!("journal: published {n} entries in {chunks} chunks (to seq {last})"));
@@ -235,10 +272,12 @@ fn mirror(ctx: &Ctx, root: &Path) -> Result<()> {
     let Some(man) = store::manifest(ctx, me) else { return Ok(()) };
     let dir = folder::mine(ctx, root);
     let there = folder::read_manifest(&dir);
-    if there.as_ref().map(|t| t["incarnation"] == man["incarnation"] && t["last_seq"] == man["last_seq"] && t["chunks"].as_array().map(|c| c.len()) == man["chunks"].as_array().map(|c| c.len())).unwrap_or(false) { return Ok(()); }
+    if there.as_ref().map(|t| t["incarnation"] == man["incarnation"] && t["last_seq"] == man["last_seq"] && t["chunks"] == man["chunks"]).unwrap_or(false) { return Ok(()); }
+    // a file there counts as this chunk unless the list there gives that name another content (a chunk cut again)
+    let other = |ch: &Value| there.iter().flat_map(|t| t["chunks"].as_array().into_iter().flatten()).any(|c| c["file"] == ch["file"] && c["sha256"] != ch["sha256"]);
     for ch in man["chunks"].as_array().into_iter().flatten() {
         let file = ch["file"].as_str().unwrap_or("");
-        if dir.join("journal").join(file).is_file() { continue; }
+        if dir.join("journal").join(file).is_file() && !other(ch) { continue; }
         folder::write_chunk(&dir, file, &store::chunk(ctx, me, file)?)?;
     }
     folder::write_manifest(&dir, &man)?;
@@ -930,7 +969,8 @@ mod tests {
         let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
         let _k = keys(&[&a, &b]);
         let m = |at: i64| SessionMeta { harness: "claude".into(), profile: "work".into(), id: "s1".into(), title: "fix".into(), source_path: "C:\\p\\s1.jsonl".into(), last_active_at: at, project_key: "k".into(), ..Default::default() };
-        let entries = || count(&a, "select count(*) from outbox where op = 'session'");
+        // written, whether `trim` has since taken it off or not
+        let entries = || count(&a, "select (select count(*) from outbox where op = 'session') + (select count(*) from outbox_trimmed)");
         a.db.journal_sessions(&[m(5)]).unwrap();
         round(&a).unwrap();
         // the index was made again (an update does that): the row is new here, and says nothing new to the others
@@ -1707,6 +1747,59 @@ mod tests {
         // and nothing more is news
         let (at, _) = (a.registry().unwrap().projects, round(&a).unwrap());
         assert_eq!(at.iter().map(|p| (p.merged_at, p.merge_into.clone())).collect::<Vec<_>>(), a.registry().unwrap().projects.iter().map(|p| (p.merged_at, p.merge_into.clone())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn replaced_session_records_leave_the_journal_and_no_reader_misses_anything() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b, c) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared), computer(t.path(), "C", &shared));
+        let _k = keys(&[&a, &b, &c]);
+        let m = |id: &str, at: i64| SessionMeta { harness: "claude".into(), profile: "work".into(), id: id.into(), last_active_at: at, tokens: at, source_path: id.into(), ..Default::default() };
+        let moved = |from: i64, to: i64| for at in from..=to { a.db.journal_sessions(&[m("s1", at)]).unwrap(); if at % 10 == 0 { a.db.journal_sessions(&[m("s2", at)]).unwrap(); } };
+        let sent = |x: &Ctx| count(x, "select count(*) from outbox where op = 'session'");
+        let at = |x: &Ctx, id: &str| count(x, &format!("select json_extract(json, '$.last_active_at') from sessions where key = 'claude/work/{id}'"));
+        let whole = |x: &Ctx, what: &str| {
+            assert_eq!((at(x, "s1"), at(x, "s2")), (at(&a, "s1"), at(&a, "s2")), "{what}");
+            assert_eq!(count(x, "select count(*) from peers where gap is not null"), 0, "{what}: nothing is said to be missing");
+        };
+        // B follows from the start, and is half way when the records are taken off
+        moved(1, 50);
+        round(&a).unwrap(); round(&b).unwrap();
+        whole(&b, "the first part");
+        moved(51, 100);
+        let top = count(&a, "select max(seq) from outbox");
+        round(&a).unwrap();
+        assert_eq!((sent(&a), count(&a, "select count(*) from outbox_trimmed")), (2, 108), "the last record of each session");
+        assert_eq!(count(&a, "select max(seq) from outbox"), top, "the newest number stays");
+        round(&b).unwrap();
+        whole(&b, "a reader half way");
+        // nothing is written again for what was taken off, and nothing is news
+        assert_eq!(backfill(&a).unwrap(), 0);
+        // a chunk file that is lost, then the whole list, then a new incarnation: all cut again from what is left
+        let own = store::dir(&a, &a.settings.device_id);
+        let read_anew = |x: &Ctx, what: &str| {
+            x.db.with(|d| Ok(d.execute_batch("delete from cursors2; delete from sessions; update peers set gap = null;")?)).unwrap();
+            round(x).unwrap();
+            whole(x, what);
+        };
+        for f in std::fs::read_dir(own.join("journal")).unwrap().flatten() { std::fs::remove_file(f.path()).unwrap(); }
+        moved(101, 101);
+        round(&a).unwrap();
+        read_anew(&c, "lost chunk files");
+        std::fs::remove_dir_all(&own).unwrap();
+        moved(102, 102);
+        round(&a).unwrap();
+        read_anew(&c, "a lost list");
+        read_anew(&b, "a lost list, for one that had read it all");
+        crate::ctx::change_settings(&a.data, |s| { s.incarnation = "another".into(); Ok(()) }).unwrap();
+        let a2 = Ctx::open_at(&a.data, &a.home).unwrap();
+        round(&a2).unwrap();
+        read_anew(&c, "a new incarnation");
+        // an entry lost in any other way still shows
+        a2.db.with(|d| Ok(d.execute("delete from outbox_trimmed where seq = 5", [])?)).unwrap();
+        assert!(cut_again(&a2, 1, 50).is_none());
     }
 
     #[test]

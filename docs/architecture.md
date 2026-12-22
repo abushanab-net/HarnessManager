@@ -346,7 +346,8 @@ Four rules sit on top of the entries:
 This computer's own chunk files are kept whole. Chunks older than the newest 100 are joined into files of up to
 1 MB, one run per publish; a reader skips the entries its cursor is past, so a reader of any version takes a
 joined file as an ordinary chunk. One writer changes a chunk list at a time (a named lock per origin), and a
-listed chunk whose file is gone is cut again from the outbox.
+listed chunk whose file is gone is cut again from the outbox. `journal::trim` takes a session's record off the outbox
+once a later one of the same session is published, and keeps its number in `outbox_trimmed`.
 
 **The shared folder** (`sync/folder.rs`): one folder per computer under `devices/<id>/`, holding its journal
 chunks and manifest, `device.json`, `presence.json` and `mail.json`. Nothing in it is encrypted; the folder is the
