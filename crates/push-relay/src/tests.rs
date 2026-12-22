@@ -168,7 +168,7 @@ async fn legacy_duplicates_and_capacity_still_allow_rotating_an_existing_token()
         assert_eq!(db.query_row("select handle from registrations", [], |r| r.get::<_, String>(0)).unwrap(), "second");
         db.execute(
             "with recursive n(i) as (values(1) union all select i+1 from n where i+1<?)
-            insert into registrations select 'h'||i,'android','t'||i from n",
+            insert into registrations(handle,platform,token,created) select 'h'||i,'android','t'||i,9000000000000 from n",
             [MAX_REGISTRATIONS],
         )
         .unwrap();
@@ -182,6 +182,59 @@ async fn legacy_duplicates_and_capacity_still_allow_rotating_an_existing_token()
         relay.db.lock().unwrap().query_row("select count(*) from registrations", [], |r| r.get::<_, i64>(0)).unwrap(),
         MAX_REGISTRATIONS
     );
+}
+
+#[tokio::test]
+async fn a_full_relay_gives_the_places_never_used_to_new_phones() {
+    let relay = Relay::new(Connection::open_in_memory().unwrap(), [0; 32], FakeProvider(Arc::default())).unwrap();
+    let old = (now_ms() - UNUSED_KEPT_MS - 1) as i64;
+    let fill = |created: i64| {
+        relay
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "with recursive n(i) as (values(1) union all select i+1 from n where i<?1)
+                insert or replace into registrations select 'h'||i,'android','t'||i,?2,case when i=1 then ?2 end from n",
+                [MAX_REGISTRATIONS, created],
+            )
+            .unwrap();
+    };
+    let new = |token: &str| {
+        register(State(relay.clone()), Json(Register { platform: Platform::Android, token: token.into() }))
+    };
+    fill(now_ms() as i64);
+    assert_eq!(new("phone").await.err(), Some(StatusCode::TOO_MANY_REQUESTS), "none is old enough");
+    fill(old);
+    assert!(new("phone").await.is_ok());
+    let left = |token: &str| -> bool {
+        let db = relay.db.lock().unwrap();
+        db.query_row("select exists(select 1 from registrations where token=?)", [token], |r| r.get(0)).unwrap()
+    };
+    assert!(left("t1") && left("phone") && !left("t2"), "a phone a push reached keeps its place, however long ago");
+}
+
+#[tokio::test]
+async fn a_push_that_arrived_marks_the_registration_as_used() {
+    let relay = Relay::new(Connection::open_in_memory().unwrap(), [17; 32], FakeProvider(Arc::default())).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = router(relay.clone());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let s = Server { url, http: Client::new(), sends: Arc::default(), task };
+    let woken = |token: &str| -> Option<i64> {
+        relay
+            .db
+            .lock()
+            .unwrap()
+            .query_row("select woken from registrations where token=?", [token], |r| r.get(0))
+            .unwrap()
+    };
+    for (token, reached) in [("phone", true), ("unavailable", false)] {
+        let r = s.register(token).await;
+        status(s.wake(&r, "a", now_ms())).await;
+        assert_eq!(woken(token).is_some(), reached, "{token}");
+    }
 }
 
 #[tokio::test]
