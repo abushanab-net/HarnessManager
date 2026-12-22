@@ -36,6 +36,18 @@ const ACTIVE_KEY: &str = "agy:active";
 /// Stored while a sign-in runs: the slot holds a login nobody owns yet. If the sign-in never finishes
 /// (cancelled, app closed), that login must not be filed under the main profile.
 const UNOWNED: &str = "-";
+/// The process Harness Manager runs to read the limits, and the `hrm` that last put a login in the slot to start
+/// Antigravity with it: each "<pid>:<start ms>", which a pid given to another program does not match.
+const READING_KEY: &str = "agy:reading";
+const STARTER_KEY: &str = "agy:starter";
+
+/// Held by whoever looks at the slot to swap, file or empty the login in it: of two starts at one moment the second
+/// would file the first one's login under the wrong account. Never held while Antigravity runs.
+fn slot_lock() -> Result<crate::util::NamedLock> {
+    let l = crate::util::NamedLock::take("agy-login");
+    if !l.held() { bail!("another start or sign-in is using Antigravity's login; try again in a moment"); }
+    Ok(l)
+}
 
 impl Agy {
     fn root(&self, ctx: &Ctx) -> PathBuf { ctx.home.join(".gemini") }
@@ -49,14 +61,45 @@ impl Agy {
     pub fn check_switch(&self, ctx: &Ctx, p: &Profile) -> Result<()> {
         if !can_swap() { return unswapped(p); }
         let owner = self.owner(ctx);
-        if owner.as_deref() == Some(p.name.as_str()) || self.consoles().is_empty() { return Ok(()); }
+        if owner.as_deref() == Some(p.name.as_str()) || !self.open(ctx) { return Ok(()); }
         bail!("Antigravity is open for '{}'. Close it before starting '{}': both use the same sign-in, so switching while it runs mixes the two accounts.",
             owner.unwrap_or_else(|| "another account".into()), p.name)
     }
 
-    /// Running Antigravity consoles: processes of the agy program Harness Manager launches.
-    fn consoles(&self) -> Vec<(u32, i64, Option<String>)> {
-        crate::procs::by_name(&["agy"], resolve_program("agy", "agy").ok().as_deref())
+    /// Running Antigravity consoles: processes of the agy program Harness Manager launches, without the one it runs
+    /// itself to read the limits.
+    fn consoles(&self, ctx: &Ctx) -> Vec<(u32, i64, Option<String>)> {
+        let reading = self.process(ctx, READING_KEY);
+        crate::procs::by_name(&["agy"], resolve_program("agy", "agy").ok().as_deref()).into_iter().filter(|(pid, _, _)| Some(*pid) != reading).collect()
+    }
+
+    /// A console is open, or another start has put its login in and its Antigravity is not up yet.
+    fn open(&self, ctx: &Ctx) -> bool { !self.consoles(ctx).is_empty() || self.process(ctx, STARTER_KEY).is_some_and(|pid| pid != std::process::id()) }
+
+    /// The process recorded under `key`, while it runs.
+    fn process(&self, ctx: &Ctx, key: &str) -> Option<u32> {
+        let v = ctx.db.kv_get(key).ok().flatten()?;
+        let (pid, start) = v.split_once(':')?;
+        let pid = pid.parse().ok()?;
+        (crate::procs::alive(pid) && crate::procs::start_ms(pid)?.to_string() == start).then_some(pid)
+    }
+
+    fn record(&self, ctx: &Ctx, key: &str, pid: u32) -> Result<()> { ctx.db.kv_set(key, &format!("{pid}:{}", crate::procs::start_ms(pid).unwrap_or(0))) }
+
+    /// This process goes on to run Antigravity with the login in the slot: no other start may swap it from now on,
+    /// though no console is open yet. It ends with the process.
+    pub fn starting(&self, ctx: &Ctx) -> Result<()> { self.record(ctx, STARTER_KEY, std::process::id()) }
+
+    /// Before the slot changes (its lock held): a limits reading that runs finishes, or is ended after 5 s. It uses
+    /// the login in the slot, and may write a renewed one there.
+    fn end_reading(&self, ctx: &Ctx) {
+        let start = std::time::Instant::now();
+        let mut ended = false;
+        while let Some(pid) = self.process(ctx, READING_KEY) {
+            if start.elapsed() > std::time::Duration::from_secs(7) { return; }
+            if !ended && start.elapsed() > std::time::Duration::from_secs(5) { let _ = crate::procs::kill(pid); ended = true; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// Who the login in the slot belongs to: the active profile, or with nothing recorded yet the main one
@@ -82,6 +125,8 @@ impl Agy {
 
     /// A removed profile: its saved login goes, and it no longer owns the slot.
     pub fn forget(&self, ctx: &Ctx, name: &str) -> Result<()> {
+        let _slot = if can_swap() { Some(slot_lock()?) } else { None };
+        self.end_reading(ctx);
         crate::secrets::delete(&snapshot_target(name))?;
         if self.active(ctx).as_deref() != Some(name) { return Ok(()); }
         // its login is still in the slot: hand the slot back to the main profile, or empty it, so the
@@ -102,7 +147,9 @@ impl Agy {
     /// Before a fresh login: park the current login with its owner and empty the slot.
     pub fn prepare_login(&self, ctx: &Ctx) -> Result<()> {
         if !can_swap() { return Ok(()); }
-        if !self.consoles().is_empty() { bail!("Close Antigravity before signing in: the sign-in replaces the login it is using."); }
+        let _slot = slot_lock()?;
+        if self.open(ctx) { bail!("Close Antigravity before signing in: the sign-in replaces the login it is using."); }
+        self.end_reading(ctx);
         self.save_current(ctx)?;
         crate::secrets::delete(&live_target())?;
         ctx.db.kv_set(ACTIVE_KEY, UNOWNED)
@@ -111,6 +158,7 @@ impl Agy {
     /// After a login finished: the slot now belongs to `p`.
     pub fn finish_login(&self, ctx: &Ctx, p: &Profile) -> Result<bool> {
         if !can_swap() { return Ok(true); }
+        let _slot = slot_lock()?;
         match crate::secrets::read(&live_target()) {
             Some((user, blob)) => {
                 crate::secrets::write(&snapshot_target(&p.name), &user, &blob)?;
@@ -126,6 +174,8 @@ impl Agy {
     /// that owns it is measured; the others keep their last reading.
     pub fn live_quota(&self, ctx: &Ctx, p: &Profile) -> Result<Quota> {
         use std::io::Read;
+        // the slot stays as it is until the reading is on record: a start waits for it from there (`end_reading`)
+        let slot = if can_swap() { Some(slot_lock()?) } else { None };
         if !self.owns(ctx, p) { bail!("Antigravity reads the limits of the account signed in now; start '{}' to read its limits", p.name); }
         if !self.signed_in() { bail!("Antigravity is not signed in"); }
         let mut c = self.launch(ctx, p, &["-p".into(), "/usage".into(), "--output-format".into(), "json".into()])?.command();
@@ -133,6 +183,8 @@ impl Agy {
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // no console window
         let mut child = c.spawn()?;
+        if let Err(e) = self.record(ctx, READING_KEY, child.id()) { let _ = child.kill(); return Err(e); }
+        drop(slot);
         let mut out = child.stdout.take().expect("piped");
         let reader = std::thread::spawn(move || { let mut s = String::new(); let _ = out.read_to_string(&mut s); s });
         // a sign-in prompt or a stuck network must not hang the refresh
@@ -174,11 +226,13 @@ impl Harness for Agy {
 
     fn activate(&self, ctx: &Ctx, p: &Profile) -> Result<()> {
         if !can_swap() { return unswapped(p); }
-        if self.active(ctx).as_deref() == Some(p.name.as_str()) { return Ok(()); }
+        let _slot = slot_lock()?;
+        if self.active(ctx).as_deref() == Some(p.name.as_str()) { return self.starting(ctx); }
         self.check_switch(ctx, p)?;
         let Some((user, blob)) = crate::secrets::read(&snapshot_target(&p.name)) else {
             bail!("'{}' has no saved Antigravity login yet; run `hrm login {}`", p.name, p.name);
         };
+        self.end_reading(ctx);
         self.save_current(ctx)?;
         let previous = crate::secrets::read(&live_target());
         crate::secrets::write(&live_target(), &user, &blob)?;
@@ -191,7 +245,7 @@ impl Harness for Agy {
             };
             return Err(e);
         }
-        Ok(())
+        self.starting(ctx)
     }
 
     fn launch(&self, ctx: &Ctx, _p: &Profile, args: &[String]) -> Result<LaunchSpec> {
@@ -289,7 +343,7 @@ impl Harness for Agy {
 
     fn running(&self, ctx: &Ctx, p: &Profile) -> Vec<RunningConsole> {
         if self.active(ctx).as_deref() != Some(p.name.as_str()) { return vec![]; }
-        self.consoles().into_iter().map(|(pid, start, cwd)| RunningConsole { pid, started_at: Some(start), cwd, session_id: None }).collect()
+        self.consoles(ctx).into_iter().map(|(pid, start, cwd)| RunningConsole { pid, started_at: Some(start), cwd, session_id: None }).collect()
     }
 
     fn item_paths(&self, ctx: &Ctx, _p: &Profile) -> ItemPaths {

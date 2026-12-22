@@ -1456,7 +1456,7 @@ fn login(ctx: &Ctx, name: &str) -> Result<i32> {
     let p = reg.get(name)?.clone();
     let h = harness::of(&p);
     h.prepare(ctx, &p)?;
-    if p.harness == "agy" { harness::agy::Agy.prepare_login(ctx)?; }
+    if p.harness == "agy" { harness::agy::Agy.prepare_login(ctx)?; harness::agy::Agy.starting(ctx)?; }
     let code = h.login(ctx, &p)?.run()?;
     if p.harness == "agy" && !harness::agy::Agy.finish_login(ctx, &p)? {
         eprintln!("Antigravity did not save a login; run `hrm login {name}` again.");
