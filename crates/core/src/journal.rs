@@ -84,6 +84,16 @@ pub fn record_at(c: &Connection, ts: i64, op: &str, key: &str, data: &Value) -> 
     Ok(())
 }
 
+/// A session's record, unless the last thing the journal said of that session is this very record: the index can be
+/// made again, and every session of it is new to it then, but not to the other computers. A removal said since
+/// counts: they dropped the session, so it is said again.
+pub(crate) fn record_session(c: &Connection, key: &str, m: &SessionMeta) -> Result<()> {
+    let data = serde_json::to_value(m)?;
+    let last: Option<(String, String)> = c.query_row("select op, data from outbox where (op = 'session' and key = ?1) or (op = 'tombstone' and key = 'session/' || ?1) order by seq desc limit 1", [key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    if last.is_some_and(|(op, was)| op == "session" && serde_json::from_str::<Value>(&was).is_ok_and(|was| was == data)) { return Ok(()); }
+    Ok(record(c, "session", key, &data)?)
+}
+
 /// Everything this computer has that its outbox does not, in one transaction: once when sync is turned on,
 /// and again should the outbox be found empty beside a full usage table. Returns how many entries were added.
 pub fn backfill(ctx: &Ctx) -> Result<usize> { record_missing(ctx, true) }
@@ -132,19 +142,24 @@ fn record_missing(ctx: &Ctx, quota: bool) -> Result<usize> {
     Ok(n)
 }
 
+/// Whether the outbox is empty beside usage of this computer. Its own rows: merged ones must not trigger a backfill
+/// (which would journal merged tags as ours). Each looks for one row: a count read every entry, at every round.
+const LOST_OUTBOX: &str = "select not exists(select 1 from outbox) and exists(select 1 from usage where device = ?)";
+
 fn backfill_if_needed(ctx: &Ctx) -> Result<()> {
     let done = ctx.db.kv_get("journal:backfilled")?.as_deref() == Some("1");
-    // this computer's own rows: merged ones must not trigger a backfill (which would journal merged tags as ours)
-    let (outbox, usage): (i64, i64) = ctx.db.with(|c| Ok(c.query_row("select (select count(*) from outbox), (select count(*) from usage where device = ?)", [&ctx.db.device], |r| Ok((r.get(0)?, r.get(1)?)))?))?;
-    if !done || (outbox == 0 && usage > 0) { backfill(ctx)?; }
+    if !done || ctx.db.read(|c| Ok(c.query_row(LOST_OUTBOX, [&ctx.db.device], |r| r.get::<_, bool>(0))?))? { backfill(ctx)?; }
     Ok(())
 }
 
 /// The outbox's entries after `after` up to `upto`, in order.
-fn outbox(ctx: &Ctx, after: i64, upto: i64) -> Result<Vec<Entry>> {
+fn outbox(ctx: &Ctx, after: i64, upto: i64) -> Result<Vec<Entry>> { outbox_page(ctx, after, upto, i64::MAX) }
+
+/// The first `most` of them.
+fn outbox_page(ctx: &Ctx, after: i64, upto: i64, most: i64) -> Result<Vec<Entry>> {
     ctx.db.with(|c| {
-        let mut st = c.prepare("select seq, ts, op, key, data from outbox where seq > ? and seq <= ? order by seq")?;
-        let v = st.query_map([after, upto], |r| Ok(Entry { seq: r.get(0)?, ts: r.get(1)?, op: r.get(2)?, key: r.get(3)?,
+        let mut st = c.prepare("select seq, ts, op, key, data from outbox where seq > ? and seq <= ? order by seq limit ?")?;
+        let v = st.query_map([after, upto, most], |r| Ok(Entry { seq: r.get(0)?, ts: r.get(1)?, op: r.get(2)?, key: r.get(3)?,
             data: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or(Value::Null) }))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })
@@ -152,6 +167,69 @@ fn outbox(ctx: &Ctx, after: i64, upto: i64) -> Result<Vec<Entry>> {
 
 /// An entry as its line of a chunk file.
 fn line(e: &Entry) -> String { format!("{}\n", serde_json::to_string(e).unwrap_or_default()) }
+
+/// How many entries between two sequence numbers, both left out, were taken off by `trim`.
+fn trimmed_between(ctx: &Ctx, after: i64, before: i64) -> Result<i64> { ctx.db.with(|c| Ok(c.query_row("select count(*) from outbox_trimmed where seq > ? and seq < ?", [after, before], |r| r.get(0))?)) }
+
+/// The entries `from` to `to` as a chunk's bytes; None when one is missing that `trim` did not take off.
+fn cut_again(ctx: &Ctx, from: i64, to: i64) -> Option<Vec<u8>> {
+    let es = outbox(ctx, from - 1, to).ok()?;
+    if es.len() as i64 + trimmed_between(ctx, from - 1, to + 1).ok()? != to - from + 1 { return None; }
+    // all of them taken off: a blank line, which every reader skips, so the range still has its file and shows no gap
+    Some(if es.is_empty() { "\n".into() } else { es.iter().map(line).collect::<String>() }.into_bytes())
+}
+
+/// The most entries `trim` takes off in one publish: a long history is worked off over some rounds, not under one lock.
+const TRIM: i64 = 5_000;
+
+/// Take off this computer's session records that a later record of the same session replaces, once both are published
+/// (up to `published`): a session is recorded whole each time it moves, and only the last record counts. The later one
+/// has to be a record too, not a removal: `record_missing` looks for one of every session here. What was taken off is
+/// kept by its number, so a chunk cut again says that nothing is missing (`cut_outbox`, `cut_again`).
+fn trim(ctx: &Ctx, published: i64) -> Result<usize> {
+    ctx.db.with(|c| {
+        let tx = c.transaction()?;
+        let old: Vec<i64> = tx.prepare_cached("select o.seq from outbox o where o.op = 'session' and o.seq < ?1
+            and exists (select 1 from outbox n where n.op = 'session' and n.key = o.key and n.seq > o.seq and n.seq <= ?1) limit ?2")?
+            .query_map([published, TRIM], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for seq in &old {
+            tx.prepare_cached("insert or ignore into outbox_trimmed values(?)")?.execute([seq])?;
+            tx.prepare_cached("delete from outbox where seq = ?")?.execute([seq])?;
+        }
+        tx.commit()?;
+        Ok(old.len())
+    })
+}
+
+/// How many entries are read from the outbox at a time: the first publish of a long history has over a million.
+const PAGE: i64 = 2_000;
+
+/// The entries after `after` cut into chunks, each handed to `keep(from, to, bytes)` as soon as it is full: no more
+/// than a page of entries and one chunk is held, and the database is free between two pages. Answers the last entry
+/// kept and how many there were. When `keep` fails, what it took before stays published, and the next publish goes
+/// on from there.
+fn cut_outbox(ctx: &Ctx, after: i64, page: i64, keep: &mut dyn FnMut(i64, i64, &[u8]) -> Result<()>) -> Result<(i64, usize)> {
+    let (mut last, mut n) = (after, 0);
+    let mut open: Option<(i64, i64, Vec<u8>)> = None;
+    loop {
+        let entries = outbox_page(ctx, last, i64::MAX, page)?;
+        if entries.is_empty() { break; }
+        for e in &entries {
+            let line = line(e);
+            // what `trim` took off just before this entry is in its chunk's range: a reader sees no gap. Entries lost
+            // in another way still show as one
+            let from = if e.seq > last + 1 && trimmed_between(ctx, last, e.seq)? == e.seq - last - 1 { last + 1 } else { e.seq };
+            match &mut open {
+                Some((_, to, bytes)) if bytes.len() + line.len() <= CHUNK_BYTES => { *to = e.seq; bytes.extend_from_slice(line.as_bytes()); }
+                _ => { if let Some((from, to, bytes)) = open.replace((from, e.seq, line.into_bytes())) { keep(from, to, &bytes)?; } }
+            }
+            last = e.seq;
+            n += 1;
+        }
+    }
+    if let Some((from, to, bytes)) = open { keep(from, to, &bytes)?; }
+    Ok((last, n))
+}
 
 /// Unpublished entries as signed chunk files in the local store, then its manifest: readers only ever see whole
 /// chunks. The store's manifest is the water line; a store lost with the data folder is simply made again.
@@ -163,35 +241,28 @@ pub fn publish(ctx: &Ctx) -> Result<()> {
     // a list that could not be read is not an empty one: publishing from it would start the journal over
     let published = store::read_list(ctx, me).context("this computer's chunk list could not be read; nothing is published this time")?
         .filter(|m| m["incarnation"].as_str() == Some(inc)).and_then(|m| m["last_seq"].as_i64()).unwrap_or(0);
-    let entries = outbox(ctx, published, i64::MAX)?;
-    if entries.is_empty() {
+    if outbox_page(ctx, published, i64::MAX, 1)?.is_empty() {
         if store::manifest(ctx, me).is_none() { store::put_manifest_empty(ctx, me, inc)?; }
         ctx.db.kv_set("journal:published_seq", &published.to_string())?;
         return Ok(());
     }
     let id = identity::load(ctx)?;
-    let mut chunks: Vec<(i64, i64, Vec<u8>)> = vec![];
-    for e in &entries {
-        let line = line(e);
-        match chunks.last_mut() {
-            Some((_, to, bytes)) if bytes.len() + line.len() <= CHUNK_BYTES => { *to = e.seq; bytes.extend_from_slice(line.as_bytes()); }
-            _ => chunks.push((e.seq, e.seq, line.into_bytes())),
-        }
-    }
-    for (from, to, bytes) in &chunks {
+    let mut chunks = 0;
+    let (last, n) = cut_outbox(ctx, published, PAGE, &mut |from, to, bytes| {
         let (file, sha) = (format!("{inc}-{from}-{to}.jsonl"), sha256_hex(bytes));
-        let sig = id.sign(identity::chunk_message(inc, *from, *to, &sha).as_bytes());
-        store::put_chunk(ctx, me, inc, &json!({"file": file, "from": from, "to": to, "sha256": sha, "sig": sig, "bytes": bytes.len()}), bytes)?;
-    }
+        let sig = id.sign(identity::chunk_message(inc, from, to, &sha).as_bytes());
+        chunks += 1;
+        store::put_chunk(ctx, me, inc, &json!({"file": file, "from": from, "to": to, "sha256": sha, "sig": sig, "bytes": bytes.len()}), bytes)
+    })?;
     // not beside another publisher: after its 10 s wait this one goes on without the lock, and then only adds its chunks
     if one.held() {
         let sign = |from: i64, to: i64, sha: &str| id.sign(identity::chunk_message(inc, from, to, sha).as_bytes());
-        let cut = |from: i64, to: i64| outbox(ctx, from - 1, to).ok().filter(|es| es.len() as i64 == to - from + 1).map(|es| es.iter().map(line).collect::<String>().into_bytes());
+        let cut = |from: i64, to: i64| cut_again(ctx, from, to);
         if let Err(e) = store::mend(ctx, &cut, &sign).and_then(|_| store::join_old(ctx, SMALL_KEPT, CHUNK_BYTES, &sign)) { crate::log::warn(&format!("journal: joining old chunks: {e:#}")); }
+        if let Err(e) = trim(ctx, last) { crate::log::warn(&format!("journal: taking off replaced records: {e:#}")); }
     }
-    let last = entries.last().map(|e| e.seq).unwrap_or(published);
     ctx.db.kv_set("journal:published_seq", &last.to_string())?;
-    crate::log::info(&format!("journal: published {} entries in {} chunks (to seq {last})", entries.len(), chunks.len()));
+    crate::log::info(&format!("journal: published {n} entries in {chunks} chunks (to seq {last})"));
     Ok(())
 }
 
@@ -201,10 +272,12 @@ fn mirror(ctx: &Ctx, root: &Path) -> Result<()> {
     let Some(man) = store::manifest(ctx, me) else { return Ok(()) };
     let dir = folder::mine(ctx, root);
     let there = folder::read_manifest(&dir);
-    if there.as_ref().map(|t| t["incarnation"] == man["incarnation"] && t["last_seq"] == man["last_seq"] && t["chunks"].as_array().map(|c| c.len()) == man["chunks"].as_array().map(|c| c.len())).unwrap_or(false) { return Ok(()); }
+    if there.as_ref().map(|t| t["incarnation"] == man["incarnation"] && t["last_seq"] == man["last_seq"] && t["chunks"] == man["chunks"]).unwrap_or(false) { return Ok(()); }
+    // a file there counts as this chunk unless the list there gives that name another content (a chunk cut again)
+    let other = |ch: &Value| there.iter().flat_map(|t| t["chunks"].as_array().into_iter().flatten()).any(|c| c["file"] == ch["file"] && c["sha256"] != ch["sha256"]);
     for ch in man["chunks"].as_array().into_iter().flatten() {
         let file = ch["file"].as_str().unwrap_or("");
-        if dir.join("journal").join(file).is_file() { continue; }
+        if dir.join("journal").join(file).is_file() && !other(ch) { continue; }
         folder::write_chunk(&dir, file, &store::chunk(ctx, me, file)?)?;
     }
     folder::write_manifest(&dir, &man)?;
@@ -233,20 +306,35 @@ fn tag_newer(tx: &Connection, kind: &str, key: &str, ts: i64, device: &str) -> R
     Ok(tx.execute("insert into tag_times values(?1, ?2, ?3, ?4) on conflict(kind, key) do update set ts = ?3, device = ?4 where ?3 > ts or (?3 = ts and ?4 > device)", params![kind, key, ts, device])? > 0)
 }
 
+/// The latest time a change is taken to have (the year 2100), the same on every computer so that they agree. A change
+/// made after another carries its time plus one, and past the largest number there would be none.
+pub(crate) const LATEST: i64 = 4_102_444_800_000;
+
 /// One entry of another computer's (`device`) journal into this database, on the computer `here`. `Ok(false)`:
 /// its kind is one this version does not know (a newer version wrote it), and nothing was done.
-fn apply(tx: &Connection, device: &str, here: &str, e: &Entry) -> Result<bool> {
+fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::ProjectAlias], e: &Entry) -> Result<bool> {
+    let at = e.ts.min(LATEST);
     match e.op.as_str() {
         "usage" => {
             let r: UsageRow = serde_json::from_value(e.data.clone()).context("usage entry")?;
+            // a response this computer spent is its own row, however another one counts it (it may hold a copy of the
+            // session); between two other computers the fuller copy counts
+            if tx.prepare_cached("select 1 from usage where request_id = ? and device = ?")?.exists([r.request_id.as_str(), here])? { return Ok(true); }
             upsert_usage(tx, &r, device, e.data["cost_usd"].as_f64(), e.data["price_rev"].as_str())?;
         }
         "session" => {
-            let m: SessionMeta = serde_json::from_value(e.data.clone()).context("session entry")?;
+            let mut m: SessionMeta = serde_json::from_value(e.data.clone()).context("session entry")?;
+            // a path of that computer, never opened here; one that names a server is kept without its leading slashes,
+            // since a mere look at it would sign in there. An archived copy is only ever one of this computer's
+            if m.source_path.bytes().take(2).filter(|b| matches!(b, b'\\' | b'/')).count() == 2 { m.source_path = m.source_path.trim_start_matches(['\\', '/']).to_string(); }
+            m.archived = false;
             if !session_key_ok(&e.key) || e.key != crate::db::session_key(&m) { bail!("session entry with names that cannot be used here"); }
             // a session this computer holds as its own (one continued here) is never another computer's to take over
             if tx.query_row("select 1 from sessions where key=? and device=?", [e.key.as_str(), here], |_| Ok(())).optional()?.is_some() { bail!("session entry for a session of this computer"); }
             upsert_session(tx, &e.key, &m, device)?;
+            // filed by this computer's merges; the JSON keeps the project it came with
+            let to = crate::projects::merged(aliases, &m.project_key);
+            if to != m.project_key { tx.execute("update sessions set project_key=? where key=? and device=?", [to.as_str(), e.key.as_str(), device])?; }
         }
         "quota" => {
             let (profile, tier) = e.key.split_once('/').context("quota key")?;
@@ -255,7 +343,7 @@ fn apply(tx: &Connection, device: &str, here: &str, e: &Entry) -> Result<bool> {
         "tag" => {
             let (kind, key) = e.key.split_once('/').context("tag key")?;
             if !matches!(kind, "session" | "project") { bail!("tag kind {kind}"); }
-            if !tag_newer(tx, kind, key, e.ts, device)? { return Ok(true); }
+            if !tag_newer(tx, kind, key, at, device)? { return Ok(true); }
             tx.execute("delete from tags where kind=? and key=?", [kind, key])?;
             for t in e.data["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str()) {
                 tx.execute("insert or ignore into tags values(?,?,?)", [kind, key, t])?;
@@ -264,7 +352,7 @@ fn apply(tx: &Connection, device: &str, here: &str, e: &Entry) -> Result<bool> {
         // never a usage row: what was spent was spent; and of the sessions, only that computer's own
         "tombstone" => match e.key.split_once('/').context("tombstone key")? {
             ("session", k) => { tx.execute("delete from sessions where key=? and device=?", [k, device])?; }
-            ("tag", k) => { let (kind, key) = k.split_once('/').context("tag key")?; if tag_newer(tx, kind, key, e.ts, device)? { tx.execute("delete from tags where kind=? and key=?", [kind, key])?; } }
+            ("tag", k) => { let (kind, key) = k.split_once('/').context("tag key")?; if tag_newer(tx, kind, key, at, device)? { tx.execute("delete from tags where kind=? and key=?", [kind, key])?; } }
             ("transcript", k) => crate::sync::transcripts::tombstone(tx, device, k)?,
             _ => return Ok(false),
         },
@@ -274,7 +362,7 @@ fn apply(tx: &Connection, device: &str, here: &str, e: &Entry) -> Result<bool> {
         "link" => {
             let parent = e.data["parent"].as_str().context("link entry")?;
             if !session_key_ok(&e.key) || !(parent.is_empty() || session_key_ok(parent)) { bail!("link entry with names that cannot be used here"); }
-            crate::links::apply_journal(tx, device, &e.key, parent, e.ts)?;
+            crate::links::apply_journal(tx, device, &e.key, parent, at)?;
         }
         _ => return Ok(false),
     }
@@ -288,7 +376,7 @@ pub fn pubkey_of(ctx: &Ctx, id: &str) -> Result<String> {
 
 /// Entries passed because the list read did not hold them, kept on the computer's row for its card: one range,
 /// widened by each hole passed in the same incarnation; one passed in another incarnation starts it anew.
-/// Nothing takes it off but forgetting the computer: what was passed is not read again.
+/// It is taken off by `refill`, once a source lists everything in it, or by forgetting the computer.
 fn note_gap(ctx: &Ctx, id: &str, inc: &str, from: i64, to: i64) -> Result<()> {
     ctx.db.with(|c| {
         let kept: Option<String> = c.query_row("select gap from peers where device_id=?", [id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten();
@@ -311,6 +399,7 @@ pub fn apply_manifest(ctx: &Ctx, id: &str, man: &Value, read: &dyn Fn(&str) -> R
     if !store::safe_origin(id) { bail!("{id} is not a computer's id"); }
     let inc = man["incarnation"].as_str().context("manifest without incarnation")?;
     let pubkey = pubkey_of(ctx, id)?;
+    let aliases = ctx.registry().map(|r| r.projects).unwrap_or_default();
     let mut cur: i64 = ctx.db.with(|c| Ok(c.query_row("select seq from cursors2 where device_id=? and incarnation=?", [id, inc], |r| r.get(0)).optional()?))?.unwrap_or(0);
     let (mut newer, mut through) = (false, false);
     // by where each starts, the longest first: a relay lists the small chunks it took beside a joined one that
@@ -341,7 +430,7 @@ pub fn apply_manifest(ctx: &Ctx, id: &str, man: &Value, read: &dyn Fn(&str) -> R
             for line in text.lines().filter(|l| !l.trim().is_empty()) {
                 let Ok(e) = serde_json::from_str::<Entry>(line) else { bad += 1; continue };
                 if e.seq <= cur { continue; }
-                match apply(&tx, id, &ctx.db.device, &e) {
+                match apply(&tx, id, &ctx.db.device, &aliases, &e) {
                     Ok(true) => n += 1,
                     // skipped, it would be lost for good: it and all after it wait, the cursor just before it
                     Ok(false) => { upto = e.seq - 1; newer = true; break; }
@@ -381,6 +470,9 @@ pub trait Source {
     fn presence(&self) -> Result<Vec<(String, Value)>>;
     /// The origin's key must be known before anything of it is taken; not in the folder, which is the owner's.
     fn needs_key(&self) -> bool { true }
+    /// A name for this source when it may hold entries of the origin that were passed (`refill`): the origin itself,
+    /// the folder, the hub. None for a relay, which keeps the newest part only.
+    fn refills(&self, _origin: &str) -> Option<&'static str> { None }
     /// Its presence is made as it is asked for, so it replaces what is held; a stored copy only when no older.
     fn live(&self) -> bool { false }
 }
@@ -390,6 +482,7 @@ pub trait Source {
 /// every chunk checked and applied. `None` when the source holds nothing of the origin; else the list and the
 /// sequence applied up to.
 pub fn pull(ctx: &Ctx, src: &dyn Source, origin: &str) -> Result<Option<(Value, i64)>> {
+    if forgotten(ctx, origin)? { return Ok(None); }
     let known: String = ctx.db.with(|c| Ok(c.query_row("select coalesce(incarnation, '') from peers where device_id=?", [origin], |r| r.get(0)).unwrap_or_default()))?;
     let cursor = |inc: &str| -> i64 { ctx.db.with(|c| Ok(c.query_row("select seq from cursors2 where device_id=? and incarnation=?", [origin, inc], |r| r.get(0)).unwrap_or(0))).unwrap_or(0) };
     let Some(mut man) = src.manifest(origin, &known, cursor(&known))? else { return Ok(None) };
@@ -397,8 +490,38 @@ pub fn pull(ctx: &Ctx, src: &dyn Source, origin: &str) -> Result<Option<(Value, 
     if inc != known && !inc.is_empty() { man = src.manifest(origin, &inc, cursor(&inc))?.context("the origin vanished")?; }
     if man["device"].is_object() { learn_device(ctx, origin, &man["device"])?; }
     if src.needs_key() && pubkey_of(ctx, origin)?.is_empty() { bail!("no key is known for {origin} yet; nothing of it is taken"); }
+    if let Some(whole) = refill(ctx, src, origin, man["incarnation"].as_str().unwrap_or(""))? { man = whole; }
     let applied = apply_manifest(ctx, origin, &man, &|file| src.read(origin, file))?;
     Ok(Some((man, applied)))
+}
+
+/// The entries of an origin that were passed (`note_gap`), when this source lists them all: the cursor goes back to
+/// just before them and the list from there is answered, so they and what follows are applied again in order, as
+/// they would have been. Applying an entry twice changes nothing, and applying old ones after new ones would.
+fn refill(ctx: &Ctx, src: &dyn Source, origin: &str, inc: &str) -> Result<Option<Value>> {
+    let Some(source) = src.refills(origin) else { return Ok(None) };
+    let gap: Option<String> = ctx.db.with(|c| Ok(c.query_row("select gap from peers where device_id=?", [origin], |r| r.get::<_, Option<String>>(0)).optional()?.flatten()))?;
+    let Some(gap) = gap.and_then(|g| serde_json::from_str::<Value>(&g).ok()).filter(|g| g["incarnation"].as_str() == Some(inc)) else { return Ok(None) };
+    let (Some(from), Some(to)) = (gap["from"].as_i64(), gap["to"].as_i64()) else { return Ok(None) };
+    // the list may be long, and what a hub dropped it never has again: each source is asked once an hour
+    let (tried, now) = (format!("journal:refill:{source}:{origin}"), now_ms());
+    if ctx.db.kv_get(&tried)?.and_then(|v| v.parse::<i64>().ok()).is_some_and(|at| now - at < 3_600_000) { return Ok(None); }
+    ctx.db.kv_set(&tried, &now.to_string())?;
+    let Some(man) = src.manifest(origin, inc, from - 1)?.filter(|m| m["incarnation"].as_str() == Some(inc)) else { return Ok(None) };
+    let mut spans: Vec<(i64, i64)> = man["chunks"].as_array().into_iter().flatten().map(|c| (c["from"].as_i64().unwrap_or(0), c["to"].as_i64().unwrap_or(0))).collect();
+    spans.sort();
+    let mut reached = from - 1;
+    for (a, b) in spans { if a <= reached + 1 { reached = reached.max(b); } }
+    if reached < to { return Ok(None); }
+    ctx.db.with(|c| {
+        let tx = c.transaction()?;
+        tx.execute("update cursors2 set seq=min(seq, ?3) where device_id=?1 and incarnation=?2", params![origin, inc, from - 1])?;
+        tx.execute("update peers set gap=null where device_id=?", [origin])?;
+        tx.commit()?;
+        Ok(())
+    })?;
+    crate::log::info(&format!("journal: entries {from} to {to} of {origin}, passed before, are there now; its journal is read again from them"));
+    Ok(Some(man))
 }
 
 /// `pull` through a paired computer or the hub, and what it brought kept on the origin's row. `Ok(false)` when
@@ -430,11 +553,38 @@ pub fn take_presence(ctx: &Ctx, src: &dyn Source) -> Result<()> {
     Ok(())
 }
 
+/// Whether the owner forgot this computer (`peer::forget`). It is still named in the folder, on the hub and by the
+/// computers that relay it, so nothing of it is taken until the owner lets it back: by pairing with it
+/// (`pairing::store_peer`), by a new join on the hub after it was removed there (`back_on_hub`) or by hand (`remember`).
+pub fn forgotten(ctx: &Ctx, id: &str) -> Result<bool> { ctx.db.with(|c| Ok(c.prepare_cached("select 1 from forgotten where device_id = ?")?.exists([id])?)) }
+
+/// A forgotten computer let back: the next round meets it as a new one.
+pub fn remember(ctx: &Ctx, id: &str) -> Result<()> {
+    if ctx.db.with(|c| Ok(c.execute("delete from forgotten where device_id = ?", [id])?))? == 0 { bail!("no forgotten computer has the id {id}"); }
+    crate::log::info(&format!("computers: {id} is let back"));
+    Ok(())
+}
+
+/// A hub's list (`listed`, the ids on hub `base`) against the forgotten computers: one that was gone from that hub
+/// since and is on it again joined anew, with a code from a computer there, so it is let back. One that never left
+/// the hub stays forgotten.
+pub fn back_on_hub(ctx: &Ctx, base: &str, listed: &[&str]) -> Result<()> {
+    let gone: Vec<(String, String)> = ctx.db.with(|c| { let v = c.prepare("select device_id, left_hub from forgotten")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
+    for (id, left) in gone {
+        match (listed.contains(&id.as_str()), left == base) {
+            (true, true) => remember(ctx, &id)?,
+            (false, false) => { ctx.db.with(|c| Ok(c.execute("update forgotten set left_hub = ?2 where device_id = ?1", [id.as_str(), base])?))?; }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// What another computer says about itself (a `device.json`, from the folder or a peer), when it is signed by
 /// the key it carries: its name, incarnation, roots and key are kept, the record is cached for relay. The key
 /// is learned once and never replaced by a record.
 pub fn learn_device(ctx: &Ctx, id: &str, dev: &Value) -> Result<bool> {
-    if !store::safe_origin(id) || dev["id"].as_str() != Some(id) || !identity::record_ok(dev) { return Ok(false); }
+    if !store::safe_origin(id) || dev["id"].as_str() != Some(id) || !identity::record_ok(dev) || forgotten(ctx, id)? { return Ok(false); }
     let known = pubkey_of(ctx, id)?;
     if !known.is_empty() && dev["pubkey"].as_str() != Some(&known) {
         crate::log::warn(&format!("computers: {id} presents another key than the one paired; its record is ignored"));
@@ -444,14 +594,19 @@ pub fn learn_device(ctx: &Ctx, id: &str, dev: &Value) -> Result<bool> {
     // it says nothing new, and taking it would set the name and the incarnation back
     if !known.is_empty() && store::device(ctx, id).is_some_and(|kept| kept["updated_at"].as_i64().unwrap_or(0) > dev["updated_at"].as_i64().unwrap_or(0)) { return Ok(true); }
     ctx.db.with(|c| {
-        c.execute("insert into peers(device_id, name, os, app_version, incarnation, roots, pubkey, transport) values(?1,?2,?3,?4,?5,?6,?7,'relay')
+        c.execute("insert into peers(device_id, name, os, app_version, incarnation, roots, pubkey, transport) select ?1,?2,?3,?4,?5,?6,?7,'relay' where not exists (select 1 from forgotten where device_id=?1)
             on conflict(device_id) do update set name=coalesce(?2, name), os=coalesce(?3, os), app_version=coalesce(?4, app_version), incarnation=coalesce(?5, incarnation),
             roots=coalesce(?6, roots), pubkey=?7",
             params![id, dev["name"].as_str(), dev["os"].as_str(), dev["app_version"].as_str(), dev["incarnation"].as_str(), dev["roots"].is_object().then(|| dev["roots"].to_string()), dev["pubkey"].as_str()])?;
         Ok(())
     })?;
     store::put_device(ctx, id, dev)?;
+    if crate::projects::merges_trusted(ctx, id, dev) { take_merges(ctx, id, dev); }
     Ok(true)
+}
+
+fn take_merges(ctx: &Ctx, id: &str, dev: &Value) {
+    if let Err(e) = crate::projects::take_merges(ctx, &dev["merges"]) { crate::log::warn(&format!("projects: the merges of {id}: {e:#}")); }
 }
 
 /// Every other computer's journal, and what each says about itself, into this database. Per computer: an
@@ -459,15 +614,22 @@ pub fn learn_device(ctx: &Ctx, id: &str, dev: &Value) -> Result<bool> {
 fn merge(ctx: &Ctx, root: &Path) -> Result<()> {
     let src = folder::Folder { ctx, root };
     for (id, dir) in folder::others(ctx, root) {
-        let dev = crate::util::read_json(&dir.join("device.json")).unwrap_or(Value::Null);
-        if dev.is_object() { learn_device(ctx, &id, &dev)?; }
+        if forgotten(ctx, &id)? { continue; }
+        let mut dev = crate::util::read_json(&dir.join("device.json")).unwrap_or(Value::Null);
+        let learned = dev.is_object() && learn_device(ctx, &id, &dev).unwrap_or_else(|e| { crate::log::warn(&format!("journal: the record of {id}: {e:#}")); false });
+        // the folder is the owner's own: its records' merges need no proof under the ring key
+        if learned { take_merges(ctx, &id, &dev); }
+        // of a computer whose key is known only what it signed counts, and that is kept by now; a record without a
+        // key (a version before keys) is still read for a computer that has shown none
+        let keyed = !pubkey_of(ctx, &id)?.is_empty();
+        if keyed { dev = if learned { json!({"updated_at": dev["updated_at"]}) } else { Value::Null }; }
         let pulled = pull(ctx, &src, &id).unwrap_or_else(|e| { crate::log::warn(&format!("journal: merging {id}: {e:#}")); None });
         let (man, applied) = (pulled.as_ref().map(|p| &p.0), pulled.as_ref().map(|p| p.1));
         ctx.db.with(|c| {
-            c.execute("insert into peers(device_id, name, os, app_version, incarnation, last_seen, last_seq, applied_seq, roots, transport, last_pull) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,'folder',?10)
+            c.execute("insert into peers(device_id, name, os, app_version, incarnation, last_seen, last_seq, applied_seq, roots, transport, last_pull) select ?1,?2,?3,?4,?5,?6,?7,?8,?9,'folder',?10 where not exists (select 1 from forgotten where device_id=?1)
                 on conflict(device_id) do update set name=coalesce(?2, name), os=coalesce(?3, os), app_version=coalesce(?4, app_version), incarnation=coalesce(?5, incarnation),
                 last_seen=max(coalesce(?6, 0), coalesce(last_seen, 0)), last_seq=max(coalesce(?7, 0), coalesce(last_seq, 0)), applied_seq=max(coalesce(?8, 0), coalesce(applied_seq, 0)), roots=coalesce(?9, roots), transport='folder', last_pull=coalesce(?10,last_pull)",
-                params![id, dev["name"].as_str(), dev["os"].as_str(), dev["app_version"].as_str(), dev["incarnation"].as_str().or(man.and_then(|m| m["incarnation"].as_str())),
+                params![id, dev["name"].as_str(), dev["os"].as_str(), dev["app_version"].as_str(), dev["incarnation"].as_str().or(man.filter(|_| !keyed).and_then(|m| m["incarnation"].as_str())),
                     dev["updated_at"].as_i64(), man.and_then(|m| m["last_seq"].as_i64()), applied, dev["roots"].is_object().then(|| dev["roots"].to_string()), applied.map(|_| now_ms())])?;
             Ok(())
         })?;
@@ -578,8 +740,9 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
     let peers: Vec<Value> = peers(ctx)?.into_iter().map(|p| json!({"id": p.id, "name": p.name, "os": p.os, "app_version": p.app_version, "last_seen": p.last_seen,
         "last_seq": p.last_seq, "applied_seq": p.applied_seq, "transport": p.transport, "presence_at": p.presence["at"], "running": if fresh(&p, now) { p.presence["running"].as_array().cloned().unwrap_or_default() } else { vec![] },
         "address": p.address, "path": p.path, "connected": p.connected.map(|t| now - t < CONNECTED_MS).unwrap_or(false), "last_pull": p.last_pull, "paired_at": p.paired_at,
-        "relayed_by": p.relayed_by, "direct": !p.cert_pem.is_empty(), "error": p.last_error, "gap": if p.gap.is_object() { json!({"from": p.gap["from"], "to": p.gap["to"]}) } else { Value::Null }})).collect();
-    Ok(json!({"mode": s.sync_mode, "folder": s.sync_folder, "direct_connection": s.direct_connection,
+        "relayed_by": p.relayed_by, "direct": !p.cert_pem.is_empty(), "mail_held": crate::mail::held_in_folder(ctx, &p.id), "error": p.last_error, "gap": if p.gap.is_object() { json!({"from": p.gap["from"], "to": p.gap["to"]}) } else { Value::Null }})).collect();
+    let gone: Vec<Value> = ctx.db.read(|c| { let v = c.prepare("select device_id, name, at from forgotten order by name, device_id")?.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)?})))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
+    Ok(json!({"forgotten": gone, "mode": s.sync_mode, "folder": s.sync_folder, "direct_connection": s.direct_connection,
         "this": {"id": s.device_id, "name": s.device_name, "incarnation": s.incarnation, "last_seq": last_seq, "published_seq": published, "port": s.listen_port, "pubkey": identity::pubkey(ctx), "pairing": pairing},
         "last_run": last["at"], "error": last["error"], "peers": peers, "hub": crate::sync::hub::status(ctx), "keys": crate::sync::vault::status(ctx)}))
 }
@@ -589,38 +752,45 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
 /// a backfill for the next round.
 pub fn configure(data: &Path, home: &Path, a: &Value) -> Result<Ctx> {
     let mut ctx = Ctx::open_at(data, home)?;
-    let before = on(&ctx);
-    let s = &mut ctx.settings;
-    if let Some(n) = a["device_name"].as_str() {
-        let n = n.trim();
-        if n.is_empty() || n.chars().count() > 60 { bail!("give this computer a name of up to 60 characters"); }
-        s.device_name = n.into();
-    }
-    if let Some(f) = a["sync_folder"].as_str() { s.sync_folder = f.trim().trim_end_matches(['/', '\\']).into(); }
-    if let Some(u) = a["hub_url"].as_str() { s.hub_url = if u.trim().is_empty() { String::new() } else { crate::sync::hub::normalize_url(u)? }; }
-    if let Some(m) = a["sync_mode"].as_str() {
-        match m {
-            "off" | "folder" | "hub" => s.sync_mode = m.into(),
-            _ => bail!("the mode is off, folder or hub"),
+    let (mut before, mut takes) = (false, false);
+    crate::ctx::change_settings(data, |s| {
+        before = s.sync_mode != "off" || s.direct_connection;
+        if let Some(n) = a["device_name"].as_str() {
+            let n = n.trim();
+            if n.is_empty() || n.chars().count() > 60 { bail!("give this computer a name of up to 60 characters"); }
+            s.device_name = n.into();
         }
-    }
-    if let Some(b) = a["sync_transcripts"].as_bool() { s.sync_transcripts = b; }
-    if let Some(b) = a["sync_presence"].as_bool() { s.sync_presence = b; }
-    if let Some(b) = a["direct_connection"].as_bool() { s.direct_connection = b; }
-    if let Some(b) = a["messages_from_computers"].as_bool() { s.messages_from_computers = b; }
-    if let Some(b) = a["phones_via_hub"].as_bool() { s.phones_via_hub = b; }
-    if let Some(b) = a["sync_keys"].as_bool() { s.sync_keys = b; }
-    if let Some(p) = a["listen_port"].as_i64() {
-        if !(0..=65535).contains(&p) { bail!("the port is a number up to 65535, or 0 to pick one"); }
-        s.listen_port = p as u16;
-    }
-    if s.sync_mode == "folder" {
-        let p = Path::new(&s.sync_folder);
-        if s.sync_folder.is_empty() || !p.is_absolute() || !p.is_dir() { bail!("choose an existing folder (its full path) to sync through"); }
-    }
-    if s.sync_mode == "hub" && (s.hub_url.is_empty() || crate::sync::hub::token(&ctx).is_none()) { bail!("join a hub first: Join with a code… on the hub card"); }
-    if ctx.settings.sync_keys && !crate::sync::vault::has_key(&ctx) { bail!("key sync needs the vault key: turn it on with `hrm computers keys on`"); }
-    ctx.save_settings()?;
+        if let Some(f) = a["sync_folder"].as_str() { s.sync_folder = f.trim().trim_end_matches(['/', '\\']).into(); }
+        if let Some(u) = a["hub_url"].as_str() { s.hub_url = if u.trim().is_empty() { String::new() } else { crate::sync::hub::normalize_url(u)? }; }
+        if let Some(m) = a["sync_mode"].as_str() {
+            match m {
+                "off" | "folder" | "hub" => s.sync_mode = m.into(),
+                _ => bail!("the mode is off, folder or hub"),
+            }
+        }
+        if let Some(b) = a["sync_transcripts"].as_bool() { s.sync_transcripts = b; }
+        if let Some(b) = a["sync_presence"].as_bool() { s.sync_presence = b; }
+        if let Some(b) = a["direct_connection"].as_bool() { s.direct_connection = b; }
+        let took = s.messages_from_computers;
+        if let Some(b) = a["messages_from_computers"].as_bool() { s.messages_from_computers = b; }
+        takes = s.messages_from_computers && !took;
+        if let Some(b) = a["phones_via_hub"].as_bool() { s.phones_via_hub = b; }
+        if let Some(b) = a["sync_keys"].as_bool() { s.sync_keys = b; }
+        if let Some(p) = a["listen_port"].as_i64() {
+            if !(0..=65535).contains(&p) { bail!("the port is a number up to 65535, or 0 to pick one"); }
+            s.listen_port = p as u16;
+        }
+        if s.sync_mode == "folder" {
+            let p = Path::new(&s.sync_folder);
+            if s.sync_folder.is_empty() || !p.is_absolute() || !p.is_dir() { bail!("choose an existing folder (its full path) to sync through"); }
+        }
+        // the hub's token and the vault's key are looked up for the settings as they will be
+        ctx.settings = s.clone();
+        if s.sync_mode == "hub" && (s.hub_url.is_empty() || crate::sync::hub::token(&ctx).is_none()) { bail!("join a hub first: Join with a code… on the hub card"); }
+        if s.sync_keys && !crate::sync::vault::has_key(&ctx) { bail!("key sync needs the vault key: turn it on with `hrm computers keys on`"); }
+        Ok(())
+    })?;
+    if takes { crate::mail::turned_on(&ctx)?; }
     if on(&ctx) != before { ctx.db.kv_set("journal:backfilled", "0")?; }
     Ctx::open_at(data, home)
 }
@@ -713,6 +883,140 @@ mod tests {
         assert_eq!(count(&b, "select count(*) from usage"), 2);
         assert_eq!(count(&b, "select count(*) from quota_hist"), 1);
         assert_eq!(count(&b, "select count(*) from cursors2"), 1);
+    }
+
+    /// A long history goes out a page and a chunk at a time, and a publish that is stopped goes on where it was.
+    #[test]
+    fn a_long_history_is_cut_a_page_at_a_time_and_a_stopped_publish_goes_on() {
+        let t = tempfile::tempdir().unwrap();
+        let a = computer(t.path(), "A", t.path());
+        let _k = keys(&[&a]);
+        let add = |n: usize| a.db.with(|c| { let tx = c.transaction()?; for i in 0..n { record(&tx, "tag", &format!("project/k{i}"), &json!({"tags": ["x".repeat(900)]}))?; } tx.commit()?; Ok(()) }).unwrap();
+        add(3_000);
+        // the first chunk is handed over before the rest is read: what is added then is still cut in the same go
+        let mut spans: Vec<(i64, i64, usize)> = vec![];
+        let (last, n) = cut_outbox(&a, 0, 100, &mut |from, to, bytes| { if spans.is_empty() { add(1); } spans.push((from, to, bytes.len())); Ok(()) }).unwrap();
+        assert_eq!((last, n), (3_001, 3_001));
+        assert!(spans.len() >= 3 && spans.iter().all(|s| s.2 <= CHUNK_BYTES), "{spans:?}");
+        assert!(spans[0].0 == 1 && spans.windows(2).all(|w| w[1].0 == w[0].1 + 1) && spans.last().unwrap().1 == 3_001, "in order, with none left out: {spans:?}");
+        // stopped after the first chunk: the ones before stay, and the publish after it adds the rest only
+        let (me, inc, id) = (&a.settings.device_id, &a.settings.incarnation, identity::load(&a).unwrap());
+        let stopped = cut_outbox(&a, 0, 100, &mut |from, to, bytes| {
+            if from > 1 { bail!("the app was closed"); }
+            let sha = sha256_hex(bytes);
+            store::put_chunk(&a, me, inc, &json!({"file": format!("{inc}-{from}-{to}.jsonl"), "from": from, "to": to, "sha256": sha, "sig": id.sign(identity::chunk_message(inc, from, to, &sha).as_bytes()), "bytes": bytes.len()}), bytes)
+        });
+        assert!(stopped.is_err());
+        publish(&a).unwrap();
+        let man = store::manifest(&a, me).unwrap();
+        let listed: Vec<(i64, i64)> = man["chunks"].as_array().unwrap().iter().map(|c| (c["from"].as_i64().unwrap(), c["to"].as_i64().unwrap())).collect();
+        assert_eq!(listed[0], (1, spans[0].1));
+        assert!(listed.windows(2).all(|w| w[1].0 == w[0].1 + 1) && listed.last().unwrap().1 == 3_001, "{listed:?}");
+    }
+
+    #[test]
+    fn a_record_in_the_folder_changed_after_it_was_signed_renames_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
+        let _k = keys(&[&a, &b]);
+        a.db.insert_usage(&[row("claude:1", 1_000)], &Prices::new()).unwrap();
+        for c in [&a, &b] { round(c).unwrap(); }
+        let file = shared.join("devices").join(&a.settings.device_id).join("device.json");
+        let mut dev = crate::util::read_json(&file).unwrap();
+        (dev["name"], dev["incarnation"], dev["updated_at"]) = (json!("B's phone"), json!("another"), json!(now_ms() + 1_000_000));
+        std::fs::write(&file, dev.to_string()).unwrap();
+        a.db.insert_usage(&[row("claude:2", 2_000)], &Prices::new()).unwrap();
+        publish(&a).unwrap();
+        mirror(&a, &shared).unwrap();
+        round(&b).unwrap();
+        let p = peers(&b).unwrap().remove(0);
+        assert_eq!((p.name.as_str(), p.incarnation.as_str()), ("A", a.settings.incarnation.as_str()));
+        assert_eq!(count(&b, "select count(*) from usage"), 2, "its journal, which it signed, is still read");
+        // signed by it, a new name is taken
+        let mut a = a;
+        a.settings.device_name = "A2".into();
+        folder::write_device(&a, &shared).unwrap();
+        round(&b).unwrap();
+        assert_eq!(peers(&b).unwrap()[0].name, "A2");
+    }
+
+    #[test]
+    fn a_forgotten_computer_does_not_come_back_from_the_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
+        let _k = keys(&[&a, &b]);
+        a.db.insert_usage(&[row("claude:1", 1_000)], &Prices::new()).unwrap();
+        for c in [&a, &b] { round(c).unwrap(); }
+        assert_eq!(count(&b, "select count(*) from peers"), 1);
+        peer::forget(&b, "A").unwrap();
+        a.db.insert_usage(&[row("claude:2", 2_000)], &Prices::new()).unwrap();
+        for c in [&a, &b] { round(c).unwrap(); }
+        assert_eq!((count(&b, "select count(*) from peers"), count(&b, "select count(*) from usage")), (0, 1));
+        peer::remember(&b, "A").unwrap();
+        round(&b).unwrap();
+        assert_eq!((count(&b, "select count(*) from peers"), count(&b, "select count(*) from usage")), (1, 2));
+    }
+
+    #[test]
+    fn a_session_the_journal_already_holds_as_it_is_is_not_written_again() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
+        let _k = keys(&[&a, &b]);
+        let m = |at: i64| SessionMeta { harness: "claude".into(), profile: "work".into(), id: "s1".into(), title: "fix".into(), source_path: "C:\\p\\s1.jsonl".into(), last_active_at: at, project_key: "k".into(), ..Default::default() };
+        // written, whether `trim` has since taken it off or not
+        let entries = || count(&a, "select (select count(*) from outbox where op = 'session') + (select count(*) from outbox_trimmed)");
+        a.db.journal_sessions(&[m(5)]).unwrap();
+        round(&a).unwrap();
+        // the index was made again (an update does that): the row is new here, and says nothing new to the others
+        let reread = || a.db.with(|c| Ok(c.execute("delete from sessions", [])?)).unwrap();
+        reread();
+        a.db.journal_sessions(&[m(5)]).unwrap();
+        reread();
+        a.db.journal_session(&m(5)).unwrap();
+        assert_eq!((entries(), count(&a, "select count(*) from sessions")), (1, 1), "in the index, and in the journal once");
+        // one that moved is written, and one the others were told to drop is written though it did not move
+        a.db.journal_sessions(&[m(6)]).unwrap();
+        assert_eq!(entries(), 2);
+        a.db.forget_profile("work").unwrap();
+        round(&a).unwrap();
+        round(&b).unwrap();
+        assert_eq!(count(&b, "select count(*) from sessions"), 0);
+        a.db.journal_sessions(&[m(6)]).unwrap();
+        assert_eq!(entries(), 3);
+        round(&a).unwrap();
+        round(&b).unwrap();
+        assert_eq!(count(&b, "select last_active_at from sessions"), 6, "the account was added again: its session is back");
+    }
+
+    #[test]
+    fn a_round_with_nothing_new_reads_no_whole_index_and_still_finds_what_a_backfill_must_write() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let a = computer(t.path(), "A", &shared);
+        let _k = keys(&[&a]);
+        a.db.insert_usage(&[row("claude:1", 1_000), UsageRow { project: String::new(), ..row("claude:2", 2_000) }], &Prices::new()).unwrap();
+        // another computer's row, in a folder this one never worked in
+        a.db.with(|c| Ok(upsert_usage(c, &UsageRow { project: "D:\\theirs".into(), ..row("claude:3", 3_000) }, "far", None, None)?)).unwrap();
+        let folders = |sql: &str| -> Vec<String> { a.db.read(|c| Ok(c.prepare(sql)?.query_map([&a.db.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)).unwrap() };
+        assert_eq!(folders(folder::FOLDERS_HERE), ["C:\\p"]);
+        let plan: Vec<String> = a.db.read(|c| Ok(c.prepare(&format!("explain query plan {}", folder::FOLDERS_HERE))?.query_map([&a.db.device], |r| r.get(3))?.collect::<rusqlite::Result<_>>()?)).unwrap();
+        assert!(!plan.iter().any(|p| p.split(' ').any(|w| w == "usage")), "the usage of each day, not of every request: {plan:?}");
+        // an outbox found empty beside this computer's usage is filled again; beside another computer's only, it is not
+        backfill_if_needed(&a).unwrap();
+        let n = count(&a, "select count(*) from outbox");
+        a.db.with(|c| Ok(c.execute("delete from outbox", [])?)).unwrap();
+        backfill_if_needed(&a).unwrap();
+        assert_eq!(count(&a, "select count(*) from outbox"), n);
+        a.db.with(|c| Ok(c.execute_batch("delete from outbox; delete from usage where device <> 'far'")?)).unwrap();
+        backfill_if_needed(&a).unwrap();
+        assert_eq!(count(&a, "select count(*) from outbox"), 0);
     }
 
     #[test]
@@ -1381,6 +1685,153 @@ mod tests {
         assert!(b.db.remote_sessions().unwrap().is_empty());
     }
 
+    /// The project each computer files session `id` under.
+    fn filed(ctx: &Ctx, id: &str) -> String {
+        let f = crate::service::SessionFilter { id: Some(id.into()), ..Default::default() };
+        crate::service::sessions(ctx, &f).unwrap().remove(0).project_key
+    }
+
+    #[test]
+    fn a_session_filed_under_another_project_is_so_on_every_computer_without_moving() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
+        let _k = keys(&[&a, &b]);
+        let m = |key: &str, file: &str| SessionMeta { harness: "claude".into(), profile: "work".into(), id: "s1".into(), last_active_at: 5, project_key: key.into(), project_name: "r".into(), source_path: file.into(), ..Default::default() };
+        let sent = || count(&a, "select count(*) from outbox");
+        a.db.journal_sessions(&[m("c:\\folder", "f1")]).unwrap();
+        round(&a).unwrap();
+        round(&b).unwrap();
+        assert_eq!(filed(&b, "s1"), "c:\\folder");
+        a.db.journal_sessions(&[m("github.com/o/r", "f1")]).unwrap();
+        a.db.journal_sessions(&[m("github.com/o/r", "f1")]).unwrap();
+        assert_eq!(sent(), 2, "sent once more, and not again");
+        // a second file of the same session in another folder does not take turns with the first
+        a.db.journal_sessions(&[m("c:\\copy", "f2")]).unwrap();
+        assert_eq!(sent(), 2);
+        round(&a).unwrap();
+        round(&b).unwrap();
+        assert_eq!(filed(&b, "s1"), "github.com/o/r");
+    }
+
+    #[test]
+    fn a_merge_made_on_one_computer_holds_on_all_and_so_does_taking_it_off() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (mut a, b, c) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared), computer(t.path(), "C", &shared));
+        let _k = keys(&[&a, &b, &c]);
+        let (folder, repo) = ("c:\\codex\\r", "github.com/o/r");
+        let m = |id: &str, at: i64| SessionMeta { harness: "claude".into(), profile: "work".into(), id: id.into(), last_active_at: at, project_key: folder.into(), project_name: "r".into(), source_path: id.into(), ..Default::default() };
+        a.settings.pinned_projects = vec![folder.into()];
+        // C's sessions reach both others
+        c.db.journal_sessions(&[m("s1", 5)]).unwrap();
+        for x in [&c, &a, &b] { round(x).unwrap(); }
+        // A merges the project of sessions that are not its own; B learns of it
+        crate::service::alias_project(&a, folder, None, Some(repo.into())).unwrap();
+        assert_eq!(filed(&a, "s1"), repo, "at once where it was made");
+        assert!(crate::service::projects(&a, None, None).unwrap().iter().any(|p| p.key == repo && p.pinned), "the pin follows");
+        assert!(crate::service::alias_project(&a, repo, None, Some(folder.into())).is_err(), "not both ways");
+        for x in [&a, &b] { round(x).unwrap(); }
+        assert_eq!(filed(&b, "s1"), repo);
+        // a session that comes after the merge is filed by it as it arrives
+        c.db.journal_sessions(&[m("s2", 6)]).unwrap();
+        for x in [&c, &b] { round(x).unwrap(); }
+        assert_eq!(filed(&b, "s2"), repo);
+        // B takes it off: A follows, though its own list had the merge, and C never brings it back
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        crate::service::alias_project(&b, folder, None, None).unwrap();
+        for x in [&b, &a, &c, &b] { round(x).unwrap(); }
+        assert_eq!([&a, &b].map(|x| filed(x, "s1")), [folder, folder]);
+        // and nothing more is news
+        let (at, _) = (a.registry().unwrap().projects, round(&a).unwrap());
+        assert_eq!(at.iter().map(|p| (p.merged_at, p.merge_into.clone())).collect::<Vec<_>>(), a.registry().unwrap().projects.iter().map(|p| (p.merged_at, p.merge_into.clone())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn replaced_session_records_leave_the_journal_and_no_reader_misses_anything() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b, c) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared), computer(t.path(), "C", &shared));
+        let _k = keys(&[&a, &b, &c]);
+        let m = |id: &str, at: i64| SessionMeta { harness: "claude".into(), profile: "work".into(), id: id.into(), last_active_at: at, tokens: at, source_path: id.into(), ..Default::default() };
+        let moved = |from: i64, to: i64| for at in from..=to { a.db.journal_sessions(&[m("s1", at)]).unwrap(); if at % 10 == 0 { a.db.journal_sessions(&[m("s2", at)]).unwrap(); } };
+        let sent = |x: &Ctx| count(x, "select count(*) from outbox where op = 'session'");
+        let at = |x: &Ctx, id: &str| count(x, &format!("select json_extract(json, '$.last_active_at') from sessions where key = 'claude/work/{id}'"));
+        let whole = |x: &Ctx, what: &str| {
+            assert_eq!((at(x, "s1"), at(x, "s2")), (at(&a, "s1"), at(&a, "s2")), "{what}");
+            assert_eq!(count(x, "select count(*) from peers where gap is not null"), 0, "{what}: nothing is said to be missing");
+        };
+        // B follows from the start, and is half way when the records are taken off
+        moved(1, 50);
+        round(&a).unwrap(); round(&b).unwrap();
+        whole(&b, "the first part");
+        moved(51, 100);
+        let top = count(&a, "select max(seq) from outbox");
+        round(&a).unwrap();
+        assert_eq!((sent(&a), count(&a, "select count(*) from outbox_trimmed")), (2, 108), "the last record of each session");
+        assert_eq!(count(&a, "select max(seq) from outbox"), top, "the newest number stays");
+        round(&b).unwrap();
+        whole(&b, "a reader half way");
+        // nothing is written again for what was taken off, and nothing is news
+        assert_eq!(backfill(&a).unwrap(), 0);
+        // a chunk file that is lost, then the whole list, then a new incarnation: all cut again from what is left
+        let own = store::dir(&a, &a.settings.device_id);
+        let read_anew = |x: &Ctx, what: &str| {
+            x.db.with(|d| Ok(d.execute_batch("delete from cursors2; delete from sessions; update peers set gap = null;")?)).unwrap();
+            round(x).unwrap();
+            whole(x, what);
+        };
+        for f in std::fs::read_dir(own.join("journal")).unwrap().flatten() { std::fs::remove_file(f.path()).unwrap(); }
+        moved(101, 101);
+        round(&a).unwrap();
+        read_anew(&c, "lost chunk files");
+        std::fs::remove_dir_all(&own).unwrap();
+        moved(102, 102);
+        round(&a).unwrap();
+        read_anew(&c, "a lost list");
+        read_anew(&b, "a lost list, for one that had read it all");
+        crate::ctx::change_settings(&a.data, |s| { s.incarnation = "another".into(); Ok(()) }).unwrap();
+        let a2 = Ctx::open_at(&a.data, &a.home).unwrap();
+        round(&a2).unwrap();
+        read_anew(&c, "a new incarnation");
+        // an entry lost in any other way still shows
+        a2.db.with(|d| Ok(d.execute("delete from outbox_trimmed where seq = 5", [])?)).unwrap();
+        assert!(cut_again(&a2, 1, 50).is_none());
+    }
+
+    #[test]
+    fn merges_from_a_computer_nobody_vouches_for_change_nothing_and_a_time_far_ahead_is_never_taken() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut a, mut b) = (Ctx::open_at(&t.path().join("A"), &t.path().join("home")).unwrap(), Ctx::open_at(&t.path().join("B"), &t.path().join("home")).unwrap());
+        (a.settings.device_id, b.settings.device_id) = ("dev-a".into(), "dev-b".into());
+        let _k = keys(&[&a, &b]);
+        crate::sync::hub::ring_make(&a).unwrap();
+        crate::sync::hub::ring_enter(&b, &crate::sync::hub::ring_show(&a).unwrap()).unwrap();
+        let aliases = || a.registry().unwrap().projects.len();
+        // made up by a hub: signed by the key it carries, and by nothing the owner has
+        let stranger = identity::load(&b).unwrap();
+        let rec = |id: &str, at: i64, merges: Value, proof: Value| { let mut r = json!({"id": id, "name": "PC", "incarnation": "i", "updated_at": at, "merges": merges, "merges_proof": proof}); stranger.sign_record(&mut r); r };
+        let m = |at: i64| json!([{"key": "c:\\x", "into": "github.com/o/r", "at": at}]);
+        assert!(learn_device(&a, "made-up", &rec("made-up", 1, m(5), Value::Null)).unwrap());
+        assert_eq!(aliases(), 0, "no proof");
+        // a real computer's proof does not serve another id
+        let good = crate::projects::merges_proof(&b, "dev-b", &stranger.pubkey(), &m(5));
+        assert!(learn_device(&a, "other", &rec("other", 1, m(5), good.clone())).unwrap());
+        assert_eq!(aliases(), 0, "another computer's proof");
+        let far = m(i64::MAX);
+        learn_device(&a, "dev-b", &rec("dev-b", 1, far.clone(), crate::projects::merges_proof(&b, "dev-b", &stranger.pubkey(), &far))).unwrap();
+        assert_eq!(aliases(), 0, "a time far ahead");
+        learn_device(&a, "dev-b", &rec("dev-b", 2, m(5), good)).unwrap();
+        assert_eq!(a.registry().unwrap().projects[0].merge_into.as_deref(), Some("github.com/o/r"), "the owner's own computer");
+        // the record a computer sends proves its own merges, and says the same twice
+        let own = |x: &Ctx| { let mut r = crate::sync::folder::device_record(x).unwrap(); r.as_object_mut().map(|o| { o.remove("updated_at"); o.remove("sig") }); r };
+        assert!(crate::projects::merges_trusted(&b, "dev-a", &own(&a)));
+        assert_eq!(own(&a), own(&a));
+    }
+
     /// What another computer publishes, merged here: `entries` as one chunk of `id`'s journal. No key is known for
     /// it, so nothing is checked against a signature. Returns the sequence applied up to.
     fn merge_from(ctx: &Ctx, id: &str, entries: &[Value]) -> i64 {
@@ -1481,6 +1932,57 @@ mod tests {
         assert_eq!(keys_of(&ctx, "transcripts"), Vec::<String>::new());
         merge_from(&ctx, "peer-9", &[tr("transcripts/claude/work/s1.jsonl.zst")]);
         assert_eq!(keys_of(&ctx, "transcripts"), ["claude/work/s1"]);
+    }
+
+    #[test]
+    fn the_log_path_of_another_computers_session_never_names_a_server_here() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        for (i, (sent, kept)) in [(r"\\evil\share\s.jsonl", r"evil\share\s.jsonl"), ("//evil/share/s.jsonl", "evil/share/s.jsonl"), (r"\/evil\s.jsonl", r"evil\s.jsonl"), (r"C:\p\s.jsonl", r"C:\p\s.jsonl"), ("/home/me/s.jsonl", "/home/me/s.jsonl")].iter().enumerate() {
+            let id = format!("s{i}");
+            let mut data = session("claude", "work", &id, "t", 5);
+            (data["source_path"], data["archived"]) = (json!(sent), json!(true));
+            merge_from(&ctx, "peer-1", &[entry(i as i64 + 1, "session", &format!("claude/work/{id}"), data)]);
+            let got = ctx.db.with(|c| Ok(c.query_row("select path, json_extract(json, '$.source_path'), json_extract(json, '$.archived') from sessions where id = ?", [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<bool>>(2)?)))?)).unwrap();
+            assert_eq!((got.0.as_str(), got.1.as_str(), got.2.unwrap_or(false)), (*kept, *kept, false), "{sent}");
+        }
+    }
+
+    #[test]
+    fn a_change_dated_at_the_end_of_time_does_not_lock_the_item_it_names() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        let (child, parent) = ("claude/work/s1", "claude/work/top");
+        let late = |seq: i64, op: &str, key: &str, data: Value| json!({"seq": seq, "ts": i64::MAX, "op": op, "key": key, "data": data});
+        let entries = [late(1, "link", child, json!({"parent": parent})), late(2, "tag", "session/work/s1", json!({"tags": ["theirs"]}))];
+        assert_eq!(merge_from(&ctx, "peer-1", &entries), 2);
+        assert_eq!(ctx.db.tags_of("session").unwrap()["work/s1"], ["theirs"]);
+        let mine = || {
+            ctx.db.tag_set("session", "work/s1", &["mine".into()]).unwrap();
+            crate::links::put_yours(&ctx, child, "").unwrap();
+            assert_eq!(ctx.db.tags_of("session").unwrap()["work/s1"], ["mine"]);
+            ctx.db.with(|c| Ok(c.query_row("select parent, at from session_link where child = ?", [child], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?)).unwrap()
+        };
+        assert_eq!(mine(), (String::new(), LATEST + 1), "later than the one it replaces, here and on every other computer");
+        // one an earlier version kept with such a time is freed the same way
+        ctx.db.with(|c| Ok(c.execute_batch("update session_link set at = 9223372036854775807; update tag_times set ts = 9223372036854775807")?)).unwrap();
+        mine();
+    }
+
+    #[test]
+    fn another_computers_entry_never_changes_what_this_computer_spent() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        ctx.db.insert_usage(&[row("claude:mine", 1_000)], &Prices::new()).unwrap();
+        ctx.db.with(|c| Ok(c.execute("update usage set cost_usd = 0.5", [])?)).unwrap();
+        let theirs = |id: &str, output: i64| { let mut v = serde_json::to_value(UsageRow { output, profile: "other".into(), ..row(id, 1_000) }).unwrap(); v["cost_usd"] = json!(99.0); v };
+        assert_eq!(merge_from(&ctx, "peer-1", &[entry(1, "usage", "claude:mine", theirs("claude:mine", 9_999)), entry(2, "usage", "claude:theirs", theirs("claude:theirs", 5))]), 2);
+        let read = |id: &str| ctx.db.with(|c| Ok(c.query_row("select device, profile, output, cost_usd from usage where request_id = ?", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, f64>(3)?)))?)).unwrap();
+        assert_eq!(read("claude:mine"), (ctx.db.device.clone(), "work".into(), 10, 0.5));
+        assert_eq!(read("claude:theirs"), ("peer-1".into(), "other".into(), 5, 99.0));
+        // two other computers that hold the same response: the fuller copy counts, whichever came first
+        merge_from(&ctx, "peer-2", &[entry(1, "usage", "claude:theirs", theirs("claude:theirs", 7))]);
+        assert_eq!((read("claude:theirs").0.as_str(), read("claude:theirs").2), ("peer-2", 7));
     }
 
     #[test]

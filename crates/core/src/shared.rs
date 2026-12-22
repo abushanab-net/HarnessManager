@@ -1,30 +1,51 @@
 //! The shared layer: a Claude profile uses the main profile's skills, plugins, rules, CLAUDE.md, settings and
 //! MCP servers, while its login, history and usage stay its own.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::util::write_atomic;
+use crate::util::{write_atomic, write_atomic_config, write_atomic_private};
 
 /// Folders linked to the main profile. `projects/` is deliberately not linked, so usage stays per account.
 pub const LINKED: &[&str] = &["skills", "commands", "agents", "plugins", "rules", "output-styles"];
 
-/// Settings that point at a login or another home; never mirrored into a profile.
-const STRIP_ENV: &[&str] = &["CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"];
+/// Settings that point at a login; never mirrored into a profile, nor is any variable in `claude::CONFLICTING`.
 const STRIP_KEYS: &[&str] = &["apiKeyHelper", "forceLoginMethod", "forceLoginOrgUUID"];
 
 #[derive(Default, Serialize, Deserialize)]
 struct MirrorState {
+    /// Each setting last mirrored, as its `sum`: a setting or a server's config can hold a key, so no value is kept.
     #[serde(default)]
-    settings: Map<String, Value>,
+    settings_sum: BTreeMap<String, String>,
     #[serde(default)]
     mcp: Vec<String>,
     /// The config last mirrored for each of `mcp`: a server whose config differs now was changed by the profile.
     #[serde(default)]
+    mcp_sum: BTreeMap<String, String>,
+    /// What earlier versions kept, the values themselves: read once (`moved_over`), not written again.
+    #[serde(default, skip_serializing)]
+    settings: Map<String, Value>,
+    #[serde(default, skip_serializing)]
     mcp_cfg: Map<String, Value>,
+}
+
+impl MirrorState {
+    fn moved_over(mut self) -> MirrorState {
+        for (k, v) in std::mem::take(&mut self.settings) { self.settings_sum.entry(k).or_insert(sum(&v)); }
+        for (k, v) in std::mem::take(&mut self.mcp_cfg) { self.mcp_sum.entry(k).or_insert(sum(&v)); }
+        self
+    }
+}
+
+/// The SHA-256 of a value, the same in whatever order its keys were written.
+fn sum(v: &Value) -> String {
+    let mut v = v.clone();
+    v.sort_all_objects();
+    crate::util::sha256_hex(v.to_string().as_bytes())
 }
 
 pub fn link_dir(src: &Path, dst: &Path) -> Result<()> {
@@ -54,7 +75,7 @@ fn strip(settings: &Map<String, Value>) -> Map<String, Value> {
     let mut s = settings.clone();
     for k in STRIP_KEYS { s.remove(*k); }
     if let Some(Value::Object(env)) = s.get_mut("env") {
-        for k in STRIP_ENV { env.remove(*k); }
+        for k in crate::harness::claude::CONFLICTING { env.remove(*k); }
     }
     s
 }
@@ -99,7 +120,8 @@ pub fn sync_claude(main_home: &Path, main_json: &Path, prof: &Path) -> Result<()
     // CLAUDE.md: one import line, unless the profile wrote its own
     let main_md = main_home.join("CLAUDE.md");
     let own_md = prof.join("CLAUDE.md");
-    if main_md.exists() {
+    // (a link to the main file follows it already, and writing the import through it would replace the main text)
+    if main_md.exists() && !(cfg!(unix) && is_link(&own_md)) {
         let import = format!("@{}\n", main_md.display());
         let own = std::fs::read_to_string(&own_md);
         let main_text = std::fs::read_to_string(&main_md).unwrap_or_default();
@@ -111,38 +133,41 @@ pub fn sync_claude(main_home: &Path, main_json: &Path, prof: &Path) -> Result<()
 
     let state_path = prof.join(".mirror-state.json");
     let mut state: MirrorState = match read_obj(&state_path)? {
-        Some(m) => serde_json::from_value(Value::Object(m)).with_context(|| format!("{} is damaged; left unchanged", state_path.display()))?,
+        Some(m) => serde_json::from_value::<MirrorState>(Value::Object(m)).with_context(|| format!("{} is damaged; left unchanged", state_path.display()))?.moved_over(),
         None => MirrorState::default(),
     };
 
     // settings.json: per-key three-way merge; keys the profile changed itself win
     let main_settings = read_obj(&main_home.join("settings.json"))?.map(|m| strip(&m)).unwrap_or_default();
     let own_path = prof.join("settings.json");
+    // the account's settings are a link to the main ones: they follow by themselves, and what is taken out for an
+    // account must not be taken out of the main file through it
+    let own_linked = cfg!(unix) && is_link(&own_path) && std::fs::canonicalize(&own_path).ok() == std::fs::canonicalize(main_home.join("settings.json")).ok();
     let own_sig = crate::util::file_sig(&own_path);
     let mut own = read_obj(&own_path)?.unwrap_or_default();
     let mut keys: Vec<String> = main_settings.keys().cloned().collect();
-    keys.extend(state.settings.keys().cloned());
+    keys.extend(state.settings_sum.keys().cloned());
     keys.sort();
     keys.dedup();
     let mut changed = false;
     for k in keys {
-        let base = state.settings.get(&k);
+        let base = state.settings_sum.get(&k);
         let cur = own.get(&k);
         let fresh = cur.is_none() && base.is_none();
-        if cur != base && !fresh { continue; }
+        if cur.map(sum).as_ref() != base && !fresh { continue; }
         match main_settings.get(&k) {
             Some(v) => { if cur != Some(v) { own.insert(k.clone(), v.clone()); changed = true; } }
             None => { if own.remove(&k).is_some() { changed = true; } }
         }
     }
-    let unchanged_since_read = crate::util::file_sig(&own_path) == own_sig;
+    let unchanged_since_read = !own_linked && crate::util::file_sig(&own_path) == own_sig;
     if (changed || !own_path.exists() && !own.is_empty()) && unchanged_since_read {
-        write_atomic(&own_path, serde_json::to_string_pretty(&Value::Object(own))?.as_bytes())?;
+        write_atomic_config(&own_path, serde_json::to_string_pretty(&Value::Object(own))?.as_bytes())?;
     }
     if unchanged_since_read {
-        state.settings = main_settings;
+        state.settings_sum = main_settings.iter().map(|(k, v)| (k.clone(), sum(v))).collect();
         // #100: saved now, so a failure in the MCP part below cannot leave these keys unsynced for good
-        write_atomic(&state_path, serde_json::to_string_pretty(&state)?.as_bytes())?;
+        write_atomic_private(&state_path, serde_json::to_string_pretty(&state)?.as_bytes())?;
     }
 
     // MCP servers: mirror the main list; remove only names this mirror wrote before
@@ -160,9 +185,9 @@ pub fn sync_claude(main_home: &Path, main_json: &Path, prof: &Path) -> Result<()
     let mut servers = pj.get("mcpServers").and_then(|m| m.as_object().cloned()).unwrap_or_default();
     let before = servers.clone();
     // ours: this mirror wrote it and the profile has not changed it since (older states kept no configs)
-    let ours = |name: &str, cur: &Value| state.mcp.iter().any(|n| n == name) && state.mcp_cfg.get(name).map(|l| l == cur).unwrap_or(true);
+    let ours = |name: &str, cur: &Value| state.mcp.iter().any(|n| n == name) && state.mcp_sum.get(name).map(|l| *l == sum(cur)).unwrap_or(true);
     let mut written = vec![];
-    let mut written_cfg = Map::new();
+    let mut written_sum = BTreeMap::new();
     for (name, cfg) in &main_mcp {
         match servers.get(name) {
             // the profile's own server with that name, or its own copy of the same one: never claimed
@@ -170,7 +195,7 @@ pub fn sync_claude(main_home: &Path, main_json: &Path, prof: &Path) -> Result<()
             _ => {
                 servers.insert(name.clone(), cfg.clone());
                 written.push(name.clone());
-                written_cfg.insert(name.clone(), cfg.clone());
+                written_sum.insert(name.clone(), sum(cfg));
             }
         }
     }
@@ -180,11 +205,11 @@ pub fn sync_claude(main_home: &Path, main_json: &Path, prof: &Path) -> Result<()
     if crate::util::file_sig(&pj_path) != pj_sig { return Ok(()); } // Claude Code wrote it meanwhile: next time
     if servers != before || !pj_path.exists() {
         pj.insert("mcpServers".into(), Value::Object(servers));
-        write_atomic(&pj_path, serde_json::to_string_pretty(&Value::Object(pj))?.as_bytes())?;
+        write_atomic_config(&pj_path, serde_json::to_string_pretty(&Value::Object(pj))?.as_bytes())?;
     }
     state.mcp = written;
-    state.mcp_cfg = written_cfg;
-    write_atomic(&state_path, serde_json::to_string_pretty(&state)?.as_bytes())?;
+    state.mcp_sum = written_sum;
+    write_atomic_private(&state_path, serde_json::to_string_pretty(&state)?.as_bytes())?;
     Ok(())
 }
 
@@ -207,7 +232,7 @@ pub fn approve_claude_key(pj_path: &Path, key: &str) -> Result<()> {
     approved.push(tail);
     pj.insert("customApiKeyResponses".into(), serde_json::json!({"approved": approved, "rejected": rejected}));
     if crate::util::file_sig(pj_path) != sig { return Ok(()); } // Claude Code wrote it meanwhile: next launch
-    write_atomic(pj_path, serde_json::to_string_pretty(&Value::Object(pj))?.as_bytes())
+    write_atomic_config(pj_path, serde_json::to_string_pretty(&Value::Object(pj))?.as_bytes())
 }
 
 /// Replace folders the old PowerShell launcher copied into a profile with links to the main profile.

@@ -597,11 +597,13 @@ fn a_blob_sealed_for_one_computer_opens_under_no_other_name_and_one_sealed_befor
     for other in [bound("LAPTOP", "chunk", "i-1-5.jsonl"), bound("WORKSTATION", "presence", "i-1-5.jsonl"), bound("WORKSTATION", "chunk", "i-6-9.jsonl"), vec![]] {
         assert!(decrypt(&key, &sealed, &other).is_err(), "{}", String::from_utf8_lossy(&other));
     }
-    // what 1.11 wrote, with no name sealed in, is still read
+    // what earlier versions wrote, with no name sealed in, is still read
     let before = seal(&key, b"entries", b"").unwrap();
     assert_eq!(decrypt(&key, &before, &mine).unwrap(), b"entries");
-    // and this version still writes that form: opened the way 1.11 opens a blob, with no name given
-    assert_eq!(decrypt(&key, &encrypt(&key, b"entries", &mine).unwrap(), b"").unwrap(), b"entries", "1.11 cannot open a bound blob: the writer changes in the version after this one");
+    // and this version writes the bound form: it opens as what it is, and as nothing else
+    let now = encrypt(&key, b"entries", &mine).unwrap();
+    assert_eq!(decrypt(&key, &now, &mine).unwrap(), b"entries");
+    assert!(decrypt(&key, &now, &bound("LAPTOP", "chunk", "i-1-5.jsonl")).is_err() && decrypt(&key, &now, b"").is_err());
 }
 
 #[test]

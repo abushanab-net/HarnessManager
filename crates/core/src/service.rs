@@ -370,7 +370,7 @@ fn list_model(reg: &mut Registry, provider: &str, model: &str) {
 
 /// Remove a profile from the registry; `delete_home` also deletes its folder (never a main profile's).
 pub fn remove_profile(ctx: &Ctx, name: &str, delete_home: bool) -> Result<()> {
-    let _lock = ctx.lock_registry();
+    let _lock = ctx.lock_registry_to_change()?;
     let mut reg = ctx.registry()?;
     let p = reg.remove_profile(name)?;
     // the folder first: deleting it can fail (a console still open), and then the key and login must still be there
@@ -495,13 +495,17 @@ pub fn launch_spec(ctx: &Ctx, name: &str, args: &[String]) -> Result<crate::laun
 }
 
 /// Open a terminal running `hrm run <profile>` (optionally in a folder, with extra args for the harness).
-pub fn start(ctx: &Ctx, name: &str, cwd: Option<PathBuf>, extra: &[String]) -> Result<()> {
+pub fn start(ctx: &Ctx, name: &str, cwd: Option<PathBuf>, extra: &[String]) -> Result<()> { start_as(ctx, name, cwd, extra, None) }
+
+/// `start`, with the owner's choice for this session: permission prompts skipped or asked, whatever the setting says;
+/// None: as `Settings::bypass_permissions` says.
+pub fn start_as(ctx: &Ctx, name: &str, cwd: Option<PathBuf>, extra: &[String], skip_permissions: Option<bool>) -> Result<()> {
     let reg = ctx.registry()?;
     let p = reg.get(name)?;
     // say so here, not in the terminal that `hrm run` would open and fail in
     if p.harness == "agy" { harness::agy::Agy.check_switch(ctx, p)?; }
     let mut extra = extra.to_vec();
-    if let Some(f) = bypass_flag(&p.harness).filter(|f| ctx.settings.bypass_permissions && !extra.iter().any(|a| a == f)) { extra.insert(0, f.into()); }
+    if let Some(f) = bypass_flag(&p.harness).filter(|f| skip_permissions.unwrap_or(ctx.settings.bypass_permissions) && !extra.iter().any(|a| a == f)) { extra.insert(0, f.into()); }
     let mut args = vec!["run".to_string(), name.to_string()];
     if !extra.is_empty() {
         args.push("--".into());
@@ -531,8 +535,16 @@ pub fn resume(ctx: &Ctx, profile: &str, session_id: &str, cwd: Option<PathBuf>) 
     let args = harness::of(p).resume_args(session_id);
     if args.is_empty() { bail!("{} cannot resume sessions", harness::of(p).label()); }
     if crate::archive::is_archived(ctx, profile, session_id) { bail!("{}", crate::archive::REFUSAL); }
+    // a session only another computer has: its tool here does not know it, and would open an empty terminal
+    if let Ok(s) = session_row(ctx, &reg, profile, session_id) { ran_here(ctx, &s)?; }
     let cwd = resume_cwd(ctx, &reg, profile, session_id, cwd)?;
     start(ctx, profile, cwd, &args)
+}
+
+/// Refuses the row of a session that ran on another computer: its log file and its tool's record are there.
+fn ran_here(ctx: &Ctx, s: &SessionMeta) -> Result<()> {
+    if s.archived || s.device.is_empty() || s.device == ctx.db.device { return Ok(()); }
+    bail!("this session ran on {}, not on this computer: open it from Sessions, which reads it from there and offers Resume here", s.device_name)
 }
 
 /// Where a resumed session's terminal opens: `cwd`, which must be a folder here; without one, the folder the
@@ -601,7 +613,7 @@ pub fn usage_summary_in(ctx: &Ctx, days_back: i64, profile: Option<&str>, scope:
 pub fn profile_projects(ctx: &Ctx, profile: &str, days_back: i64) -> Result<Vec<(String, String, i64)>> {
     let reg = ctx.registry()?;
     let s = usage_summary(ctx, days_back, Some(profile))?;
-    let mut res = Resolver::new(&reg.projects);
+    let mut res = Resolver::of(ctx, &reg.projects);
     let mut merged: BTreeMap<String, (String, i64)> = BTreeMap::new();
     for (dir, t) in s.by_project {
         let info = res.resolve(&dir);
@@ -1064,10 +1076,11 @@ pub fn pinned_recent(ctx: &Ctx, per: i64) -> Result<HashMap<String, Vec<SessionM
     let g = graph(ctx)?;
     let roots = Default::default();
     let mut out = HashMap::new();
-    for key in &ctx.settings.pinned_projects {
+    let aliases = ctx.registry()?.projects;
+    for key in ctx.settings.pinned_projects.iter().map(|k| crate::projects::merged(&aliases, k)) {
         let f = SessionFilter { project: Some(key.clone()), per: Some(per), page: Some(0), ..Default::default() };
         let rows: Vec<SessionMeta> = grouped_in(ctx, &f, "date", Some(&g), &roots)?.into_iter().flat_map(|g| g.sessions).take(per.max(0) as usize).collect();
-        out.insert(key.clone(), rows);
+        out.insert(key, rows);
     }
     Ok(out)
 }
@@ -1081,13 +1094,13 @@ pub fn session_family(ctx: &Ctx, key: &str) -> Result<serde_json::Value> {
     let root = g.root(key);
     let members: Vec<(String, u32)> = std::iter::once((root.clone(), 0)).chain(g.below(&root)).collect();
     let keys = serde_json::to_string(&members.iter().map(|(k, _)| k).collect::<Vec<_>>())?;
-    // a session archived and here again has two rows: the one here wins
+    // a session archived and here again has two rows, and so has one continued here from another computer: the one here wins
     let rows: HashMap<String, serde_json::Value> = ctx.db.read(|c| {
         let mut st = c.prepare(&format!("select harness || '/' || profile || '/' || id, title, harness, profile, started_at, last_active_at, open and not archived, tokens,
-            coalesce(json_extract(json, '$.messages'), 0) from ({ROWS}) where (harness || '/' || profile || '/' || id) in (select value from json_each(?2)) order by archived desc"))?;
+            coalesce(json_extract(json, '$.messages'), 0), device, archived from ({ROWS}) where (harness || '/' || profile || '/' || id) in (select value from json_each(?2)) order by archived desc, device = ?1"))?;
         let v = st.query_map(rusqlite::params![ctx.db.device, keys], |r| Ok((r.get::<_, String>(0)?, serde_json::json!({"title": r.get::<_, String>(1)?, "harness": r.get::<_, String>(2)?,
             "profile": r.get::<_, String>(3)?, "started_at": r.get::<_, i64>(4)?, "last_active_at": r.get::<_, i64>(5)?, "open": r.get::<_, i64>(6)? != 0, "tokens": r.get::<_, i64>(7)?,
-            "messages": r.get::<_, i64>(8)?}))))?.collect::<rusqlite::Result<_>>()?;
+            "messages": r.get::<_, i64>(8)?, "device": r.get::<_, String>(9)?, "archived": r.get::<_, i64>(10)? != 0}))))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })?;
     let members: Vec<serde_json::Value> = members.into_iter().filter_map(|(k, depth)| {
@@ -1310,7 +1323,7 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
         }
         Ok(v)
     })?;
-    let mut res = Resolver::new(&reg.projects);
+    let mut res = Resolver::of(ctx, &reg.projects);
     let mut by_key: HashMap<String, (Option<f64>, i64, i64, Vec<i64>)> = HashMap::new(); // cost, priced tokens, all tokens, series
     for (theirs, dir, day, tokens, cost, priced) in rows {
         let key = theirs.unwrap_or_else(|| res.resolve(&dir).key);
@@ -1319,7 +1332,8 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
         if let Some(c) = cost { e.0 = Some(e.0.unwrap_or(0.0) + c); e.1 += priced; }
         if let Some(di) = day_list.iter().position(|d| *d == day) { e.3[di] += tokens; }
     }
-    let pins = &ctx.settings.pinned_projects;
+    // a pinned project merged into another pins that one
+    let pins: Vec<String> = ctx.settings.pinned_projects.iter().map(|k| crate::projects::merged(&reg.projects, k)).collect();
     let ptags = ctx.db.tags_of("project").unwrap_or_default();
     let mut out: Vec<ProjectStat> = groups.into_iter().map(|(key, ss)| {
         let (cost, priced, all, series) = by_key.remove(&key).unwrap_or((None, 0, 0, vec![0; day_list.len()]));
@@ -1371,6 +1385,7 @@ pub fn transcript(ctx: &Ctx, profile: &str, session_id: &str) -> Result<Transcri
 /// The transcript of a row already read (`sessions_of`), without a second look for it.
 pub(crate) fn transcript_of(ctx: &Ctx, reg: &Registry, s: SessionMeta) -> Result<Transcript> {
     if s.archived { return crate::archive::transcript(ctx, &s); }
+    ran_here(ctx, &s)?;
     let p = reg.get(&s.profile)?;
     let mut t = harness::of(p).transcript(ctx, p, &s)?;
     t.meta = s;
@@ -1380,9 +1395,16 @@ pub(crate) fn transcript_of(ctx: &Ctx, reg: &Registry, s: SessionMeta) -> Result
 pub fn alias_project(ctx: &Ctx, key: &str, name: Option<String>, merge_into: Option<String>) -> Result<()> {
     let _lock = ctx.lock_registry();
     let mut reg = ctx.registry()?;
-    reg.projects.retain(|a| a.key != key);
-    if name.is_some() || merge_into.is_some() {
-        reg.projects.push(crate::registry::ProjectAlias { key: key.into(), name, merge_into });
+    if let Some(into) = &merge_into {
+        if into.is_empty() { bail!("choose the project to merge into"); }
+        if crate::projects::merged(&reg.projects, into) == key { bail!("{into} is merged into this project already"); }
+    }
+    let was = reg.projects.iter().position(|a| a.key == key).map(|i| reg.projects.remove(i));
+    let (was_into, was_at) = was.map(|a| (a.merge_into, a.merged_at)).unwrap_or_default();
+    // the other computers take the later change of a merge; one taken off stays in the list for them to learn of
+    let merged_at = if merge_into == was_into { was_at } else { now_ms().max(was_at.saturating_add(1)) };
+    if name.is_some() || merge_into.is_some() || merged_at > 0 {
+        reg.projects.push(crate::registry::ProjectAlias { key: key.into(), name, merge_into, merged_at });
     }
     ctx.save_registry(&reg)?;
     // the index carries the project of every session: resolved again with the new names and merges
@@ -1487,12 +1509,28 @@ pub fn skill_import(ctx: &Ctx, harness_id: &str) -> Result<(Vec<String>, Vec<Str
 pub fn skill_install(ctx: &Ctx, source: &str, name: Option<&str>, enable: &[String]) -> Result<(crate::registry::Skill, Result<crate::items::SyncReport>)> {
     // before anything is copied: refused at its tick, the skill was in the store and not in the list
     if let Some(h) = enable.iter().find(|h| harness::by_id(h).is_none()) { bail!("unknown harness '{h}'"); }
-    let _lock = ctx.lock_registry();
+    // downloaded first: a slow one held the list's lock past the time the others wait for it
+    let staged = crate::items::stage_skill(ctx, source, name)?;
+    let _lock = ctx.lock_registry_to_change()?;
     let mut reg = ctx.registry()?;
-    let skill = crate::items::install_skill(ctx, &mut reg, source, name)?;
+    let skill = crate::items::install_staged(ctx, &mut reg, staged)?;
     for h in enable { crate::items::set_target(&mut reg, "skill", &skill.name, h, None, true)?; }
     ctx.save_registry(&reg)?;
     Ok((skill, crate::items::sync(ctx, &reg)))
+}
+
+/// A skill installed again from where it came from; its ticks stay.
+pub fn skill_update(ctx: &Ctx, name: &str) -> Result<crate::registry::Skill> {
+    let src = ctx.registry()?.skills.iter().find(|x| x.name == name).map(|x| x.source.clone()).context("no such skill")?;
+    if !src.starts_with("https://github.com/") && !Path::new(&src).is_dir() { bail!("{name} has no source to update from ({src})"); }
+    let staged = crate::items::stage_skill(ctx, &src, Some(name))?;
+    let _lock = ctx.lock_registry_to_change()?;
+    let mut reg = ctx.registry()?;
+    // removed while its download ran: not brought back
+    if !reg.skills.iter().any(|x| x.name == name) { bail!("no such skill"); }
+    let skill = crate::items::install_staged(ctx, &mut reg, staged)?;
+    ctx.save_registry(&reg)?;
+    Ok(skill)
 }
 
 // ---------- in-app login ----------
@@ -1954,27 +1992,27 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
         bail!("{key} is not changed here: the mode, the folder and the direct connection go through `hrm computers set`, a hub through `hrm hub join`, key sync through `hrm computers keys`, and this computer's ids are made once");
     }
     if key == "text_size" && !matches!(value.as_str(), Some("compact" | "comfortable" | "large")) { bail!("text_size is compact, comfortable or large"); }
-    let mut fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
-    let mut v = serde_json::to_value(&fresh.settings)?;
-    if v.get(key).is_none() { bail!("no setting named {key}"); }
-    // choosing an age is what turns the archive on (Never turns it off): it is never on by a default alone
-    if key == "archive_days" { v["archive_on"] = serde_json::json!(value.as_u64().map(|d| d > 0).unwrap_or(false)); }
-    v[key] = value;
-    let from = fresh.registry_path();
-    fresh.settings = serde_json::from_value(v).with_context(|| format!("that value does not fit {key}"))?;
-    if key == "push_relay_url" && !fresh.settings.push_relay_url.is_empty() {
-        crate::companion::push::wake_url(&fresh.settings.push_relay_url)?;
-    }
-    if key == "registry_path" {
-        let to = fresh.registry_path();
-        if !(fresh.settings.registry_path.is_empty() || to.is_absolute()) { bail!("give the account list's full path, ending in the file's name (profiles.json)"); }
-        if to.is_dir() { bail!("{} is a folder: give the file's path, for example {}", to.display(), to.join("profiles.json").display()); }
-        // a list already there is kept (a second computer joins a shared one that way); else this one goes along
-        if to.exists() { Registry::load(&to)?; } else { Registry::load(&from)?.save(&to).with_context(|| format!("could not put the account list at {}; it stays where it was", to.display()))?; }
-    }
-    // sealing needs the ring key: the first computer to turn it on makes one (the window then shows its recovery key)
-    if key == "archive_seal" && fresh.settings.archive_seal && !crate::sync::hub::has_ring(&fresh) { crate::sync::hub::ring_make(&fresh)?; }
-    fresh.save_settings()?;
+    crate::ctx::change_settings(&ctx.data, |s| {
+        let mut v = serde_json::to_value(&*s)?;
+        if v.get(key).is_none() { bail!("no setting named {key}"); }
+        // choosing an age is what turns the archive on (Never turns it off): it is never on by a default alone
+        if key == "archive_days" { v["archive_on"] = serde_json::json!(value.as_u64().map(|d| d > 0).unwrap_or(false)); }
+        v[key] = value;
+        let from = s.registry_path(&ctx.data);
+        *s = serde_json::from_value(v).with_context(|| format!("that value does not fit {key}"))?;
+        if key == "push_relay_url" && !s.push_relay_url.is_empty() { crate::companion::push::wake_url(&s.push_relay_url)?; }
+        if key == "registry_path" {
+            let to = s.registry_path(&ctx.data);
+            if !(s.registry_path.is_empty() || to.is_absolute()) { bail!("give the account list's full path, ending in the file's name (profiles.json)"); }
+            if to.is_dir() { bail!("{} is a folder: give the file's path, for example {}", to.display(), to.join("profiles.json").display()); }
+            // a list already there is kept (a second computer joins a shared one that way); else this one goes along
+            if to.exists() { Registry::load(&to)?; } else { Registry::load(&from)?.save(&to).with_context(|| format!("could not put the account list at {}; it stays where it was", to.display()))?; }
+        }
+        // sealing needs the ring key: the first computer to turn it on makes one (the window then shows its recovery key)
+        if key == "archive_seal" && s.archive_seal && !crate::sync::hub::has_ring(ctx) { crate::sync::hub::ring_make(ctx)?; }
+        Ok(())
+    })?;
+    let fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
     // the block goes into every prompt file, or out of it, with the switch
     if key == "agent_hint" { crate::items::apply_hint(&fresh, &fresh.registry()?)?; }
     // Claude Code's sub-agent logs come into the list, or leave it, with the switch: the index is read again at once (KL-12)
@@ -2591,6 +2629,22 @@ mod tests {
         assert_eq!(at("c1", None).unwrap(), Some(own.clone()));
         assert_eq!(at("c2", None).unwrap(), None, "its folder is gone: wherever a terminal opens");
         assert_eq!(at("c9", None).unwrap(), None, "a session the index does not have");
+    }
+
+    #[test]
+    fn a_session_only_another_computer_has_is_neither_read_nor_resumed_as_if_it_ran_here() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = ctx(&t);
+        two_codex_accounts(&ctx);
+        ctx.db.kv_set("index:refreshed_at", "1").unwrap();
+        let m = SessionMeta { harness: "codex".into(), profile: "codex-main".into(), id: "far".into(), title: "Far".into(), source_path: "C:\\laptop\\far.jsonl".into(), last_active_at: 5, ..Default::default() };
+        ctx.db.put_session("codex|codex-main|far.jsonl", &m, 5, 10).unwrap();
+        ctx.db.with(|c| { c.execute("update sessions set device = 'laptop-id' where id = 'far'", [])?; Ok(()) }).unwrap();
+        let said = "this session ran on laptop-id, not on this computer";
+        assert!(refused(transcript(&ctx, "codex-main", "far")).starts_with(said));
+        assert!(refused(resume(&ctx, "codex-main", "far", None)).starts_with(said));
+        // its family names the computer, so a link to it can too
+        assert_eq!(session_family(&ctx, "codex/codex-main/far").unwrap()["members"][0]["device"], "laptop-id");
     }
 
     #[test]

@@ -127,13 +127,7 @@ pub fn skill_repo_remove(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
 
 // install again from where it came from; its ticks stay
 pub fn skill_update(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
-    let mut reg = ctx.registry()?;
-    let name = s(a, "name")?;
-    let src = reg.skills.iter().find(|x| x.name == name).map(|x| x.source.clone()).context("no such skill")?;
-    if !src.starts_with("https://github.com/") && !std::path::Path::new(&src).is_dir() { bail!("{name} has no source to update from ({src})"); }
-    let sk = items::install_skill(ctx, &mut reg, &src, Some(&name))?;
-    ctx.save_registry(&reg)?;
-    Ok(json!(sk))
+    Ok(json!(service::skill_update(ctx, &s(a, "name")?)?))
 }
 
 // skill folders in the store that the list does not have: added, with the ticks their links already show

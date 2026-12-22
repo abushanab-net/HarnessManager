@@ -36,6 +36,8 @@ pub fn computers_pair_join(state: &AppState, _: &Ctx, a: &Value) -> Result<Value
 
 pub fn computers_forget(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hrm_core::sync::peer::forget(ctx, &s(a, "id")?) }
 
+pub fn computers_remember(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hrm_core::sync::peer::remember(ctx, &s(a, "id")?) }
+
 pub fn computers_set_peer(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hrm_core::sync::peer::set_peer(ctx, &s(a, "id")?, a["address"].as_str(), a["name"].as_str()) }
 
 // the hub (phase 5): joining with a code or the admin token, inviting, leaving, the recovery key

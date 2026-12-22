@@ -287,8 +287,10 @@ enum ComputersCmd {
         code: String,
         #[arg(long)] host: Option<String>,
     },
-    /// Forget a paired computer (what was merged from it stays)
+    /// Forget a computer (what was merged from it stays): nothing more is taken from it until you pair again or `remember` it
     Forget { id: String },
+    /// Let a forgotten computer back (by id or name), when it is known through the folder or the hub only
+    Remember { id: String },
     /// The paired and known computers, how each is reached
     Peers { #[command(flatten)] j: Json },
     /// Run the direct connection's listener (and mDNS) for n seconds without the app
@@ -321,6 +323,8 @@ enum AccountsCmd {
         #[arg(long)] prompt: Vec<String>,
         /// An offered skill to bring too (repeatable)
         #[arg(long)] skill: Vec<String>,
+        /// An account here may take this new address: its API key goes there from now on (repeatable)
+        #[arg(long, value_name = "NAME=URL")] address: Vec<String>,
     },
     /// The account here by this name and the one that computer offers are one account
     Link { name: String, #[arg(long)] from: String },
@@ -562,8 +566,8 @@ fn secret_input(prompt: &str) -> Result<String> {
 /// `hrm computers accounts …`.
 fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
     use hrm_core::sync::accounts;
-    // the commands that change the list hold its lock, as every other one does
-    let _l = (!matches!(cmd, AccountsCmd::Status { .. } | AccountsCmd::Offered { .. } | AccountsCmd::Dismiss { .. })).then(|| ctx.lock_registry());
+    // the commands that change the list hold its lock, as every other one does (`bring` takes it itself, after its downloads)
+    let _l = (!matches!(cmd, AccountsCmd::Status { .. } | AccountsCmd::Offered { .. } | AccountsCmd::Dismiss { .. } | AccountsCmd::Bring { .. })).then(|| ctx.lock_registry());
     let shown = |v: &serde_json::Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     match cmd {
         AccountsCmd::Status { j } => {
@@ -596,15 +600,25 @@ fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
                     "skill" if x["installable"] != true => " (too large, and not from GitHub: cannot come)", _ => "" };
                 println!("{:<6} {:<28} from {:<16} {}{}{}", k, x["name"].as_str().unwrap_or(""), x["from"]["name"].as_str().unwrap_or(""), x["state"].as_str().unwrap_or(""), note,
                     if x["dismissed"] == true { " (dismissed)" } else { "" });
+                // what it runs, or where it connects
+                if *k == "mcp" {
+                    let what = |v: &serde_json::Value| std::iter::once(&v["command"]).chain(v["args"].as_array().into_iter().flatten()).chain([&v["url"]]).filter_map(|s| s.as_str()).map(|s| format!("{s:?}")).collect::<Vec<_>>().join(" ");
+                    println!("       {}", what(x));
+                    if x["here"].is_object() && what(&x["here"]) != what(x) { println!("       here now: {}", what(&x["here"])); }
+                }
             }
             for a in list {
                 println!("{:<28} {:<12} {:<14} from {:<16} {}{}", a["name"].as_str().unwrap_or(""), a["tool_label"].as_str().unwrap_or(""), a["plan"].as_str().unwrap_or(""),
                     a["from"]["name"].as_str().unwrap_or(""), a["state"].as_str().unwrap_or(""), if a["dismissed"] == true { " (dismissed)" } else { "" });
+                let url = |k: &str| a[k].as_str().unwrap_or("none").to_string();
+                if a["differs"].as_array().is_some_and(|d| d.iter().any(|f| f == "base_url")) { println!("       its address changes from {} to {}", url("base_url_here"), url("base_url")); }
+                else if a["base_url"].is_string() { println!("       its address: {}", url("base_url")); }
             }
         }
-        AccountsCmd::Bring { names, rename, mcp, prompt, skill } => {
+        AccountsCmd::Bring { names, rename, mcp, prompt, skill, address } => {
             let rename = rename.iter().map(|r| r.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).with_context(|| format!("--as {r}: give it as offered=here"))).collect::<Result<_>>()?;
-            let r = accounts::bring(&ctx, &names, &rename, &[("mcp", mcp), ("prompt", prompt), ("skill", skill)])?;
+            let address = address.iter().map(|r| r.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).with_context(|| format!("--address {r}: give it as name=url"))).collect::<Result<_>>()?;
+            let r = accounts::bring(&ctx, &names, &rename, &[("mcp", mcp), ("prompt", prompt), ("skill", skill)], &address)?;
             for (k, label) in [("mcp", "MCP server"), ("prompts", "prompt (turned off: `hrm prompts enable <id>`)"), ("skills", "skill")] {
                 for n in r["library"][k].as_array().into_iter().flatten() { println!("brought {label} {}", n.as_str().unwrap_or("")); }
             }
@@ -616,7 +630,8 @@ fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
             let mut code = 0;
             for s in r["skipped"].as_array().into_iter().flatten() {
                 code = 1;
-                let why = match s["why"].as_str() { Some("same_name") => "an account by that name is here: `link` it, or bring it with --as", Some("not_offered") => "not offered", Some(w) => w, None => "" };
+                let why = match s["why"].as_str() { Some("same_name") => "an account by that name is here: `link` it, or bring it with --as", Some("not_offered") => "not offered",
+                    Some("new_address") => "its address changed there, and its API key would go to the new one: see `hrm computers accounts offered`, then agree with --address name=url", Some(w) => w, None => "" };
                 eprintln!("skipped {}{}: {why}", s["kind"].as_str().map(|k| format!("{k} ")).unwrap_or_default(), s["name"].as_str().unwrap_or(""));
             }
             return Ok(code);
@@ -710,8 +725,10 @@ fn real_main(cli: Cli) -> Result<i32> {
     // runs as long as its session: no lock, no first-run setup
     if matches!(cli.cmd, Cmd::Mcp { cmd: McpCmd::Serve }) { return hrm_core::mail::mcp::serve(&ctx).map(|_| 0); }
     // commands that may change the registry hold its lock; ones that wait on the user or run long do not
-    // (`add` takes the lock inside add_profile, before its sign-in)
-    let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. } | Cmd::Tell { .. } | Cmd::Family { .. } | Cmd::Mail { .. }))
+    // (`add` takes the lock inside add_profile, before its sign-in; a skill's install takes it after its download;
+    // the ones that only read can import usage first, minutes on a first run, and a change made meanwhile would be refused)
+    let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. } | Cmd::Tell { .. } | Cmd::Family { .. } | Cmd::Mail { .. } | Cmd::Skills { cmd: SkillCmd::Install { .. } | SkillCmd::Check }
+        | Cmd::List { .. } | Cmd::Show { .. } | Cmd::Usage { .. } | Cmd::Overview { .. } | Cmd::Requests { .. } | Cmd::Sessions { .. } | Cmd::Session { .. } | Cmd::Transcripts { .. } | Cmd::Index { .. } | Cmd::Archive { .. }))
         .then(|| ctx.lock_registry());
     if !matches!(cli.cmd, Cmd::Init { .. } | Cmd::Run { .. }) {
         let _l = ctx.lock_registry();
@@ -916,8 +933,8 @@ fn real_main(cli: Cli) -> Result<i32> {
             }
         }
         Cmd::Tell { session, text, j } => {
-            let a = hrm_core::mail::resolve(&ctx, &session)?;
-            let m = hrm_core::mail::send(&ctx, &a, &text, &hrm_core::mail::Sender::you())?;
+            // in the shell of a session Harness Manager runs, it is that session's message
+            let m = hrm_core::mail::mcp::tell(&ctx, std::env::var(hrm_core::hooks::RUN_VAR).ok().as_deref(), &session, &text)?;
             if j.json { return print_json(&m).map(|_| 0); }
             println!("{} {}{}{}", m.id, m.state, if m.route.is_empty() { String::new() } else { format!(" ({})", m.route) }, if m.note.is_empty() { String::new() } else { format!(": {}", m.note) });
             if m.state == "failed" { return Ok(1); }
@@ -1049,6 +1066,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                     (service::computers_round(&service::computers_set(&ctx, &args)?)?, j)
                 }
                 ComputersCmd::Forget { id } => (hrm_core::sync::peer::forget(&ctx, &id)?, Json { json: false }),
+                ComputersCmd::Remember { id } => (hrm_core::sync::peer::remember(&ctx, &id)?, Json { json: false }),
                 ComputersCmd::Peers { j } => {
                     let st = hrm_core::journal::status(&ctx)?;
                     if j.json { return print_json(&st["peers"]).map(|_| 0); }
@@ -1116,6 +1134,11 @@ fn real_main(cli: Cli) -> Result<i32> {
                 println!("  {:<24} {:<8} {:<8} seen {}  applied {}/{}  {} running", p["name"].as_str().unwrap_or(""), p["os"].as_str().unwrap_or(""), p["app_version"].as_str().unwrap_or(""),
                     fmt_reset(p["last_seen"].as_i64()), p["applied_seq"], p["last_seq"], p["running"].as_array().map(|r| r.len()).unwrap_or(0));
                 if p["gap"].is_object() { println!("    Part of this computer's history is missing here."); }
+                match p["mail_held"].as_str() {
+                    Some("unsigned") => println!("    Messages from it through the sync folder are not taken: its version does not sign them. Update Harness Manager there."),
+                    Some("new") => println!("    Messages from it through the sync folder are not taken: it is new here. If it is yours, turn Take messages from your other computers off and on again, or pair the two."),
+                    _ => {}
+                }
             }
         }
         Cmd::ResumeHere { session, cwd } => {
@@ -1207,6 +1230,8 @@ fn real_main(cli: Cli) -> Result<i32> {
                 println!("Restored: {} requests, {} sessions, {} limit readings, {} tags, {} computers, {} archived transcripts, {} accounts added{}", v["usage"], v["sessions"], v["quota"], v["tags"], v["peers"], v["archived"], v["profiles"],
                     if v["adopted"] == true { format!("; this computer continues as {}", v["device"]["name"].as_str().unwrap_or("")) } else { String::new() });
             }
+            for u in v["unreadable"].as_array().into_iter().flatten() { println!("  Passed over: {}", u.as_str().unwrap_or("")); }
+            if v["skipped"].as_u64().unwrap_or(0) > 0 { println!("  Passed over: {} lines that are not rows", v["skipped"]); }
         }
         Cmd::Index { cmd } => match cmd {
             IndexCmd::Status { j } => {
@@ -1456,7 +1481,7 @@ fn login(ctx: &Ctx, name: &str) -> Result<i32> {
     let p = reg.get(name)?.clone();
     let h = harness::of(&p);
     h.prepare(ctx, &p)?;
-    if p.harness == "agy" { harness::agy::Agy.prepare_login(ctx)?; }
+    if p.harness == "agy" { harness::agy::Agy.prepare_login(ctx)?; harness::agy::Agy.starting(ctx)?; }
     let code = h.login(ctx, &p)?.run()?;
     if p.harness == "agy" && !harness::agy::Agy.finish_login(ctx, &p)? {
         eprintln!("Antigravity did not save a login; run `hrm login {name}` again.");

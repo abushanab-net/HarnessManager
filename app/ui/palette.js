@@ -11,7 +11,7 @@ import { PAGE, LIBRARY } from './parts.js';
 import { accountViews, metricsOf, TOOL } from './accounts.js';
 import { recommendedFor } from './home.js';
 import { settingRows } from './settings.js';
-import { syncOn } from './computers.js';
+import { syncOn, isRemote } from './computers.js';
 import { tellApart } from './projects.js';
 
 const MAX = 9; // rows on screen: one for Enter, the rest for Ctrl+2 … Ctrl+9
@@ -86,7 +86,7 @@ function build() {
 
 /** A session the search found, as a row: Enter opens its page, as its title does on Sessions. */
 function sessionItem(s) {
-  const pcs = S.cache.computers, remote = !!(pcs && pcs.this && s.device && s.device !== pcs.this.id);
+  const remote = isRemote(s);
   const running = s.open ? 'running now' : s.open_elsewhere ? 'running on ' + (s.device_name || 'another computer') : '';
   return { g: 'Sessions', icon: toolIcon(s.harness, 18), title: s.title || 'Untitled session', desc: [running, s.project_name, when(s.last_active_at)].filter(Boolean).join(', '),
     act: 'open-session', data: { profile: s.profile, id: s.id, ...(remote && !s.archived ? { device: s.device } : {}) } };

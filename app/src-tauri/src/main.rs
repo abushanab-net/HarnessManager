@@ -204,7 +204,7 @@ fn dispatch(state: &AppState, op: &str, a: &Value) -> Result<Value> {
     let ctx = state.ctx();
     let ctx = ctx.as_ref();
     // an operation not marked NO_LOCK loads, changes and saves the registry: one at a time across threads and processes
-    let _reg_lock = (o.flags & ops::NO_LOCK == 0).then(|| ctx.lock_registry());
+    let _reg_lock = (o.flags & ops::NO_LOCK == 0).then(|| ctx.lock_registry_to_change()).transpose()?;
     (o.run)(state, ctx, a)
 }
 
@@ -215,25 +215,47 @@ async fn self_check(app: &tauri::AppHandle) -> Result<(Value, Option<tauri_plugi
     let mut b = app.updater_builder();
     if let Some(u) = hrm_core::testenv::var("HRM_UPDATE_URL") { b = b.endpoints(vec![u.parse()?])?; }
     let current = app.package_info().version.to_string();
-    let found = b.build()?.check().await?;
+    // a connection that stalls without closing must end: the hourly watch waits for this answer. The download gets
+    // the longer limit (some 20 MB, also over a slow line)
+    let mut found = b.timeout(CHECK_LIMIT).build()?.check().await?;
+    if let Some(up) = &mut found { up.timeout = Some(DOWNLOAD_LIMIT); }
     let seen = json!({"at": hrm_core::util::now_ms(), "current": current, "version": found.as_ref().map(|u| u.version.clone()), "notes": found.as_ref().and_then(|u| u.body.clone())});
     let _ = app.state::<Arc<AppState>>().ctx().db.kv_set("self:latest", &seen.to_string());
     Ok((match &found { Some(up) => json!({"current": current, "version": up.version, "notes": up.body}), None => json!({"current": current}) }, found))
 }
 
+const CHECK_LIMIT: Duration = Duration::from_secs(30);
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(20 * 60);
+
 /// The check the window asks for. `install` downloads and installs what it finds, then restarts (the Windows
-/// installer closes the app itself).
+/// installer closes the app itself). It installs as the automatic update does (`install_downloaded`), after what the
+/// app is in the middle of (a restore, an archive run, a sync round) has ended, for a minute at most.
 async fn self_update(app: &tauri::AppHandle, install: bool) -> Result<Value> {
     let (v, found) = self_check(app).await?;
     // the hourly watch looks again at its next step, so what it tells the window agrees with this answer
     CHECK_NOW.store(true, Ordering::SeqCst);
     if let (true, Some(up)) = (install, found) {
-        up.download_and_install(|_, _| {}, || {}).await?;
-        app.restart();
+        let bytes = up.download(|_, _| {}, || {}).await?;
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            wait_until(Duration::from_secs(60), || WORKING.load(Ordering::SeqCst) == 0);
+            let ctx = app.state::<Arc<AppState>>().ctx();
+            install_downloaded(&app, &ctx, &up, &bytes)
+        }).await??;
     }
     Ok(with_auto(&app.state::<Arc<AppState>>(), v))
 }
 static CHECK_NOW: AtomicBool = AtomicBool::new(false);
+
+/// Wait for `done`, for `limit` at most; whether it came.
+fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    while !done() {
+        if Instant::now() >= end { return false; }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
 
 /// A check's answer with where the automatic install stands.
 fn with_auto(st: &AppState, mut v: Value) -> Value {
@@ -247,12 +269,18 @@ fn devtools_port() -> Option<u16> { hrm_core::testenv::var("HRM_DEVTOOLS_PORT")?
 
 /// Why an automatic install must wait, each reason as the window says it; empty when nothing is in the way.
 fn install_blockers(app: &tauri::AppHandle, ctx: &Ctx) -> Vec<String> {
+    would_cut(ctx, app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(true)))
+}
+
+/// What an install now would cut short, as `selfupdate::blockers` says it. Update and restart names it before it goes
+/// on, without the window in front: it was pressed there.
+fn would_cut(ctx: &Ctx, window_in_use: bool) -> Vec<String> {
     use hrm_core::selfupdate;
     // what cannot be read counts as in the way
     let mut b = match selfupdate::busy(ctx) { Ok(b) => b, Err(e) => return vec![format!("what is running could not be read ({e:#})")] };
     b.commands = selfupdate::hrm_commands(ctx);
     b.working = WORKING.load(Ordering::SeqCst);
-    b.window_in_use = app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(true));
+    b.window_in_use = window_in_use;
     selfupdate::blockers(&b)
 }
 
@@ -338,6 +366,10 @@ fn watch_self_update(app: tauri::AppHandle) {
 async fn call(app: tauri::AppHandle, state: tauri::State<'_, Arc<AppState>>, op: String, args: Value) -> Result<Value, String> {
     if op == "self_update_check" || op == "self_update_install" {
         return self_update(&app, op == "self_update_install").await.map_err(|e| format!("{e:#}"));
+    }
+    if op == "self_update_why" {
+        let ctx = state.ctx();
+        return tauri::async_runtime::spawn_blocking(move || json!(would_cut(&ctx, false))).await.map_err(|e| e.to_string());
     }
     // the limits popup: a ring opens the window at that account
     if op == "open_main" {
@@ -498,7 +530,11 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
             "quit" => app.exit(0),
             id => if let Some(run) = id.strip_prefix("run:") {
                 let r = RUNS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|r| r.run == run).cloned();
-                if let Some(r) = r { if !sessions::focus_console(r.hwnd, r.pid) { show_main(app); } }
+                // off the menu's thread, which is the window's: raising a console can take PowerShell a second
+                if let Some(r) = r {
+                    let app = app.clone();
+                    std::thread::spawn(move || if !sessions::focus_console(r.hwnd, r.pid) { show_main(&app); });
+                }
             },
         })
         .on_tray_icon_event(|t, e| match e {
@@ -665,6 +701,18 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_install_waits_for_the_work_in_progress_but_not_for_ever() {
+        use std::time::{Duration, Instant};
+        let work = super::Working::start();
+        let idle = || super::WORKING.load(std::sync::atomic::Ordering::SeqCst) == 0;
+        assert!(!super::wait_until(Duration::from_millis(150), idle), "a change is still going");
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(200)); drop(work); });
+        let t = Instant::now();
+        assert!(super::wait_until(Duration::from_secs(20), idle));
+        assert!(t.elapsed() < Duration::from_secs(10), "it goes on once the change has ended");
+    }
+
     #[test]
     fn the_file_manager_opens_a_folder_and_shows_a_file_in_its_folder() {
         let args = |p: &std::path::Path| super::open_cmd(p).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();

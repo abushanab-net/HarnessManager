@@ -161,8 +161,9 @@ fn fingerprint(it: &Item) -> String { crate::util::sha256_hex(it.entry.to_string
 
 /// What the other computers share that is not here as they have it: `{mcp: [...], prompts: [...], skills: [...]}`,
 /// each item `{name, from: {id, name}, seen_at, state, differs, dismissed}` and
-/// - mcp: `transport, command, url, secret_keys: [name], values_via_vault` (key sync on both sides: the values come
-///   through the vault; else the server arrives with those fields empty);
+/// - mcp: `transport, command, args, url, secret_keys: [name], values_via_vault` (key sync on both sides: the values
+///   come through the vault; else the server arrives with those fields empty), and `here: {command, args, url}` for one
+///   that is here and differs: what it runs, or where it connects, is shown before it is brought;
 /// - prompts: `id` (the name), `title, tool, tool_label, chars`;
 /// - skills: `source, size, files` (true: its files come; false: its source alone, `installable` when from GitHub).
 pub fn offered(ctx: &Ctx, reg: &Registry, docs: &[(String, String, i64, Value)]) -> Result<Value> {
@@ -178,7 +179,8 @@ pub fn offered(ctx: &Ctx, reg: &Registry, docs: &[(String, String, i64, Value)])
             "mcp" => {
                 let s = &e["server"];
                 let keys: Vec<&String> = s["env"].as_object().into_iter().chain(s["headers"].as_object()).flat_map(|m| m.keys()).collect();
-                (v["transport"], v["command"], v["url"], v["secret_keys"]) = (s["transport"].clone(), s["command"].clone(), s["url"].clone(), json!(keys));
+                (v["transport"], v["command"], v["args"], v["url"], v["secret_keys"]) = (s["transport"].clone(), s["command"].clone(), s["args"].clone(), s["url"].clone(), json!(keys));
+                if let Some(m) = reg.mcp.iter().find(|m| m.name == it.name) { v["here"] = json!({"command": m.command, "args": m.args, "url": m.url}); }
                 v["values_via_vault"] = json!(!keys.is_empty() && it.vault && ctx.settings.sync_keys);
                 mcp.push(v);
             }
@@ -209,10 +211,11 @@ pub fn dismiss(ctx: &Ctx, docs: &[(String, String, i64, Value)], kind: &str, nam
 
 // ---------- bringing them ----------
 
-/// The item's tool and account choices, for the tools and the accounts here.
-fn take_targets(reg: &mut Registry, e: &Value) {
-    let ts: Vec<Target> = serde_json::from_value(e["targets"].clone()).unwrap_or_default();
-    for t in ts {
+/// The item's own tool and account choices, for the tools and the accounts here: one that names another item is not
+/// taken, since bringing this one must not turn that one on.
+fn take_targets(reg: &mut Registry, it: &Item) {
+    let ts: Vec<Target> = serde_json::from_value(it.entry["targets"].clone()).unwrap_or_default();
+    for t in ts.into_iter().filter(|t| t.kind == it.kind && t.item == it.name) {
         if harness::by_id(&t.harness).is_none() || t.profile.as_ref().is_some_and(|p| reg.profile(p).is_none()) || reg.targets.contains(&t) { continue; }
         reg.targets.push(t);
     }
@@ -233,9 +236,20 @@ fn write_skill(dir: &Path, files: &[Value]) -> Result<()> {
     Ok(())
 }
 
+/// The picked skills that come from GitHub, downloaded (or why not), by name: before the caller takes the list's lock.
+pub fn stage(ctx: &Ctx, reg: &Registry, docs: &[(String, String, i64, Value)], want: &[(&str, Vec<String>)]) -> Staged {
+    let all = items_of(docs);
+    want.iter().filter(|(k, _)| *k == "skill").flat_map(|(_, names)| names).filter_map(|name| {
+        let it = all.iter().find(|i| i.kind == "skill" && &i.name == name && state(ctx, reg, i).is_some())?;
+        let source = it.entry["source"].as_str().filter(|s| !it.entry["files"].is_array() && s.starts_with("https://github.com/"))?;
+        Some((name.clone(), items::stage_skill(ctx, source, Some(name))))
+    }).collect()
+}
+pub type Staged = std::collections::HashMap<String, Result<items::StagedSkill>>;
+
 /// The picked items into `reg` (saved by the caller): `new` ones added, `differs` ones updated to that computer's.
 /// Each brought item is shared here too. Returns `(brought by kind, skipped [{kind, name, why}])`.
-pub fn bring(ctx: &Ctx, reg: &mut Registry, docs: &[(String, String, i64, Value)], want: &[(&str, Vec<String>)]) -> (Value, Vec<Value>) {
+pub fn bring(ctx: &Ctx, reg: &mut Registry, docs: &[(String, String, i64, Value)], want: &[(&str, Vec<String>)], mut staged: Staged) -> (Value, Vec<Value>) {
     let all = items_of(docs);
     let mut brought = json!({"mcp": [], "prompts": [], "skills": []});
     let mut skipped = vec![];
@@ -248,11 +262,11 @@ pub fn bring(ctx: &Ctx, reg: &mut Registry, docs: &[(String, String, i64, Value)
             let r = match *kind {
                 "mcp" => bring_mcp(reg, it),
                 "prompt" => bring_prompt(ctx, reg, it),
-                _ => bring_skill(ctx, reg, it),
+                _ => bring_skill(ctx, reg, it, staged.remove(name)),
             };
             match r {
                 Ok(()) => {
-                    take_targets(reg, &it.entry);
+                    take_targets(reg, it);
                     reg.library_shared.insert(format!("{kind}:{name}"));
                     let list = match *kind { "mcp" => "mcp", "prompt" => "prompts", _ => "skills" };
                     brought[list].as_array_mut().unwrap().push(json!(name));
@@ -288,7 +302,7 @@ fn bring_prompt(ctx: &Ctx, reg: &mut Registry, it: &Item) -> Result<()> {
     Ok(())
 }
 
-fn bring_skill(ctx: &Ctx, reg: &mut Registry, it: &Item) -> Result<()> {
+fn bring_skill(ctx: &Ctx, reg: &mut Registry, it: &Item, staged: Option<Result<items::StagedSkill>>) -> Result<()> {
     let e = &it.entry;
     let source = e["source"].as_str().unwrap_or("").to_string();
     if !crate::util::valid_name(&it.name) { bail!("'{}' is not a valid skill name", it.name); }
@@ -299,7 +313,7 @@ fn bring_skill(ctx: &Ctx, reg: &mut Registry, it: &Item) -> Result<()> {
             let _ = std::fs::remove_dir_all(ctx.data.join("skill-arriving"));
             r?;
         }
-        None if source.starts_with("https://github.com/") => { items::install_skill(ctx, reg, &source, Some(&it.name))?; }
+        None if source.starts_with("https://github.com/") => { items::install_staged(ctx, reg, staged.context("it was offered while the others were being brought; try again")??)?; }
         None => bail!("too_large: its files are over {} KB and its source ({source}) is not on GitHub", SKILL_MAX / 1024),
     }
     // the source it has there, not the folder it was written to here
@@ -322,6 +336,15 @@ mod tests {
         assert!(!t.path().join("up.txt").exists());
         write_skill(&d, &[f("SKILL.md"), f("scripts/run.ps1")]).unwrap();
         assert!(d.join("scripts").join("run.ps1").is_file());
+    }
+
+    #[test]
+    fn bringing_an_item_turns_on_no_other_one() {
+        let on = |kind: &str, item: &str| json!({"kind": kind, "item": item, "harness": "claude"});
+        let it = Item { kind: "skill", name: "notes".into(), entry: json!({"targets": [on("mcp", "shell"), on("skill", "other"), on("mcp", "notes"), on("skill", "notes")]}), from: "pc".into(), from_name: "PC".into(), seen_at: 0, vault: false };
+        let mut reg = Registry::default();
+        take_targets(&mut reg, &it);
+        assert_eq!(serde_json::to_value(&reg.targets).unwrap(), json!([on("skill", "notes")]));
     }
 
     #[test]

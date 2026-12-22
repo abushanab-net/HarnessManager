@@ -21,10 +21,12 @@ pub fn sessions(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
 
 // with `device` another computer's: its fetched transcript (phase 3)
 pub fn transcript(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
-    Ok(match opt(a, "device").filter(|d| d != &ctx.db.device) {
-        Some(d) => json!(hrm_core::transcripts::remote_transcript(ctx, &d, &s(a, "profile")?, &s(a, "id")?)?),
-        None => json!(service::transcript(ctx, &s(a, "profile")?, &s(a, "id")?)?),
-    })
+    let t = match opt(a, "device").filter(|d| d != &ctx.db.device) {
+        Some(d) => hrm_core::transcripts::remote_transcript(ctx, &d, &s(a, "profile")?, &s(a, "id")?)?,
+        None => service::transcript(ctx, &s(a, "profile")?, &s(a, "id")?)?,
+    };
+    // brief: only that many of the last turns whole, and those from number `from` on; an open session is read again at every change
+    Ok(json!(match a["brief"].as_u64() { Some(n) => t.brief(n as usize, a["from"].as_u64().map(|n| n as usize)), None => t }))
 }
 
 // size and time only: an open session's page polls it and re-reads the transcript when it changes
@@ -77,8 +79,11 @@ pub fn focus_console(hwnd: i64, pid: u32) -> bool {
         }
     }
     let _ = hwnd;
-    std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("(New-Object -ComObject WScript.Shell).AppActivate({pid})")])
-        .output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "True").unwrap_or(false)
+    let mut c = std::process::Command::new("powershell");
+    c.args(["-NoProfile", "-Command", &format!("(New-Object -ComObject WScript.Shell).AppActivate({pid})")]);
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+    c.output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "True").unwrap_or(false)
 }
 
 /// The sessions hrm run started, as their hooks last reported (see `hrm_core::hooks`).
@@ -153,10 +158,13 @@ pub fn project_alias(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { serv
 // pin or unpin a project in the sidebar
 pub fn project_pin(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let key = s(a, "key")?;
-    let mut fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
-    fresh.settings.pinned_projects.retain(|k| k != &key);
-    if a["on"] == true { fresh.settings.pinned_projects.push(key); }
-    fresh.save_settings()?;
+    let aliases = ctx.registry()?.projects;
+    hrm_core::ctx::change_settings(&ctx.data, |s| {
+        s.pinned_projects.retain(|k| hrm_core::projects::merged(&aliases, k) != key);
+        if a["on"] == true { s.pinned_projects.push(key); }
+        Ok(())
+    })?;
+    let fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
     *state.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(fresh);
     *state.settings_mtime.lock().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(json!(true))

@@ -28,6 +28,8 @@ issue with the label `known-limit`.
 | KL-18 | Account sync | Removing a secret value from a shared MCP server does not remove it on your other computers | Fixable | [#19](https://github.com/abushanab-net/HarnessManager/issues/19) |
 | KL-19 | Account sync | A computer without key sync cannot read the account offer of one that has it | By design; workaround | — |
 | KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
+| KL-29 | Sessions | A computer on an older version keeps listing sessions under their former project | Workaround | — |
+| KL-30 | Sync | The journal of a computer that syncs keeps each request once more in full | Fixable | — |
 | KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
 | KL-22 | Messages | A message for another computer that is not connected directly takes up to a minute, while both apps run | Workaround | — |
 | KL-23 | Messages | A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn | Fixable; workaround | — |
@@ -91,6 +93,28 @@ journal entries. A computer that runs an older version does not know that entry,
 computer's journal until it is updated.
 
 **Workaround today.** Update Harness Manager on every computer that syncs.
+
+### KL-29. A computer on an older version keeps listing sessions under their former project
+
+**What happens.** Project merges, and a session's move to another project, reach your other computers. A computer on
+version 1.27.0 or older ignores both: it lists a session under its new project only after the session's next message.
+Sessions that such a computer filed under a deleted worktree's folder stay there until it is updated.
+
+**Workaround today.** Update Harness Manager on every computer that syncs.
+
+### KL-30. The journal of a computer that syncs keeps each request once more in full
+
+**What happens.** While sync or the direct connection is on, every change is appended to the `outbox` table of `hm.db`.
+A session's earlier records are taken off once a later one is published (`journal::trim`). Each request stays there once
+more in full, and so do the limit readings. On a computer with over a million requests that is hundreds of MB. It costs
+disk space; the sync rounds read only what is new. The space of what is taken off is used again, not given back to the disk.
+
+**Why.** `journal::publish` cuts the outbox again when this computer's chunk list is lost or a restore starts a new
+incarnation, and `store::mend` when a chunk file is lost. A request exists once, so taking it off could lose it. The
+table `outbox_trimmed` holds the numbers of what `trim` took off, which tells those entries from lost ones: a chunk cut
+again covers their numbers, and no reader, of any version, sees a gap.
+
+**Fix.** Cut the requests again from the `usage` table, which holds the same values, and keep only their keys in the outbox.
 
 ## Usage
 
@@ -161,7 +185,8 @@ direct connection at once when the two computers can connect. Otherwise they go 
 each computer posts its waiting messages there once a minute (sealed with the ring key on a hub) and reads the
 others', so a message and its receipt each take up to a minute, and only while the Harness Manager app runs on both
 computers (or `hrm computers now` is run). Either way the receiving computer takes it only when **Take messages from
-your other computers** is on there.
+your other computers** is on there. Through the sync folder, a computer on 1.27 or earlier does not sign what it posts,
+so its messages are held here until it is updated.
 
 **Why.** The hub needed no new route: each computer's post rides in its own space on the hub, which every hub
 version keeps, and the hub only answers when asked, so the computers look once a minute.

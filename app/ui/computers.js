@@ -31,6 +31,9 @@ export const syncOn = (c) => !!c && (c.mode !== 'off' || (c.peers || []).length 
 /** Every computer, this one first. */
 export const computers = (c) => (c ? [c.this, ...c.peers] : []);
 export const nameOf = (c, id) => (computers(c).find((d) => d.id === id) || {}).name || id || '';
+/** A session (its row) from another computer: its account, its login and its log file are that computer's. Every link to
+ * a session asks this. With no status read (yet), the settings say which computer this one is. */
+export const isRemote = (s, c = S.cache.computers) => { const me = (c && c.this && c.this.id) || ((S.state && S.state.settings) || {}).device_id; return !!(me && s.device && s.device !== me); };
 /** Connected directly, or heard from (through any transport) within three minutes. */
 export const heardOn = (d, now) => !!(d.connected || (d.last_seen && now - d.last_seen < 180000));
 /** How a peer is reached now: "direct · mDNS · connected", "direct · rendezvous · connected", "relayed through <name>",

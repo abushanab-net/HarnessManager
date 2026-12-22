@@ -1042,6 +1042,11 @@ try {
         await waitFor(() => said().includes('fixture ready'), 'the tool ready for input');
         await waitFor(async () => exec("const t = document.querySelector('[data-testid=reply-text]'); return !!t && !t.disabled"), 'the reply box on');
         assert.ok(!(await page.$('[data-testid=reply-off]')), 'no line about the terminal');
+        // a reply not sent yet stays while the reader changes only what is shown
+        await page.fill('[data-testid=reply-text]', 'a draft');
+        await click('[data-testid=mode-failed]'); await sleep(200);
+        await click('[data-testid=mode-all]'); await sleep(200);
+        assert.equal(await exec("return document.querySelector('[data-testid=reply-text]').value"), 'a draft', 'the draft is kept');
         // several lines are refused, as the terminal refuses them
         await page.fill('[data-testid=reply-text]', 'one\ntwo');
         await click('[data-testid=reply-send]');
@@ -1168,6 +1173,30 @@ try {
     await shot('05b-start-in-folder');
     await click('[data-testid=sd-ok]');
     await waitFor(() => readLines(termLog).some((t) => t.cwd === repo && t.args.join(' ') === 'run claude-main -- --dangerously-skip-permissions --model opus --append-system-prompt Be brief'), 'started there with those arguments');
+  });
+
+  await test('Start in a folder and New session: the skip box opens as the setting says, and unticking it makes that session ask', async () => {
+    // as the switch in Settings saves it, so the page knows
+    const setting = (v) => exec(`return import('./core.js').then((c) => c.mutate(() => c.call('settings_set', { key: 'bypass_permissions', value: ${v} })))`);
+    const started = (n) => readLines(termLog).slice(n).map((t) => t.args.join(' '));
+    await setting(true);
+    try {
+      await nav('#account?name=claude-main'); await drawn();
+      await click('[data-act=start-in-folder]');
+      await $('[data-testid=sd-skip]');
+      assert.equal(await exec("return document.querySelector('[data-testid=sd-skip]').checked"), true, 'ticked while the setting is on');
+      let n = readLines(termLog).length;
+      await click('[data-testid=sd-skip]');
+      await click('[data-testid=sd-ok]');
+      await waitFor(() => started(n).length === 1, 'a session started');
+      assert.deepEqual(started(n), ['run claude-main'], 'unticked: no flag, though the setting is on');
+      await nav('#sessions'); await drawn();
+      await click('[data-testid=new-session]');
+      await click('[data-testid=np-codex-main]');
+      await $('[data-testid=np-skip]');
+      assert.equal(await exec("return document.querySelector('[data-testid=np-skip]').checked"), true, 'New session opens as the setting says too');
+      await click('.dlg .dh [data-act=dialog-close]');
+    } finally { await setting(false); await nav('#home'); }
   });
 
   await test('sessions are grouped by repository across Claude Code and Codex', async () => {
@@ -1589,6 +1618,8 @@ try {
         chips: [...document.querySelectorAll('[data-testid=tool-filter] [data-act=acct-tool]')].map((a) => a.textContent.trim().replace(/ \\d+$/, '')),
         icons: [...document.querySelectorAll('[data-testid=tool-filter] [data-act=acct-tool] img.ticon, .tool-group-header img.ticon')].map((i) => i.getAttribute('src')),
       };`);
+    // GitHub Copilot is found where this computer has it, outside the test's own home: it counts for nothing here
+    d.groups = d.groups.filter((x) => x !== 'GitHub Copilot'); d.chips = d.chips.filter((x) => x !== 'GitHub Copilot'); d.icons = d.icons.filter((x) => !x.includes('copilot'));
     assert.deepEqual(d.groups, ['Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi'], 'accounts grouped by tool, one card each');
     assert.deepEqual(d.chips, ['All', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi'], 'a chip for each tool, with its count');
     const svgs = ['claude', 'codex', 'opencode', 'agy', 'pi', 'omp'].map((t) => `icons/${t}.svg`);
@@ -3771,17 +3802,19 @@ description: Bulk skill ${i}
   await test("computers: a card says when part of another computer's history is missing here", async () => {
     // the status as the backend gives it for two other computers: one whose journal was passed in part, one whole
     await exec(`const t = window.__TAURI__, real = t.core; window.__gapReal = real;
-      const peers = [{ id: 'pc-laptop', name: 'LAPTOP', gap: { from: 1, to: 40 } }, { id: 'pc-tablet', name: 'TABLET', gap: null }];
+      const peers = [{ id: 'pc-laptop', name: 'LAPTOP', gap: { from: 1, to: 40 } }, { id: 'pc-tablet', name: 'TABLET', gap: null }, { id: 'pc-old', name: 'OLD', gap: null, mail_held: 'unsigned' }, { id: 'pc-new', name: 'NEW', gap: null, mail_held: 'new' }];
       t.core = { ...real, invoke: (cmd, a, o) => real.invoke(cmd, a, o).then((r) => (a && a.op === 'computers_status' ? { ...r, peers } : r)) };`);
     try {
       await nav('#home');
       await nav('#computers');
       await $('[data-testid=gap-pc-laptop]');
       const d = await exec(`const q = (id) => document.querySelector('[data-testid=gap-' + id + ']'), ink = (e) => getComputedStyle(e).color;
-        return { laptop: q('pc-laptop').textContent, warns: ink(q('pc-laptop')) !== ink(document.querySelector('[data-testid=computer-pc-laptop] .pc-n')), tablet: !!q('pc-tablet'), lines: document.querySelectorAll('[data-testid=computer-cards] .pc-note').length,
+        return { laptop: q('pc-laptop').textContent, warns: ink(q('pc-laptop')) !== ink(document.querySelector('[data-testid=computer-pc-laptop] .pc-n')), tablet: !!q('pc-tablet'), lines: document.querySelectorAll('[data-testid=computer-cards] .pc-note[data-testid^=gap-]').length,
+          old: document.querySelector('[data-testid=held-pc-old]').textContent, fresh: document.querySelector('[data-testid=held-pc-new]').textContent, held: document.querySelectorAll('[data-testid^=held-]').length,
           inCard: !!q('pc-laptop').closest('[data-testid=computer-pc-laptop]'), px: parseFloat(getComputedStyle(q('pc-laptop')).fontSize) }`);
       assert.equal(d.laptop, "Part of this computer's history is missing here.", 'said as a fact, with no numbers');
       assert.ok(d.warns && d.inCard, 'on that computer\'s own card, in the warning tone');
+      assert.ok(d.old.includes('does not sign them') && d.fresh.includes('it is new here') && d.held === 2, 'a computer whose messages in the folder are not taken says why: ' + JSON.stringify(d));
       assert.ok(!d.tablet && d.lines === 1, 'a computer whose history is whole has no such line, nor has this one');
       assert.ok(d.px >= 12, 'nothing under 12 px');
       await shot('19b-computers-gap');
@@ -4238,6 +4271,8 @@ description: Bulk skill ${i}
     await hasText('[data-testid=session-laptop-s1] .a-when', 'Running on LAPTOP');
     await click('[data-testid=read-laptop-s1]');
     await hasText('[data-testid=pane-primary]', 'Follow');
+    // the pane of another computer's session has no ⋯: its log, name and terminal are there
+    assert.equal(await exec("return document.querySelectorAll('[data-testid=pane-menu]').length"), 0);
     // Projects: the repository both computers have carries two dots; the counts sum both
     await nav('#sessions?list=projects&days=all');
     const card = () => exec("return [...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops'))?.querySelector('[data-testid=pcard-pcs]')?.outerHTML || ''");
@@ -4427,6 +4462,12 @@ description: Bulk skill ${i}
       await click('#confirm-ok');
       await waitFor(async () => !(await exec(`return document.querySelector('[data-testid="pc-menu-${id2}"]')?.dataset.direct`)), 'no longer paired', 15000);
       assert.ok(!/Direct/.test(await exec(`return (document.querySelector('[data-testid=computer-${id2}] [data-testid=transport]') || { textContent: '' }).textContent`)), 'not reached directly any more');
+      // and it stays away until it is let back (a sync folder may still name it)
+      await hasText(`[data-testid="forgotten-${id2}"]`, 'Nothing is taken from it');
+      await click(`[data-testid="forgotten-${id2}"] [data-act=computers-remember]`);
+      await hasText('.modal-card', 'pair the two again');
+      await click('#confirm-ok');
+      await waitFor(async () => !(await exec(`return !!document.querySelector('[data-testid="forgotten-${id2}"]')`)), 'no longer among the forgotten', 15000);
       await shot('42c-forgotten');
     } finally { if (serve) serve.kill(); if (pair.exitCode === null) pair.kill(); }
   });
@@ -4435,6 +4476,159 @@ description: Bulk skill ${i}
   // A session from another computer, seeded in the sync folder with its compressed transcript: the row offers
   // Resume here when its repository and account are here (and says why not otherwise), reading it fetches the
   // transcript, and Resume here launches the tool on a copy in this computer's clone, as a fork.
+  await test('links to another computer\'s sessions: on Projects, on an account\'s page and in its pane they open, follow and resume as on Sessions', async () => {
+    // the first project is pinned; its latest sessions, and the account's, are the laptop's: one ended, one running there, one that cannot resume here
+    const change = `const row = (id, more) => ({ harness: 'claude', profile: 'claude-main', id, title: 'Far ' + id, cwd: 'C:\\\\laptop\\\\p', started_at: Date.now() - 7200000, last_active_at: Date.now() - 3600000, messages: 2, tokens: 10, source_path: 'C:\\\\laptop\\\\' + id + '.jsonl',
+        project_key: 'k', project_name: 'p', device: 'dev-laptop', device_name: 'LAPTOP', open: false, resumable: true, tags: [], ...more });
+      const far = [row('far-1'), row('far-2', { open_elsewhere: true }), row('far-3', { resumable: 'no account claude-main here' })];
+      if (op === 'projects' && r[0]) { r.forEach((p, i) => { p.pinned = !i; }); window.__pin = r[0].key; }
+      if (op === 'pinned_recent') { for (const k of Object.keys(r)) delete r[k]; r[window.__pin] = far; }
+      if (op === 'detail') r.sessions = far;`;
+    const link = (id) => `#session?profile=claude-main&id=${id}&device=dev-laptop`;
+    await withOps(async () => {
+      // twice: the first read of the projects names the one that is pinned
+      await nav('#home'); await nav('#projects'); await drawn(); await nav('#home'); await nav('#projects');
+      await $('[data-testid=pc-session-far-1]');
+      const seen = await exec(`return ['far-1', 'far-2', 'far-3'].map((id) => { const r = document.querySelector('[data-testid=pc-session-' + id + ']'), b = r.querySelector('button'); return [r.querySelector('a.t').getAttribute('href'), b ? b.dataset.act : r.querySelector('.a-reason').textContent, b ? b.dataset.device || '' : '', r.querySelector('.pill').textContent.split(' ')[0]]; })`);
+      assert.deepEqual(seen, [[link('far-1'), 'resume-here', '', 'Ended'], [link('far-2'), 'open-session', 'dev-laptop', 'Running'], [link('far-3'), 'no account claude-main here', '', 'Ended']]);
+      await shot('43b-projects-remote');
+      // Resume here asks first, and nothing is resumed as if it ran here
+      await click('[data-testid=pc-session-far-1] [data-act=resume-here]');
+      await $('[data-testid=resume-here-dialog]');
+      await click('.modal-foot [data-act=dialog-close]');
+      await nav('#account?name=claude-main&tab=sessions');
+      await $('[data-testid=session-far-2]');
+      assert.deepEqual(await exec("return ['far-1', 'far-2'].map((id) => { const b = document.querySelector('[data-testid=session-' + id + '] button'); return [b.textContent, b.dataset.device]; })"), [['Open', 'dev-laptop'], ['Follow', 'dev-laptop']]);
+      await click('[data-testid=session-far-1] button');
+      await waitFor(() => exec('return location.hash').then((h) => h === link('far-1')), 'the session opened as the laptop\'s');
+      await nav('#accounts?sel=claude-main');
+      await $('[data-testid=pane-recent] .pane-mini');
+      assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=pane-recent] .pane-mini')].map((a) => a.getAttribute('href'))"), ['far-1', 'far-2', 'far-3'].map(link));
+    }, change);
+    await nav('#home');
+  });
+
+  await test('a slow page does not hold the next one: from a session that is still being fetched, Today and another session open at once, and what comes late is not drawn over them', async () => {
+    // (right after the launch the first walk of the logs can hold Today back for a while)
+    await nav('#home'); await waitFor(async () => !!(await page.$('[data-testid=today-sessions]')), 'Today', 60000);
+    await withOps(async () => {
+      await nav('#session?profile=claude-main&id=slow-1&device=dev-asleep');
+      await hasText('#sheet', 'Opening the session…');
+      await nav('#home');
+      await $('[data-testid=today-sessions]');
+      await nav('#session?profile=claude-main&id=slow-1&device=dev-asleep');
+      await nav('#session?profile=claude-main&id=slow-2&device=dev-b');
+      await hasText('[data-testid=session-title]', 'Title slow-2');
+      await nav('#library?tab=mcp'); await drawn();
+      const before = await text('#sheet');
+      // the first two answer now: nothing of them is drawn, and the page takes a search and a redraw as before
+      assert.equal(await exec('return window.__late.splice(0).map((f) => f()).length'), 2);
+      await sleep(500);
+      assert.equal(await text('#sheet'), before, 'the page on screen is untouched');
+      assert.equal(await exec('return document.querySelectorAll("#sheet").length'), 1);
+      // a page that is still loading, left and opened again: the rail and the title say so at once, not when its first read ends
+      await exec("location.hash = '#usage'"); await sleep(100); await exec("location.hash = '#home'"); await sleep(100); await exec("location.hash = '#usage'"); await sleep(100);
+      assert.deepEqual(await exec("return [document.title, document.querySelector('.nav a.active').dataset.nav]"), ['Usage · Harness Manager', 'usage']);
+      await drawn();
+      await nav('#sessions'); await drawn();
+      await $('[data-tour=sessions]');
+    }, '', `window.__late = window.__late || [];
+      if (op !== 'transcript' || !String(a.id).startsWith('slow-')) return undefined;
+      const t = { meta: { harness: 'claude', profile: 'claude-main', id: a.id, title: 'Title ' + a.id, cwd: '', device: a.device, device_name: 'FAR', started_at: 1, last_active_at: 2, tokens: 1, tags: [], resumable: true }, turns: [] };
+      return a.id === 'slow-1' ? new Promise((ok) => window.__late.push(() => ok(t))) : t;`);
+    await nav('#home');
+  });
+
+  await test('small truths: a slip in the daily cap keeps it, None of these dismisses all that is listed, a removed copy is said once it is gone, a refused switch shows what is saved, a long group goes on past 1,000', async () => {
+    const said = () => exec('return window.__sent.splice(0)');
+    const fake = `window.__sent = window.__sent || [];
+      if (['set_cap', 'accounts_dismiss', 'library_dismiss'].includes(op)) { window.__sent.push([op, a.kind || '', a.names || a.cap]); return op === 'set_cap' ? true : { dismissed: a.names.length }; }
+      if (op === 'accounts_offered') return { accounts: [{ name: 'far', tool: 'claude', tool_label: 'Claude Code', state: 'new', from: { id: 'x', name: 'LAPTOP' }, dismissed: false }], mcp: [], prompts: [{ id: 'far', name: 'far', title: 'Tone', state: 'new', from: { id: 'x', name: 'LAPTOP' } }], skills: [{ name: 'notes', size: 3072, files: true, installable: true, state: 'new', from: { id: 'x', name: 'LAPTOP' } }] };
+      if (op === 'app_remove_copy') { window.__gone = false; return 'npm uninstall'; }
+      if (op === 'settings_set' && a.key === 'hidden_tools') return Promise.reject('Error: refused');
+      return undefined;`;
+    const change = `if (op === 'detail') { r.view.kind = 'routed'; r.view.daily_cap_usd = 5; }
+      if (op === 'apps') { const c = r.apps.find((x) => x.id === 'codex'); window.__copy = 'C:\\\\npm\\\\codex.cmd'; if (c && c.copies.length && !window.__gone) c.copies.push({ ...c.copies[0], path: window.__copy, runs: false }); }
+      if (op === 'sessions' && r.groups.length) { const g = r.groups[0], one = g.sessions[0]; window.__per = a.filter.per; if (one) { g.total = 1500; const n = Math.min(a.filter.per, 1500); g.sessions = Array.from({ length: n }, (_, i) => ({ ...one, id: 'n' + i, link: null, children: null, open: false, open_elsewhere: false })); r.groups = [g]; r.total = 1500; } }`;
+    await withOps(async () => {
+      await nav('#account?name=claude-main&tab=settings');
+      await $('[data-testid=cap-input]');
+      await page.focus('[data-testid=cap-input]'); await page.keyboard.press('Control+A'); await page.keyboard.type('1e');
+      await click('[data-testid=cap-save]');
+      await hasText('#notice', 'not an amount');
+      assert.deepEqual(await said(), [], 'the cap is not touched');
+      await page.fill('[data-testid=cap-input]', '');
+      await click('[data-testid=cap-save]');
+      await hasText('#toast', 'Cap removed');
+      assert.deepEqual(await said(), [['set_cap', '', null]]);
+
+      await exec("return import('./accounts.js').then((m) => m.bringDialog())");
+      await hasText('[data-testid=bring-skills-notes]', '3 KB');
+      await click('[data-testid=bring-dismiss]');
+      await hasText('#toast', '3 items not offered again');
+      assert.deepEqual(await said(), [['accounts_dismiss', '', ['far']], ['library_dismiss', 'prompt', ['far']], ['library_dismiss', 'skill', ['notes']]]);
+
+      await exec('window.__gone = false');
+      await nav('#library?tab=apps'); await drawn();
+      // a refused switch, its box without the focus as on macOS: the page shows what is saved
+      const show = 'input[data-act=app-show][data-id=codex]';
+      const was = await exec('return document.querySelector(arguments[0]).checked', [show]);
+      await exec('const b = document.querySelector(arguments[0]); b.click(); b.blur();', [show]);
+      await hasText('#notice', 'refused');
+      await waitFor(async () => (await exec('return document.querySelector(arguments[0]).checked', [show])) === was, 'the switch back as saved');
+      await sleep(1500);
+      assert.equal(await exec('return document.querySelector(arguments[0]).checked', [show]), was, 'and it stays so');
+      await click('[data-testid=app-remove-codex]');
+      await click('#confirm-ok');
+      await hasText('#toast', 'Running in a new terminal');
+      await sleep(6000); // past the first look, which used to say that the version changed
+      assert.ok(!/is now|is removed/.test(await exec("return (document.getElementById('toast') || {}).textContent || ''")), 'both copies are there: nothing is announced');
+      await exec('window.__gone = true');
+      await hasText('#toast', 'is removed');
+
+      await nav('#sessions?group=tool&days=all'); await drawn();
+      const more = '[data-testid^=s-more-]';
+      await hasText(more, 'Show 1,000 more of 1,500 sessions');
+      await click(more); await hasText(more, 'Show all 1,500 sessions');
+      await click(more); await waitFor(() => exec("return !document.querySelector('[data-testid^=s-more-]') && document.querySelectorAll('[data-testid^=session-n]').length === 1500"), 'every session, and no button left');
+    }, change, fake);
+    await nav('#home');
+  });
+
+  await test('a long session draws its last 60 turns, and the earlier ones when asked, with the reader kept in place', async () => {
+    await withOps(async () => {
+      await nav('#session?profile=claude-main&id=long-1&device=dev-b');
+      await hasText('[data-testid=earlier-turns]', 'Show 90 earlier turns');
+      // the turns before those come without their replies until they are asked for, here and at every later read
+      const reads = () => exec("return window.__reads");
+      assert.deepEqual((await reads()).at(-1), { brief: 60 });
+      // its log is on the other computer: ⋯ offers no folder to open here
+      await click('[data-testid=session-menu]');
+      await hasText('.menu', 'Tags…');
+      assert.ok(!(await text('.menu')).includes('Open the log file folder'), 'a path of another computer is not opened here');
+      await page.keyboard.press('Escape');
+      const asked = () => exec("return [...document.querySelectorAll('#chat .a-msg.you .a-tx')].map((e) => e.textContent)");
+      assert.deepEqual([(await asked()).length, (await asked())[0]], [60, 'prompt 90']);
+      // a step keeps its number whether the turns before it are drawn or not: the one unfolded stays the one
+      await click('[data-key="st:149"] button');
+      await exec("document.getElementById('chat').scrollTop = 0");
+      const top = () => exec("return Math.round(document.querySelector('[data-key=\"you:90\"]').getBoundingClientRect().top)");
+      await click('[data-testid=mode-all]');
+      await exec("document.getElementById('chat').scrollTop = 0");
+      const before = await top();
+      await click('[data-testid=earlier-turns]');
+      await waitFor(async () => (await asked()).length === 150, 'every turn');
+      assert.deepEqual((await reads()).at(-1), {}, 'all of it is read once the earlier turns are shown');
+      assert.ok(!(await page.$('[data-testid=earlier-turns]')), 'the button is gone');
+      assert.ok(Math.abs((await top()) - before) < 60, 'the reader stays at the turn they were at: ' + before + ' ' + (await top()));
+      assert.deepEqual(await exec("return [...document.querySelectorAll('#chat .a-step.open .a-what')].map((e) => e.textContent)"), ['cmd 149']);
+    }, '', `if (op !== 'transcript' || a.id !== 'long-1') return undefined;
+      (window.__reads ||= []).push({ ...(a.brief ? { brief: a.brief } : {}), ...(a.from != null ? { from: a.from } : {}) });
+      return { meta: { harness: 'claude', profile: 'claude-main', id: a.id, title: 'Long', cwd: '', device: a.device, device_name: 'FAR', started_at: 1, last_active_at: 2, tokens: 1, tags: [], resumable: true },
+        turns: Array.from({ length: 150 }, (_, i) => ({ prompt: 'prompt ' + i, prompt_at: i + 1, answer_at: i + 1, model: '', steps: [{ kind: 'tool', tool: 'Bash', input: 'cmd ' + i, result: 'ok', status: 'ok', error: '' }], answer: ['done ' + i], answer_pos: [1] })) };`);
+    await nav('#home');
+  });
+
   await test('resume here: a remote session is read from the folder and resumed as a fork in the local clone', async () => {
     const { createHash } = await import('node:crypto');
     const sync = path.join(sb, 'sync-resume'), dev = 'e2e-laptop-7777', inc = 'inc-e2e-7', devDir = path.join(sync, 'devices', dev);
@@ -4730,9 +4924,12 @@ description: Bulk skill ${i}
     write(path.join(devDir, 'journal', file), chunk);
     write(path.join(devDir, 'device.json'), JSON.stringify({ id: dev, name: 'DESK', os: 'windows', app_version: '1.5.0', incarnation: inc, roots: { [key]: cwd }, updated_at: Date.now() }));
     write(path.join(devDir, 'manifest.json'), JSON.stringify({ incarnation: inc, last_seq: 3, chunks: [{ file, from: 1, to: 3, sha256: createHash('sha256').update(chunk).digest('hex'), bytes: Buffer.byteLength(chunk) }] }));
+    // a backup there that does not read: said in the dialog, and the rest is offered all the same
+    write(path.join(sync, 'backups', dev, '2026-01-02 03.04.05 Automatic.zip'), 'half a copy');
     // what the chooser does after the picker: the folder is set, then Welcome back asks
     await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: { sync_mode: 'folder', sync_folder: arguments[0] } })", [sync]);
     await exec("import('./restore.js').then((m) => m.welcomeBack(arguments[0]))", [sync]);
+    await hasText('[data-testid=restore-passed-over]', '2026-01-02 03.04.05 Automatic.zip');
     await hasText('[data-testid=welcome-back]', 'DESK');
     await hasText('[data-testid=restore-computers]', 'DESK · 2 requests · 1 sessions');
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=welcome-adopt]')")), 'no record with this computer\'s name: no adopt');
@@ -5159,6 +5356,39 @@ description: Bulk skill ${i}
     await page.mouse.move(400, 300);
     await page.mouse.move(420, 320);
     await waitFor(async () => (await renders()) > n, 'the redraw that waited, once the window shows', 15000);
+  });
+
+  await test('projects: a folder with the name of a repository offers to merge into it, and its sessions move there', async () => {
+    const repo = path.join(home, 'Work', 'clone', 'twinshop'), folder = path.join(home, 'Work', 'codex', 'twinshop');
+    write(path.join(repo, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/twinshop.git\n');
+    fs.mkdirSync(folder, { recursive: true });
+    const files = [repo, folder].map((dir, i) => {
+      const f = path.join(home, '.claude', 'projects', 'p', `s-shop-${i}.jsonl`);
+      write(f, jl([{ type: 'user', sessionId: `s-shop-${i}`, cwd: dir, timestamp: new Date().toISOString(), message: { role: 'user', content: `Shop session ${i}` } }]));
+      return f;
+    });
+    let key = '';
+    try {
+      hrm('index', 'refresh');
+      await nav('#sessions?list=projects&days=30');
+      await $('[data-testid=project-cards]');
+      await nav('#sessions?list=projects&days=all&per=50'); // another range, so the list is read again
+      const rows = () => exec("return [...document.querySelectorAll('.a-pcard')].filter((r) => r.querySelector('.a-pname').textContent === 'twinshop').map((r) => [r.dataset.key, !!r.querySelector('[data-act=project-merge]'), Math.round(r.getBoundingClientRect().height)])");
+      await waitFor(async () => (await rows()).length === 2, 'two rows named twinshop');
+      const two = await rows();
+      key = two.map(([k]) => k).find((k) => k !== 'github.com/acme/twinshop');
+      assert.deepEqual(two.map(([k, m]) => [k === key, m]).sort(), [[false, false], [true, true]], 'the folder offers it, the repository does not: ' + JSON.stringify(two));
+      assert.ok(two.every(([, , h]) => h === 52), 'the button keeps the row its height: ' + JSON.stringify(two));
+      await shot('61d-projects-merge-offer');
+      await click('.a-pcard [data-act=project-merge]');
+      await $('[data-testid=merge-into]');
+      assert.equal(await exec("return document.querySelector('[data-testid=merge-into]').value"), 'github.com/acme/twinshop', 'the repository is chosen already');
+      await shot('61e-projects-merge-dialog');
+      await click('#pj-ok');
+      await waitFor(async () => { const r = await rows(); return r.length === 1 && r[0][0] === 'github.com/acme/twinshop'; }, 'one project');
+      await nav('#sessions?days=all&project=' + encodeURIComponent('github.com/acme/twinshop'));
+      await waitFor(async () => (await exec("return document.querySelectorAll('.a-srow').length")) === 2, 'with the sessions of both');
+    } finally { for (const f of files) fs.rmSync(f, { force: true }); if (key) hrm('projects', 'reset', key); hrm('index', 'refresh'); }
   });
 
   // (last: its two folders are projects of every later list)
@@ -5623,6 +5853,10 @@ description: Bulk skill ${i}
       assert.ok(!(await page.$('[data-testid=bring-notebook-solo]')), 'an account its owner keeps to itself is not offered');
       // the shared MCP server is offered beside it, its key left behind
       await hasText('[data-testid=bring-mcp-notebook-fs]', 'keys stay empty here');
+      // what it runs is said, and a server that runs a command is ticked by the owner, not beforehand
+      await hasText('[data-testid=bring-mcp-notebook-fs]', 'Runs npx server-fs');
+      assert.equal(await exec("return document.querySelector('[data-testid=bring-mcp-notebook-fs] input').checked"), false, 'a command is never ticked beforehand');
+      await click('[data-testid=bring-mcp-notebook-fs] input');
       await shot('account-sync-bring');
       await click('[data-testid=bring-ok]');
       // Log in to each: the brought account, not logged in here
@@ -5634,6 +5868,23 @@ description: Bulk skill ${i}
       await click('[data-testid=queue-done]');
       await $('[data-testid=row-notebook-work]');
       await hasText('[data-testid=from-notebook-work]', 'NOTEBOOK');
+      // its address changed there: both are shown, and it comes only after a second yes
+      const reg4 = path.join(data4, 'profiles.json'), doc4 = JSON.parse(fs.readFileSync(reg4, 'utf8'));
+      doc4.profiles.find((p) => p.name === 'notebook-work').base_url = 'https://other.example.net';
+      write(reg4, JSON.stringify(doc4));
+      hrm4('computers', 'now');
+      await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_now', args: {} })").catch(() => null);
+      await waitFor(async () => { await exec("return import('./core.js').then((c) => c.changed())"); return !!(await page.$('[data-testid=bring-open]')); }, 'the changed account is offered', 30000);
+      await click('[data-testid=bring-open]');
+      await hasText('[data-testid=bring-address-notebook-work]', 'https://other.example.net');
+      await click('[data-testid=bring-notebook-work] input');
+      await click('[data-testid=bring-ok]');
+      await hasText('#dialog-root', 'Send its key to a new address?');
+      const urlHere = () => (JSON.parse(fs.readFileSync(path.join(data, 'profiles.json'), 'utf8')).profiles.find((p) => p.name === 'notebook-work') || {}).base_url;
+      assert.equal(urlHere(), undefined, 'nothing changes before the second yes');
+      await click('#confirm-ok');
+      await waitFor(() => urlHere() === 'https://other.example.net', 'the address the owner agreed to');
+      await click('[data-testid=queue-done]');
       // this computer has not chosen what it shares: the owner picks, and the row says it is shared
       await click('[data-testid=share-choose-open]');
       await $('[data-testid=share-list]');

@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::secrets;
-use crate::util::{now_ms, valid_name, write_atomic};
+use crate::util::{now_ms, valid_name};
 
 /// How a profile pays for its harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,7 +225,12 @@ pub struct ProjectAlias {
     /// Merge this project into another key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_into: Option<String>,
+    /// When `merge_into` last changed, taken off included: the owner's computers share their merges, and the later
+    /// change holds (`projects::take_merges`). 0: from before merges were shared.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub merged_at: i64,
 }
+fn is_zero(n: &i64) -> bool { *n == 0 }
 
 /// Account sync, per account: whether this computer offers it to the owner's other computers, and the computer it
 /// was brought from. Kept beside the accounts, not in them: it never travels, and a list without it shares nothing.
@@ -375,7 +380,7 @@ impl Registry {
             if !v.is_empty() && secrets::get_key(&t).as_deref() == Some(v.as_str()) { v.clear(); }
         }
         let text = file.file_text()?;
-        if old != text { write_atomic(path, text.as_bytes())?; }
+        if old != text { crate::util::write_atomic_config(path, text.as_bytes())?; }
         // a server or key this save removed: its credentials go (a renamed server's are under its new name by now)
         // shortcut: another computer that shares the list keeps its own credentials of a server removed here; list and delete them there if that matters
         if let (true, Ok(mut was)) = (forget, Self::from_text(&old)) {

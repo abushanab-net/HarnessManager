@@ -717,7 +717,7 @@ fn a_certificate_not_made_for_its_key_or_already_in_use_is_not_enrolled() {
     assert_eq!(count(&a.ctx, "select count(*) from phones"), 1);
 }
 
-/// #7: a request shows its command or file and a question's text and options (with Transcripts), never the rest of the tool's input.
+/// #7: a request shows its command or file and a question's text and options (with Transcripts), never an edit's content.
 #[test]
 fn summaries_show_a_requests_question_and_options_but_never_its_tool_input() {
     let t = tempfile::tempdir().unwrap();
@@ -741,6 +741,41 @@ fn summaries_show_a_requests_question_and_options_but_never_its_tool_input() {
     assert_eq!((perm.what.as_str(), &perm.input), ("notes.txt", &json!({})));
     let q = r.requests.iter().find(|x| x.ask_id == "k2").unwrap();
     assert_eq!(q.input, json!({"questions": [{"question": "Which?", "multiSelect": false, "options": [{"label": "A", "description": "a"}]}]}));
+}
+
+/// A phone approves only what it was shown: a web address and an MCP tool's arguments come with the request, an edit
+/// says that its change does not, and one too long to show whole is the computer's to answer.
+#[test]
+fn a_permission_says_what_it_does_and_one_that_cannot_be_shown_is_refused_from_a_phone() {
+    let t = tempfile::tempdir().unwrap();
+    let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+    let p = enrolled(&ctx, true);
+    crate::hooks::heartbeat(&ctx).unwrap();
+    let ask = |tool: &str, input: Value| {
+        let (run, _) = working(&ctx);
+        let (data, r, ev) = (ctx.data.join("hm.db"), run.clone(), json!({"hook_event_name": "PermissionRequest", "session_id": "s-2", "tool_name": tool, "tool_input": input}));
+        let hook = std::thread::spawn(move || { let c = rusqlite::Connection::open(data).unwrap(); c.busy_timeout(std::time::Duration::from_secs(5)).unwrap(); crate::hooks::handle(&c, &r, &ev, std::time::Duration::from_secs(20)).unwrap() });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let req = loop {
+            if let Some(q) = super::requests_of(&ctx, true).unwrap().into_iter().find(|q| q.run == run) { break q; }
+            assert!(std::time::Instant::now() < end, "the request never showed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let r = super::actions::act(&ctx, &p, &answer(&req.run, &req.ask_id, req.state_version, &format!("w-{tool}"))).unwrap();
+        if r.status != Status::Accepted { crate::hooks::answer(&ctx, &req.ask_id, &json!({"behavior": "deny"})).unwrap(); }
+        hook.join().unwrap();
+        (req, r)
+    };
+    let (q, r) = ask("WebFetch", json!({"url": "https://example.com/x", "prompt": "Read it"}));
+    assert!(q.what.contains("url: https://example.com/x") && q.left_out.is_none() && q.at_computer.is_none(), "{q:?}");
+    assert_eq!(r.status, Status::Accepted, "{r:?}");
+    let (q, r) = ask("mcp__db__run", json!({"sql": "drop table t"}));
+    assert_eq!((q.what.as_str(), r.status), ("sql: drop table t", Status::Accepted));
+    let (q, r) = ask("Write", json!({"file_path": "a.txt", "content": "BODY"}));
+    assert_eq!((q.what.as_str(), q.left_out.as_deref(), r.status), ("a.txt", Some("change"), Status::Accepted));
+    let (q, r) = ask("mcp__db__put", json!({"body": "x".repeat(10_000)}));
+    assert_eq!((q.left_out.as_deref(), q.at_computer.as_deref()), (Some("input"), Some(super::TOO_LONG)));
+    assert_eq!((r.status, r.detail.as_str()), (Status::Unavailable, super::TOO_LONG));
 }
 
 /// A request's command, description, question and options, and every session title, can hold what the person typed
@@ -1213,7 +1248,7 @@ fn a_phones_stop_reaches_only_an_owned_terminal_with_a_turn_running_and_only_onc
     ctx.db.with(|c| Ok(c.execute("update run_state set state = 'done' where run = ?", [&run])?)).unwrap();
     let r = stop(&p, &run, v + 1, "st-5");
     assert_eq!((r.status, r.detail.as_str(), dispatched()), (Status::Unavailable, super::actions::AT_PROMPT, before + 1));
-    assert_eq!(super::actions::no_stop(true, "waiting"), None, "a request that waits is a turn to stop");
+    assert_eq!(super::actions::no_stop("claude", true, "waiting"), None, "a request that waits is a turn to stop");
     // Stop needs Control and not Transcripts: that a session runs is a summary
     ctx.db.with(|c| Ok(c.execute("update run_state set state = 'working' where run = ?", [&run])?)).unwrap();
     crate::phones::set_grants(&ctx, &p.id, &json!({"transcripts": false})).unwrap();
@@ -1233,6 +1268,69 @@ fn a_phones_stop_reaches_only_an_owned_terminal_with_a_turn_running_and_only_onc
     let (run, ask, v) = waiting(&ctx, 60_000);
     let r = super::actions::act(&ctx, &enrolled(&ctx, true), &answer(&run, &ask, v, "st-8")).unwrap();
     assert_eq!(r.status, Status::Accepted, "answers are not affected");
+}
+
+/// The person pressed Esc in the terminal: no hook says so, and a phone still shows the turn running. Its Stop would
+/// be a Ctrl+C at the prompt, which can close the tool: Claude Code's log tells, and Codex takes no Stop from a phone.
+#[test]
+fn a_phones_stop_after_an_interrupt_at_the_terminal_reaches_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+    claude_account(&ctx);
+    let p = enrolled(&ctx, true);
+    let cwd = t.path().join("p");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = session_file(&ctx, &cwd, "s-int", "hello");
+    let (run, v) = working(&ctx);
+    let set = |state: &str, ts: i64| ctx.db.with(|c| Ok(c.execute("update run_state set profile = 'claude-main', session_id = 's-int', state = ?2, ts = ?3 where run = ?1", params![run, state, ts])?)).unwrap();
+    let add = |v: Value| { use std::io::Write; writeln!(std::fs::OpenOptions::new().append(true).open(&log).unwrap(), "{v}").unwrap() };
+    let stop = |v: i64, id: &str| super::actions::act(&ctx, &p, &act_now(ActionKind::Stop, &run, v, id, json!({}))).unwrap();
+    set("working", now_ms());
+    add(json!({"type": "user", "timestamp": chrono::Utc::now().to_rfc3339(), "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}));
+    add(json!({"type": "last-prompt", "lastPrompt": "hello"}));
+    let r = stop(v, "in-1");
+    assert_eq!((r.status, r.detail.as_str()), (Status::Unavailable, super::actions::AT_PROMPT));
+    let state = || crate::hooks::runs(&ctx).unwrap().into_iter().find(|r| r.run == run).unwrap().state;
+    assert_eq!(state(), "done", "and it is shown so from then on");
+    // the next prompt was just sent and is not in the log yet: a turn runs, so the Stop goes to the terminal
+    set("working", now_ms() + 60_000);
+    let r = stop(v + 1, "in-2");
+    assert_ne!(r.detail, super::actions::AT_PROMPT, "{r:?}");
+    assert_eq!(state(), "working");
+    // Codex: never from a phone, and the list says so
+    ctx.db.with(|c| Ok(c.execute("update run_state set harness = 'codex' where run = ?", [&run])?)).unwrap();
+    let before = dispatched();
+    let r = stop(v + 2, "in-3");
+    assert_eq!((r.status, r.detail.as_str(), dispatched()), (Status::Unavailable, super::actions::CODEX, before));
+    let r = crate::hooks::runs(&ctx).unwrap().into_iter().find(|r| r.run == run).unwrap();
+    assert_eq!(super::session_actions(&p, &crate::model::SessionMeta::default(), Some(&r)).stop.reason.as_deref(), Some(super::actions::CODEX));
+}
+
+/// A reply to a tool that is slow to answer is under way behind its receipt: an approval sent meanwhile goes at once.
+#[test]
+fn a_reply_to_a_slow_tool_holds_no_other_action_up() {
+    let t = tempfile::tempdir().unwrap();
+    let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(crate::registry::Profile { name: "cx".into(), label: None, harness: "codex".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
+        base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
+    ctx.save_registry(&reg).unwrap();
+    let dir = ctx.home.join(".codex").join("sessions").join("2026").join("12").join("01");
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |kind: &str, payload: Value| format!("{}\n", json!({"timestamp": "2026-12-01T10:00:00.000Z", "type": kind, "payload": payload}));
+    std::fs::write(dir.join("rollout-2026-12-01T10-00-00-c1.jsonl"), line("session_meta", json!({"id": "c1", "cwd": "/app"})) + &line("event_msg", json!({"type": "user_message", "message": "hello"}))).unwrap();
+    crate::index::refresh(&ctx, crate::index::Scope::All).unwrap();
+    let p = enrolled(&ctx, true);
+    let (run, ask, v) = waiting(&ctx, 60_000);
+    *crate::mail::SLOW.lock().unwrap() = Some((ctx.data.clone(), Duration::from_secs(4)));
+    let start = std::time::Instant::now();
+    let r = super::actions::act(&ctx, &p, &reply_to("codex/cx/c1", "sl-1", "go on")).unwrap();
+    assert_eq!((r.status, r.delivery.as_deref()), (Status::Accepted, Some("queued")), "{r:?}");
+    let r = super::actions::act(&ctx, &p, &answer(&run, &ask, v, "sl-2")).unwrap();
+    assert_eq!(r.status, Status::Accepted, "{r:?}");
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    crate::mail::mcp::settle();
+    *crate::mail::SLOW.lock().unwrap() = None;
 }
 
 /// A phone's reply is a message to its session, sent as `hrm tell` sends one and marked as the owner's, through the
