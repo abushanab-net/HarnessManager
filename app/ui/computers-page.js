@@ -1,13 +1,13 @@
 // Computers, as the Daybook draws it (design/variations/daybook, the "computers" screen): the head under its breadcrumb
-// from Settings, with "Pair a computer…"; the computers as one table (this one first: its dot and name, its system,
+// from Settings, with "Add a computer…" on a hub or "Pair a computer…" for the direct connection; the computers as one table (this one first: its dot and name, its system,
 // version, when it was last seen, how it is reached, the sessions running there, Sync now and a ⋯ menu); the phones
 // paired with this computer in the same form (their grants as switches, Revoke…); then "How your computers sync":
-// the two ways, a row each, over four switches. The chip, the helpers and the dialogs (pairing a
+// the way in use, or the three to choose from while none is, over four switches. The chip, the helpers and the dialogs (pairing a
 // computer or a phone, the hub, the recovery key, the first-run choice) are in computers.js.
 
 import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, loadState, patch, dialogOpen, keyStore, openMenu, asSaved } from './core.js';
 import { esc, dur, icon } from './lib.js';
-import { computersStatus, syncOn, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, hubLeave, hubStartOverDialog, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
+import { computersStatus, syncOn, directOn, addWay, pairDialog, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, hubLeave, hubStartOverDialog, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
 import { info, row, toggle } from './settings.js';
 import { crumbHead, plural, pill } from './parts.js';
 
@@ -20,7 +20,7 @@ const OS = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
 const GAP = "Part of this computer's history is missing here.";
 // why messages of a computer in the sync folder are not taken (journal::status, mail_held)
 const HELD = { unsigned: 'Messages from it through the sync folder are not taken: its version does not sign them. Update Harness Manager there.',
-  new: 'Messages from it through the sync folder are not taken: it is new here. If it is yours, turn Take messages from your other computers off and on again, or pair the two.' };
+  new: 'Messages from it through the sync folder are not taken: it is new here. If it is yours, turn Take messages from your other computers off and on again, or add it to your hub.' };
 const dots = (label, act, data, testid) => `<button class="btn sm icon" data-act="${act}" ${data} aria-haspopup="menu" aria-label="${esc(label)}" title="${esc(label)}" data-testid="${testid}">${icon('more')}</button>`;
 /** The columns of the table of computers, and of the phones. */
 const COLS = 'minmax(150px, 1.5fr) 96px 96px 90px minmax(130px, 1.2fr) 70px 136px', PCOLS = 'minmax(170px, 1.3fr) repeat(3, 108px) 96px';
@@ -32,12 +32,12 @@ view('computers', async (sheet) => {
   const ts = syncOn(c) ? await call('transcripts_status').catch(() => null) : null;
   // the phones, once this app has them (an older core answers with an error: no card then)
   const phones = await call('phones_list').catch(() => null);
-  // the status: how many computers share their sessions and through what, and which are connected directly
-  const n = computers(c).length, direct = c.peers.filter((p) => p.connected).map((p) => p.name);
-  const status = !syncOn(c) ? 'Sync is off: only this computer.'
-    : `${plural(n, 'computer shares its', 'computers share their')} sessions ${c.mode === 'hub' ? 'through a hub' : c.mode === 'folder' ? 'through a folder' : 'directly'}${direct.length && c.mode !== 'off' ? `; ${esc(direct.join(', '))} ${direct.length === 1 ? 'is' : 'are'} connected directly` : ''}.`;
+  // the status: how many computers share their sessions, and through what
+  const status = c.mode === 'off' && !directOn(c) ? 'Sync is off: only this computer.'
+    : `${plural(computers(c).length, 'computer shares its', 'computers share their')} sessions ${c.mode === 'hub' ? 'through a hub' : c.mode === 'folder' ? 'through a folder' : 'directly'}.`;
+  const add = c.mode === 'off' && !directOn(c) ? null : addWay(c); // none chosen yet: the card offers the ways
   patch(sheet, `<div class="page-body b-page" data-b-page="computers">
-    ${crumbHead('computers', ['#settings', 'Settings'], 'Computers and sync', status, `${phones ? `<button class="btn" data-act="phone-pair" data-testid="phone-pair-head">${icon('phone')}Pair a phone…</button>` : ''}<button class="btn tonal" data-act="pair" data-testid="pair-head">${icon('plus')}Pair a computer…</button>`)}
+    ${crumbHead('computers', ['#settings', 'Settings'], 'Computers and sync', status, `${phones ? `<button class="btn" data-act="phone-pair" data-testid="phone-pair-head">${icon('phone')}Pair a phone…</button>` : ''}${add ? `<button class="btn tonal" data-act="${add.act}" data-testid="${add.act === 'pair' ? 'pair' : 'add'}-head">${icon('plus')}${add.label}</button>` : ''}`)}
     ${c.error ? `<div role="alert" class="notice-bar warn" data-testid="sync-error">${icon('alert')}<span>${esc(c.error)}</span></div>` : ''}
     <section class="card panel-card pctab" style="--cols: ${COLS}" aria-label="Computers" data-testid="computer-cards"><div class="thead" aria-hidden="true">${['Computer', 'System', 'App version', 'Last seen', 'Connection', 'Running', ''].map((h) => `<span>${h}</span>`).join('')}</div>${computers(c).map((d) => card(c, d, st)).join('')}
       ${(c.forgotten || []).map((d) => `<p class="pc-note" data-testid="forgotten-${esc(d.id)}">Forgotten: <b>${esc(d.name || d.id)}</b>. Nothing is taken from it. <button class="btn sm" data-act="computers-remember" data-id="${esc(d.id)}" data-name="${esc(d.name || d.id)}">Let it back…</button></p>`).join('')}</section>
@@ -48,18 +48,21 @@ view('computers', async (sheet) => {
 
 // ---------- a card per computer ----------
 /** How a computer is reached, in a few words, and its tone: [text, class]. Details… in the card's ⋯ has the exact line. */
-function connection(c, d, me, now) {
-  if (me) return [c.mode === 'hub' ? 'Through the hub' : c.mode === 'folder' ? 'Through the folder' : syncOn(c) ? 'Direct connection only' : 'Sync is off', ''];
-  if (d.connected) return ['Direct connection', 'ok'];
-  if (d.path === 'relay' && d.relayed_by) return [`Relayed through ${nameOf(c, d.relayed_by)}`, ''];
-  const via = d.transport === 'hub' ? 'hub' : 'folder';
-  return d.direct && !heardOn(d, now) ? [`Not reachable; ${via} only`, 'warnT'] : [`Through the ${via}`, ''];
+function connection(c, d, me) {
+  if (me) return [c.mode === 'hub' ? 'Through the hub' : c.mode === 'folder' ? 'Through the folder' : directOn(c) ? 'Direct connection' : 'Sync is off', ''];
+  if (c.mode === 'off') {
+    if (!directOn(c)) return ['Not syncing', ''];
+    if (d.connected) return ['Direct connection', 'ok'];
+    if (d.path === 'relay' && d.relayed_by) return [`Relayed through ${nameOf(c, d.relayed_by)}`, ''];
+    return d.direct ? ['Not reachable', 'warnT'] : ['Not paired', ''];
+  }
+  return [`Through the ${d.transport === 'hub' ? 'hub' : 'folder'}`, ''];
 }
 function card(c, d, st) {
   const me = d === c.this, now = Date.now(), id = d.id || 'this', running = (d.running || []).length;
   const seen = me || d.connected || (d.last_seen && now - d.last_seen < 60000) ? 'Now' : d.last_seen ? since(now - d.last_seen) : 'Not yet';
-  const [conn, tone] = connection(c, d, me, now);
-  const menu = dots(me ? 'More actions: Rename…' : `More actions for ${d.name}: Forget…`, 'pc-menu', `data-id="${esc(d.id || '')}" data-name="${esc(d.name)}" data-me="${me ? 1 : ''}" data-direct="${d.direct ? 1 : ''}" data-address="${esc(d.address || '')}"`, `pc-menu-${esc(id)}`);
+  const [conn, tone] = connection(c, d, me);
+  const menu = dots(me ? 'More actions: Rename…' : `More actions for ${d.name}: Forget…`, 'pc-menu', `data-id="${esc(d.id || '')}" data-name="${esc(d.name)}" data-me="${me ? 1 : ''}" data-direct="${d.direct && c.mode === 'off' ? 1 : ''}" data-address="${esc(d.address || '')}"`, `pc-menu-${esc(id)}`);
   const os = OS[me ? st.os : d.os] || (me ? st.os : d.os), ver = me ? st.version : d.app_version, none = '<span class="muted">not known</span>';
   // a row of the table; each fact names itself to a screen reader, as the head line is for the eye
   const fact = (label, html) => `<span><span class="b-sr">${label}: </span>${html}</span>`;
@@ -68,7 +71,7 @@ function card(c, d, st) {
     ${fact('System', os ? esc(os) : none)}${fact('App version', ver ? esc(ver) : none)}${fact('Last seen', esc(seen))}
     <span class="trunc ${tone}" title="${esc(conn)}"><span class="b-sr">Connection: </span><span data-testid="transport">${esc(conn)}</span></span>
     <span class="pc-run"><b class="${running ? '' : 'dim'}">${running}</b><span class="b-sr"> ${running === 1 ? 'session' : 'sessions'} running</span></span>
-    <span class="racts">${!me && d.direct ? `<button class="btn sm" data-act="computers-now" data-testid="now-${esc(id)}">Sync now</button>` : ''}${menu}</span>
+    <span class="racts">${!me && d.direct && c.mode === 'off' ? `<button class="btn sm" data-act="computers-now" data-testid="now-${esc(id)}">Sync now</button>` : ''}${menu}</span>
     ${!me && d.gap ? `<p class="pc-note warnT" data-testid="gap-${esc(id)}">${icon('alert', true)}${esc(GAP)}</p>` : ''}${!me && HELD[d.mail_held] ? `<p class="pc-note warnT" data-testid="held-${esc(id)}">${icon('alert', true)}${esc(HELD[d.mail_held])}</p>` : ''}</div>`;
 }
 // the ⋯ of a card: Rename… for this computer; Sync now, Edit address… (a paired one) and Forget… for another; Details… for both
@@ -91,7 +94,7 @@ action('pc-menu', (el) => {
 function detailsDialog(id) {
   const c = S.cache.computers, d = computers(c).find((x) => (x.id || '') === id), me = d === c.this, seq = d.last_seq || 0, done = me ? (d.published_seq ?? seq) : (d.applied_seq || 0);
   const lines = [me ? '' : `<b>Reached</b> ${esc(transportLine(c, d))}`,
-    me ? '' : d.direct ? `<b>Paired</b> ${d.paired_at ? esc(stamp(d.paired_at)) : 'yes'}` : '<b>Not paired</b>: known through the folder or the hub only',
+    me ? '' : d.direct ? `<b>Paired</b> ${d.paired_at ? esc(stamp(d.paired_at)) : 'yes'}` : '',
     me ? '' : `<b>Last pull</b> ${d.last_pull ? esc(ago(d.last_pull)) : 'never'}`,
     d.address ? `<b>Address</b> ${esc(d.address)}` : '', d.relayed_by ? `<b>Relayed through</b> ${esc(nameOf(c, d.relayed_by))}` : '',
     `<b>Journal</b> ${done.toLocaleString()} of ${seq.toLocaleString()} entries ${me ? 'published' : 'applied here'}`,
@@ -167,43 +170,63 @@ action('phone-revoke', async (el) => {
     <div class="modal-foot"><span class="acts"><button class="btn-primary" data-act="dialog-close">Close</button></span></div>`, { size: 'sm', label: name + ' is revoked' });
 });
 
-// ---------- how the computers sync: the two ways, one in use at most, and what travels ----------
+// ---------- how the computers sync: the way in use (or the three to choose from), and what travels ----------
 function syncCard(c, s, ts) {
-  const hub = c.hub || {}, folderOn = c.mode === 'folder', hubOn = c.mode === 'hub' && !!hub.joined;
-  const way = (testid, on, ico, name, tip, state, line, acts) => `<div class="way ${on ? 'on' : ''}" data-testid="${testid}">${icon(ico)}<div class="two"><div class="row"><b>${name}</b>${state}${tip}</div>${line}</div><span class="racts">${acts}</span></div>`;
+  const hub = c.hub || {}, folderOn = c.mode === 'folder', hubOn = c.mode === 'hub' && !!hub.joined && !hub.rejoin, useHub = c.mode === 'hub', directly = directOn(c);
+  const way = (testid, ico, name, tip, state, line, acts) => `<div class="way on" data-testid="${testid}">${icon(ico)}<div class="two"><div class="row"><b>${name}</b>${state}${tip}</div>${line}</div><span class="racts">${acts}</span></div>`;
   const inUse = pill(icon('check', true) + 'In use', 'ok');
+  const owed = hub.leave_owed ? `<p class="pc-note b-warn" data-testid="hub-leave-owed">${esc(hub.leave_owed)}</p>` : '';
+  if (!folderOn && !useHub && !directly) {
+    const pick = (testid, ico, name, text, btn, rec) => `<div class="way" data-testid="${testid}">${icon(ico)}<div class="two"><div class="row"><b>${name}</b>${rec ? pill('Recommended', 'ok') : ''}</div><div class="muted">${text}</div></div><span class="racts">${btn}</span></div>`;
+    return `<section class="card panel-card set-pane" data-testid="computers">
+    <div class="pane-head"><h2 class="section">Choose how your computers sync</h2></div>
+    <p class="ways-note muted">One way at a time. Every computer must use the same one. You can change it later.</p>
+    <div class="ways" data-testid="ways">
+      ${pick('sync-hub', 'shield', 'A hub you host', 'Works from any network. The hub cannot read your history.', hubButton(hub), true)}
+      ${pick('sync-folder', 'folder', 'A shared folder', 'OneDrive, Google Drive or a NAS. The files in it can be read.', '<button class="btn sm" data-act="sync-folder-pick" data-testid="sync-folder-pick">Choose a folder…</button>')}
+      ${pick('sync-direct', 'monitor', 'Directly', 'Only while both computers are on and can reach each other.', '<button class="btn sm" data-act="pair" data-testid="pair-way">Pair a computer…</button>')}
+    </div>${owed}</section>`;
+  }
   return `<section class="card panel-card set-pane" data-testid="computers">
-    <div class="pane-head"><h2 class="section">How your computers sync</h2>${info('syncmode', 'Pick one per computer. Each computer writes its own journal there and reads the others\'. Logins never go in it, and API keys only with Sync API keys on, sealed. Switching later keeps everything, because the journal is the same either way.<br><b>Default: off.</b>')}<span class="grow"></span>
-      ${syncOn(c) ? `<span class="small muted" data-testid="last-round">${c.last_run ? 'Last round ' + esc(ago(c.last_run)) : 'No round yet'}</span>` : ''}<button class="btn sm quiet" data-act="firstrun-open" data-testid="firstrun-open">First-run choices…</button></div>
-    <div class="ways">
-      ${way('sync-folder', folderOn, 'folder', 'A shared folder', info('way-folder', WAYS.folder), folderOn ? inUse : '',
-        c.folder ? `<div class="pathv mono trunc" title="${esc(c.folder)}" data-testid="sync-folder-path">${esc(c.folder)}</div>` : '<div class="muted" data-testid="sync-folder-path">No folder chosen</div>',
-        `<button class="btn sm" data-act="sync-folder-pick" data-testid="sync-folder-pick">${c.folder ? 'Change…' : 'Choose…'}</button>${folderOn ? dots('More actions: Stop syncing…', 'way-menu', 'data-way="folder"', 'sync-folder-menu') : ''}`)}
-      ${way('sync-hub', hubOn, 'shield', 'A hub you host', info('way-hub', `${WAYS.hub}<br><b>The recovery key</b> is the ring key that seals every chunk, presence report and transcript before it goes to the hub, so the hub stores what it cannot read. It is made on the first computer that joins the hub, kept in ${esc(keyStore())}, given to each computer you approve, and shown once: 8 groups of 4 letters and digits for your password manager. You need it only if you lose all your computers.`),
-        hubOn ? (hub.ring ? inUse : `<span class="pill bad" title="This computer cannot read or write the hub. Enter the recovery key shown on the computer that first joined, or pair with it." data-testid="no-ring">${icon('alert', true)}No recovery key</span>`) : '',
-        hubOn ? `<div class="row"><span class="pathv mono trunc" title="${esc(hub.url || '')}" data-testid="hub-url">${esc(hub.url || '')}</span><span class="muted" data-testid="hub-line">· ${plural(hub.devices || 0, 'computer')} · ${hub.ws ? 'live' : 'polling'}</span></div>` : hub.rejoin ? `<div class="b-warn" data-testid="hub-rejoin">${esc(hub.rejoin_text)}</div>` : hub.leave_owed ? `<div class="b-warn" data-testid="hub-leave-owed">${esc(hub.leave_owed)}</div>` : hub.joined ? `<div class="row"><span class="pathv mono trunc" title="${esc(hub.url || '')}" data-testid="hub-url">${esc(hub.url || '')}</span><span class="muted" data-testid="hub-line">· joined, not in use</span></div>` : '<div class="muted" data-testid="hub-url">Not joined</div>',
-        `${!hubOn && hub.joined && !hub.rejoin ? '<button class="btn sm" data-act="hub-use" data-testid="hub-use">Use the hub</button>' : !hubOn ? '<button class="btn sm" data-act="hub-join" data-testid="hub-join">Join with a code…</button>' : hub.ring ? '<button class="btn sm" data-act="hub-invite" data-testid="hub-invite">Invite a computer…</button>' : '<button class="btn sm" data-act="ring-enter" data-testid="ring-enter">Enter the recovery key…</button>'}${hubOn || hub.ring || hub.rejoin ? dots('More actions: the recovery key, Leave…', 'way-menu', `data-way="hub" data-on="${hubOn ? 1 : ''}" data-ring="${hub.ring ? 1 : ''}" data-leave="${hubOn || hub.rejoin ? 1 : ''}"`, 'sync-hub-menu') : ''}`)}
-    </div>
-    ${row('transcripts', 'Carry transcripts', info('transcripts', `Also share this computer's session transcripts, so they can be read and resumed on another computer. A transcript over 20 MB is not carried; the folder holds up to 200 MB of this computer's transcripts, the oldest going first.${ts ? `<br>Carried ${ts.carried} · ${(ts.bytes / 1048576).toFixed(1)} MB${ts.skipped && ts.skipped.length ? ` · ${ts.skipped.length} skipped` : ''}` : ''}<br><b>Default: on.</b>`), 'Over 20 MB is skipped; the store holds 200 MB.', toggle('sync_transcripts', s.sync_transcripts !== false, 'Carry transcripts', 'st-transcripts', 'computers-set'))}
+    <div class="pane-head"><h2 class="section">How your computers sync</h2><span class="grow"></span>
+      <span class="small muted" data-testid="last-round">${c.last_run ? 'Last round ' + esc(ago(c.last_run)) : 'No round yet'}</span><button class="btn sm quiet" data-act="way-change" data-testid="way-change">Change how you sync…</button></div>
+    <div class="ways" data-testid="ways">
+      ${folderOn ? way('sync-folder', 'folder', 'A shared folder', info('way-folder', WAYS.folder), inUse,
+        `<div class="pathv mono trunc" title="${esc(c.folder)}" data-testid="sync-folder-path">${esc(c.folder)}</div>`,
+        `<button class="btn sm" data-act="sync-folder-pick" data-testid="sync-folder-pick">Change…</button>${dots('More actions: Stop syncing…', 'way-menu', 'data-way="folder"', 'sync-folder-menu')}`)
+    : useHub ? way('sync-hub', 'shield', 'A hub you host', info('way-hub', `${WAYS.hub}<br><b>The recovery key</b> is the ring key that seals every chunk, presence report and transcript before it goes to the hub, so the hub stores what it cannot read. It is made on the first computer that joins the hub, kept in ${esc(keyStore())}, given to each computer you approve, and shown once: 8 groups of 4 letters and digits for your password manager. You need it only if you lose all your computers.`),
+        hubOn ? (hub.ring ? inUse : `<span class="pill bad" title="This computer cannot read or write the hub. Enter the recovery key shown on the computer that first joined." data-testid="no-ring">${icon('alert', true)}No recovery key</span>`) : '',
+        hubOn ? `<div class="row"><span class="pathv mono trunc" title="${esc(hub.url || '')}" data-testid="hub-url">${esc(hub.url || '')}</span><span class="muted" data-testid="hub-line">· ${plural(hub.devices || 0, 'computer')} · ${hub.ws ? 'live' : 'polling'}</span></div>` : hub.rejoin ? `<div class="b-warn" data-testid="hub-rejoin">${esc(hub.rejoin_text)}</div>` : '<div class="muted" data-testid="hub-url">Not joined</div>',
+        `${!hubOn ? '<button class="btn sm" data-act="hub-join" data-testid="hub-join">Join with a code…</button>' : hub.ring ? '<button class="btn sm" data-act="hub-invite" data-testid="hub-invite">Add a computer…</button>' : '<button class="btn sm" data-act="ring-enter" data-testid="ring-enter">Enter the recovery key…</button>'}${dots('More actions: the recovery key, Leave…', 'way-menu', `data-way="hub" data-on="${hubOn ? 1 : ''}" data-ring="${hub.ring ? 1 : ''}" data-leave="1"`, 'sync-hub-menu')}`)
+    : way('sync-direct', 'monitor', 'Directly', info('way-direct', 'Your computers find each other on this network (mDNS) or at an address you give (a VPN name), after pairing once with a six-digit code, and talk over TLS: what runs there every ten seconds, their history the moment it is written.'), inUse,
+        '<div class="muted">Paired computers, while they are on and can reach each other.</div>',
+        `<button class="btn sm" data-act="pair" data-testid="pair-way">Pair a computer…</button>${dots('More actions: Listen port…', 'way-menu', 'data-way="direct"', 'sync-direct-menu')}`)}
+    </div>${owed}
+    ${row('transcripts', 'Carry transcripts', info('transcripts', `Also share this computer's session transcripts, so they can be read and resumed on another computer. A transcript over 20 MB is not carried; the folder holds up to 200 MB of this computer's transcripts, the oldest going first.${ts ? `<br>Carried ${ts.carried} · ${(ts.bytes / 1048576).toFixed(1)} MB${ts.skipped && ts.skipped.length ? ` · ${ts.skipped.length} skipped` : ''}` : ''}<br><b>Default: on.</b>`), 'Read and resume your sessions on any computer. Over 20 MB is skipped.', toggle('sync_transcripts', s.sync_transcripts !== false, 'Carry transcripts', 'st-transcripts', 'computers-set'))}
     ${row('presence', 'Share what runs here', info('presence', 'Writes what is running here every minute while the app is open, so the other computers show it in Running now.<br><b>Default: on.</b>'), "Your other computers see this one's sessions, every minute.", toggle('sync_presence', s.sync_presence !== false, 'Share what runs here', 'st-presence', 'computers-set'))}
-    ${row('direct', 'Connect directly', info('direct', 'Finds your other computers on this network (mDNS) or at an address you give (a VPN name), after pairing once with a six-digit code, and talks to them over TLS: what runs there every ten seconds, their history the moment it is written. The folder keeps working underneath; a computer reached neither way is still merged through it.<br><b>Default: off.</b>'), 'Paired computers talk over TLS; the folder keeps working.',
-      `<button class="btn sm" data-act="listen-port" title="The port the direct connection listens on" data-testid="listen-port-change">Listen port <span data-testid="listen-port">${c.port || 'chosen at first use'}</span></button>${toggle('direct_connection', s.direct_connection, 'Connect directly', 'st-direct', 'computers-set')}`)}
-    ${row('messages', 'Take messages from your other computers', info('messages', "Lets your other computers tell this computer's sessions something, over the direct connection or through the hub or sync folder: you with Tell, or a session of the same family. A message can never approve a permission, but it can ask a session to do work, so it is off until you turn it on.<br><b>Default: off.</b>"), 'Directly, or through the hub or folder; a message never approves anything.', toggle('messages_from_computers', !!s.messages_from_computers, 'Take messages from your other computers', 'st-messages', 'computers-set'))}
+    ${row('messages', 'Take messages from your other computers', info('messages', "Lets your other computers tell this computer's sessions something, whichever way they sync: you with Tell, or a session of the same family. A message can never approve a permission, but it can ask a session to do work, so it is off until you turn it on.<br><b>Default: off.</b>"), 'A message never approves anything.', toggle('messages_from_computers', !!s.messages_from_computers, 'Take messages from your other computers', 'st-messages', 'computers-set'))}
     ${keysRow(c)}
   </section>`;
 }
+/** The hub's own button while it is not in use: a computer that joined it before goes back without a new code. */
+const hubButton = (hub) => (hub.joined && !hub.rejoin ? '<button class="btn sm" data-act="hub-use" data-testid="hub-use">Use the hub</button>' : '<button class="btn sm" data-act="hub-join" data-testid="hub-join">Join with a code…</button>');
 // key sync: its switch, what the vault holds, and the vault key behind the ⋯
 function keysRow(c) {
   const k = c.keys || {}, held = (k.items || []).filter((i) => !i.deleted).length, other = (k.other_keys || []).map((id) => nameOf(c, id));
   const text = !k.on ? 'Off: each computer keeps its own keys.'
     : other.length ? `<span class="b-danger" data-testid="keys-other">${esc(other.join(', '))} ${other.length === 1 ? 'has' : 'have'} another vault key. Enter the same key on both.</span>`
     : `<span data-testid="keys-line">${plural(held, 'key')} in the vault${k.waiting ? ` · ${k.waiting} waiting` : ''}</span>`;
-  return row('keys', 'Sync API keys', info('keys', `Account API keys and router provider keys go to your other computers that turn this on, through the folder, the hub or the direct connection, sealed with a vault key they cannot read. Each computer saves them in ${esc(keyStore())}. The vault key is made on the first computer and typed on each other one; pairing does not carry it. Logins stay on each computer.<br><b>Default: off.</b>`), text,
+  return row('keys', 'Sync API keys', info('keys', `Account API keys and router provider keys go to your other computers that turn this on, sealed with a vault key that the hub and the folder cannot read. Each computer saves them in ${esc(keyStore())}. A computer you approve on your hub gets the vault key with the approval; on any other, type it once. Logins stay on each computer.<br><b>Default: off.</b>`), text,
     `${k.key ? dots('More actions: the vault key, the keys in the vault', 'keys-menu', '', 'keys-menu') : ''}${toggle('sync_keys', !!k.on, 'Sync API keys', 'st-keys', 'keys-toggle')}`);
 }
 // the switch shows what was asked while its dialog is open, and goes back if that does not happen
 action('keys-toggle', async (el) => {
-  if (el.checked) return keysOnDialog(!!((S.cache.computers || {}).keys || {}).key, el);
+  if (el.checked) {
+    // the vault key is here already (kept, or it came with the hub's approval): nothing to ask
+    if (!((S.cache.computers || {}).keys || {}).key) return keysOnDialog(false, el);
+    if (await mutate(() => call('keys_on'), 'Key sync is on') === undefined) el.checked = false;
+    return;
+  }
   if (!(await confirmDialog('Stop syncing keys', 'Turn key sync off on this computer? The keys already here stay, and new ones from your other computers stop arriving.', 'Turn off'))) { el.checked = true; return; }
   if (await mutate(() => call('keys_off'), 'Key sync is off') === undefined) el.checked = true;
 });
@@ -214,11 +237,12 @@ action('keys-menu', (el) => openMenu(el, [
   { sep: true },
   { label: 'Make a new vault key…', testid: 'keys-rotate', danger: true, run: vaultRotate },
 ]));
-// the ⋯ of a way: Stop syncing… for the folder; the recovery key, Invite and Leave… for the hub
+// the ⋯ of the way in use: Stop syncing… for the folder; the port and Stop… for the direct connection; the recovery key, Add and Leave… for the hub
 action('way-menu', (el) => {
   const { way, on, ring, leave } = el.dataset;
-  openMenu(el, way === 'folder' ? [{ label: 'Stop syncing…', testid: 'sync-off', danger: true, run: syncOff }] : [
-    ...(on && !ring ? [{ label: 'Invite a computer…', testid: 'hub-invite', run: inviteDialog }] : []),
+  openMenu(el, way === 'folder' ? [{ label: 'Stop syncing…', testid: 'sync-off', danger: true, run: syncOff }]
+    : way === 'direct' ? [{ label: 'Listen port…', testid: 'listen-port', run: listenPort }, { label: 'Stop syncing…', testid: 'direct-off', danger: true, run: directOff }] : [
+    ...(on && !ring ? [{ label: 'Add a computer…', testid: 'hub-invite', run: inviteDialog }] : []),
     ...(ring ? [{ label: 'Show the recovery key…', testid: 'ring-show', run: ringShowAgain }, { label: 'Enter the recovery key…', testid: 'ring-enter', run: ringEnterDialog }] : []),
     // also with a token of unknown hub (an earlier version's): leaving says the hub still lists this computer
     ...(on ? [{ label: 'Start the hub over…', testid: 'hub-start-over', danger: true, run: hubStartOverDialog }] : []),
@@ -230,14 +254,28 @@ action('computers-set', async (el) => {
   if (await mutate(() => call('computers_set', { [el.dataset.key]: el.checked }), 'Saved') === undefined) asSaved(el);
 });
 // joined before and switched to the folder: the hub's token is still here, so going back needs no new code
-action('hub-use', () => mutate(() => call('computers_set', { sync_mode: 'hub' }), 'Syncing through your hub'));
+action('hub-use', () => { closeDialog(); mutate(() => call('computers_set', { sync_mode: 'hub' }), 'Syncing through your hub'); });
 action('sync-folder-pick', async () => {
+  closeDialog();
   const p = await pickFolder();
   if (p && await mutate(() => call('computers_set', { sync_mode: 'folder', sync_folder: p }), 'Syncing through ' + p) !== undefined) (await import('./restore.js')).welcomeBack(p);
 });
 async function syncOff() { if (await confirmDialog('Stop syncing', 'Leave the folder? Merged history stays on this computer, and the folder keeps what was written.', 'Leave')) mutate(() => call('computers_set', { sync_mode: 'off' }), 'Sync is off; the folder keeps what was written'); }
+const directOff = async () => { if (await confirmDialog('Stop syncing', 'Stop connecting directly? Merged history stays on this computer. Phones that connect to this computer directly stop reaching it too.', 'Stop')) mutate(() => call('computers_set', { direct_connection: false }), 'Sync is off'); };
+/** Change how you sync…: what leaving the way in use means, and the other two. */
+action('way-change', () => {
+  const c = S.cache.computers, hub = c.hub || {}, onHub = c.mode === 'hub', onFolder = c.mode === 'folder';
+  const hubBtn = hub.joined && !hub.rejoin ? '<button class="btn-primary" data-act="hub-use" data-testid="change-hub">Use the hub</button>' : '<button class="btn-primary" data-act="hub-join" data-testid="change-hub">Join a hub…</button>';
+  openDialog(`${dlgHead('Change how you sync')}<div class="b-dialog-content" data-testid="change-body"><p>${onHub ? 'This computer uses your hub. To use a shared folder or a direct connection, it must leave the hub first.' : onFolder ? 'This computer uses a shared folder. Choosing another way stops the folder on this computer, and the copies of backups and archived sessions in it.' : 'This computer connects to your other computers directly. Choosing another way stops that.'}</p>
+    <p>Your history stays on this computer. Your other computers must change too, or they stop exchanging history with it.</p></div>
+    <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button>${onHub ? '<button class="btn-secondary negT" data-act="hub-leave" data-testid="change-leave">Leave the hub…</button>'
+    : `${onFolder ? '<button class="btn-secondary" data-act="way-direct" data-testid="change-direct">Connect directly…</button>' : '<button class="btn-secondary" data-act="sync-folder-pick" data-testid="change-folder">Use a folder…</button>'}${hubBtn}`}</span></div>`, { size: 'sm', label: 'Change how you sync' });
+});
+action('hub-leave', () => { closeDialog(); hubLeave(); });
+// the folder first: two computers pair only while no other way is in use
+action('way-direct', async () => { closeDialog(); if (await mutate(() => call('computers_set', { sync_mode: 'off' })) !== undefined) pairDialog('show'); });
 // the port the direct connection listens on
-action('listen-port', () => {
+function listenPort() {
   openDialog(`${dlgHead('Listen port')}<div class="form-field"><label for="lp-v">Port</label><input class="mono" id="lp-v" type="number" min="0" max="65535" value="${(S.cache.computers || {}).port || 0}" data-testid="lp-v"><span class="muted">0 picks a free port once and keeps it. Your other computers find this one by mDNS or by its address with this port.</span></div>
     <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="lp-ok" data-testid="lp-ok">Save</button></span></div>`, { size: 'sm', label: 'Listen port' });
   document.getElementById('lp-ok').onclick = async () => {
@@ -246,6 +284,6 @@ action('listen-port', () => {
     closeDialog();
     mutate(() => call('computers_set', { listen_port: v }), 'Saved');
   };
-});
+}
 // presence arrives every 10 s while a peer is connected: the page follows in place (the reconciler keeps what is being edited)
 document.addEventListener('presence', () => { if (S.route.view === 'computers' && S.state && !dialogOpen()) render(true); });

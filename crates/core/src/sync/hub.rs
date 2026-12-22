@@ -1,6 +1,6 @@
 //! The "hub" transport: a small service the owner hosts (`crates/hub`, behind Caddy) that every computer pushes
-//! its journal chunks to and pulls the others' from, with presence fan-out, rendezvous addresses for the direct
-//! connection and the transcripts. The hub never sees a key: chunks, presence and transcripts go up encrypted
+//! its journal chunks to and pulls the others' from, with presence fan-out
+//! and the transcripts. The hub never sees a key: chunks, presence and transcripts go up encrypted
 //! with the **ring key**, a 32-byte secret shared by the owner's computers (carried in the pairing payload, or
 //! typed as the recovery key). Only the signed device records are plaintext, by design.
 
@@ -528,25 +528,10 @@ fn presence_due(ctx: &Ctx) -> bool {
     now_ms() - ctx.db.kv_get("hub:presence_at").ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0) >= PRESENCE_EVERY_MS
 }
 
-/// Where this computer can be reached for the direct connection: its LAN addresses with the listen port.
-fn my_addresses(ctx: &Ctx) -> Vec<String> {
-    let port = ctx.settings.listen_port;
-    if !ctx.settings.direct_connection || port == 0 { return vec![]; }
-    let mut v: Vec<String> = if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|i| !i.is_loopback()).filter_map(|i| match i.ip() { std::net::IpAddr::V4(ip) => Some(format!("{ip}:{port}")), _ => None }).collect();
-    v.push(format!("{}:{port}", crate::util::hostname()));
-    v
-}
-
-/// The addresses the hub holds for a paired computer, newest first.
-pub fn rendezvous_of(ctx: &Ctx, id: &str) -> Vec<String> {
-    ctx.db.kv_get("hub:rendezvous").ok().flatten().and_then(|v| serde_json::from_str::<Value>(&v).ok())
-        .map(|m| m[id]["addresses"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect()).unwrap_or_default()
-}
-
 fn note(ctx: &Ctx, k: &str) { let _ = ctx.db.kv_set(k, &now_ms().to_string()); }
 
 /// One hub round: this computer's new chunks and record up; every device's record learned and its chunks
-/// down; presence both ways; the rendezvous addresses when the direct connection is on.
+/// down; presence both ways.
 pub fn round(ctx: &Ctx) -> Result<()> {
     let r = exchange(ctx);
     match &r {
@@ -593,12 +578,6 @@ fn exchange(ctx: &Ctx) -> Result<()> {
     if ctx.settings.sync_keys { if let Err(e) = vault_round(ctx, &hub) { crate::log::warn(&format!("key sync: the hub: {e:#}")); } }
     if let Err(e) = accounts_round(ctx, &hub, &key) { crate::log::warn(&format!("accounts: the hub: {e:#}")); }
     if let Err(e) = mail_round(ctx, &hub, &key) { crate::log::warn(&format!("mail: the hub: {e:#}")); }
-    // rendezvous: where this computer can be reached, and where the others can
-    if ctx.settings.direct_connection {
-        let mine = my_addresses(ctx);
-        if !mine.is_empty() { hub.put("/v1/rendezvous", json!({"addresses": mine}).to_string().into_bytes(), &[("Content-Type", "application/json".into())])?; }
-        if let Some(r) = hub.get_json("/v1/rendezvous")? { ctx.db.kv_set("hub:rendezvous", &r.to_string())?; }
-    }
     note(ctx, "hub:last_pull");
     Ok(())
 }
@@ -807,14 +786,6 @@ pub fn watch(ctx_of: CtxOf, on_status: OnStatus) {
             if ctx.settings.sync_mode == "hub" { if let Ok(v) = journal::round(&ctx) { on_status(v); } }
         }
     });
-}
-
-/// A connected peer's rendezvous addresses as `(host, port)` pairs, for the client.
-pub fn rendezvous_pairs(ctx: &Ctx, id: &str) -> Vec<(String, u16)> {
-    rendezvous_of(ctx, id).iter().filter_map(|a| {
-        let (h, p) = a.rsplit_once(':')?;
-        Some((h.trim_matches(['[', ']']).to_string(), p.parse().ok()?))
-    }).collect()
 }
 
 #[cfg(test)]

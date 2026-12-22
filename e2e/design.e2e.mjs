@@ -371,7 +371,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
       sessions: ['[data-act=tag-edit]', '[data-testid=pane]', '[data-testid=group]', '[data-testid=tool-seg]'], session: ['[data-testid=session-ask]', '[data-tour=modes]'], mcp: ['[data-testid=mcp-line]'],
       accounts: ['[data-testid=accounts-table] .lims', '[data-testid=accounts-table] .state', '[data-testid=accounts-table] .acts .btn', '[data-testid=accounts-table] [data-act=account-menu]', '[data-testid=legend]', '[data-testid=tool-filter]'],
       usage: ['[data-testid=by-project]', '[data-testid=by-account]', '[data-testid=models-panel]', '[data-testid=usage-ledger]'], projects: ['[data-testid=project-tiles]', '[data-testid=project-cards]'],
-      computers: ['[data-testid=phones]', '[data-key=setting-direct]', '[data-testid=pair-head]'], prompts: ['[data-testid=prompt-tabs]', '[data-testid=prompt-new]'], skills: ['[data-testid=skill-line]'], routing: ['[data-testid=router-state]'], apps: ['[data-testid=apps-installed]'] };
+      computers: ['[data-testid=phones]', '[data-testid=pair-head], [data-testid=add-head]'], prompts: ['[data-testid=prompt-tabs]', '[data-testid=prompt-new]'], skills: ['[data-testid=skill-line]'], routing: ['[data-testid=router-state]'], apps: ['[data-testid=apps-installed]'] };
     const stale = [], seen = new Set();
     for (const [hash] of PAGES) {
       await open(hash);

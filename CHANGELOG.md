@@ -24,6 +24,10 @@ How it is kept:
 - The first computer has its own window, Set up your hub, with the hub's setup key; joining with a code no longer shows it.
 - Start the hub over… empties your hub and makes a new recovery key, so you can add every computer again. Archive copies sealed with an earlier key still open.
 - A computer that your hub no longer knows says so, and offers Join with a code….
+- One way to sync at a time: a hub, a shared folder, or a direct connection. The Computers page shows only the one in use, and Change how you sync… switches. Connect directly no longer runs beside a hub or a folder, so a computer you only paired directly must join the hub or choose the folder too. Phones connect as before.
+- A computer you approve on your hub also gets the vault key, so Sync API keys turns on there with nothing to type. It stays off until you turn it on.
+- Settings for copies in the shared folder (backups, archived sessions) show only while a folder is in use, and joining a hub says that those copies stop.
+- A message to a session on another computer goes through the hub within seconds. Before, it took up to a minute.
 
 ### Fixes
 

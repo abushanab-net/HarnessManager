@@ -659,7 +659,7 @@ This computer does not sync yet: keys travel once it does (`hrm computers set --
 
     {k}
 
-Type it on each other computer with `hrm computers keys enter`, and keep it in your password manager.{}", travels(&fresh)),
+A computer you approve onto your hub gets it by itself. Type it on any other with `hrm computers keys enter`, and keep it in your password manager.{}", travels(&fresh)),
                 None => println!("key sync is on{}", travels(&fresh)),
             }
             if hrm_core::journal::on(&fresh) { hrm_core::journal::round(&fresh)?; }
@@ -1080,6 +1080,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                     return Ok(0);
                 }
                 ComputersCmd::Pair { host } => {
+                    hrm_core::sync::peer::may_pair(&ctx)?;
                     let (rt, ctx) = peers_runtime(ctx)?;
                     let v = rt.pair_start(&ctx, host.as_deref().filter(|h| !h.is_empty()))?;
                     println!("code     {}", v["code"].as_str().unwrap_or(""));
@@ -1103,6 +1104,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                     return Ok(code);
                 }
                 ComputersCmd::Join { code, host } => {
+                    hrm_core::sync::peer::may_pair(&ctx)?;
                     let (rt, ctx) = peers_runtime(ctx)?;
                     let st = rt.pair_join(&ctx, &code, host.as_deref())?;
                     let name = st["peers"].as_array().into_iter().flatten().filter(|p| p["paired_at"].is_i64()).max_by_key(|p| p["paired_at"].as_i64()).and_then(|p| p["name"].as_str()).unwrap_or("");

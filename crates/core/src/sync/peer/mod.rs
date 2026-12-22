@@ -60,6 +60,19 @@ pub struct Runtime {
     on_event: OnEvent,
 }
 
+/// Whether computers talk to each other directly here: only while neither the folder nor the hub is this computer's way
+/// to sync. The listener follows `direct_connection` alone, as the phones need it whichever way is in use.
+pub fn direct(ctx: &Ctx) -> bool { ctx.settings.direct_connection && ctx.settings.sync_mode == "off" }
+
+/// Pairing two computers is for the direct connection: refused while another way is in use.
+pub fn may_pair(ctx: &Ctx) -> Result<()> {
+    match ctx.settings.sync_mode.as_str() {
+        "off" => Ok(()),
+        "hub" => bail!("this computer syncs through your hub: add the other computer to the hub instead (Add a computer… on the Computers page, or hrm hub invite)"),
+        _ => bail!("this computer syncs through a shared folder: choose the same folder on the other computer, or stop the folder first (Change how you sync… on the Computers page, or hrm computers set --mode off)"),
+    }
+}
+
 impl Runtime {
     /// `bind`: every interface for the app and the CLI, loopback in tests.
     pub fn new(bind: IpAddr, on_event: OnEvent) -> Result<Runtime> {
@@ -119,7 +132,7 @@ impl Runtime {
         // a phone pairing that ended keeps its status for the window, but is no longer announced
         self.phone_tick();
         match self.ensure(ctx) {
-            Ok(ctx) if ctx.settings.direct_connection => {
+            Ok(ctx) if direct(&ctx) => {
                 if let Err(e) = journal::publish(&ctx) { crate::log::warn(&format!("journal: {e:#}")); }
                 pull_all(&ctx);
                 crate::sync::vault::round(&ctx);
@@ -165,6 +178,7 @@ impl Runtime {
 
     /// Show a code for two minutes; `host_name` goes into the host hint instead of this computer's name.
     pub fn pair_start(&self, ctx: &Arc<Ctx>, host_name: Option<&str>) -> Result<Value> {
+        may_pair(ctx)?;
         let ctx = self.ready(ctx)?;
         self.pair_cancel_inner();
         let h = pairing::start(ctx.clone(), self.rt.handle(), self.bind, host_name, self.on_event.clone())?;
@@ -188,6 +202,7 @@ impl Runtime {
 
     /// Join the computer showing `code`, then pull it at once so it shows connected.
     pub fn pair_join(&self, ctx: &Arc<Ctx>, code: &str, host: Option<&str>) -> Result<Value> {
+        may_pair(ctx)?;
         let ctx = self.ready(ctx)?;
         pairing::join(&ctx, code, host)?;
         pull_all(&ctx);

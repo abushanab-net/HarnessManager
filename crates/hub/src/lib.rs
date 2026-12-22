@@ -709,6 +709,8 @@ async fn put_transcript(State(hub): St, headers: HeaderMap, Path((origin, key)):
     blob.keep()?;
     db.execute("insert or replace into transcripts(origin, key, sha256, bytes, at, stored) values(?, ?, ?, ?, ?, ?)", params![origin, key, sha, bytes, now_ms(), stored]).map_err(internal)?;
     hub.retain_transcripts(&db, &origin).map_err(internal)?;
+    // a computer's post (its messages for the others): they look at once
+    if key == "hrm-mail" { hub.emit("post", &origin); }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

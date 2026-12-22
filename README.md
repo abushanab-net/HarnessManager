@@ -161,7 +161,7 @@ you are on. The **?** button replays the page's tour.
   `report`. A message always reads as coming
   from a session or from you through Harness Manager, never as the user's prompt, and can never approve a permission.
   A session on another of your computers is told once that computer turns on **Take messages from your other
-  computers** (off by default): over the direct connection at once, or through the hub or the sync folder within a
+  computers** (off by default): over the direct connection at once, through the hub within seconds, or through the sync folder within a
   minute (sealed with the ring key on a hub, signed by the computer that wrote it in the folder, where only a paired computer or one that was known when you turned this on is listened to); until it is taken, the message waits here and is offered again. A message waits a day for its session; `hrm mail` lists the last day's as queued, delivered (its session took it), answered (its session replied to the sender), expired or failed. The rows are deleted after a week. A session's `send` answers before a slow delivery ran (to Codex, to another computer); when that delivery fails, Harness Manager tells the sending session in a message of its own. A message left queued because the process that carried it ended first is carried again the next time a session starts or calls one of these tools.
 - **MCP servers, skills and prompts, kept once:** each MCP server is written into every tool you tick.
   Skills live once in `~/.agents/skills` and are linked into each tool; Discover installs skills from
@@ -219,7 +219,7 @@ you are on. The **?** button replays the page's tour.
   sync folder is chosen and it holds history, the app offers to restore it and continue as the computer of
   that name, to restore it as a new computer, or to start fresh.
 - **Computers:** the Computers page (opened from this computer's name in the top bar, or from Settings)
-  connects your computers in up to three ways. **A shared folder**
+  connects your computers in one of three ways. **A shared folder**
   (OneDrive, Google Drive, SMB, a NAS): each computer publishes its usage, sessions, limit readings and tags
   there as an append-only journal, which the others merge into their own database. Every request keeps its id
   and the cost it was valued at, so nothing is counted twice and nothing is re-priced. The page shows a row
@@ -228,10 +228,14 @@ you are on. The **?** button replays the page's tour.
   Computer filter (a session open elsewhere says "running on <name>"), and the computer switcher in the top
   bar shows which computers were heard from recently. With sync off, nothing changes.
 
-  **Direct connection:** turn on Connect directly and two computers talk to each other straight over the
-  network, so what runs on each and new history arrive within seconds instead of a folder round. Pair them once
-  with a six-digit code (Pair a computer… shows it on one computer and takes it on the other, with an address
-  for a computer on another network); each then holds the other's certificate, and every connection is mutual
+  **One way at a time:** a computer syncs through a hub you host, through a shared folder, or directly, and every
+  computer must use the same one. The Computers page offers the three until you choose, then shows only the one in
+  use; Change how you sync… switches, and says what stops.
+
+  **Directly:** two computers talk to each other straight over the network, so what runs on each and new history
+  arrive within seconds, while both are on and can reach each other. Pair them once with a six-digit code (Pair a
+  computer… shows it on one computer and takes it on the other, with an address for a computer on another network);
+  each then holds the other's certificate, and every connection is mutual
   TLS that only paired computers can open. They find each other by mDNS on the same network; across a VPN give
   the computer an address (⋯ › Details on its row), a stable name or IP. Journal chunks are signed by the computer they come
   from, and a computer reachable only through another paired computer is relayed. Forget removes a computer
@@ -239,27 +243,27 @@ you are on. The **?** button replays the page's tour.
   hub or a computer that relays it either, until you pair the two again or let it back. A lost computer must also be
   forgotten on your other computers and removed from the hub and the folder: it can read what is there until then.
 
-  **A hub you host:** the other choice beside the folder: a small service on a VPS behind Caddy, in Docker
-  (`deploy/hub/`), that every computer pushes its journal to and pulls the others' from, with presence,
-  transcripts and the addresses the direct connection meets at, from any network and without a VPN. The first
-  computer sets it up with the hub's admin token, its setup key (Computers › A hub you host › Join with a code… ›
+  **A hub you host:** the recommended way: a small service on a VPS behind Caddy, in Docker
+  (`deploy/hub/`), that every computer pushes its journal to and pulls the others' from, with presence
+  and transcripts, from any network and without a VPN. The first
+  computer sets it up with the hub's admin token, its setup key (Computers › Join with a code… ›
   This is my first computer…), and makes the
   **ring key** that seals everything before it leaves: chunks, presence and transcripts reach the hub as
   ciphertext the hub cannot open, and only the signed device records (names, ids, keys, project roots) are
   plain. The key is shown once as the **recovery key**, 8 groups of 4 letters and digits for your password
   manager; the hub's ⋯ menu shows it again. You need it only if you lose all your computers. To add another
-  computer, Invite a computer… on one already there shows a six-digit code, good once and for ten minutes; type it on
+  computer, Add a computer… on one already there shows a six-digit code, good once and for ten minutes; type it on
   the new one, check that both show the same three words, and Approve or Reject. The hub never gets the code, and the
-  ring key goes over sealed with the approval. Start the hub over… (⋯) empties the hub and makes a new key; each
+  ring key and the vault key of Sync API keys go over sealed with the approval. Start the hub over… (⋯) empties the hub and makes a new key; each
   computer keeps its history and joins again. While the app runs it keeps the hub's events
   socket open and pulls on each change, falling back to a round every 30 s. What the hub can see: who the
   computers are, how much each sent and when. What it cannot: a single request, session, prompt or transcript.
   [deploy/hub/README.md](deploy/hub/README.md) sets one up.
 
   **Sync API keys:** off by default. Turn it on (Computers › Sync API keys) and the API keys of your accounts
-  and your router providers reach your other computers that turn it on too, through the folder, the hub or the
-  direct connection. They travel sealed with a **vault key**: the first computer makes it and shows it once,
-  and you type it on each other one. Pairing does not carry it, so a computer you paired but did not give the
+  and your router providers reach your other computers that turn it on too, whichever way
+  they sync. They travel sealed with a **vault key**: the first computer makes it and shows it once. A computer you
+  approve on your hub gets it with the approval; on any other you type it. Pairing two computers directly does not carry it, so a computer you paired but did not give the
   key to gets nothing it can read, and neither does the hub or the folder. Each computer saves the keys in its
   own credential store. A key changed or deleted on one computer is changed or deleted on the others at their
   next round. Logins stay on each computer: sign in there. If a computer with key sync is lost, make a new

@@ -105,6 +105,12 @@ pub fn pairing_host() -> Option<(IpAddr, u16, String)> {
     FOUND.lock().unwrap_or_else(|e| e.into_inner()).iter().find_map(|(id, f)| f.pairing_port.map(|p| (f.ip, p, id.clone())))
 }
 
+/// Tests: a computer as mDNS would have found it.
+#[cfg(test)]
+pub(super) fn found_for_test(id: &str, ip: IpAddr, port: u16) {
+    FOUND.lock().unwrap_or_else(|e| e.into_inner()).insert(id.into(), Found { ip, port, name: String::new(), pairing_port: None });
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
