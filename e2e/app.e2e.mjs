@@ -4467,6 +4467,31 @@ description: Bulk skill ${i}
     await nav('#home');
   });
 
+  await test('a slow page does not hold the next one: from a session that is still being fetched, Today and another session open at once, and what comes late is not drawn over them', async () => {
+    await withOps(async () => {
+      await nav('#session?profile=claude-main&id=slow-1&device=dev-asleep');
+      await hasText('#sheet', 'Opening the session…');
+      await nav('#home');
+      await $('[data-testid=today-sessions]');
+      await nav('#session?profile=claude-main&id=slow-1&device=dev-asleep');
+      await nav('#session?profile=claude-main&id=slow-2&device=dev-b');
+      await hasText('[data-testid=session-title]', 'Title slow-2');
+      await nav('#library?tab=mcp'); await drawn();
+      const before = await text('#sheet');
+      // the first two answer now: nothing of them is drawn, and the page takes a search and a redraw as before
+      assert.equal(await exec('return window.__late.splice(0).map((f) => f()).length'), 2);
+      await sleep(500);
+      assert.equal(await text('#sheet'), before, 'the page on screen is untouched');
+      assert.equal(await exec('return document.querySelectorAll("#sheet").length'), 1);
+      await nav('#sessions'); await drawn();
+      await $('[data-tour=sessions]');
+    }, '', `window.__late = window.__late || [];
+      if (op !== 'transcript' || !String(a.id).startsWith('slow-')) return undefined;
+      const t = { meta: { harness: 'claude', profile: 'claude-main', id: a.id, title: 'Title ' + a.id, cwd: '', device: a.device, device_name: 'FAR', started_at: 1, last_active_at: 2, tokens: 1, tags: [], resumable: true }, turns: [] };
+      return a.id === 'slow-1' ? new Promise((ok) => window.__late.push(() => ok(t))) : t;`);
+    await nav('#home');
+  });
+
   await test('resume here: a remote session is read from the folder and resumed as a fork in the local clone', async () => {
     const { createHash } = await import('node:crypto');
     const sync = path.join(sb, 'sync-resume'), dev = 'e2e-laptop-7777', inc = 'inc-e2e-7', devDir = path.join(sync, 'devices', dev);

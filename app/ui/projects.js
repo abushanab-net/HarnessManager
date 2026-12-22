@@ -69,6 +69,7 @@ export async function projectsPage(sheet, params) {
   if (!pj.list || pj.fetched !== pj.days) {
     if (!sheet.querySelector('#pj-tiles')) sheet.innerHTML = `<div class="page-body">${detailHead({ back: ['#sessions', 'Sessions'], title: 'Projects', titleAttrs: 'data-testid="page-title"', status: 'Reading projects…' })}</div>`;
     await fetchProjects();
+    if (!sheet.isConnected) return; // the reader moved on
   }
   // the top bar's search (/) on this page narrows the rows to a name (the lazy user's fix)
   S.pageFind = (v) => { pj.q = (v || '').trim().toLowerCase(); draw(); };

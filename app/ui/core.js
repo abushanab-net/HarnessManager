@@ -160,14 +160,34 @@ function redirectOld() {
   else if (v === 'projects') { const p = new URLSearchParams(q || ''); if (['sort', 'metric', 'per', 'page'].some((k) => p.has(k))) { p.set('list', 'projects'); history.replaceState(null, '', '#sessions?' + p); } }
 }
 
-// renders run one after another, so a slow earlier page never paints over the one you moved to
-let chain = Promise.resolve(), queued = null, quiet = true, keepEdits = false;
+// renders of one page run one after another. A page still loading when the reader moves to another is overtaken: the
+// new page starts at once on a sheet of its own, and what the old one still draws goes to the sheet taken off the
+// window (patch() ends such a run). `running` is the page being loaded; `busy` the last run of each view, which a
+// new run of the same view waits for, since a page's module keeps what it last read. A session's page checks for itself
+// whether it was overtaken, so one never waits for another (one from a computer that is asleep can take a minute).
+let chain = Promise.resolve(), queued = null, quiet = true, keepEdits = false, turn = 0, running = null;
+const busy = {};
+function overtake(view, hash) {
+  turn++; queued = null; quiet = true; keepEdits = false;
+  const old = document.getElementById('sheet'), sheet = old.cloneNode(false);
+  sheet.append(...old.childNodes); // the page on screen stays until the new one draws
+  old.replaceWith(sheet);
+  S.sheetWatched = false;
+  running = { view, hash };
+  chain = (view !== 'session' && busy[view]) || Promise.resolve();
+}
 /** Draw the page. `background` is a redraw nobody asked for (a refresh, a poll): it keeps what the reader typed. */
 export function render(background = false) {
   quiet = quiet && background === true; // joined by a redraw the reader asked for, the waiting one is theirs
+  if (running && running.hash !== location.hash) {
+    redirectOld();
+    const { view } = parseHash();
+    if (view !== running.view || (view === 'session' && location.hash !== running.hash)) { const q = background === true; overtake(view, location.hash); quiet = q; }
+  }
   // one redraw waits at most: a burst of refreshes while a page loads draws it once more, not once per event
   if (!queued) {
-    const run = () => { queued = null; const q = quiet; quiet = true; return renderNow(q); };
+    const mine = turn;
+    const run = () => { if (mine !== turn) return; queued = null; const q = quiet; quiet = true; return renderNow(q); };
     queued = chain = chain.then(run, run);
   }
   return queued;
@@ -183,6 +203,8 @@ async function renderNow(background) {
   S.lastHash = location.hash;
   const from = S.drawnView;
   S.route = parseHash();
+  const mine = turn, view = S.route.view;
+  running = { view, hash: location.hash };
   S.pageFind = null; // a page that lists things sets its own filter for the top bar's search
   const page = routes[S.route.view] ? S.route.page : 'home';
   // the window's title is the page's name; the search box says what it does on this page
@@ -207,7 +229,10 @@ async function renderNow(background) {
   if (!sameHash) { delete sheet.dataset.warm; sheet.scrollTop = 0; }
   keepEdits = background && sameHash;
   try {
-    await fn(sheet, S.route.params);
+    const read = fn(sheet, S.route.params), done = Promise.resolve(read).catch(() => {});
+    busy[view] = done; done.then(() => { if (busy[view] === done) delete busy[view]; });
+    await read;
+    if (mine !== turn) return; // the reader is on another page
     S.drawn = location.hash; // the page the sheet shows now
     // the notice of a read that failed goes when the page reads again
     if (S.readFailed) { if ((document.getElementById('notice-text') || {}).textContent === S.readFailed) clearNotice(); S.readFailed = null; }
@@ -216,12 +241,13 @@ async function renderNow(background) {
     // pages can add to a freshly drawn sheet (the tour in guide.js)
     document.dispatchEvent(new CustomEvent('rendered', { detail: { sheet, view: page } }));
   } catch (e) {
+    if (mine !== turn) return;
     // a read that fails while its page is on screen leaves the page as it was, and says so
     if (sameHash && S.drawn === location.hash) return notice(S.readFailed = String(e).replace(/^Error: /, ''));
     S.drawn = null;
     sheet.className = 'sheet';
     sheet.innerHTML = `<div class="page-body"><section class="panel-card empty-state"><h1>Something went wrong</h1><span class="negT">${esc(String(e))}</span><div><button class="btn-secondary" data-act="reload">Try again</button></div></section></div>`;
-  } finally { keepEdits = false; }
+  } finally { if (mine === turn) { keepEdits = false; running = null; } }
 }
 
 // ---------- the keyed reconciler: a page redraws in place, keeping what the reader had ----------
@@ -260,10 +286,12 @@ function patchNode(cur, next, keep) {
   return cur;
 }
 const focusKey = (el) => (el && el !== document.body ? (el.id ? '#' + CSS.escape(el.id) : el.dataset.testid ? `[data-testid="${CSS.escape(el.dataset.testid)}"]` : el.dataset.key ? `[data-key="${CSS.escape(el.dataset.key)}"]` : null) : null);
-export function patch(root, html) {
+/** `hold`: this redraw only changes what is shown (a step unfolded), so what the reader typed or ticked stays. */
+export function patch(root, html, hold = false) {
+  if (root.id === 'sheet' && !root.isConnected) throw new Error('the reader moved to another page');
   // a background redraw of the page shown keeps what the reader typed, and waits for a name being typed in place
-  const keep = keepEdits && root.id === 'sheet';
-  if (keep && root.querySelector('input.a-rename')) { S.dirty = true; return; }
+  const quietly = keepEdits && root.id === 'sheet', keep = quietly || hold;
+  if (quietly && root.querySelector('input.a-rename')) { S.dirty = true; return; }
   const scrolls = [...root.querySelectorAll('*')].filter((el) => el.scrollTop || el.scrollLeft).map((el) => [el, el.scrollTop, el.scrollLeft]);
   const active = document.activeElement, sel = root.contains(active) ? focusKey(active) : null;
   const range = active && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
