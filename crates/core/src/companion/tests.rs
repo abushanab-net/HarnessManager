@@ -750,13 +750,15 @@ fn a_permission_says_what_it_does_and_one_that_cannot_be_shown_is_refused_from_a
     let t = tempfile::tempdir().unwrap();
     let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
     let p = enrolled(&ctx, true);
-    crate::hooks::heartbeat(&ctx).unwrap();
     let ask = |tool: &str, input: Value| {
+        // the hook lets a request go once the app's heartbeat is 3 s old: a loaded test run must not get there first
+        crate::hooks::heartbeat(&ctx).unwrap();
         let (run, _) = working(&ctx);
         let (data, r, ev) = (ctx.data.join("hm.db"), run.clone(), json!({"hook_event_name": "PermissionRequest", "session_id": "s-2", "tool_name": tool, "tool_input": input}));
         let hook = std::thread::spawn(move || { let c = rusqlite::Connection::open(data).unwrap(); c.busy_timeout(std::time::Duration::from_secs(5)).unwrap(); crate::hooks::handle(&c, &r, &ev, std::time::Duration::from_secs(20)).unwrap() });
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let req = loop {
+            crate::hooks::heartbeat(&ctx).unwrap();
             if let Some(q) = super::requests_of(&ctx, true).unwrap().into_iter().find(|q| q.run == run) { break q; }
             assert!(std::time::Instant::now() < end, "the request never showed");
             std::thread::sleep(std::time::Duration::from_millis(20));
