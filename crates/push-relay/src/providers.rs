@@ -117,22 +117,34 @@ async fn forget_rejected_login(cache: &Mutex<Option<(u64, String)>>, used: &str,
     }
 }
 
+/// How long a push waits for a phone that is offline: a request is stale in a minute, a limit or a switch can wait.
+fn keep_seconds(kind: Kind) -> u64 {
+    match kind {
+        Kind::Needs | Kind::Live => 60,
+        Kind::Low | Kind::Reset | Kind::Switch => 3600,
+    }
+}
+
 /// Data only: the app shows the alert itself, under the rules kept on the phone (which kinds, quiet hours). A request
-/// is worth waking the phone for and is stale in a minute; a limit or a switch can wait for the phone's next wake.
+/// is worth waking the phone for; a limit or a switch can wait for the phone's next wake.
 fn fcm_message(token: &str, kind: Kind, collapse: &str) -> Value {
-    let (priority, ttl) = match kind {
-        Kind::Needs | Kind::Live => ("HIGH", "60s"),
-        Kind::Low | Kind::Reset | Kind::Switch => ("NORMAL", "3600s"),
+    let priority = match kind {
+        Kind::Needs | Kind::Live => "HIGH",
+        Kind::Low | Kind::Reset | Kind::Switch => "NORMAL",
     };
+    let ttl = format!("{}s", keep_seconds(kind));
     json!({"message":{"token":token, "android":{"collapse_key":collapse,"priority":priority,"ttl":ttl}, "data":{"kind":kind.name()}}})
 }
 
-fn apns_message(kind: Kind, now: u64) -> (&'static str, &'static str, Value) {
+/// The topic, the push type, when it expires and the payload.
+fn apns_message(kind: Kind, now: u64) -> (&'static str, &'static str, u64, Value) {
+    let expires = now + keep_seconds(kind);
     match alert(kind) {
-        Some(text) => (TOPIC, "alert", json!({"aps":{"alert":text}})),
+        Some(text) => (TOPIC, "alert", expires, json!({"aps":{"alert":text}})),
         None => (
             "net.abushanab.harnessmanager.push-type.liveactivity",
             "liveactivity",
+            expires,
             json!({"aps":{"timestamp":now,"event":"update","content-state":{}}}),
         ),
     }
@@ -216,7 +228,7 @@ impl Apns {
 
     async fn send(&self, http: &Client, token: &str, kind: Kind, collapse: &str) -> Result<Delivery> {
         let now = now_ms() / 1000;
-        let (topic, push_type, payload) = apns_message(kind, now);
+        let (topic, push_type, expires, payload) = apns_message(kind, now);
         let host = if self.cfg.sandbox { "api.sandbox.push.apple.com" } else { "api.push.apple.com" };
         let bearer = self.bearer(now).await?;
         let response = http
@@ -226,7 +238,7 @@ impl Apns {
             .header("apns-topic", topic)
             .header("apns-push-type", push_type)
             .header("apns-collapse-id", collapse)
-            .header("apns-expiration", (now + 60).to_string())
+            .header("apns-expiration", expires.to_string())
             .json(&payload)
             .send()
             .await?;
@@ -288,19 +300,20 @@ mod tests {
                 json!({"message":{"token":"device","android":android(priority, ttl),"data":{"kind":name}}})
             );
         }
-        for (kind, text) in [
-            (Kind::Needs, "A session needs you"),
-            (Kind::Low, "An account is running low"),
-            (Kind::Reset, "An account has room again"),
-            (Kind::Switch, "A session moved to another account"),
+        for (kind, expires, text) in [
+            (Kind::Needs, 183, "A session needs you"),
+            (Kind::Low, 3723, "An account is running low"),
+            (Kind::Reset, 3723, "An account has room again"),
+            (Kind::Switch, 3723, "A session moved to another account"),
         ] {
-            assert_eq!(apns_message(kind, 123), (TOPIC, "alert", json!({"aps":{"alert":text}})));
+            assert_eq!(apns_message(kind, 123), (TOPIC, "alert", expires, json!({"aps":{"alert":text}})));
         }
         assert_eq!(
             apns_message(Kind::Live, 123),
             (
                 "net.abushanab.harnessmanager.push-type.liveactivity",
                 "liveactivity",
+                183,
                 json!({"aps":{"timestamp":123,"event":"update","content-state":{}}})
             )
         );
