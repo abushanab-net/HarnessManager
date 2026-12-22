@@ -135,6 +135,21 @@ mod keep_tests {
     }
 
     #[test]
+    fn a_table_goes_into_the_backup_row_by_row_and_never_whole_into_memory() {
+        /// How many pieces came, the longest of them, and how many bytes in all.
+        #[derive(Default)]
+        struct Pieces(usize, usize, usize);
+        impl Write for Pieces {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { (self.0, self.1, self.2) = (self.0 + 1, self.1.max(b.len()), self.2 + b.len()); Ok(b.len()) }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let c = Connection::open_in_memory().unwrap();
+        let mut out = Pieces::default();
+        rows_jsonl(&c, "with recursive n(i) as (select 1 union all select i + 1 from n where i < 50000) select i, 'a request' as text from n", &mut out).unwrap();
+        assert!(out.0 == 50_000 && out.1 < 100 && out.2 > 1_000_000, "{} pieces, the longest {} of {} bytes", out.0, out.1, out.2);
+    }
+
+    #[test]
     fn a_backup_made_now_holds_the_transcripts_when_asked_for_or_when_the_setting_says_so() {
         let t = tempfile::tempdir().unwrap();
         let mut ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
@@ -241,11 +256,11 @@ fn list_in(dir: &Path) -> Vec<Backup> {
     out
 }
 
-/// Every row of a query as one JSON object per line, keyed by column name.
-fn rows_jsonl(c: &Connection, sql: &str) -> rusqlite::Result<String> {
+/// Every row of a query as one JSON object per line, keyed by column name, each written as it is read: the usage
+/// table alone is hundreds of MB as text.
+fn rows_jsonl(c: &Connection, sql: &str, out: &mut dyn Write) -> Result<()> {
     let mut st = c.prepare(sql)?;
     let names: Vec<String> = st.column_names().map(String::from).collect();
-    let mut out = String::new();
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
         let mut o = serde_json::Map::new();
@@ -257,46 +272,54 @@ fn rows_jsonl(c: &Connection, sql: &str) -> rusqlite::Result<String> {
                 _ => Value::Null,
             });
         }
-        out.push_str(&Value::Object(o).to_string());
-        out.push('\n');
+        out.write_all(format!("{}\n", Value::Object(o)).as_bytes())?;
     }
-    Ok(out)
+    Ok(())
 }
+
+type Zip = zip::ZipWriter<std::fs::File>;
 
 /// The history a restore merges: every usage row, session row, limit reading and tag this computer knows (its own
 /// and the merged ones, each with its computer), the archived sessions, the other computers (names, certificates
 /// and addresses, never keys) and this computer's record. Keys and logins stay out, as everywhere.
-fn history(ctx: &Ctx) -> Result<Vec<(&'static str, String)>> {
+fn history(ctx: &Ctx, z: &mut Zip, opts: zip::write::SimpleFileOptions) -> Result<()> {
     // read before the database is held below: the key is kept in it
     let device = json!({"id": ctx.settings.device_id, "name": ctx.settings.device_name, "incarnation": ctx.settings.incarnation, "pubkey": crate::sync::peer::identity::pubkey(ctx)});
     ctx.db.with(|c| Ok(crate::archive::tables(c)?))?;
     // on a read connection, in one transaction: every table as of the same moment, and no write waits while the
-    // whole usage table is put into text
+    // whole usage table is put into the zip
     ctx.db.read(|c| {
         let c = &c.transaction()?;
-        let peers: Vec<Value> = rows_jsonl(c, "select device_id, name, os, app_version, incarnation, address, port, cert_pem, pubkey, roots from peers")?
-            .lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        Ok(vec![
-            ("history/usage.jsonl", rows_jsonl(c, "select request_id, profile, harness, ts, model, project, session_id, input, output, cache_read, cache_write, ttft_ms, gen_ms, device, cost_usd, price_rev from usage")?),
-            ("history/sessions.jsonl", rows_jsonl(c, "select key, profile, harness, path, mtime, len, json, device from sessions")?),
-            ("history/quota_hist.jsonl", rows_jsonl(c, "select ts, profile, tier, used, resets_at from quota_hist order by ts")?),
-            ("history/tags.jsonl", rows_jsonl(c, "select kind, key, tag from tags order by rowid")?),
-            ("history/archived.jsonl", rows_jsonl(c, "select key, harness, profile, id, device, json, path, bytes, at from archived")?),
-            ("history/peers.json", serde_json::to_string_pretty(&peers)?),
-            ("history/device.json", serde_json::to_string_pretty(&device)?),
-        ])
+        for (name, sql) in [
+            ("history/usage.jsonl", "select request_id, profile, harness, ts, model, project, session_id, input, output, cache_read, cache_write, ttft_ms, gen_ms, device, cost_usd, price_rev from usage"),
+            ("history/sessions.jsonl", "select key, profile, harness, path, mtime, len, json, device from sessions"),
+            ("history/quota_hist.jsonl", "select ts, profile, tier, used, resets_at from quota_hist order by ts"),
+            ("history/tags.jsonl", "select kind, key, tag from tags order by rowid"),
+            ("history/archived.jsonl", "select key, harness, profile, id, device, json, path, bytes, at from archived"),
+        ] {
+            z.start_file(name, opts)?;
+            rows_jsonl(c, sql, z)?;
+        }
+        let mut peers = vec![];
+        rows_jsonl(c, "select device_id, name, os, app_version, incarnation, address, port, cert_pem, pubkey, roots from peers", &mut peers)?;
+        let peers: Vec<Value> = peers.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect();
+        z.start_file("history/peers.json", opts)?;
+        z.write_all(serde_json::to_string_pretty(&peers)?.as_bytes())?;
+        z.start_file("history/device.json", opts)?;
+        Ok(z.write_all(serde_json::to_string_pretty(&device)?.as_bytes())?)
     })
 }
 
 /// This computer's transcripts as the folder carries them: `transcripts/<harness>/<profile>/<id>.jsonl.zst`
 /// for every session whose file is still in the tool's folder (archived ones are already compressed, in the archive).
-fn transcripts(ctx: &Ctx) -> Result<Vec<(String, Vec<u8>)>> {
+/// Each goes into the zip before the next is read: together they are over a gigabyte.
+fn transcripts(ctx: &Ctx, z: &mut Zip) -> Result<()> {
     let rows: Vec<String> = ctx.db.read(|c| {
         let mut st = c.prepare("select json from sessions where device = ? and instr(key, '|') > 0 and harness in ('claude', 'codex', 'pi', 'omp') order by mtime desc")?;
         let v = st.query_map([&ctx.db.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })?;
-    let (mut out, mut seen) = (vec![], std::collections::HashSet::new());
+    let mut seen = std::collections::HashSet::new();
     for j in rows {
         let m: Value = serde_json::from_str(&j).unwrap_or(Value::Null);
         let (h, p, id, path) = (m["harness"].as_str().unwrap_or(""), m["profile"].as_str().unwrap_or(""), m["id"].as_str().unwrap_or(""), Path::new(m["source_path"].as_str().unwrap_or("")));
@@ -309,9 +332,11 @@ fn transcripts(ctx: &Ctx) -> Result<Vec<(String, Vec<u8>)>> {
         // the bytes as they are, so a restore puts back exactly this file
         let Ok(plain) = crate::harness::parse::read_plain(path) else { continue };
         // sealed with the ring key when the owner asked for it, as the archive's copies are
-        out.push((name, crate::archive::seal_copy(ctx, zstd::encode_all(&plain[..], 3)?)?));
+        let packed = crate::archive::seal_copy(ctx, zstd::encode_all(&plain[..], 3)?)?;
+        z.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))?;
+        z.write_all(&packed)?;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Write the zip of what Harness Manager owns now; with `with_transcripts`, this computer's transcripts too.
@@ -342,16 +367,8 @@ fn write_zip(ctx: &Ctx, out: &Path, with_transcripts: bool) -> Result<()> {
         z.write_all(serde_json::to_string_pretty(&ctx.settings)?.as_bytes())?;
         z.start_file("state.json", opts)?;
         z.write_all(serde_json::to_string_pretty(&state)?.as_bytes())?;
-        for (name, text) in history(ctx)? {
-            z.start_file(name, opts)?;
-            z.write_all(text.as_bytes())?;
-        }
-        if with_transcripts {
-            for (name, bytes) in transcripts(ctx)? {
-                z.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))?;
-                z.write_all(&bytes)?;
-            }
-        }
+        history(ctx, &mut z, opts)?;
+        if with_transcripts { transcripts(ctx, &mut z)?; }
         // the skills it manages, so a lost store folder can come back
         let store = crate::items::skill_store(ctx);
         for s in &reg.skills {
