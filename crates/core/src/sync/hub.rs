@@ -91,7 +91,32 @@ pub(crate) fn parse_seed(key: &str) -> Result<String> {
     Ok(seed)
 }
 
-fn store_seed(ctx: &Ctx, seed: &str) -> Result<()> { write_secret(ctx, &ring_target(&ctx.settings.device_id), "ring.key", seed) }
+/// The ring keys this computer had before the one it has now, newest first: a new one never makes the archive copies
+/// sealed under an earlier one unreadable.
+fn old_target(device_id: &str) -> String { format!("{}:ring-old:{device_id}", secrets::prefix()) }
+
+/// Every ring seed this computer holds, the one in use first.
+pub(super) fn ring_seeds(ctx: &Ctx) -> Vec<String> {
+    let old = read_secret(ctx, &old_target(&ctx.settings.device_id), NO_FILE).unwrap_or_default();
+    ring_seed(ctx).into_iter().chain(old.lines().map(String::from)).collect()
+}
+
+/// The keys of `ring_seeds`.
+pub(crate) fn ring_keys(ctx: &Ctx) -> Vec<[u8; 32]> { ring_seeds(ctx).iter().filter_map(|s| seed_key(s).ok()).collect() }
+
+/// `seeds[0]` is the ring key from now on; the others, and those this computer had, stay for what they sealed.
+pub(super) fn ring_take(ctx: &Ctx, seeds: &[String]) -> Result<()> {
+    let seeds = seeds.iter().map(|s| parse_seed(s)).collect::<Result<Vec<_>>>()?;
+    let Some(new) = seeds.first() else { bail!("no recovery key was given") };
+    let mut old: Vec<String> = vec![];
+    for s in seeds.iter().cloned().chain(ring_seeds(ctx)) { if s != *new && !old.contains(&s) { old.push(s); } }
+    // the old ones first: stopped half way, none is lost
+    if !old.is_empty() { write_secret(ctx, &old_target(&ctx.settings.device_id), NO_FILE, &old.join("\n"))?; }
+    write_secret(ctx, &ring_target(&ctx.settings.device_id), "ring.key", new)?;
+    ctx.db.kv_set("ring:shown", "1")
+}
+
+fn store_seed(ctx: &Ctx, seed: &str) -> Result<()> { ring_take(ctx, &[seed.to_string()]) }
 
 /// A new ring key, on the first computer that turns the hub on. Returns the recovery form.
 pub fn ring_make(ctx: &Ctx) -> Result<String> {
@@ -154,7 +179,8 @@ fn decrypt_checked_after(key: &[u8; 32], bytes: &[u8], aad: &[u8]) -> Result<Vec
 // ---------- the client ----------
 
 pub fn normalize_url(u: &str) -> Result<String> {
-    let u = u.trim().trim_end_matches('/').to_string();
+    let u = u.trim().trim_end_matches('/');
+    let u = if u.contains("://") || u.is_empty() { u.to_string() } else { format!("https://{u}") };
     if !(u.starts_with("https://") || u.starts_with("http://")) || u.len() < 10 { bail!("the hub address starts with https:// (or http:// on a private network)"); }
     Ok(u)
 }
@@ -188,6 +214,20 @@ thread_local! {
     pub(crate) static JOIN_SEAM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
 }
 
+/// The hub does not know the token it was shown.
+#[derive(Debug)]
+struct Refused(String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "the hub refused this computer ({}); join it again", self.0) }
+}
+impl std::error::Error for Refused {}
+
+/// The hub (its address) that answered this computer's token as unknown: it was removed there, or the hub started over.
+const REFUSED: &str = "hub:refused";
+const REFUSED_TEXT: &str = "Your hub no longer knows this computer. Join it again with a code from a computer that is on it";
+
+fn refused(ctx: &Ctx) -> bool { !ctx.settings.hub_url.is_empty() && ctx.db.kv_get(REFUSED).ok().flatten().is_some_and(|b| b == ctx.settings.hub_url) }
+
 pub struct Hub {
     http: reqwest::blocking::Client,
     pub base: String,
@@ -207,7 +247,7 @@ impl Hub {
         Hub::at(&base, &token)
     }
 
-    fn at(base: &str, token: &str) -> Result<Hub> {
+    pub(super) fn at(base: &str, token: &str) -> Result<Hub> {
         let http = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(120)).build()?;
         Ok(Hub { http, base: base.into(), token: token.into() })
     }
@@ -223,7 +263,9 @@ impl Hub {
         let body = body_capped(r, 65_536, path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let msg = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or(body);
         match st.as_u16() {
-            401 | 403 => bail!("the hub refused this computer ({msg}); join it again"),
+            401 => Err(Refused(msg).into()),
+            403 => bail!("the hub refused this computer ({msg}); join it again"),
+            410 | 429 if !msg.trim().is_empty() => bail!("{}", crate::util::truncate(msg.trim(), 200)),
             _ => bail!("{path} answered {st}{}", if msg.trim().is_empty() { String::new() } else { format!(": {}", crate::util::truncate(msg.trim(), 200)) }),
         }
     }
@@ -259,6 +301,20 @@ impl Hub {
         Ok(serde_json::from_slice(&body_capped(Self::checked(r, path)?, journal::MAX_JSON_BYTES, path)?)?)
     }
 
+    /// As `get_json`, `None` when it is over (410) or was never there.
+    pub(super) fn get_live(&self, path: &str) -> Result<Option<Value>> {
+        let r = self.req(reqwest::Method::GET, path).send().with_context(|| format!("could not reach the hub at {}", self.base))?;
+        if matches!(r.status().as_u16(), 404 | 410) { return Ok(None); }
+        Ok(Some(serde_json::from_slice(&body_capped(Self::checked(r, path)?, journal::MAX_JSON_BYTES, path)?)?))
+    }
+
+    /// A POST whose answer has no body.
+    pub(super) fn post(&self, path: &str, body: &Value) -> Result<()> {
+        Self::checked(self.req(reqwest::Method::POST, path).json(body).send().with_context(|| format!("could not reach the hub at {}", self.base))?, path).map(|_| ())
+    }
+
+    pub(super) fn put_json(&self, path: &str, body: &Value) -> Result<()> { self.put(path, body.to_string().into_bytes(), &[("Content-Type", "application/json".into())]) }
+
     pub fn delete(&self, path: &str) -> Result<()> {
         let r = self.req(reqwest::Method::DELETE, path).send().with_context(|| format!("could not reach the hub at {}", self.base))?;
         if r.status() == reqwest::StatusCode::NOT_FOUND { return Ok(()); }
@@ -268,23 +324,28 @@ impl Hub {
 
 // ---------- joining ----------
 
-/// Join the hub at `url` with a code from another computer's Invite, or the admin token for the first one; the
-/// token is kept in the credential store and the settings switch to the hub. The first computer makes the ring key.
-/// Returns the context to go on with.
-pub fn join(ctx: &Ctx, url: &str, code: Option<&str>, admin_token: Option<&str>) -> Result<Ctx> {
+/// Join the hub at `url` with its admin token (the setup key): the first computer, or one coming back when no other is
+/// left to approve it. The first makes the ring key. Every other computer joins by `sync::door`. Returns the context to
+/// go on with.
+pub fn join(ctx: &Ctx, url: &str, admin_token: &str) -> Result<Ctx> {
     let base = normalize_url(url)?;
-    let code = code.map(|c| c.chars().filter(|c| c.is_ascii_digit()).collect::<String>()).filter(|c| !c.is_empty());
-    let admin = admin_token.map(str::trim).filter(|a| !a.is_empty());
-    if code.is_none() && admin.is_none() { bail!("give the six-digit code from a computer already on the hub, or the hub's admin token for the first computer"); }
-    if let Some(c) = &code { if c.len() != 6 { bail!("the code is six digits"); } }
-    let mut body = json!({"device": folder::device_record(ctx)?});
-    if let Some(c) = &code { body["code"] = json!(c); } else { body["admin_token"] = json!(admin); }
-    let r = Hub::at(&base, "")?.post_json("/v1/join", &body).map_err(|e| {
-        let s = format!("{e:#}");
-        if s.starts_with("the hub refused this computer") { anyhow!("the hub did not accept the {}; check it and try again", if code.is_some() { "code" } else { "admin token" }) } else { e }
-    })?;
+    let admin = admin_token.trim();
+    if admin.is_empty() { bail!("give the hub's setup key"); }
+    let r = Hub::at(&base, "")?.post_json("/v1/join", &json!({"device": folder::device_record(ctx)?, "admin_token": admin})).map_err(setup_refused)?;
+    // with a ring of its own beside computers already there it could read nothing of theirs, nor they of it
+    let others = r["devices"].as_array().into_iter().flatten().any(|d| split_device(d).0["id"].as_str().is_some_and(|i| i != ctx.settings.device_id));
+    let fresh = joined(ctx, &base, &r)?;
+    if !others && !has_ring(ctx) { ring_make(ctx)?; }
+    Ok(fresh)
+}
+
+fn setup_refused(e: anyhow::Error) -> anyhow::Error { if e.chain().any(|c| c.is::<Refused>()) { anyhow!("the hub did not accept the setup key; check it and try again") } else { e } }
+
+/// The hub at `base` took this computer in with `r` (`{token, devices}`): the token is kept in the credential store and
+/// the settings switch to the hub.
+pub(super) fn joined(ctx: &Ctx, base: &str, r: &Value) -> Result<Ctx> {
     let tok = r["token"].as_str().filter(|t| !t.is_empty()).context("the hub answered without a token")?;
-    write_secret(ctx, &token_target_for(&ctx.settings.device_id, &base), NO_FILE, tok)?;
+    write_secret(ctx, &token_target_for(&ctx.settings.device_id, base), NO_FILE, tok)?;
     #[cfg(test)]
     if let Some(f) = JOIN_SEAM.with(|s| s.borrow_mut().take()) { f(); }
     // the one token of a version before is not this hub's to send any more; the hub it was for is forgotten only once
@@ -294,17 +355,33 @@ pub fn join(ctx: &Ctx, url: &str, code: Option<&str>, admin_token: Option<&str>)
     let _ = std::fs::remove_file(ctx.data.join("hub.token"));
     if secrets::read(&legacy).is_none() && !ctx.data.join("hub.token").exists() { let _ = ctx.db.kv_set(TOKEN_OF, ""); }
     // joined again: this computer is on that hub by its own choice, and leaving it is a fresh removal
-    set_owed(ctx, &base, None);
-    // the first computer makes the ring; any other gets it by pairing or the recovery key, whichever way it joined:
-    // with a ring of its own it could read nothing of theirs, nor they of it
-    let others = r["devices"].as_array().into_iter().flatten().any(|d| split_device(d).0["id"].as_str().is_some_and(|i| i != ctx.settings.device_id));
-    if admin.is_some() && !others && !has_ring(ctx) { ring_make(ctx)?; }
+    set_owed(ctx, base, None);
+    ctx.db.kv_set(REFUSED, "")?;
+    // a hub with nothing of this computer's (new, or started over) gets again what does not check for itself
+    let mine = r["devices"].as_array().into_iter().flatten().map(split_device).find(|(d, ..)| d["id"] == ctx.settings.device_id.as_str());
+    if mine.and_then(|(_, _, seq)| seq).unwrap_or(0) == 0 {
+        for k in [MAIL_SENT, "hub:presence_at", "hub:device_sent"] { ctx.db.kv_set(k, "")?; }
+        super::transcripts::carry_again(ctx)?;
+    }
     crate::log::info(&format!("hub: joined {base} ({} computers there)", r["devices"].as_array().map(|d| d.len()).unwrap_or(0)));
     journal::configure(&ctx.data, &ctx.home, &json!({"sync_mode": "hub", "hub_url": base}))
 }
 
-/// A one-time six-digit code for another computer, good for ten minutes: `{code, expires_at}`.
-pub fn invite(ctx: &Ctx) -> Result<Value> { Hub::open(ctx)?.post_json("/v1/invite", &json!({})) }
+/// Empty the hub of every computer and all it holds, make a new ring key, and set the hub up again from here. What was
+/// merged stays on each computer, which joins again with a code.
+pub fn start_over(ctx: &Ctx, admin_token: &str) -> Result<Ctx> {
+    let base = normalize_url(&ctx.settings.hub_url).context("this computer is on no hub")?;
+    let admin = admin_token.trim();
+    if admin.is_empty() { bail!("give the hub's setup key"); }
+    let h = Hub::at(&base, admin)?;
+    // an earlier hub has no such call, and answers it like a wrong address
+    let r = h.req(reqwest::Method::DELETE, "/v1/devices").send().with_context(|| format!("could not reach the hub at {base}"))?;
+    if matches!(r.status().as_u16(), 404 | 405) { bail!("this hub runs an earlier version that cannot start over: update the hub, then try again"); }
+    Hub::checked(r, "/v1/devices").map_err(setup_refused)?;
+    crate::log::info(&format!("hub: {base} was started over from this computer"));
+    ring_make(ctx)?;
+    join(ctx, &base, admin)
+}
 
 /// A one-use code for a phone to join through the hub, and the phone's mailbox there: `{code, phone_id, expires_at}`.
 pub fn phone_invite(ctx: &Ctx) -> Result<Value> {
@@ -344,6 +421,8 @@ pub fn leave(ctx: &Ctx) -> Result<(Ctx, Option<String>)> {
     let (removed, still) = match Hub::open(ctx) {
         Ok(h) => match h.delete(&format!("/v1/devices/{}", ctx.settings.device_id)) {
             Ok(()) => (true, None),
+            // it does not know this computer any more: nothing of it is left to remove
+            Err(e) if e.chain().any(|c| c.is::<Refused>()) => (true, None),
             // the request never got its answer: removed or not, nobody knows
             Err(e) if e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some()) =>
                 (false, Some(format!("No answer from the hub at {url} ({e:#}), so its removal of this computer is not confirmed. {check}"))),
@@ -469,6 +548,17 @@ fn note(ctx: &Ctx, k: &str) { let _ = ctx.db.kv_set(k, &now_ms().to_string()); }
 /// One hub round: this computer's new chunks and record up; every device's record learned and its chunks
 /// down; presence both ways; the rendezvous addresses when the direct connection is on.
 pub fn round(ctx: &Ctx) -> Result<()> {
+    let r = exchange(ctx);
+    match &r {
+        Ok(()) if refused(ctx) => ctx.db.kv_set(REFUSED, "")?,
+        Err(e) if e.chain().any(|c| c.is::<Refused>()) => ctx.db.kv_set(REFUSED, &ctx.settings.hub_url)?,
+        // any other failure says nothing about it
+        _ => {}
+    }
+    r
+}
+
+fn exchange(ctx: &Ctx) -> Result<()> {
     let hub = Hub::open(ctx)?;
     let key = ring_key(ctx)?;
     let me = ctx.settings.device_id.clone();
@@ -616,10 +706,11 @@ pub fn fetch_transcript(ctx: &Ctx, origin: &str, key: &str) -> Result<Vec<u8>> {
 pub fn status(ctx: &Ctx) -> Value {
     let kv = |k: &str| ctx.db.kv_get(k).ok().flatten();
     let devices: i64 = ctx.db.read(|c| Ok(c.query_row("select count(*) from peers where transport='hub'", [], |r| r.get(0))?)).unwrap_or(0);
-    let joined = token(ctx).is_some() && !ctx.settings.hub_url.is_empty();
+    let refused = refused(ctx);
+    let joined = token(ctx).is_some() && !ctx.settings.hub_url.is_empty() && !refused;
     let last = kv("computers:last").and_then(|v| serde_json::from_str::<Value>(&v).ok()).unwrap_or(Value::Null);
-    let rejoin = ctx.settings.sync_mode == "hub" && needs_rejoin(ctx);
-    json!({"url": ctx.settings.hub_url, "joined": joined, "rejoin": rejoin, "rejoin_text": if rejoin { json!(REJOIN) } else { Value::Null }, "leave_owed": if joined { None } else { leave_owed(ctx) }, "devices": if joined { devices + 1 } else { 0 },
+    let rejoin = ctx.settings.sync_mode == "hub" && (refused || needs_rejoin(ctx));
+    json!({"url": ctx.settings.hub_url, "joined": joined, "rejoin": rejoin, "rejoin_text": if rejoin { json!(if refused { REFUSED_TEXT } else { REJOIN }) } else { Value::Null }, "leave_owed": if joined { None } else { leave_owed(ctx) }, "devices": if joined { devices + 1 } else { 0 },
         "last_push": kv("hub:last_push").and_then(|v| v.parse::<i64>().ok()), "last_pull": kv("hub:last_pull").and_then(|v| v.parse::<i64>().ok()),
         "ws": kv("hub:ws").as_deref() == Some("1"), "error": if ctx.settings.sync_mode == "hub" { last["error"].clone() } else { Value::Null },
         "ring": has_ring(ctx), "ring_shown": kv("ring:shown").as_deref() != Some("0")})
@@ -727,7 +818,7 @@ pub fn rendezvous_pairs(ctx: &Ctx, id: &str) -> Vec<(String, u16)> {
 }
 
 #[cfg(test)]
-pub(crate) fn keys_of(ctx: &Ctx) -> Vec<String> { vec![ring_target(&ctx.settings.device_id), token_target(&ctx.settings.device_id), token_target_of(ctx)] }
+pub(crate) fn keys_of(ctx: &Ctx) -> Vec<String> { vec![ring_target(&ctx.settings.device_id), old_target(&ctx.settings.device_id), token_target(&ctx.settings.device_id), token_target_of(ctx)] }
 
 /// Tests: where the token of `ctx`'s hub is kept.
 #[cfg(test)]

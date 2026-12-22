@@ -4699,7 +4699,7 @@ description: Bulk skill ${i}
   // cards, and an unreachable hub shown as the operation's own error. HRM_E2E_HUB=1 starts hrm-hub (target/debug) as a
   // child process and joins it from the card, sees the recovery key once, invites a second data folder that joins with
   // hrm hub join, and sees its session after Sync now.
-  await test('hub: the card is live, the Join dialog takes a code or the admin token, an unreachable hub is the error text, the first-run choice offers both cards', async () => {
+  await test('hub: the card is live, the Join dialog takes a code and leads to the setup of a first computer, an unreachable hub is the error text, the first-run choice offers both cards', async () => {
     await nav('#computers');
     await $('[data-testid=computers] [data-testid=hub-join]');
     const d = await exec(`return { on: document.querySelector('[data-testid=sync-hub]').classList.contains('on'), url: document.querySelector('[data-testid=hub-url]').textContent,
@@ -4707,10 +4707,10 @@ description: Bulk skill ${i}
     assert.ok(!d.on && d.url.includes('Not joined') && !d.pills.length && !d.ring, JSON.stringify(d));
     await click('[data-testid=hub-join]');
     await $('[data-testid=hub-url-in]');
-    // the dialog checks the address and asks for a code or the token before any call
-    await page.fill('[data-testid=hub-url-in]', 'hub.example.com');
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=hub-admin]')")), 'no setup key beside the code');
+    // the dialog asks for the address and the code before any call
     await click('[data-testid=hub-ok]');
-    await hasText('[data-testid=hub-error]', 'https://');
+    await hasText('[data-testid=hub-error]', 'hub address');
     // a port nothing listens on: taken and released now (a fixed low port can hang on a filtered machine)
     const net = await import('node:net');
     const closed = await new Promise((r) => { const srv = net.createServer(); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)); }); });
@@ -4724,6 +4724,9 @@ description: Bulk skill ${i}
     await waitFor(async () => { const t = (await exec("return document.querySelector('[data-testid=hub-error]')?.textContent || ''")).trim(); return t.length > 0 && !t.includes('six digits'); }, "the operation's error (nothing listens at 127.0.0.1:9)", 30000);
     assert.equal(await exec("return document.getElementById('hub-ok').disabled"), false, 'Join can be tried again');
     await shot('51-hub-join-dialog');
+    await click('[data-testid=hub-setup]');
+    await $('[data-testid=hub-admin]');
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=hub-code]')")), 'no code beside the setup key');
     await page.keyboard.press('Escape');
     await waitFor(async () => !(await exec("return document.getElementById('dialog-root').innerHTML")), 'the dialog closed');
     // the first-run choice: both cards, Not now closes it, the hub card opens the Join dialog
@@ -4748,7 +4751,8 @@ description: Bulk skill ${i}
       // this computer joins with the admin token: the card turns on, and the recovery key is shown once
       await nav('#computers');
       await click('[data-testid=computers] [data-testid=hub-join]');
-      await $('[data-testid=hub-url-in]');
+      await click('[data-testid=hub-setup]');
+      await $('[data-testid=hub-admin]');
       await page.fill('[data-testid=hub-url-in]', hubUrl);
       await page.fill('[data-testid=hub-admin]', 'e2e-admin');
       await click('[data-testid=hub-ok]');
@@ -4766,7 +4770,7 @@ description: Bulk skill ${i}
       // the hub's ⋯: the recovery key, and Leave… in the danger colour; Invite a computer… is the button beside it
       await $('[data-testid=sync-hub] [data-testid=hub-invite]');
       await click('[data-testid=sync-hub-menu]');
-      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent + (b.classList.contains('danger') ? ' (danger)' : ''))"), ['Show the recovery key…', 'Enter the recovery key…', 'Leave the hub… (danger)']);
+      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent + (b.classList.contains('danger') ? ' (danger)' : ''))"), ['Show the recovery key…', 'Enter the recovery key…', 'Start the hub over… (danger)', 'Leave the hub… (danger)']);
       // Enter the recovery key… opens its dialog (this computer already holds the key, so it is closed again)
       await click('.menu [data-testid=ring-enter]');
       await $('[data-testid=ring-in]');
@@ -4782,8 +4786,7 @@ description: Bulk skill ${i}
       await waitFor(async () => /\d{3} \d{3}/.test(await text('[data-testid=invite-body]')), 'a code in the dialog', 15000);
       const code = (await text('[data-testid=invite-code]')).replace(/\D/g, '');
       await shot('54-invite-code');
-      await page.keyboard.press('Escape');
-      // the second computer: its own data folder, a Claude session indexed there, joins with the code and the recovery key, pushes
+      // the second computer: its own data folder, a Claude session indexed there, joins with the code and this one's approval, pushes
       const data3 = path.join(sb, 'data3'), home3 = path.join(sb, 'home3');
       fs.mkdirSync(home3, { recursive: true });
       write(path.join(data3, 'settings.json'), JSON.stringify({ theme: 'light', device_name: 'HUBPC' }));
@@ -4797,10 +4800,20 @@ description: Bulk skill ${i}
       ]));
       hrm3('init');
       hrm3('index', 'refresh');
-      const joined = hrm3('hub', 'join', hubUrl, '--code', code);
+      const joining = spawn(path.join(appDir, 'hrm.exe'), ['hub', 'join', hubUrl, '--code', code], { env: env3 });
+      let joined = ''; for (const o of [joining.stdout, joining.stderr]) o.on('data', (d) => { joined += d; });
+      const over = new Promise((r) => joining.on('close', r));
+      await hasText('[data-testid=invite-who]', 'HUBPC wants to join', 30000);
+      const words = await exec("return [...document.querySelectorAll('[data-testid=invite-words] span')].map((x) => x.textContent).join(' ')");
+      await waitFor(() => joined.includes(words), 'the same three words on both', 15000);
+      await shot('54b-approve-computer');
+      await click('[data-testid=invite-approve]');
+      await hasText('[data-testid=invite-result]', 'is on your hub');
+      assert.equal(await over, 0, joined);
       assert.ok(joined.includes('joined ' + hubUrl), joined);
-      assert.ok(hrm3('hub', 'status').includes('missing'), 'no ring key on the second computer yet');
-      hrm3('ring', 'enter', key);
+      assert.ok(hrm3('hub', 'status').includes('on this computer'), 'the ring key came with the approval');
+      assert.equal(hrm3('ring', 'show').trim(), key);
+      await page.keyboard.press('Escape');
       hrm3('index', 'refresh'); // refreshed with sync on, the sessions are journaled (indexed before the join, they were not)
       hrm3('computers', 'now');
       const id3 = JSON.parse(fs.readFileSync(path.join(data3, 'settings.json'), 'utf8')).device_id;
@@ -4816,7 +4829,7 @@ description: Bulk skill ${i}
       await hasText('[data-testid=session-hub-s5] .a-pc', 'HUBPC');
       await shot('55b-sessions-from-hub');
       // a used code is refused; Stop syncing leaves the hub
-      assert.throws(() => hrm3('hub', 'join', hubUrl, '--code', code), /did not accept/);
+      assert.throws(() => hrm3('hub', 'join', hubUrl, '--code', code), /showing a code|over/);
       await nav('#computers');
       await click('[data-testid=sync-hub-menu]');
       await click('.menu [data-testid=hub-leave]');

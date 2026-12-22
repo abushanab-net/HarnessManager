@@ -39,10 +39,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, Semaphore};
 
+mod door;
+
 const MB: u64 = 1024 * 1024;
 const INVITE_MS: i64 = 10 * 60 * 1000;
-/// Wrong join attempts a minute from one address, and from everyone together: at this pace a six-digit code holds for
-/// its ten minutes (at most 600 tries of a million). Past it a code waits for the minute's end; a flood can delay a
+/// Wrong join attempts a minute from one address, and from everyone together: at this pace a phone's six-digit code
+/// holds for its ten minutes (at most 600 tries of a million). Past it a code waits for the minute's end; a flood can delay a
 /// join by code, not guess one, and never delays a join with a strong admin token.
 const JOIN_FAILS_A_MINUTE: u32 = 10;
 const JOIN_FAILS_A_MINUTE_ALL: u32 = 60;
@@ -96,6 +98,8 @@ struct Hub {
     /// Unknown bearer tokens this minute (when it began, how many): counted only against a short admin token.
     guesses: Mutex<(i64, u32)>,
     joins: Semaphore,
+    /// The computer adding another one now, if any.
+    door: Mutex<Option<door::Door>>,
 }
 
 type St = State<Arc<Hub>>;
@@ -118,7 +122,7 @@ async fn after_auth(_hub: &Hub) {
 
 const SCHEMA: &str = "
 create table if not exists devices(id text primary key, record text not null, token_hash text not null, joined_at integer not null, last_seen integer not null default 0);
-create table if not exists invites(code text primary key, expires_at integer not null, used integer not null default 0);
+drop table if exists invites;
 create table if not exists chunks(origin text not null, file text not null, incarnation text not null, from_seq integer not null, to_seq integer not null,
   sha256 text not null, sig text not null, bytes integer not null, at integer not null, primary key(origin, file));
 create table if not exists presence(id text primary key, at integer not null, blob blob not null);
@@ -175,14 +179,19 @@ pub async fn serve(cfg: Config) -> Result<(SocketAddr, axum_server::Handle<Socke
     let handle = axum_server::Handle::new();
     let server = axum_server::from_tcp(l)?.handle(handle.clone());
     let limit = (cfg.max_blob_mb * MB) as usize;
-    let hub = Arc::new(Hub { admin_hash: sha_hex(cfg.admin_token.as_bytes()), cfg, db: Mutex::new(db), events: broadcast::channel(64).0, join_fails: Mutex::default(), guesses: Mutex::default(), joins: Semaphore::new(JOINS_AT_ONCE) });
+    let hub = Arc::new(Hub { admin_hash: sha_hex(cfg.admin_token.as_bytes()), cfg, db: Mutex::new(db), events: broadcast::channel(64).0, join_fails: Mutex::default(), guesses: Mutex::default(), joins: Semaphore::new(JOINS_AT_ONCE), door: Mutex::default() });
     let open = Router::new()
         .route("/v1/join", post(join).layer(DefaultBodyLimit::max(JOIN_BODY_MAX)))
+        .route("/v1/join/knock", post(door::knock))
+        .route("/v1/join/knock/{id}", get(door::knocked).put(door::show).delete(door::walk_away).layer(DefaultBodyLimit::max(JOIN_BODY_MAX)))
         .route("/v1/phones/join", post(phone_join).layer(DefaultBodyLimit::max(PHONE_JOIN_BODY_MAX)))
         .route_layer(from_fn_with_state(hub.clone(), join_gate));
     let app = Router::new()
-        .route("/v1/invite", post(invite))
-        .route("/v1/devices", get(devices))
+        .route("/v1/invite", post(old_invite))
+        .route("/v1/door", post(door::open))
+        .route("/v1/door/{id}", get(door::look).delete(door::close))
+        .route("/v1/door/{id}/{knock}", post(door::say))
+        .route("/v1/devices", get(devices).delete(start_over))
         .route("/v1/devices/{id}", put(put_device).delete(delete_device))
         .route("/v1/chunks/{origin}", get(chunks))
         .route("/v1/chunks/{origin}/{file}", put(put_chunk))
@@ -428,6 +437,13 @@ impl Hub {
         rows.collect()
     }
 
+    /// Computer `id` is on the hub from here on, under `token`: every device known, itself included.
+    fn admit(&self, db: &Connection, id: &str, record: &Value, token: &str) -> rusqlite::Result<Vec<Value>> {
+        db.execute("insert into devices(id, record, token_hash, joined_at, last_seen) values(?, ?, ?, ?, ?) on conflict(id) do update set record = excluded.record, token_hash = excluded.token_hash, last_seen = excluded.last_seen",
+            params![id, record.to_string(), sha_hex(token.as_bytes()), now_ms(), now_ms()])?;
+        self.device_list(db)
+    }
+
     fn blobs(&self, origin: &str) -> PathBuf { blob_dir(&self.cfg.data_dir, origin) }
 
     /// Drop an origin's oldest transcripts until they fit its quota (what they take here, not what the sender says
@@ -470,61 +486,45 @@ struct JoinBody {
     device: Value,
 }
 
-/// With the admin token or a live invite code: mint a token for the record's id and answer with every device known.
-/// A second join by the same computer replaces its token; with a code it must prove it is that computer (see `known_ok`).
+/// With the admin token: mint a token for the record's id and answer with every device known. A second join by the
+/// same computer replaces its token. Every other computer comes in by the door.
 async fn join(State(hub): St, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(body): Json<JoinBody>) -> Reply {
     let (id, record) = checked_record(&body.device)?;
     let from = client(peer, &headers);
     // the right admin token, when it cannot be guessed, waits for nobody's wrong attempts
     let admin = body.admin_token.as_deref().is_some_and(|t| sha_hex(t.as_bytes()) == hub.admin_hash);
     let counted = if admin && hub.strong_admin() { None } else { Some(hub.join_admit(&from)?) };
-    let db = hub.lock();
-    match (body.admin_token.as_deref(), body.code.as_deref()) {
-        (Some(t), _) if !t.is_empty() => {
-            if !admin { return Err(fail(StatusCode::UNAUTHORIZED, "wrong admin token")); }
-        }
-        (_, Some(code)) if !code.is_empty() => {
-            let n = db.execute("update invites set used = 1 where code = ? and used = 0 and expires_at > ?", params![code, now_ms()]).map_err(internal)?;
-            if n == 0 { return Err(fail(StatusCode::UNAUTHORIZED, "the code is wrong, used or expired")); }
-            let known: Option<String> = db.query_row("select record from devices where id = ?", [&id], |r| r.get(0)).optional().map_err(internal)?;
-            if !known_ok(known.as_deref(), &record) { return Err(fail(StatusCode::FORBIDDEN, "a computer with this id is on the hub already, under another key")); }
-        }
-        _ => return Err(fail(StatusCode::BAD_REQUEST, "send a code or the admin token")),
+    if !admin {
+        // versions up to 1.28 send the code itself
+        if body.code.is_some() && body.admin_token.is_none() { return Err(fail(StatusCode::GONE, UPDATE)); }
+        return Err(fail(StatusCode::UNAUTHORIZED, "wrong admin token"));
     }
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).map_err(internal)?;
     let token = hex::encode(raw);
-    db.execute("insert into devices(id, record, token_hash, joined_at, last_seen) values(?, ?, ?, ?, ?) on conflict(id) do update set record = excluded.record, token_hash = excluded.token_hash, last_seen = excluded.last_seen",
-        params![id, record.to_string(), sha_hex(token.as_bytes()), now_ms(), now_ms()]).map_err(internal)?;
-    let devices = hub.device_list(&db).map_err(internal)?;
-    drop(db);
+    let devices = hub.admit(&hub.lock(), &id, &record, &token).map_err(internal)?;
     if let Some(minute) = counted { hub.join_ok(minute, &from); }
     hub.emit("device", &id);
     Ok(Json(json!({"token": token, "devices": devices})).into_response())
 }
 
-/// Six digits no live invite holds, a computer's or a phone's: the digits shown for one never redeem the other.
+const UPDATE: &str = "computers now join with an approval: update Harness Manager on this computer, then try again";
+
+/// What versions up to 1.28 call for a code.
+async fn old_invite() -> Response { fail(StatusCode::GONE, UPDATE) }
+
+/// Six digits no live phone invite holds.
 fn fresh_code(db: &Connection, mut draw: impl FnMut() -> Result<u32, Response>) -> Result<String, Response> {
     let now = now_ms();
     loop {
         let c = format!("{:06}", draw()? % 1_000_000);
-        let taken = db.query_row("select exists(select 1 from invites where code = ?1 and used = 0 and expires_at > ?2) or exists(select 1 from phones where code = ?1 and token_hash is null and expires_at > ?2)",
+        let taken = db.query_row("select exists(select 1 from phones where code = ?1 and token_hash is null and expires_at > ?2)",
             params![c, now], |r| r.get::<_, bool>(0)).map_err(internal)?;
         if !taken { return Ok(c); }
     }
 }
 
 fn draw() -> Result<u32, Response> { getrandom::u32().map_err(internal) }
-
-async fn invite(State(hub): St, headers: HeaderMap) -> Reply {
-    hub.who(&headers)?;
-    let expires_at = now_ms() + INVITE_MS;
-    let db = hub.lock();
-    db.execute("delete from invites where expires_at < ?", [now_ms()]).map_err(internal)?;
-    let code = fresh_code(&db, draw)?;
-    db.execute("insert or replace into invites(code, expires_at, used) values(?, ?, 0)", params![code, expires_at]).map_err(internal)?;
-    Ok(Json(json!({"code": code, "expires_at": expires_at})).into_response())
-}
 
 async fn devices(State(hub): St, headers: HeaderMap) -> Reply {
     hub.who(&headers)?;
@@ -561,6 +561,23 @@ async fn delete_device(State(hub): St, headers: HeaderMap, Path(id): Path<String
     let _ = std::fs::remove_dir_all(hub.blobs(&id));
     drop(db);
     hub.emit("device", &id);
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The owner starts the hub over: every computer, phone and byte on it goes. The admin token only.
+async fn start_over(State(hub): St, headers: HeaderMap) -> Reply {
+    let Who::Admin = hub.who(&headers)? else { return Err(fail(StatusCode::FORBIDDEN, "the admin token is needed")) };
+    // before the database's lock: an approval takes the two in this order
+    door::shut(&hub);
+    let mut db = hub.lock();
+    let ids: Vec<String> = db.prepare("select id from devices").and_then(|mut st| st.query_map([], |r| r.get(0))?.collect()).map_err(internal)?;
+    let tx = db.transaction().map_err(internal)?;
+    for t in ["devices", "presence", "rendezvous", "vaults", "accounts", "chunks", "transcripts", "mail", "phones"] { tx.execute(&format!("delete from {t}"), []).map_err(internal)?; }
+    tx.commit().map_err(internal)?;
+    // under the lock, so nothing a computer sends after joining again is caught by it
+    std::fs::remove_dir_all(hub.cfg.data_dir.join("blobs")).and_then(|()| std::fs::create_dir_all(hub.cfg.data_dir.join("blobs"))).map_err(internal)?;
+    drop(db);
+    for id in ids { hub.emit("device", &id); }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

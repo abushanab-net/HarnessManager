@@ -86,8 +86,9 @@ pub(crate) fn unseal_copy(ctx: &Ctx, stored: Vec<u8>) -> Result<Vec<u8>> {
     match stored.strip_prefix(SEALED) {
         None => Ok(stored),
         Some(b) => {
-            let key = crate::sync::hub::ring_key(ctx).context("this copy is sealed with the ring key, which this computer does not hold: enter the recovery key on the Computers page")?;
-            crate::sync::hub::decrypt(&key, b, AAD).context("this copy does not open with this computer's ring key")
+            let now = crate::sync::hub::ring_key(ctx).context("this copy is sealed with the ring key, which this computer does not hold: enter the recovery key on the Computers page")?;
+            // sealed before the ring key changed: an earlier one opens it
+            crate::sync::hub::decrypt(&now, b, AAD).or_else(|e| crate::sync::hub::ring_keys(ctx).iter().skip(1).find_map(|k| crate::sync::hub::decrypt(k, b, AAD).ok()).ok_or(e)).context("this copy does not open with this computer's ring key")
         }
     }
 }
@@ -793,6 +794,11 @@ mod tests {
         // listed, readable, restorable with the key
         let tr = crate::service::transcript(&ctx, "claude-main", "old").unwrap();
         assert_eq!(tr.turns[0].prompt, "fix the build in old");
+        // and still after the ring key changed (a hub started over)
+        let first = crate::sync::hub::ring_show(&ctx).unwrap();
+        crate::sync::hub::ring_make(&ctx).unwrap();
+        assert_eq!(crate::service::transcript(&ctx, "claude-main", "old").unwrap().turns[0].prompt, "fix the build in old");
+        crate::sync::hub::ring_enter(&ctx, &first).unwrap();
         // another computer reading the folder: without the ring key the sealed sidecar lists nothing; with it, the session
         let shared = t.path().join("shared");
         std::fs::create_dir_all(shared.join("archive").join("this-computer")).unwrap();
@@ -815,6 +821,6 @@ mod tests {
         assert_eq!(crate::restore::run(&ctx, &crate::restore::Source::Zip(zip_path), false).unwrap()["transcripts"], 1);
         restore(&ctx, "claude-main", "old", None, false).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), original);
-        for c in [&ctx, &other] { let _ = crate::secrets::delete(&crate::sync::hub::ring_target(&c.settings.device_id)); }
+        for c in [&ctx, &other] { for t in crate::sync::hub::keys_of(c) { let _ = crate::secrets::delete(&t); } }
     }
 }

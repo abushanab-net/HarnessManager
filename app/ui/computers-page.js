@@ -7,7 +7,7 @@
 
 import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, loadState, patch, dialogOpen, keyStore, openMenu, asSaved } from './core.js';
 import { esc, dur, icon } from './lib.js';
-import { computersStatus, syncOn, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, hubLeave, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
+import { computersStatus, syncOn, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, hubLeave, hubStartOverDialog, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
 import { info, row, toggle } from './settings.js';
 import { crumbHead, plural, pill } from './parts.js';
 
@@ -179,7 +179,7 @@ function syncCard(c, s, ts) {
       ${way('sync-folder', folderOn, 'folder', 'A shared folder', info('way-folder', WAYS.folder), folderOn ? inUse : '',
         c.folder ? `<div class="pathv mono trunc" title="${esc(c.folder)}" data-testid="sync-folder-path">${esc(c.folder)}</div>` : '<div class="muted" data-testid="sync-folder-path">No folder chosen</div>',
         `<button class="btn sm" data-act="sync-folder-pick" data-testid="sync-folder-pick">${c.folder ? 'Change…' : 'Choose…'}</button>${folderOn ? dots('More actions: Stop syncing…', 'way-menu', 'data-way="folder"', 'sync-folder-menu') : ''}`)}
-      ${way('sync-hub', hubOn, 'shield', 'A hub you host', info('way-hub', `${WAYS.hub}<br><b>The recovery key</b> is the ring key that seals every chunk, presence report and transcript before it goes to the hub, so the hub stores what it cannot read. It is made on the first computer that joins the hub, kept in ${esc(keyStore())}, carried to paired computers with the pairing, and shown once: 8 groups of 4 letters and digits for your password manager. A computer that is not paired needs it typed in.`),
+      ${way('sync-hub', hubOn, 'shield', 'A hub you host', info('way-hub', `${WAYS.hub}<br><b>The recovery key</b> is the ring key that seals every chunk, presence report and transcript before it goes to the hub, so the hub stores what it cannot read. It is made on the first computer that joins the hub, kept in ${esc(keyStore())}, given to each computer you approve, and shown once: 8 groups of 4 letters and digits for your password manager. You need it only if you lose all your computers.`),
         hubOn ? (hub.ring ? inUse : `<span class="pill bad" title="This computer cannot read or write the hub. Enter the recovery key shown on the computer that first joined, or pair with it." data-testid="no-ring">${icon('alert', true)}No recovery key</span>`) : '',
         hubOn ? `<div class="row"><span class="pathv mono trunc" title="${esc(hub.url || '')}" data-testid="hub-url">${esc(hub.url || '')}</span><span class="muted" data-testid="hub-line">· ${plural(hub.devices || 0, 'computer')} · ${hub.ws ? 'live' : 'polling'}</span></div>` : hub.rejoin ? `<div class="b-warn" data-testid="hub-rejoin">${esc(hub.rejoin_text)}</div>` : hub.leave_owed ? `<div class="b-warn" data-testid="hub-leave-owed">${esc(hub.leave_owed)}</div>` : hub.joined ? `<div class="row"><span class="pathv mono trunc" title="${esc(hub.url || '')}" data-testid="hub-url">${esc(hub.url || '')}</span><span class="muted" data-testid="hub-line">· joined, not in use</span></div>` : '<div class="muted" data-testid="hub-url">Not joined</div>',
         `${!hubOn && hub.joined && !hub.rejoin ? '<button class="btn sm" data-act="hub-use" data-testid="hub-use">Use the hub</button>' : !hubOn ? '<button class="btn sm" data-act="hub-join" data-testid="hub-join">Join with a code…</button>' : hub.ring ? '<button class="btn sm" data-act="hub-invite" data-testid="hub-invite">Invite a computer…</button>' : '<button class="btn sm" data-act="ring-enter" data-testid="ring-enter">Enter the recovery key…</button>'}${hubOn || hub.ring || hub.rejoin ? dots('More actions: the recovery key, Leave…', 'way-menu', `data-way="hub" data-on="${hubOn ? 1 : ''}" data-ring="${hub.ring ? 1 : ''}" data-leave="${hubOn || hub.rejoin ? 1 : ''}"`, 'sync-hub-menu') : ''}`)}
@@ -221,6 +221,7 @@ action('way-menu', (el) => {
     ...(on && !ring ? [{ label: 'Invite a computer…', testid: 'hub-invite', run: inviteDialog }] : []),
     ...(ring ? [{ label: 'Show the recovery key…', testid: 'ring-show', run: ringShowAgain }, { label: 'Enter the recovery key…', testid: 'ring-enter', run: ringEnterDialog }] : []),
     // also with a token of unknown hub (an earlier version's): leaving says the hub still lists this computer
+    ...(on ? [{ label: 'Start the hub over…', testid: 'hub-start-over', danger: true, run: hubStartOverDialog }] : []),
     ...(leave ? [{ label: 'Leave the hub…', testid: 'hub-leave', danger: true, run: hubLeave }] : []),
   ]);
 });

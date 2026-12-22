@@ -36,6 +36,9 @@ struct AppState {
     /// Where the automatic install of a downloaded update stands (`watch_self_update`): null, or its state
     /// ("waiting" or "installing"), the version and why it waits.
     self_auto: Mutex<Value>,
+    /// Adding a computer through the hub: this one showing a code, or this one waiting for the approval.
+    hub_host: Mutex<Option<hrm_core::sync::door::Host>>,
+    hub_guest: Mutex<Option<hrm_core::sync::door::Guest>>,
 }
 
 /// Work the app is in the middle of: a background round, a change asked through the window. An automatic update
@@ -556,7 +559,7 @@ fn main() {
     let first = { let _l = ctx.lock_registry(); hrm_core::import::first_run(&ctx).ok().flatten().map(|r| serde_json::to_value(r).unwrap()) };
     // before the update check writes its record: the version that ran before this one is still in the last one
     if let Err(e) = hrm_core::selfupdate::remember_version(&ctx, env!("CARGO_PKG_VERSION")) { hrm_core::log::warn(&format!("what's new: {e:#}")); }
-    let state = Arc::new(AppState { ctx: Mutex::new(ctx), pages: Mutex::new(HashMap::new()), epoch: AtomicU64::new(0), first_run: Mutex::new(first), settings_mtime: Mutex::new(None), peers: std::sync::OnceLock::new(), self_auto: Mutex::new(Value::Null) });
+    let state = Arc::new(AppState { ctx: Mutex::new(ctx), pages: Mutex::new(HashMap::new()), epoch: AtomicU64::new(0), first_run: Mutex::new(first), settings_mtime: Mutex::new(None), peers: std::sync::OnceLock::new(), self_auto: Mutex::new(Value::Null), hub_host: Mutex::new(None), hub_guest: Mutex::new(None) });
     let mut builder = tauri::Builder::default();
     // one copy runs: opening it again (Start menu, a shortcut) shows the window the tray keeps. The tests' copy
     // skips this, so they can run while the installed app sits in the tray.
