@@ -376,6 +376,8 @@ impl journal::Source for Sealed<'_> {
 
     fn read(&self, origin: &str, file: &str) -> Result<Vec<u8>> { decrypt(self.key, &self.hub.get_bytes(&format!("/v1/chunk/{origin}/{file}"), journal::MAX_CHUNK_READ)?, &bound(origin, "chunk", file)) }
 
+    fn refills(&self, _: &str) -> Option<&'static str> { Some("hub") }
+
     /// `{<id>: {at, blob}}`, each blob sealed by its computer with the same ring.
     fn presence(&self) -> Result<Vec<(String, Value)>> {
         let Some(p) = self.hub.get_json("/v1/presence")? else { return Ok(vec![]) };

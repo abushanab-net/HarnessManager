@@ -291,7 +291,7 @@ pub fn pubkey_of(ctx: &Ctx, id: &str) -> Result<String> {
 
 /// Entries passed because the list read did not hold them, kept on the computer's row for its card: one range,
 /// widened by each hole passed in the same incarnation; one passed in another incarnation starts it anew.
-/// Nothing takes it off but forgetting the computer: what was passed is not read again.
+/// It is taken off by `refill`, once a source lists everything in it, or by forgetting the computer.
 fn note_gap(ctx: &Ctx, id: &str, inc: &str, from: i64, to: i64) -> Result<()> {
     ctx.db.with(|c| {
         let kept: Option<String> = c.query_row("select gap from peers where device_id=?", [id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten();
@@ -385,6 +385,9 @@ pub trait Source {
     fn presence(&self) -> Result<Vec<(String, Value)>>;
     /// The origin's key must be known before anything of it is taken; not in the folder, which is the owner's.
     fn needs_key(&self) -> bool { true }
+    /// A name for this source when it may hold entries of the origin that were passed (`refill`): the origin itself,
+    /// the folder, the hub. None for a relay, which keeps the newest part only.
+    fn refills(&self, _origin: &str) -> Option<&'static str> { None }
     /// Its presence is made as it is asked for, so it replaces what is held; a stored copy only when no older.
     fn live(&self) -> bool { false }
 }
@@ -402,8 +405,38 @@ pub fn pull(ctx: &Ctx, src: &dyn Source, origin: &str) -> Result<Option<(Value, 
     if inc != known && !inc.is_empty() { man = src.manifest(origin, &inc, cursor(&inc))?.context("the origin vanished")?; }
     if man["device"].is_object() { learn_device(ctx, origin, &man["device"])?; }
     if src.needs_key() && pubkey_of(ctx, origin)?.is_empty() { bail!("no key is known for {origin} yet; nothing of it is taken"); }
+    if let Some(whole) = refill(ctx, src, origin, man["incarnation"].as_str().unwrap_or(""))? { man = whole; }
     let applied = apply_manifest(ctx, origin, &man, &|file| src.read(origin, file))?;
     Ok(Some((man, applied)))
+}
+
+/// The entries of an origin that were passed (`note_gap`), when this source lists them all: the cursor goes back to
+/// just before them and the list from there is answered, so they and what follows are applied again in order, as
+/// they would have been. Applying an entry twice changes nothing, and applying old ones after new ones would.
+fn refill(ctx: &Ctx, src: &dyn Source, origin: &str, inc: &str) -> Result<Option<Value>> {
+    let Some(source) = src.refills(origin) else { return Ok(None) };
+    let gap: Option<String> = ctx.db.with(|c| Ok(c.query_row("select gap from peers where device_id=?", [origin], |r| r.get::<_, Option<String>>(0)).optional()?.flatten()))?;
+    let Some(gap) = gap.and_then(|g| serde_json::from_str::<Value>(&g).ok()).filter(|g| g["incarnation"].as_str() == Some(inc)) else { return Ok(None) };
+    let (Some(from), Some(to)) = (gap["from"].as_i64(), gap["to"].as_i64()) else { return Ok(None) };
+    // the list may be long, and what a hub dropped it never has again: each source is asked once an hour
+    let (tried, now) = (format!("journal:refill:{source}:{origin}"), now_ms());
+    if ctx.db.kv_get(&tried)?.and_then(|v| v.parse::<i64>().ok()).is_some_and(|at| now - at < 3_600_000) { return Ok(None); }
+    ctx.db.kv_set(&tried, &now.to_string())?;
+    let Some(man) = src.manifest(origin, inc, from - 1)?.filter(|m| m["incarnation"].as_str() == Some(inc)) else { return Ok(None) };
+    let mut spans: Vec<(i64, i64)> = man["chunks"].as_array().into_iter().flatten().map(|c| (c["from"].as_i64().unwrap_or(0), c["to"].as_i64().unwrap_or(0))).collect();
+    spans.sort();
+    let mut reached = from - 1;
+    for (a, b) in spans { if a <= reached + 1 { reached = reached.max(b); } }
+    if reached < to { return Ok(None); }
+    ctx.db.with(|c| {
+        let tx = c.transaction()?;
+        tx.execute("update cursors2 set seq=min(seq, ?3) where device_id=?1 and incarnation=?2", params![origin, inc, from - 1])?;
+        tx.execute("update peers set gap=null where device_id=?", [origin])?;
+        tx.commit()?;
+        Ok(())
+    })?;
+    crate::log::info(&format!("journal: entries {from} to {to} of {origin}, passed before, are there now; its journal is read again from them"));
+    Ok(Some(man))
 }
 
 /// `pull` through a paired computer or the hub, and what it brought kept on the origin's row. `Ok(false)` when
