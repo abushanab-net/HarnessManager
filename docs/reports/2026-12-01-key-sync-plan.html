@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Key sync plan, issue #3</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering plan read by the owner, then split into issues
+   IDEA a release checklist: verdict first, then the one route a key takes between computers
+   PICTURE the key's route: store on A, sealed snapshot, three transports, open and apply on B
+   COLOUR white, ink #0b0b10, signal green #00a862 leading, amber for "changed", red for "wrong"; night #07130d
+   TYPE Space Grotesk 500/700 display + Inter text, JetBrains Mono for paths
+   LAYOUT title and verdict across the top, route diagram full width beneath, then sections in one 1080px column */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e8f3ec);--mute:light-dark(#4a5550,#9fb3a8);--line:light-dark(#dfe6e2,#1f3328);--g:light-dark(#00a862,#2fd08a);--gs:light-dark(#eafaf2,#0d2419);--amber:light-dark(#b26a00,#f0b252);--as:light-dark(#fff4e0,#2a1f0c);--red:light-dark(#c62828,#ff7b72);--rs:light-dark(#fdecec,#2c1212);--panel:light-dark(#f6f8f7,#0c1c14)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(24px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1080px;margin:0 auto}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(30px,4.4vw,46px);font-weight:700;max-width:22ch}
+h2{font-size:26px;font-weight:700;margin:48px 0 14px;padding-top:20px;border-top:1px solid var(--line)}
+h3{font-size:18px;font-weight:500;margin:24px 0 8px}
+p{margin:0 0 12px;max-width:72ch}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13.5px;overflow-wrap:anywhere}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto;font-size:13.5px;line-height:1.5;margin:0 0 14px}
+a{color:var(--g)}
+.hero{background:var(--gs);border-bottom:1px solid var(--line)}
+.lede{font-size:18px;max-width:64ch;margin-top:14px}
+.tally{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:10px;margin-top:22px}
+.tally div{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.tally b{display:block;font:700 30px/1 "Space Grotesk",sans-serif}
+.tally span{font-size:14px;color:var(--mute)}
+.ok b{color:var(--g)}.chg b{color:var(--amber)}.bad b{color:var(--red)}
+.route{display:grid;grid-template-columns:minmax(0,1fr) 44px minmax(0,1.1fr) 44px minmax(0,1fr);align-items:stretch;margin-top:26px}
+.node{background:var(--bg);border:2px solid var(--ink);border-radius:10px;padding:14px 16px}
+.node h3{margin:0 0 8px;font-size:17px}
+.node ol{margin:0;padding-left:20px;font-size:14.5px}
+.node.mid{border-color:var(--g);background:var(--bg)}
+.lane{border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin-top:8px;font-size:14px}
+.lane b{font-weight:600}
+.arrow{display:flex;align-items:center;justify-content:center;color:var(--g);font:700 26px/1 "Space Grotesk",sans-serif}
+.cap{font-size:14px;color:var(--mute);margin-top:10px}
+.scroll{overflow-x:auto;margin:0 0 14px}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--line)}
+th{font-weight:600;background:var(--panel)}
+.tag{display:inline-block;font-size:12.5px;font-weight:600;padding:1px 8px;border-radius:99px;white-space:nowrap}
+.t-ok{background:var(--gs);color:var(--g)}.t-chg{background:var(--as);color:var(--amber)}.t-bad{background:var(--rs);color:var(--red)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.card h3{margin-top:0}
+.card ul,.card ol{margin:0;padding-left:20px}
+li{margin-bottom:4px}
+.issue{border-left:4px solid var(--g);padding:6px 0 6px 14px;margin-bottom:16px}
+.issue.skip{border-color:var(--line)}
+.small{font-size:14px;color:var(--mute)}
+@media(max-width:760px){.route{grid-template-columns:minmax(0,1fr)}.arrow{transform:rotate(90deg);height:36px}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{border:0;display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:8px}.stack td::before{content:attr(data-l);font-weight:600;color:var(--mute)}}
+</style>
+
+</head><body>
+<section class="band hero">
+<div class="wrap">
+<h1>Issue #3 still holds for keys. Logins should wait.</h1>
+<p class="lede">I checked the issue against <code>develop</code> at <code>b6fee17</code> (8 commits newer than the last local pull). The goal still makes sense, but the plan is out of date: phase 1 is already built, the proposed encryption would not work as written, and one kind of secret is missing. Below is the smallest design that works for account keys and router provider keys, and leaves room for logins and MCP values later.</p>
+<div class="tally">
+<div class="ok"><b>8</b><span>claims still true</span></div>
+<div class="chg"><b>5</b><span>out of date or incomplete</span></div>
+<div class="bad"><b>2</b><span>would fail as designed</span></div>
+<div><b>4</b><span>issues to file, plus 1 spike</span></div>
+</div>
+
+<div class="route" aria-label="How a key travels">
+<div class="node">
+<h3>Computer A, key sync on</h3>
+<ol>
+<li>The owner saves a key in Accounts or Router</li>
+<li>The key goes into the credential store, as it does today</li>
+<li><code>vault::note</code> raises the item's counter in <code>vault.bin</code>, sealed with the vault key</li>
+</ol>
+</div>
+<div class="arrow" aria-hidden="true">→</div>
+<div class="node mid">
+<h3>One sealed snapshot for each computer</h3>
+<div class="lane"><b>Direct connection:</b> <code>GET /v1/vault</code> over the pinned mTLS link</div>
+<div class="lane"><b>Hub:</b> one <code>vault/&lt;device&gt;</code> blob per computer, ciphertext only</div>
+<div class="lane"><b>Shared folder:</b> <code>&lt;folder&gt;/&lt;device&gt;/vault.bin</code>, sealed, so the folder sees no key</div>
+</div>
+<div class="arrow" aria-hidden="true">→</div>
+<div class="node">
+<h3>Computer B, key sync on</h3>
+<ol>
+<li>Opens it with the same vault key; AAD must match</li>
+<li>Merges per item: highest counter wins, device id breaks ties</li>
+<li>Writes new values into its own credential store; the router and adapters read them as usual</li>
+</ol>
+</div>
+</div>
+<p class="cap">Nothing that reads a key changes. The router and the Claude, Codex and Pi adapters already read from the credential store, at the next request or the next launch.</p>
+</div>
+</section>
+
+<main class="band">
+<div class="wrap">
+
+<h2>1. What I checked in the code</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Claim in the issue</th><th>Status</th><th>What the code shows</th></tr></thead>
+<tbody>
+<tr><td data-l="Claim">Keys and logins do not travel between computers</td><td data-l="Status"><span class="tag t-ok">True</span></td><td data-l="Code">No journal entry kind holds a secret. Backups also leave keys out (<code>backup.rs:2</code>).</td></tr>
+<tr><td data-l="Claim">The journal carries usage, session, quota and transcript entries</td><td data-l="Status"><span class="tag t-chg">Incomplete</span></td><td data-l="Code">It also carries <code>tag</code> and <code>tombstone</code> (<code>journal.rs:229-269</code>). This matters because an entry kind that older versions do not know stalls their history.</td></tr>
+<tr><td data-l="Claim">Shared account list through <code>registry_path</code></td><td data-l="Status"><span class="tag t-ok">True</span></td><td data-l="Code">Covered by e2e tests (<code>crates/cli/tests/e2e.rs:785</code>).</td></tr>
+<tr><td data-l="Claim">SPAKE2 pairing, then mutual TLS with pinned certificates</td><td data-l="Status"><span class="tag t-ok">True</span></td><td data-l="Code"><code>pairing.rs</code>, <code>client.rs</code>. Route handlers do not know which peer is calling, so they cannot authorize per request.</td></tr>
+<tr><td data-l="Claim">Hub blobs are sealed with ChaCha20-Poly1305 and bound to their origin</td><td data-l="Status"><span class="tag t-bad">Weaker than stated</span></td><td data-l="Code"><code>SEAL_BOUND = false</code>: <code>encrypt</code> ignores its AAD, and <code>decrypt</code> falls back to an empty AAD (<code>hub.rs:103-127</code>). Reusing them for secrets would not stop the hub from swapping one computer's blob for another's.</td></tr>
+<tr><td data-l="Claim">Encrypt key sync with a key derived from the ring key</td><td data-l="Status"><span class="tag t-bad">Fails for some setups</span></td><td data-l="Code"><code>ring_make</code> runs only when the first computer joins a hub as admin (<code>hub.rs:227</code>). Pairing passes the ring key on only if one already exists. Setups with only a direct connection or only a folder usually have no ring key. Also, every paired computer gets the ring key, so a computer that never opted in could still read the keys.</td></tr>
+<tr><td data-l="Claim">macOS and Linux have no credential store; <code>write</code> fails</td><td data-l="Status"><span class="tag t-chg">Done already</span></td><td data-l="Code">The <code>keyring</code> crate (Keychain, Secret Service) with a 0600 <code>secrets.json</code> fallback, <code>hrm secrets check</code>, and <code>read_moving</code> for the device key, ring key and hub token. Phase 1 can be closed.</td></tr>
+<tr><td data-l="Claim">Secret names: <code>key:</code>, <code>provider:</code>, device key, ring key, hub token</td><td data-l="Status"><span class="tag t-chg">Incomplete</span></td><td data-l="Code">MCP env and header values are also secrets (<code>secrets::mcp_target</code>). If the store refuses one, it is kept in plain text in <code>profiles.json</code>, which may be in a synced folder (<code>registry.rs:325-339</code>).</td></tr>
+<tr><td data-l="Claim">Login locations per tool (the table)</td><td data-l="Status"><span class="tag t-ok">True</span></td><td data-l="Code"><code>.credentials.json</code> (Claude; macOS checks <code>.claude.json</code>), <code>auth.json</code> (Codex, OpenCode, Pi), <code>agent.db</code> (Oh My Pi), <code>HarnessManager:agy:&lt;account&gt;</code>.</td></tr>
+<tr><td data-l="Claim">Antigravity saved login swaps in at start</td><td data-l="Status"><span class="tag t-ok">True, Windows only</span></td><td data-l="Code"><code>can_swap()</code> is <code>cfg!(windows)</code> (<code>agy.rs:26</code>).</td></tr>
+<tr><td data-l="Claim">Rotate the ring key when forgetting a computer</td><td data-l="Status"><span class="tag t-chg">Does not exist</span></td><td data-l="Code">There is no rotation code. <code>peer::forget</code> deletes the peer row and its cache, nothing more. The hub can already delete a device and its token (<code>hub/src/lib.rs:289</code>).</td></tr>
+<tr><td data-l="Claim">Plan reference <code>docs/plans/across-computers/PLAN.md</code></td><td data-l="Status"><span class="tag t-chg">Gone</span></td><td data-l="Code">Only <code>docs/architecture.md</code> remains, with a Secrets section at line 133. Update the link.</td></tr>
+<tr><td data-l="Claim">Three transports, and the folder is not encrypted</td><td data-l="Status"><span class="tag t-ok">True</span></td><td data-l="Code"><code>folder.rs:3</code>. The direct connection is a separate switch that can run alongside any mode.</td></tr>
+<tr><td data-l="Claim">Two-computer test harnesses exist</td><td data-l="Status"><span class="tag t-ok">True, with a trap</span></td><td data-l="Code">Both fixtures give every simulated computer the same <code>HRM_CRED_PREFIX</code> (<code>peer/tests.rs:27</code>, <code>hub_tests.rs:218</code>). A test would see B "receive" A's key with no transfer at all.</td></tr>
+<tr><td data-l="Claim">Accounts are identified by account id</td><td data-l="Status"><span class="tag t-ok">True</span></td><td data-l="Code"><code>Profile.name</code> never changes and is the credential name; renaming only changes <code>label</code>. Renames therefore keep the key.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>2. Design decisions</h2>
+<div class="cols">
+<div class="card"><h3>A sealed snapshot, not a journal entry</h3>
+<p>Journal chunks are append-only. They are mirrored in plain text to the folder and cached by relays, so a key written there could never be removed, and older versions would stop on the unknown entry kind. Instead, each computer keeps one <code>vault.bin</code> that it replaces as a whole and publishes in its own slot. That way no computer overwrites another's changes.</p></div>
+<div class="card"><h3>Its own vault key, set up when the owner turns sync on</h3>
+<p>A random 160-bit key kept in the credential store under <code>HarnessManager:vault-key:&lt;device&gt;</code>. It reuses the ring key code as is: <code>ring_make</code>, <code>ring_enter</code> and the 8×4 recovery format, with a different credential name. Turning sync on is the opt-in: the first computer creates the key, and each other computer asks the owner to type it. It works whether or not the computer has a ring key.</p></div>
+<div class="card"><h3>Ciphertext for any paired computer, readable only with the key</h3>
+<p>Every transport carries the same sealed bytes. A paired computer without the vault key gets nothing useful from <code>/v1/vault</code>, so the routes need no per-request checks (the listener cannot know the caller anyway). For the same reason the shared folder can carry it too, which answers open question 5.</p></div>
+<div class="card"><h3>Counters, not clocks</h3>
+<p>Each item has a counter <code>n</code>. A local change sets it to one more than the highest it has seen. The higher <code>(n, device id)</code> wins, so clock skew does not matter and the merge gives the same result in any order. Deleted keys stay as <code>null</code> markers indefinitely (a few bytes each), so a computer that was offline still sees the deletion.</p></div>
+<div class="card"><h3>Strict AAD from the start</h3>
+<p>The vault calls <code>seal</code> directly, with AAD <code>hrm-vault\n1\n&lt;publisher&gt;\n&lt;kid&gt;</code>, and opens without the empty-AAD fallback. The hub's <code>SEAL_BOUND</code> migration stays as it is.</p></div>
+<div class="card"><h3>Applied the same way as a local edit</h3>
+<p>Incoming values go through <code>secrets::set_key</code> or <code>delete</code> on <code>key_target</code> or <code>provider_target</code>, and are not recorded as new local edits. A key for an account or provider this computer does not have yet waits in <code>vault.bin</code> and is applied once that account or provider shows up through the shared list.</p></div>
+</div>
+
+<h3>Snapshot format (plain text before sealing)</h3>
+<pre>{ "v": 1,
+  "kid": "3f9a1c0e",                       // first 8 hex of sha256(vault key): spots a mismatched key
+  "items": {
+    "key:work":           { "n": 7, "by": "dev-A", "at": 1764590000000, "val": "sk-ant-…" },
+    "provider:openrouter": { "n": 3, "by": "dev-B", "at": 1764500000000, "val": null }   // deleted
+  } }
+blob on the wire = kid (8 bytes) ++ nonce (12) ++ ChaCha20-Poly1305(json, aad)</pre>
+<p class="small">The <code>key:</code> and <code>provider:</code> prefixes are an allowlist. Adding <code>mcp:</code> or <code>login:</code> later is one entry there plus an apply function. <code>at</code> is only for display.</p>
+
+<h3>Flows</h3>
+<div class="cols">
+<div class="card"><h3>Turn on</h3><ol><li>Settings &gt; Computers &gt; Sync keys, or <code>hrm computers keys on</code></li><li>If no other computer has a vault yet, make the key and show the recovery form once. Otherwise ask for it.</li><li>Seed <code>vault.bin</code> with the keys this computer holds now (as seen, never as deletions)</li><li>Set <code>sync_keys = true</code></li></ol></div>
+<div class="card"><h3>Each sync round</h3><ol><li>After the journal round, run <code>vault::round</code>; its errors are logged and never fail the round</li><li>Publish this computer's sealed snapshot to every transport it uses</li><li>Fetch the others', open, merge, save</li><li>Apply items whose <code>n</code> is above <code>kv vault:applied:&lt;item&gt;</code></li></ol></div>
+<div class="card"><h3>Turn off, or a computer is lost</h3><ol><li><b>Off:</b> stop publishing, fetching and applying. Installed keys stay. <code>vault.bin</code> is deleted, and the vault key stays so sync can be turned back on.</li><li><b>Lost:</b> <code>keys rotate</code> makes a new key and re-seals. The other computers show "the vault key changed: enter the new one". Together with forgetting the peer and removing it from the hub, this stops future keys from reaching it.</li><li>Show every item in the snapshot as possibly exposed, including deleted ones, so the owner can revoke them at the provider.</li></ol></div>
+</div>
+
+<h2>3. Where the change goes</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>File</th><th>Change</th></tr></thead>
+<tbody>
+<tr><td data-l="File"><code>crates/core/src/sync/vault.rs</code> (new, ~220 lines)</td><td data-l="Change">Snapshot type, <code>merge</code>, <code>seal</code> and <code>open</code> with strict AAD, <code>note</code>, <code>round</code>, <code>apply</code>, <code>status</code>, <code>rotate</code>. One unit test module.</td></tr>
+<tr><td data-l="File"><code>crates/core/src/sync/hub.rs</code></td><td data-l="Change">Make <code>seal</code> <code>pub(crate)</code>. Make the seed helpers (<code>ring_seed</code>, <code>store_seed</code>, <code>ring_make</code>, <code>ring_enter</code>) take the credential name, so the vault key reuses them. Add a <code>vault/&lt;device&gt;</code> put and get next to presence.</td></tr>
+<tr><td data-l="File"><code>crates/hub/src/lib.rs</code></td><td data-l="Change">Accept and serve <code>vault/&lt;device&gt;</code> if the server has a path allowlist; the owning device's token writes it.</td></tr>
+<tr><td data-l="File"><code>sync/peer/listener.rs</code>, <code>client.rs</code></td><td data-l="Change">A sixth route, <code>GET /v1/vault</code>, returns this computer's sealed snapshot. <code>pull_all</code> fetches it from each directly reached peer. Relayed peers are skipped.</td></tr>
+<tr><td data-l="File"><code>sync/folder.rs</code></td><td data-l="Change">Write <code>&lt;folder&gt;/&lt;me&gt;/vault.bin</code> and read the others'.</td></tr>
+<tr><td data-l="File"><code>journal.rs:485-497</code></td><td data-l="Change">Call <code>vault::round(ctx)</code> after the journal round when <code>sync_keys</code> is on.</td></tr>
+<tr><td data-l="File"><code>service.rs:286, 311, 380, 1236, 1248</code>; <code>import.rs:66</code>; CLI <code>key delete</code></td><td data-l="Change">One <code>vault::note(ctx, target, Some(v) | None)</code> after each successful store write or delete. It does nothing when sync is off.</td></tr>
+<tr><td data-l="File">Settings, <code>journal::set</code>, <code>backup.rs:507</code></td><td data-l="Change"><code>sync_keys: bool</code>, off by default. A restored backup keeps this computer's current value and never turns sync on by itself.</td></tr>
+<tr><td data-l="File"><code>app/src-tauri</code> <code>computers_set</code>, <code>app/ui</code> Computers page</td><td data-l="Change">One toggle, the recovery key prompt, and a status line: last applied, items waiting, errors (without values).</td></tr>
+<tr><td data-l="File"><code>crates/cli/src/main.rs</code></td><td data-l="Change"><code>hrm computers keys on|off|status|show|rotate</code>.</td></tr>
+<tr><td data-l="File"><code>docs/architecture.md</code>, README</td><td data-l="Change">What travels, how it is sealed, how to revoke, and that revoking always ends at the provider.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>4. Edge cases and the behaviour each needs</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Scenario</th><th>Expected behaviour</th></tr></thead>
+<tbody>
+<tr><td data-l="Scenario">Same key edited on A and B while apart</td><td data-l="Behaviour">Both end up with the higher <code>(n, device)</code> on the next round, whatever order the snapshots arrive in.</td></tr>
+<tr><td data-l="Scenario">Clocks wrong by hours</td><td data-l="Behaviour">No effect: the counter decides, and <code>at</code> is only shown.</td></tr>
+<tr><td data-l="Scenario">Key deleted on A while B is offline for weeks</td><td data-l="Behaviour">The deletion marker is kept indefinitely. When B comes back it deletes its copy, and an old snapshot replayed later cannot undo that.</td></tr>
+<tr><td data-l="Scenario">Account removed, then re-created with the same name</td><td data-l="Behaviour">Removing it writes a deletion marker. The new key gets a higher <code>n</code>, and the old value never comes back on its own.</td></tr>
+<tr><td data-l="Scenario">Account label changed</td><td data-l="Behaviour">Nothing to do: the credential name uses the account id, which does not change.</td></tr>
+<tr><td data-l="Scenario">Key arrives before its account reaches the shared list</td><td data-l="Behaviour">It waits in <code>vault.bin</code> and is applied once the account exists. Status shows "1 waiting".</td></tr>
+<tr><td data-l="Scenario">Sync on for A, off for B</td><td data-l="Behaviour">B neither fetches nor applies. Without the vault key, B could not open the snapshot anyway.</td></tr>
+<tr><td data-l="Scenario">Paired computer that never turned sync on</td><td data-l="Behaviour">It can fetch the bytes and cannot open them. This is the boundary the ring key could not provide.</td></tr>
+<tr><td data-l="Scenario">Relayed peer (reached through another computer)</td><td data-l="Behaviour">Never asked directly. It still gets keys if it has sync on and the vault key, through the hub or folder, or through any computer it is paired with.</td></tr>
+<tr><td data-l="Scenario">Different vault keys (<code>kid</code> mismatch)</td><td data-l="Behaviour">Nothing is merged or overwritten. Status shows "this computer's vault key differs from &lt;computer&gt;'s: enter the current one". The journal keeps syncing.</td></tr>
+<tr><td data-l="Scenario">Hub swaps A's blob into B's slot</td><td data-l="Behaviour">Opening fails because the AAD binds the publisher. The blob is rejected and logged.</td></tr>
+<tr><td data-l="Scenario">Hub operator reads storage</td><td data-l="Behaviour">Ciphertext only. Device ids and blob sizes remain visible, as they already are.</td></tr>
+<tr><td data-l="Scenario">Receiver's store locked or unreachable</td><td data-l="Behaviour"><code>secrets.rs</code> already falls back to the private file once per process. If a write still fails, the item stays waiting with a redacted error and is retried next round without advancing <code>applied</code>.</td></tr>
+<tr><td data-l="Scenario">Deleted while the Keychain or Secret Service is unavailable</td><td data-l="Behaviour">There is a known gap at <code>secrets.rs:288</code>: the store's copy comes back. The vault's deletion marker is applied again each round, so the key is deleted again once the store is reachable.</td></tr>
+<tr><td data-l="Scenario">Very long key (Windows credential limit is 2,560 bytes)</td><td data-l="Behaviour">The store's error is shown as "too long to store here". The item is not dropped from the vault.</td></tr>
+<tr><td data-l="Scenario">Local store read fails while publishing</td><td data-l="Behaviour">Values come from <code>vault.bin</code>, not from reading the store, so a failed read never becomes a deletion.</td></tr>
+<tr><td data-l="Scenario">Crash halfway through applying</td><td data-l="Behaviour"><code>applied</code> is written after each item, so the next round redoes only what was unfinished. Applying is idempotent.</td></tr>
+<tr><td data-l="Scenario">Computer stolen</td><td data-l="Behaviour">Rotate the vault key, forget the peer, and remove it from the hub. The other computers re-enter the new key. List every item it could have held. The keys it already has are revoked at the provider.</td></tr>
+<tr><td data-l="Scenario">Backup restored on a new computer</td><td data-l="Behaviour">Backups never contain keys or <code>vault.bin</code>. Sync stays off until the owner turns it on and types the vault key.</td></tr>
+<tr><td data-l="Scenario">Older Harness Manager on one computer</td><td data-l="Behaviour">It ignores <code>/v1/vault</code> and the extra files, and the journal is unchanged, so nothing breaks.</td></tr>
+<tr><td data-l="Scenario">Keychain asks for permission on every read</td><td data-l="Behaviour">The vault reads the store only to seed when sync is turned on, and writes only on change. This still needs checking with a signed build (open question 4).</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>5. Gaps in the issue's plan</h2>
+<div class="cols">
+<div class="card"><ul>
+<li>Phase 1 is already built; the issue should say so and close it.</li>
+<li>Using the ring key leaves out setups without a hub, and gives every paired computer the keys whether or not it opted in.</li>
+<li>Reusing <code>encrypt</code> and <code>decrypt</code> means no AAD binding at all for now.</li>
+<li>"Rotate the ring key" depends on code that does not exist. Rotating a vault key is smaller and does not touch history sync.</li>
+</ul></div>
+<div class="card"><ul>
+<li>"Newest one wins" by time breaks under clock skew; use counters.</li>
+<li>No answer for keys that arrive before their account does.</li>
+<li>No rule for backup restore, older versions, or crashes during apply.</li>
+<li>MCP values are left out, and the plain-text fallback in <code>profiles.json</code> is a separate bug to fix on its own.</li>
+<li>Tests would pass falsely because of the shared credential prefix.</li>
+</ul></div>
+</div>
+
+<h2>6. How to split the work</h2>
+<div class="issue"><h3>Issue A: vault core</h3><p><code>vault.rs</code> (snapshot, merge, strict seal and open, note, apply), seed helpers that take a credential name, the <code>sync_keys</code> setting, and the <code>note</code> calls. <b>Done when</b> unit tests show merge gives the same result in any order, deletions survive old snapshots, swapped-AAD blobs are rejected, mismatched <code>kid</code>s are rejected, and failed reads never become deletions.</p></div>
+<div class="issue"><h3>Issue B: carry it</h3><p>The <code>/v1/vault</code> route and fetch, the hub slot (plus the server route if needed), the folder file, and the call from the journal round. <b>Done when</b> a two-computer test with a separate credential store per computer (run B as the e2e CLI child process with its own <code>HRM_CRED_PREFIX</code>) checks that B does not have the key, then syncs, then that B has it, over each of the three transports. Hub storage is checked to hold ciphertext only.</p></div>
+<div class="issue"><h3>Issue C: control and recovery</h3><p>Computers page toggle, the recovery prompt, status, the CLI <code>keys</code> commands, <code>rotate</code> plus the "possibly exposed" list, the backup restore rule, docs. <b>Done when</b> turning sync off stops all traffic within one round, and after a rotation an old-key computer receives nothing new.</p></div>
+<div class="issue"><h3>Issue D (separate bug): MCP values in plain text</h3><p>When the store refuses an MCP value and <code>registry_path</code> points at a shared folder, warn and do not save. Do this before MCP values ever join the vault.</p></div>
+<div class="issue skip"><h3>Keep as a spike: logins (phase 0 and phase 3)</h3><p>Keep the experiments, add no product code. Each computer keeps signing in through the shared account list. A one-time "send login" still copies a refresh token and cannot stop two computers from renewing against each other. Decide per tool once the renewal tests and a review of each provider's terms are done. The <code>login:</code> prefix is left free for that.</p></div>
+
+<h2>7. What Codex (gpt-6.2-astra) added, and where I went another way</h2>
+<div class="cols">
+<div class="card"><h3>Taken from Codex</h3><ul>
+<li>The <code>SEAL_BOUND</code> finding and strict AAD</li>
+<li>A separate vault key, set up when the owner turns sync on, instead of the ring key</li>
+<li>A slot per computer, merged by counter, with deletion markers kept</li>
+<li>Do not use the journal (outbox, folder mirror, relay caches, older versions)</li>
+<li>The shared credential prefix in the test fixtures</li>
+<li>Backup restore must not turn sync on</li>
+<li>Drop logins for now</li>
+</ul></div>
+<div class="card"><h3>Where I went another way, and why</h3><ul>
+<li><b>No per-request authorization on <code>/v1/vault</code>.</b> Codex wanted the route to check the caller each time. The snapshot is sealed with the vault key, so any paired computer can fetch it and only one with the key can read it. That avoids giving the listener a caller identity.</li>
+<li><b>The folder carries the vault.</b> Codex left the folder out. A sealed blob with a random key is safe in a cloud folder, and setups with only a folder have no other route.</li>
+<li><b>Fewer "pending" states.</b> Applying is idempotent from <code>vault.bin</code> plus a per-item <code>applied</code> counter, instead of a separate intent queue.</li>
+</ul></div>
+</div>
+<p class="small">Not done: no tests were run, no signed-build Keychain prompt check, no live OAuth renewal experiments. I did not check the hub server's path allowlist line by line. The design is a plan until issue A's tests exist.</p>
+
+</div>
+</main>
+</body></html>

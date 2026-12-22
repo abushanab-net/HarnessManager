@@ -1,0 +1,8 @@
+[[workload]]
+name = "projects-page"
+run = ["target/release/examples/projects_page.exe", "7"]
+warmup = 1
+timeout = "300s"
+
+[checks]
+build = ["cargo", "build", "--release", "-p", "hrm-core", "--example", "projects_page"]
