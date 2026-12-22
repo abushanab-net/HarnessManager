@@ -452,6 +452,7 @@ svg.a-track rect { fill: var(--ac); }
 .pc-s { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line-default); min-width: 0; }
 .pc-s .t { display: block; font-weight: 600; color: var(--ink-primary); text-decoration: none; }
 .pc-s .t:hover { text-decoration: underline; color: var(--ac-ink); }
+.pc-s .a-reason { max-width: 160px; font-size: var(--fs-small); color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pc-s .sub { display: block; font-size: var(--fs-tiny); color: var(--ink-secondary); }
 .pc-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pc-foot > .btn { flex: none; }

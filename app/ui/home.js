@@ -9,10 +9,10 @@ import { S, pinsOf, call, view, render, attempt, loadState, action, acctName, sh
 import { esc, fmt, hm, dur, when, toolIcon, brandMark, icon, blockCells } from './lib.js';
 import { accountViews, metricsOf, fmtDuration, fmtAbsoluteReset, money, TOOL, w5of, wkof, showUsed } from './accounts.js';
 import { creditText, freshCredits, freshReset, resetHint, modelName, lockOf, acctState as stateOf, limitMeter, resetChip, weekWin, resetLane, laneAxis, resetAt } from './limits.js';
-import { computersStatus, syncOn, computers, nameOf, scope, setScope, scopeOf, scopeName, scopeItems } from './computers.js';
+import { computersStatus, syncOn, computers, nameOf, isRemote, scope, setScope, scopeOf, scopeName, scopeItems } from './computers.js';
 import { plural, askBody } from './parts.js';
 import { resumeData, canResume, reasonShort } from './resume.js';
-import { sendAnswer } from './sessions.js';
+import { sendAnswer, sessionHash } from './sessions.js';
 import { pinBtn as pinOf, pinMark as markOf, shelfHtml } from './shelf.js';
 
 const RANGES = [['today', 0], ['7d', 168], ['30d', 720], ['all', 24 * 400]], RANGE_LABEL = { today: 'Today', '7d': '7 d', '30d': '30 d', all: 'All' };
@@ -222,7 +222,6 @@ const lastPart = (dir) => (dir || '').split(/[\\/]/).filter(Boolean).pop() || ''
 /** "Today 18:02" inside a sentence: "today 18:02". */
 const lowerDay = (t) => t.replace(/^(Today|Yesterday)/, (w) => w.toLowerCase());
 /** The address of a session's page; one from another computer names that computer. */
-const sessionHref = (s, remote) => '#session?' + new URLSearchParams({ profile: s.profile, id: s.id, ...(remote ? { device: s.device } : {}) });
 /** The head of Today: the greeting as the page's h1, ONE status sentence under it (markup; `say` is the same in plain
  * words, for the hover when the line is cut), and the totals at the right. */
 const hello = (status, say, figs = '') => `<header class="page-head td-hello" data-testid="page-head"><div class="grow"><h1 class="title" data-testid="page-title">${greeting()}</h1><div class="status trunc" title="${esc(say)}" data-testid="page-status">${status}</div></div>${figs ? `<div class="actions">${figs}</div>` : ''}</header>`;
@@ -416,10 +415,10 @@ function draw(sheet) {
 
   // ---- Pick up where you left off: the latest sessions that ended; one from another computer says which and resumes here
   const endRow = (s) => {
-    const remote = !!(pcs && pcs.this && s.device && s.device !== pcs.this.id), dev = s.device_name || nameOf(pcs, s.device);
+    const remote = isRemote(s, pcs), dev = s.device_name || nameOf(pcs, s.device);
     const act = remote ? (canResume(s.resumable) ? `<button type="button" class="btn sm tonal" data-act="resume-here" data-s="${resumeData(s)}" data-testid="resume-here-${esc(s.id)}">${icon('play', true)}Resume here</button>` : `<span class="td-reason trunc" title="${esc(s.resumable || '')}" data-testid="reason-${esc(s.id)}">${esc(reasonShort(s.resumable) || 'on ' + dev)}</span>`)
       : `<button type="button" class="btn sm tonal" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" title="Resume in a terminal here" data-testid="resume-${esc(s.id)}">${icon('play', true)}Resume</button>`;
-    return `<li class="td-row" data-key="end-${esc(s.device || '')}-${esc(s.profile)}-${esc(s.id)}" data-testid="end-row">${toolIcon(s.harness, 18)}<div class="td-main"><a class="td-t trunc" href="${esc(sessionHref(s, remote))}" title="${esc(s.title || 'Untitled session')}">${esc(s.title || 'Untitled session')}</a><span class="s trunc">${s.cwd ? pinMark(s.project_key) : ''}${esc(s.cwd ? s.project_name || lastPart(s.cwd) : 'No folder')}, ${esc(acctName(s.profile))}${remote ? `, on ${esc(dev)}` : ''}${s.failed ? `, ${plural(s.failed, 'failed command')}` : ''}${s.messages ? `, ${plural(s.messages, 'message')}` : ''}</span></div>
+    return `<li class="td-row" data-key="end-${esc(s.device || '')}-${esc(s.profile)}-${esc(s.id)}" data-testid="end-row">${toolIcon(s.harness, 18)}<div class="td-main"><a class="td-t trunc" href="${esc(sessionHash(s, pcs))}" title="${esc(s.title || 'Untitled session')}">${esc(s.title || 'Untitled session')}</a><span class="s trunc">${s.cwd ? pinMark(s.project_key) : ''}${esc(s.cwd ? s.project_name || lastPart(s.cwd) : 'No folder')}, ${esc(acctName(s.profile))}${remote ? `, on ${esc(dev)}` : ''}${s.failed ? `, ${plural(s.failed, 'failed command')}` : ''}${s.messages ? `, ${plural(s.messages, 'message')}` : ''}</span></div>
       <span class="td-st"><span class="pill" title="${esc(when(s.last_active_at))}">${icon('check', true)}Ended ${esc(lowerDay(when(s.last_active_at)))}</span></span>${pinBtn(s.cwd ? s.project_key : '', s.project_name || lastPart(s.cwd))}${act}</li>`;
   };
   const pickUp = `<section class="td-sec" data-key="recent" data-testid="pick-up" aria-label="Pick up where you left off"><header><h2>Pick up where you left off</h2><span class="cnt trunc">Resume opens the session in a terminal here</span></header>
