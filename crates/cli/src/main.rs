@@ -42,6 +42,8 @@ enum Cmd {
         #[arg(long)] api_key: bool,
         /// Send this profile through the local router using a route
         #[arg(long)] route: Option<String>,
+        /// Use a saved provider (its id); name more than one to have backups, tried in this order
+        #[arg(long, conflicts_with_all = ["route", "api_key"])] connection: Vec<String>,
         #[arg(long)] email: Option<String>,
         #[arg(long)] base_url: Option<String>,
         #[arg(long)] model: Option<String>,
@@ -438,7 +440,9 @@ enum PromptCmd {
 enum ProviderCmd {
     List { #[command(flatten)] j: Json },
     /// Add an endpoint; the key is prompted (or HRM_API_KEY). It is tried first, as the app does, and not saved when it fails; --no-test skips that
-    Add { id: String, #[arg(long)] base_url: String, #[arg(long, default_value = "anthropic")] format: String, #[arg(long, value_delimiter = ',')] models: Vec<String>, #[arg(long)] name: Option<String>, #[arg(long)] no_test: bool },
+    Add { id: String, #[arg(long)] base_url: String, #[arg(long, default_value = "anthropic")] format: String, #[arg(long, value_delimiter = ',')] models: Vec<String>, #[arg(long)] name: Option<String>, #[arg(long)] no_test: bool,
+        /// A server of your own that takes no key: none is asked for
+        #[arg(long)] no_key: bool },
     /// Ask a saved provider for a few tokens, to see that its address, key and first model work
     Test { id: String },
     Remove { id: String },
@@ -745,10 +749,10 @@ fn real_main(cli: Cli) -> Result<i32> {
             println!("  tokens 7d  {}  ({} sessions)", fmt_tokens(v.tokens_7d), v.sessions_7d);
             for r in &v.running { println!("  open       pid {} {}", r.pid, r.cwd.clone().unwrap_or_default()); }
         }
-        Cmd::Add { name, harness: h, api_key, route, email, base_url, model, intro, no_login, j } => {
-            let kind = if route.is_some() { Kind::Routed } else if api_key { Kind::ApiKey } else { Kind::Subscription };
+        Cmd::Add { name, harness: h, api_key, route, connection, email, base_url, model, intro, no_login, j } => {
+            let kind = if route.is_some() || !connection.is_empty() { Kind::Routed } else if api_key { Kind::ApiKey } else { Kind::Subscription };
             let key = if kind == Kind::ApiKey { Some(secret_input("API key: ")?) } else { None };
-            let v = service::add_profile(&ctx, AddRequest { name: name.clone(), harness: h, kind, email, api_key: key, base_url, model, route, intro, main: false })?;
+            let v = service::add_profile(&ctx, AddRequest { name: name.clone(), harness: h, kind, email, api_key: key, base_url, model, route, connections: connection, new_connections: vec![], intro, main: false })?;
             if j.json { print_json(&v)?; } else { println!("Added {} ({}) at {}", v.name, v.harness_label, v.home); }
             if kind == Kind::Subscription && !no_login {
                 return login(&ctx, &name);
@@ -967,13 +971,13 @@ fn real_main(cli: Cli) -> Result<i32> {
                         println!("{:<16} {:<10} {}  [{}]  preset: hrm provider add {} --base-url {} --format {} --models {}", p.id, p.format, p.base_url, p.models.join(", "), p.id, p.base_url, p.format, p.models.join(","));
                     }
                 }
-                ProviderCmd::Add { id, base_url, format, models, name, no_test } => {
+                ProviderCmd::Add { id, base_url, format, models, name, no_test, no_key } => {
                     // checked before the key is asked for
                     service::provider_check(&id, &format, &base_url)?;
-                    let key = secret_input(&format!("Key for {id}: "))?;
-                    let p = Provider { name: name.unwrap_or_else(|| id.clone()), id: id.clone(), base_url, format, models };
-                    if !no_test { println!("{}", service::provider_test(&p, Some(&key)).context("not added (add --no-test to save it anyway)")?); }
-                    service::provider_add(&ctx, p, Some(&key))?;
+                    let key = if no_key { None } else { Some(secret_input(&format!("Key for {id}: "))?) };
+                    let p = Provider { name: name.unwrap_or_else(|| id.clone()), id: id.clone(), base_url, format, models, no_key };
+                    if !no_test { println!("{}", service::provider_test(&p, key.as_deref()).context("not added (add --no-test to save it anyway)")?); }
+                    service::provider_add(&ctx, p, key.as_deref())?;
                     println!("Added provider {id}");
                 }
                 ProviderCmd::Test { id } => {
@@ -994,7 +998,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                     for r in &reg.routes { println!("{:<16} {:<10} {}", r.id, r.mode, r.providers.join(" → ")); }
                 }
                 RouteCmd::Add { id, mode, providers, default } => {
-                    service::route_add(&ctx, Route { id: id.clone(), mode, providers, default_provider: default })?;
+                    service::route_add(&ctx, Route { id: id.clone(), mode, providers, default_provider: default, auto: false })?;
                     println!("Added route {id}");
                 }
                 RouteCmd::Remove { id } => { service::route_remove(&ctx, &id)?; println!("Removed route {id}"); }

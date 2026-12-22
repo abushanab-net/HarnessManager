@@ -423,7 +423,7 @@ mod tests {
         super::Agy.prepare_login(&ctx).unwrap();
         assert!(super::Agy.finish_login(&ctx, &acct("agy-main", true)).unwrap() && !super::Agy.unowned(&ctx));
         super::Agy.check_switch(&ctx, &acct("agy-main", true)).unwrap();
-        let add = crate::service::add_profile(&ctx, crate::service::AddRequest { name: "second".into(), harness: "agy".into(), kind: Kind::Subscription, email: None, api_key: None, base_url: None, model: None, route: None, intro: None, main: false });
+        let add = crate::service::add_profile(&ctx, crate::service::AddRequest { name: "second".into(), harness: "agy".into(), kind: Kind::Subscription, email: None, api_key: None, base_url: None, model: None, route: None, connections: vec![], new_connections: vec![], intro: None, main: false });
         assert!(add.err().unwrap().to_string().contains("on Windows only"));
         assert!(ctx.registry().unwrap().profiles.is_empty());
     }

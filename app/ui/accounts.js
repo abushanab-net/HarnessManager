@@ -1,15 +1,16 @@
 // Accounts: one card per tool with a row per account; Account detail with its four tabs;
-// Add account with sign-in; Start in a folder; the account menu. A click on a row selects the account and shows it in the
+// Start in a folder (Add account and the sign-in are add-account.js's); the account menu. A click on a row selects the account and shows it in the
 // pane at the right (pane.js; zone 3 of docs/project-review-2026-11/mockups/b-accounts.html). The account adapter, the one
 // eligibility rule and the tray popup's lines are limits.js's (the Overview and the popup share them);
 // their names are still exported here.
 
 import { S, call, view, go, toast, attempt, mutate, changed, acctName, refreshText, shownTools, listedTools, openDialog, closeDialog, dlgHead, openMenu, action, loadState, render, pickFolder, saveFile, patch, keyStore, rectOf, windowSize, confirmDialog } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells } from './lib.js';
-import { TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft, weekWin, resetLane, resetAt, laneAxis } from './limits.js';
+import { routeText, TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft, weekWin, resetLane, resetAt, laneAxis } from './limits.js';
 import './sessions.js'; // nothing of it is used here: kept so the window's modules still load in the order they did
 import { syncOn, nameOf, scopeOf, scopeName, scopeItems } from './computers.js';
 import { pageHead, detailHead, seg, plural } from './parts.js';
+import { signIn, introFields, introOf, INTRO_NOTE, INTRO_TOOLS } from './add-account.js';
 import { paneOf, selected, paneOpen, rowAttrs, paneHtml, patchPane, drawWithPane } from './pane.js';
 
 // the names other modules import from here, as before limits.js held them
@@ -319,7 +320,7 @@ function draw(sheet) {
   const chip = (v, label, n, testid, name = '') => `<button type="button" class="${acctTool === v ? 'on' : ''}" aria-pressed="${acctTool === v}" data-act="acct-tool" data-v="${v}" ${name ? `title="${esc(name)}" aria-label="${esc(name)}: ${n}"` : ''} data-testid="${testid}">${label} <span class="n">${n}</span></button>`;
   const c = { best, now, used, pcs, sel, paned, m, today: (id) => (au.today ? (id in au.today ? au.today[id] : 0) : null), st };
   drawWithPane(sheet, `<div class="page-body a-accounts">
-    ${pageHead('accounts', status, `<div class="seg a-tools ${brief ? 'brief' : ''}" role="group" aria-label="Tool" data-testid="tool-filter">${chip('', 'All', accts.length, 'chip-all')}${tools.map((h) => chip(h.id, `${toolIcon(h.id, 16)}<span class="lbl">${esc(h.label)}</span>`, accts.filter((a) => a.tool === h.id).length, 'chip-' + h.id, h.label)).join('')}</div>${first && !paned ? `<button class="btn" data-act="start-in-folder" data-name="${esc(first.id)}" title="Start ${esc(first.name)} in a folder you pick, with its options" data-testid="start-best">${icon('folder')}<span class="lbl">Start in a folder…</span></button>` : ''}${paned ? '' : `<a class="btn" href="#library?tab=routes" title="Providers and their API keys, routes, and the local router (in Library)" aria-label="API keys &amp; routing" data-testid="open-routing">${icon('key')}<span class="lbl">API keys &amp; routing</span></a>`}<button class="btn tonal" data-act="add-account" data-testid="add-account">${icon('plus')}Add account</button>`)}
+    ${pageHead('accounts', status, `<div class="seg a-tools ${brief ? 'brief' : ''}" role="group" aria-label="Tool" data-testid="tool-filter">${chip('', 'All', accts.length, 'chip-all')}${tools.map((h) => chip(h.id, `${toolIcon(h.id, 16)}<span class="lbl">${esc(h.label)}</span>`, accts.filter((a) => a.tool === h.id).length, 'chip-' + h.id, h.label)).join('')}</div>${first && !paned ? `<button class="btn" data-act="start-in-folder" data-name="${esc(first.id)}" title="Start ${esc(first.name)} in a folder you pick, with its options" data-testid="start-best">${icon('folder')}<span class="lbl">Start in a folder…</span></button>` : ''}${paned ? '' : `<a class="btn" href="#library?tab=routes" title="Providers and their API keys, routes, and the local router (in Library)" aria-label="Connections" data-testid="open-routing">${icon('key')}<span class="lbl">Connections</span></a>`}<button class="btn tonal" data-act="add-account" data-testid="add-account">${icon('plus')}Add account</button>`)}
     ${syncBanners(st)}<section class="card a-table ${paned ? 'paned' : ''}" aria-label="Accounts, by tool" data-testid="accounts-table">
       <div class="acct-cols" data-testid="acct-cols"><span>Account</span><span>Limits, <span ${used ? 'data-testid="used-note"' : ''}>% ${used ? 'used' : 'left'}</span>: week, model, 5 h</span>${paned ? '' : '<span class="a-rs-h">Week resets</span>'}<span>What to expect</span>${paned ? '' : `<span class="a-order"><span class="b-sr">Action. </span>${seg('Order', [['tool', 'By tool'], ['reset', 'Soonest']], acctOrder, (v) => `data-act="acct-order" data-v="${v}" title="${v === 'tool' ? 'Group the accounts by tool' : 'Every account by its next weekly reset'}" data-testid="order-${v}"`)}</span>`}</div>
       ${acctOrder === 'reset' && !paned ? soonest(shown, c) : groups.map((h) => {
@@ -569,6 +570,7 @@ view('account', async (sheet, params) => {
     body = `<div class="account-settings"><section class="panel-card"><h2 class="panel-title">Profile settings</h2>${row(field('pf-label', 'Name', p.label, 'text', `placeholder="${esc(name)}" maxlength="60" data-testid="rename-input"`), 'save-label', 'Save', 'rename-save')}<span class="muted">How this account is shown. Its folder and the command line keep the id <span class="mono">${esc(name)}</span>.</span>
         ${row(field('pf-email', 'Expected email', p.expected_email || '', 'email'), 'save-email')}<span class="muted">Checked after each login, so you notice a wrong account.</span></section>
       ${p.kind === 'api_key' ? `<section class="panel-card"><h2 class="panel-title">API key</h2>${row(field('pf-key', 'New API key', '', 'password', 'placeholder="Paste a new key"'), 'save-key', 'Replace key')}<span class="muted">Kept in ${esc(keyStore())}, never in the account list.</span>${row(field('pf-url', 'Base URL', p.base_url || '') + field('pf-model', 'Model', p.model || ''), 'save-endpoint')}<span class="muted">Leave empty to use the vendor's own API and default model.</span></section>` : ''}
+      ${p.kind === 'routed' ? `<section class="panel-card"><h2 class="panel-title">Connection</h2><span>${esc(routeText(p))} · <a class="td-lnk" href="#library?tab=routes">Library › Connections</a></span>${row(field('pf-model', 'Model', p.model || '', 'text', 'data-testid="pf-model"'), 'save-endpoint')}<span class="muted">The model the tool asks for. Empty: the first one the connection lists, or the tool's own.</span></section>` : ''}
       ${p.kind === 'routed' ? `<section class="panel-card"><h2 class="panel-title">Daily spend cap</h2>${row(field('pf-cap', 'Cap in USD', p.daily_cap_usd ?? '', 'number', 'min="0" step="0.5" placeholder="no cap" data-testid="cap-input"'), 'save-cap', 'Save', 'cap-save')}<span class="muted">The most the router spends for this account in a day, at API list prices. At the cap it stops answering for it until midnight. Empty: no cap.</span></section>` : ''}
       ${p.kind !== 'subscription' && INTRO_TOOLS.includes(p.harness) ? `<section class="panel-card"><h2 class="panel-title">How the tool names itself</h2>${row(introFields('pf-intro', p.intro), 'save-intro', 'Save', 'intro-save')}<span class="muted">${esc(INTRO_NOTE)}</span></section>` : ''}
       ${p.harness === 'claude' && p.kind === 'subscription' ? `<section class="panel-card"><h2 class="panel-title">Remote Control</h2><span>${p.remote_control ? 'On: Claude Code starts with Remote Control.' : 'Off.'}</span><span class="muted">Adds <span class="mono">--remote-control</span> at every start, so the session can also be followed and answered in Anthropic's Claude app.</span><div><button class="btn-secondary" data-act="set-remote-control" data-name="${esc(name)}" data-on="${p.remote_control ? '' : '1'}" data-testid="remote-control">${p.remote_control ? 'Turn off' : 'Turn on'}</button></div></section>` : ''}
@@ -687,7 +689,7 @@ action('save-key', (el) => {
   attempt(() => call('set_key', { name: el.dataset.name, key }), 'Key replaced').then(() => (document.getElementById('pf-key').value = ''));
 });
 action('save-intro', (el) => { const intro = introOf('pf-intro'); if (intro === undefined) return toast('Type the replacement line first.', true); mutate(() => call('update', { name: el.dataset.name, intro }), 'Saved'); });
-action('save-endpoint', (el) => mutate(() => call('update', { name: el.dataset.name, base_url: document.getElementById('pf-url').value, model: document.getElementById('pf-model').value }), 'Saved'));
+action('save-endpoint', (el) => mutate(() => call('update', { name: el.dataset.name, base_url: document.getElementById('pf-url')?.value, model: document.getElementById('pf-model').value }), 'Saved'));
 /** Remove an account: from the list's or the account's ⋯ menu, or its Settings tab. */
 function removeAccount(name, main) {
   const shown = acctName(name);
@@ -740,7 +742,7 @@ action('account-menu', (el) => {
     { html: mi('settings', 'Edit'), testid: 'am-edit', run: () => go('account', { name, tab: 'settings' }) },
     ...(syncHere() ? [{ html: mi('refresh', shareOf(name).shared ? 'Stop sharing with my other computers' : 'Share with my other computers'), testid: 'am-share', run: () => setShared(name, !shareOf(name).shared) }] : []),
     { html: mi('folder', 'Open folder'), testid: 'am-open', run: () => call('open_folder', { path: el.dataset.home }) },
-    ...(sub && !needsLogin ? [{ html: mi('key', 'Log in again'), testid: 'am-login', run: () => startLogin(name) }] : []),
+    ...(sub && !needsLogin ? [{ html: mi('key', 'Log in again'), testid: 'am-login', run: () => signIn(name) }] : []),
     ...(p.kind === 'routed' ? [{ html: mi('coin', 'Daily spend cap…'), testid: 'am-cap', run: () => fieldDialog('Daily spend cap of ' + (p.label || name), `<label for="fd-in">Cap in USD</label><input id="fd-in" type="number" min="0" step="0.5" value="${esc(p.daily_cap_usd ?? '')}" placeholder="no cap" data-testid="fd-in">`,
       'The most the router spends for this account in a day, at API list prices. At the cap it stops answering for it until midnight. Empty: no cap.', (v) => call('set_cap', { name, cap: v === '' ? null : +v })) }] : []),
     ...(p.harness === 'claude' && !p.main ? [{ html: mi('undo', 'Sync from the main profile'), testid: 'am-sync', run: () => mutate(() => call('sync', {}), 'Accounts are in step') }] : []),
@@ -754,137 +756,8 @@ action('account-menu', (el) => {
   const [, H] = windowSize();
   m.style.top = (r.bottom + 4 + m.offsetHeight > H - 8 ? Math.max(8, r.top - 4 - m.offsetHeight) : r.bottom + 4) + 'px';
 });
-action('login', (el) => startLogin(el.dataset.name));
-// a new dialog starts from a Claude Code subscription, not from the last one's choices
-action('add-account', () => { add.harness = 'claude'; add.kind = 'subscription'; addDialog(); });
-action('add-account-for', (el) => { add.harness = el.dataset.h; add.kind = 'subscription'; addDialog(); });
 action('limits-refresh', (el) => refreshLimits((S.state.profiles || []).find((x) => x.name === el.dataset.name) || {}));
 action('refresh-now', refreshNow);
-
-// ---------- add account ----------
-const add = { harness: 'claude', kind: 'subscription' };
-const PREFIX = { claude: '.claude-', codex: '.codex-', opencode: '.opencode-', agy: '.agy-', pi: '.pi-', omp: '.omp-', copilot: '.copilot-', dsh: '.dsh-' };
-// The line a tool names itself with: null keeps the tool's own, '' removes it, a text replaces it (Claude Code and Codex, through the router).
-const INTRO_TOOLS = ['claude', 'codex'];
-const introFields = (id, intro, mode = intro == null ? 'keep' : intro === '' ? 'remove' : 'replace') => { return `<div class="form-field"><label for="${id}-mode">Opening line</label><select id="${id}-mode" data-testid="${id}-mode">${[['keep', "The tool's own"], ['remove', 'Removed'], ['replace', 'Replaced with']].map(([k, l]) => `<option value="${k}" ${k === mode ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div class="form-field"><label for="${id}">Replacement</label><input id="${id}" value="${esc(intro || '')}" placeholder="You are a coding assistant." data-testid="${id}"></div>`; };
-// undefined: "Replaced with" and nothing typed
-const introOf = (id) => { const m = document.getElementById(id + '-mode'), t = (document.getElementById(id)?.value || '').trim(); return !m || m.value === 'keep' ? null : m.value === 'remove' ? '' : t || undefined; };
-const INTRO_NOTE = `Claude Code and Codex open every request with a line that names them ("You are Claude Code, …"). Removed or replaced, the tool's own ids leave the request too: the billing line, the device and session ids. The request then goes through the local router.`;
-
-const KIND_TEXT = { subscription: { claude: 'Pro, Max, Team or Enterprise. You sign in in the browser.', codex: 'ChatGPT Plus, Pro or Team. You sign in in the browser.', opencode: 'OpenCode signs in to its providers in a terminal.', agy: 'Google sign-in. Antigravity keeps one login at a time; Start swaps it.', pi: 'Pi signs in to a provider with /login inside the tool.', omp: 'Oh My Pi signs in to a provider with /login inside the tool.', copilot: 'A GitHub account with Copilot. You sign in in the browser.', dsh: 'DeepSeek Harness keeps its own model keys: add them in its Settings › Models, which Start opens.' }, api_key: 'Pay per use. The key is kept in {store}.', routed: 'Sent through the local router to a route of providers.' };
-const supports = (h) => [['subscription', 'Subscription', true], ['api_key', 'API key', !!h.caps.api_key], ['routed', 'Routed', !!h.caps.routable]];
-
-function addDialog() {
-  const hs = shownTools(S.state), h = hs.find((x) => x.id === add.harness) || hs[0];
-  const kinds = supports(h);
-  if (!kinds.find((k) => k[0] === add.kind && k[2])) add.kind = 'subscription';
-  const keep = (id) => { const e = document.getElementById(id); return e ? e.value : ''; };
-  const v = { name: keep('ad-name'), email: keep('ad-email'), key: keep('ad-key'), url: keep('ad-url'), model: keep('ad-model'), route: keep('ad-route') };
-  const routes = S.state.routes || [], prefix = PREFIX[h.id] || '.' + h.id + '-';
-  const cliOf = (v) => `hrm add ${v.name || '<name>'}${h.id !== 'claude' ? ' --harness ' + h.id : ''}${add.kind === 'api_key' ? ' --api-key' : ''}${add.kind === 'routed' ? ' --route ' + (v.route || '<route>') : ''}${v.email ? ' --email ' + v.email : ''}`;
-  const version = (id) => (S.appVersions || {})[id];
-  openDialog(`${dlgHead('Add account')}
-    <div class="form-field"><label>Tool</label><div class="tool-pick-grid" role="group" aria-label="Tool">${hs.map((t) => `<button type="button" class="tool-pick-card ${t.id === h.id ? 'active' : ''}" aria-pressed="${t.id === h.id}" data-act="add-tool" data-h="${t.id}" data-testid="add-tool-${t.id}"><div class="tool-pick-head"><span class="tool-pick-name">${toolIcon(t.id, 14)} ${esc(t.label)}</span><span class="plan-pill">${t.installed ? (version(t.id) ? 'v' + esc(version(t.id)) : 'Installed') : 'Prepare'}</span></div><div class="tool-pick-sup">Supports: <b>${supports(t).filter((k) => k[2]).map((k) => k[1]).join(' · ')}</b></div></button>`).join('')}</div></div>
-    <div class="form-field"><label>Account kind for ${esc(h.label)}</label><div class="kind-pick-grid" role="group" aria-label="Account kind">${kinds.map(([k, l, ok]) => `<button type="button" class="kind-pick-card ${k === add.kind ? 'active' : ''} ${ok ? '' : 'disabled'}" aria-pressed="${k === add.kind}" data-act="add-kind" data-kind="${k}" ${ok ? '' : 'disabled'} data-testid="kind-${k}"><div class="kind-pick-head"><b>${l}</b><span class="plan-pill ${ok ? 'ac' : 'neg'}">${ok ? 'Supported ✓' : 'Unsupported'}</span></div><div class="tool-pick-sup">${ok ? esc(k === 'subscription' ? KIND_TEXT.subscription[h.id] || 'Sign in with the tool.' : KIND_TEXT[k].replace('{store}', esc(keyStore()))) : `${esc(h.label)} takes ${k === 'api_key' ? 'no API key' : 'no route'}.`}</div></button>`).join('')}</div></div>
-    <div class="form-2col"><div class="form-field"><label for="ad-name">Name <span class="opt">(creates folder <span class="mono folder-preview" id="ad-folder">~\\${esc(prefix)}${esc(v.name || '<name>')}</span>)</span></label><input id="ad-name" value="${esc(v.name)}" placeholder="work-design" data-testid="add-name"></div>
-      ${add.kind === 'subscription' ? `<div class="form-field"><label for="ad-email">Expected email <span class="opt">(optional · checked after sign-in)</span></label><input id="ad-email" type="email" value="${esc(v.email)}" placeholder="you@company.com" data-testid="add-email"></div>` : add.kind === 'api_key' ? `<div class="form-field"><label for="ad-key">API key</label><input id="ad-key" type="password" value="${esc(v.key)}" placeholder="sk-…" data-testid="add-key"></div>`
-        : `<div class="form-field"><label for="ad-route">Route</label>${routes.length ? `<select id="ad-route" data-testid="add-route">${routes.map((r) => `<option ${r.id === v.route ? 'selected' : ''}>${esc(r.id)}</option>`).join('')}</select>` : '<span class="muted">No routes yet. Add a provider and a route under <a href="#library?tab=routes" data-testid="add-route-link">API keys &amp; routing</a>.</span>'}</div>`}</div>
-    ${add.kind !== 'subscription' ? `<div class="form-2col">${add.kind === 'api_key' ? `<div class="form-field"><label for="ad-url">Endpoint <span class="opt">(optional)</span></label><input id="ad-url" value="${esc(v.url)}" placeholder="The vendor's own API when empty"></div>` : ''}<div class="form-field"><label for="ad-model">Model <span class="opt">(optional)</span></label><input id="ad-model" value="${esc(v.model)}" placeholder="${add.kind === 'routed' ? 'e.g. hm-openrouter--z-ai/glm-5' : 'The vendor default when empty'}"></div></div>${INTRO_TOOLS.includes(h.id) ? `<div class="form-2col" title="${esc(INTRO_NOTE)}">${introFields('ad-intro', keep('ad-intro'), keep('ad-intro-mode') || 'keep')}</div>` : ''}` : ''}
-    ${h.id === 'claude' && add.kind === 'subscription' ? `<div class="sync-facts-grid"><div><b class="ac">Kept in sync from the main profile</b><span>CLAUDE.md, rules, skills, plugins and MCP servers</span></div><div><b>Its own</b><span>Login, history and usage, so each account's numbers stay separate</span></div></div>` : ''}
-    <div class="cli-box"><span class="lbl">CLI equivalent</span><code class="mono clibox" id="ad-cli" data-testid="add-cli">${esc(cliOf(v))}</code></div>
-    <div class="modal-foot"><span><span class="kbd">Tab</span> next field · <span class="kbd">Esc</span> cancel</span><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="ad-create" data-testid="add-create">${add.kind === 'subscription' ? 'Create and log in' : 'Create'}</button></span></div>`, { label: 'Add account' });
-  const card = document.querySelector('.modal-card');
-  card.addEventListener('input', () => {
-    document.getElementById('ad-folder').textContent = '~\\' + prefix + (keep('ad-name') || '<name>');
-    document.getElementById('ad-cli').textContent = cliOf({ name: keep('ad-name'), email: keep('ad-email'), route: keep('ad-route') });
-  });
-  document.getElementById('ad-name').focus();
-  // validation stays inside the dialog, in its own strip; the page's notice bar is not for this
-  const fail = (msg, id) => { card.querySelector('.notice-bar')?.remove(); card.querySelector('.modal-head').insertAdjacentHTML('afterend', `<div class="notice-bar warn" role="alert">${esc(msg)}</div>`); document.getElementById(id).focus(); };
-  document.getElementById('ad-create').onclick = async () => {
-    const name = document.getElementById('ad-name').value.trim();
-    if (!/^[a-z0-9_-]+$/i.test(name)) return fail('Use a name of letters, numbers, hyphens or underscores.', 'ad-name');
-    if (add.kind === 'api_key' && !keep('ad-key').trim()) return fail('Paste the API key first.', 'ad-key');
-    const intro = add.kind === 'subscription' ? null : introOf('ad-intro');
-    if (intro === undefined) return fail('Type the replacement line first.', 'ad-intro');
-    const req = { name, harness: add.harness, kind: add.kind, email: keep('ad-email') || null, api_key: keep('ad-key') || null, base_url: keep('ad-url') || null, model: keep('ad-model') || null, route: keep('ad-route') || null, intro };
-    const created = await attempt(() => call('add', req));
-    if (!created) return;
-    closeDialog();
-    await changed();
-    if (add.kind !== 'subscription') return toast(`Added ${req.name}`);
-    startLogin(req.name);
-  };
-}
-action('add-tool', (el) => { add.harness = el.dataset.h; addDialog(); });
-action('add-kind', (el) => { if (!el.disabled) { add.kind = el.dataset.kind; addDialog(); } });
-
-/** Sign in: Claude in the dialog (link plus pasted code); other tools in a terminal window. */
-async function startLogin(name) {
-  const p = (S.state.profiles || []).find((x) => x.name === name) || { harness: add.harness };
-  if (p.harness !== 'claude') {
-    if (!(await attempt(() => call('login_terminal', { name })))) return;
-    // the dialog watches the account's login every 2 s and says when the terminal's sign-in has landed
-    const before = JSON.stringify(p.identity || null);
-    const body = (msg, ok) => `${dlgHead('Sign in ' + acctName(name))}<div class="dlg-text ${ok ? 'ok' : ''}" data-testid="login-status">${msg}</div>
-      <div class="modal-foot"><span class="acts"><button class="${ok ? 'btn-primary' : 'btn-secondary'}" data-act="login-done" data-testid="login-done">${ok ? 'Done' : 'Close'}</button></span></div>`;
-    let timer;
-    openDialog(body('A terminal window opened with the sign-in. Finish it there; this dialog follows along.', false), { onClose: () => clearInterval(timer), size: 'sm', label: 'Sign in' });
-    timer = setInterval(async () => {
-      const st = await call('state').catch(() => null);
-      const now = st && st.profiles.find((x) => x.name === name);
-      if (!now || JSON.stringify(now.identity) === before || !now.identity.logged_in) return;
-      clearInterval(timer);
-      st.first_run ||= S.state.first_run; // this read is not the loader's: the first-run report stays
-      S.state = st;
-      const dlg = document.querySelector('.modal-card');
-      if (dlg) dlg.innerHTML = body(`Signed in${now.identity.email ? ' as ' + esc(now.identity.email) : ''}.`, true);
-    }, 2000);
-    return;
-  }
-  const flow = await attempt(() => call('login_start', { name }));
-  if (!flow) return;
-  let timer, drawn;
-  const draw = (st) => {
-    const dlg = document.querySelector('.modal-card');
-    if (!dlg) return;
-    // the poll answers every second: the dialog is built again only when what it shows has changed
-    const now = JSON.stringify([st.state, st.message, st.url, st.email_mismatch]);
-    if (now === drawn) return;
-    drawn = now;
-    dlg.innerHTML = `${dlgHead('Sign in ' + acctName(name))}
-      <div class="notice-bar ${st.state === 'failed' || (st.state === 'done' && st.email_mismatch) ? 'warn' : ''}" role="status" data-testid="login-status">${esc(st.message)}</div>
-      ${st.url && st.state === 'waiting' ? `<div class="form-field"><label>Link</label><div><button class="btn-secondary" id="lg-open">Open the sign-in page</button></div><span class="url mono">${esc(st.url)}</span></div>
-        <div class="form-field"><label for="lg-code">Code or callback URL</label><div class="field-row"><input id="lg-code" placeholder="Paste the code or callback URL" data-testid="login-code"><button class="btn-secondary" id="lg-send" data-testid="login-send">Send</button></div></div>` : ''}
-      <div class="modal-foot"><span class="acts">${st.state === 'waiting' ? `<button class="btn-secondary" id="lg-cancel">Cancel sign-in</button>` : `<button class="btn-primary" data-act="login-done" data-testid="login-done">Done</button>`}</span></div>`;
-    const o = document.getElementById('lg-open');
-    if (o) o.onclick = () => call('open_url', { url: st.url });
-    const send = document.getElementById('lg-send');
-    if (send) send.onclick = () => attempt(() => call('login_submit', { id: flow.id, code: document.getElementById('lg-code').value }), 'Code sent');
-    const c = document.getElementById('lg-cancel');
-    if (c) c.onclick = () => closeDialog();
-    // a redraw takes the focused button away with it: the focus stays in the dialog (on Done once it is there)
-    if (!dlg.contains(document.activeElement)) (dlg.querySelector('#lg-code, [data-act=login-done], #lg-cancel') || dlg).focus({ preventScroll: true });
-  };
-  // closed in any way (Cancel, X, Escape, outside click, Done): stop the sign-in process and forget the flow
-  let closed = false;
-  openDialog('', { onClose: () => { closed = true; clearInterval(timer); call('login_cancel', { id: flow.id }).catch(() => {}); }, size: 'sm', label: 'Sign in' });
-  draw(flow);
-  document.getElementById('lg-code')?.focus();
-  timer = setInterval(async () => {
-    try {
-      const st = await call('login_poll', { id: flow.id });
-      if (closed) return;
-      if (st.state !== 'waiting') clearInterval(timer);
-      const typing = document.activeElement && document.activeElement.id === 'lg-code';
-      if (!typing || st.state !== 'waiting') draw(st);
-    } catch (e) {
-      clearInterval(timer);
-      if (!closed) draw({ state: 'failed', message: 'Could not check the sign-in: ' + String(e).replace(/^Error: /, '') });
-    }
-  }, 1000);
-}
-action('login-done', () => { closeDialog(); changed(); });
 
 // ---------- account sync (sync/accounts.rs): which accounts this computer shares, and the ones others offer ----------
 // The owner picks the accounts to share; another computer is offered them and brings the ones it wants. Logins and keys

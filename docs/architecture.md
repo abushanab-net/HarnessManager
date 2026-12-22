@@ -278,7 +278,9 @@ router as a provider named `hrm` through `-c` overrides at launch; nothing is wr
 
 An API-key account of Claude Code or Codex with a base URL of its own, or with an intro setting, goes through
 the router by itself, as the route `~` (`Profile::own_route`): its endpoint and its key, no provider or route
-to set up. A plain vendor key still goes straight to the vendor. The intro setting (`Profile::intro`, `hrm add
+to set up. A plain vendor key still goes straight to the vendor. Add account saves a key or a server as a provider (a
+"connection" in the window) and gives the account a route of its own (`Route::auto`), all in one save of the list; that
+route is not listed and goes with the account. `Provider::no_key` marks a server that takes no key. The intro setting (`Profile::intro`, `hrm add
 --intro`) removes or replaces the line the tool names itself with ("You are Claude Code, ..."), and with it
 the tool's own ids leave the request: Claude Code's billing line, `metadata` and `claude-code-*` beta, Codex's
 `client_metadata` (`convert::scrub`). The rest of the instructions stays; the tool's own headers were never
@@ -437,7 +439,7 @@ one running (`selfupdate::since`), and the window shows them once.
 `app/ui/`, plain JavaScript modules with no build step and no framework.
 
 - `index.html` loads `app.js`, which imports one module per page: `home.js` (Today), `sessions.js`,
-  `projects.js` (the list of projects, a view of Sessions), `accounts.js` (Accounts and Usage), `computers-page.js`, `mcp.js`, `skills.js`, `prompts.js`, `routing.js`,
+  `projects.js` (the list of projects, a view of Sessions), `accounts.js` (Accounts and Usage), `add-account.js` (Add account's three steps and the sign-in), `computers-page.js`, `mcp.js`, `skills.js`, `prompts.js`, `routing.js`,
   `apps.js`, `cli.js`, `settings.js`; plus `computers.js` (the top bar's computer switcher and the pairing, hub and recovery-key
   dialogs), `guide.js` (the page tour), `restore.js` and `resume.js` (their dialogs), `palette.js` (the command
   palette on `Ctrl K`) `shelf.js` (the pinned projects shelf of Today and Sessions) and `pane.js` (the detail pane of Accounts;
