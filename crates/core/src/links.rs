@@ -135,7 +135,7 @@ pub(crate) fn put_yours(ctx: &Ctx, child: &str, parent: &str) -> Result<()> {
     let (device, journal) = (ctx.db.device.clone(), ctx.db.journal);
     ctx.db.with(|c| {
         let tx = c.transaction()?;
-        let at: i64 = tx.query_row("select max(?1, coalesce((select at + 1 from session_link where child = ?2 and source = 'you'), 0))", params![now_ms(), child], |r| r.get(0))?;
+        let at: i64 = tx.query_row("select max(?1, coalesce((select min(at, ?3) + 1 from session_link where child = ?2 and source = 'you'), 0))", params![now_ms(), child, crate::journal::LATEST], |r| r.get(0))?;
         tx.execute("insert or replace into session_link(child, parent, kind, source, at, device) values(?, ?, 'manual', 'you', ?, ?)", params![child, parent, at, device])?;
         if journal { crate::journal::record_at(&tx, at, "link", child, &serde_json::json!({"parent": parent}))?; }
         tx.commit()?;

@@ -255,9 +255,14 @@ fn tag_newer(tx: &Connection, kind: &str, key: &str, ts: i64, device: &str) -> R
     Ok(tx.execute("insert into tag_times values(?1, ?2, ?3, ?4) on conflict(kind, key) do update set ts = ?3, device = ?4 where ?3 > ts or (?3 = ts and ?4 > device)", params![kind, key, ts, device])? > 0)
 }
 
+/// The latest time a change is taken to have (the year 2100), the same on every computer so that they agree. A change
+/// made after another carries its time plus one, and past the largest number there would be none.
+pub(crate) const LATEST: i64 = 4_102_444_800_000;
+
 /// One entry of another computer's (`device`) journal into this database, on the computer `here`. `Ok(false)`:
 /// its kind is one this version does not know (a newer version wrote it), and nothing was done.
 fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::ProjectAlias], e: &Entry) -> Result<bool> {
+    let at = e.ts.min(LATEST);
     match e.op.as_str() {
         "usage" => {
             let r: UsageRow = serde_json::from_value(e.data.clone()).context("usage entry")?;
@@ -283,7 +288,7 @@ fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::
         "tag" => {
             let (kind, key) = e.key.split_once('/').context("tag key")?;
             if !matches!(kind, "session" | "project") { bail!("tag kind {kind}"); }
-            if !tag_newer(tx, kind, key, e.ts, device)? { return Ok(true); }
+            if !tag_newer(tx, kind, key, at, device)? { return Ok(true); }
             tx.execute("delete from tags where kind=? and key=?", [kind, key])?;
             for t in e.data["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str()) {
                 tx.execute("insert or ignore into tags values(?,?,?)", [kind, key, t])?;
@@ -292,7 +297,7 @@ fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::
         // never a usage row: what was spent was spent; and of the sessions, only that computer's own
         "tombstone" => match e.key.split_once('/').context("tombstone key")? {
             ("session", k) => { tx.execute("delete from sessions where key=? and device=?", [k, device])?; }
-            ("tag", k) => { let (kind, key) = k.split_once('/').context("tag key")?; if tag_newer(tx, kind, key, e.ts, device)? { tx.execute("delete from tags where kind=? and key=?", [kind, key])?; } }
+            ("tag", k) => { let (kind, key) = k.split_once('/').context("tag key")?; if tag_newer(tx, kind, key, at, device)? { tx.execute("delete from tags where kind=? and key=?", [kind, key])?; } }
             ("transcript", k) => crate::sync::transcripts::tombstone(tx, device, k)?,
             _ => return Ok(false),
         },
@@ -302,7 +307,7 @@ fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::
         "link" => {
             let parent = e.data["parent"].as_str().context("link entry")?;
             if !session_key_ok(&e.key) || !(parent.is_empty() || session_key_ok(parent)) { bail!("link entry with names that cannot be used here"); }
-            crate::links::apply_journal(tx, device, &e.key, parent, e.ts)?;
+            crate::links::apply_journal(tx, device, &e.key, parent, at)?;
         }
         _ => return Ok(false),
     }
@@ -1721,6 +1726,27 @@ mod tests {
         assert_eq!(keys_of(&ctx, "transcripts"), Vec::<String>::new());
         merge_from(&ctx, "peer-9", &[tr("transcripts/claude/work/s1.jsonl.zst")]);
         assert_eq!(keys_of(&ctx, "transcripts"), ["claude/work/s1"]);
+    }
+
+    #[test]
+    fn a_change_dated_at_the_end_of_time_does_not_lock_the_item_it_names() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        let (child, parent) = ("claude/work/s1", "claude/work/top");
+        let late = |seq: i64, op: &str, key: &str, data: Value| json!({"seq": seq, "ts": i64::MAX, "op": op, "key": key, "data": data});
+        let entries = [late(1, "link", child, json!({"parent": parent})), late(2, "tag", "session/work/s1", json!({"tags": ["theirs"]}))];
+        assert_eq!(merge_from(&ctx, "peer-1", &entries), 2);
+        assert_eq!(ctx.db.tags_of("session").unwrap()["work/s1"], ["theirs"]);
+        let mine = || {
+            ctx.db.tag_set("session", "work/s1", &["mine".into()]).unwrap();
+            crate::links::put_yours(&ctx, child, "").unwrap();
+            assert_eq!(ctx.db.tags_of("session").unwrap()["work/s1"], ["mine"]);
+            ctx.db.with(|c| Ok(c.query_row("select parent, at from session_link where child = ?", [child], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?)).unwrap()
+        };
+        assert_eq!(mine(), (String::new(), LATEST + 1), "later than the one it replaces, here and on every other computer");
+        // one an earlier version kept with such a time is freed the same way
+        ctx.db.with(|c| Ok(c.execute_batch("update session_link set at = 9223372036854775807; update tag_times set ts = 9223372036854775807")?)).unwrap();
+        mine();
     }
 
     #[test]
