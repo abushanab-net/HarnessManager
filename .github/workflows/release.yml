@@ -60,10 +60,10 @@ jobs:
           - { os: linux, runner: "${{ vars.RUNNER_LINUX_RELEASE }}", bundles: 'appimage,deb', ext: '' }
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.experimental || false }}
-    timeout-minutes: 45
+    timeout-minutes: 90   # a full build each time
     steps:
       - uses: actions/checkout@v5
-        with: { clean: false }   # self-hosted runners keep target/ between releases
+        # clean: a release is built from the tag alone, never on top of what an earlier run left in target/
       - if: matrix.os == 'linux'
         run: |
           sudo apt-get update -qq
@@ -186,7 +186,6 @@ jobs:
         if: steps.winsign.outputs.args
         shell: powershell
         run: |
-          # target/ is kept between releases: only this version's installer counts
           $files = @(Get-ChildItem target -Recurse -Filter "*_$($env:GITHUB_REF_NAME.TrimStart('v'))_*-setup.exe") + @(Get-ChildItem app/src-tauri/binaries -Filter "hrm-*${{ matrix.target || 'x86_64' }}*.exe")
           if ($files.Count -lt 2) { throw "expected an installer and hrm.exe, found $($files.Count)" }
           foreach ($f in $files) { $s = Get-AuthenticodeSignature -LiteralPath $f.FullName; "$($s.Status)  $($f.FullName)"; if ($s.Status -ne 'Valid') { exit 1 } }
