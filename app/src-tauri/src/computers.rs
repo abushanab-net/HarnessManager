@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use hrm_core::sync::door::{Guest, Host, Step};
 use hrm_core::Ctx;
 use serde_json::{json, Value};
 
@@ -40,21 +41,67 @@ pub fn computers_remember(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
 
 pub fn computers_set_peer(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hrm_core::sync::peer::set_peer(ctx, &s(a, "id")?, a["address"].as_str(), a["name"].as_str()) }
 
-// the hub (phase 5): joining with a code or the admin token, inviting, leaving, the recovery key
-fn hub_join_or_hub_leave(state: &AppState, ctx: &Ctx, a: &Value, op: &str) -> Result<Value> {
-    let (fresh, still) = if op == "hub_join" { (hrm_core::sync::hub::join(ctx, &s(a, "url")?, opt(a, "code").as_deref(), opt(a, "admin_token").as_deref())?, None) } else { hrm_core::sync::hub::leave(ctx)? };
-    let fresh = Arc::new(fresh);
-    *state.ctx.lock().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
-    *state.settings_mtime.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let mut st = if hrm_core::journal::on(&fresh) { hrm_core::journal::round(&fresh)? } else { hrm_core::journal::status(&fresh)? };
+// the hub (phase 5): setting it up with its admin token, joining with a code and an approval, leaving, starting over
+/// The context after the hub changed, and the first round on it.
+fn hub_moved(state: &AppState, fresh: Ctx) -> Result<Value> {
+    let fresh = settings_changed(state, fresh);
+    if hrm_core::journal::on(&fresh) { hrm_core::journal::round(&fresh) } else { hrm_core::journal::status(&fresh) }
+}
+
+pub fn hub_join(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_moved(state, hrm_core::sync::hub::join(ctx, &s(a, "url")?, &s(a, "admin_token")?)?) }
+
+pub fn hub_start_over(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_moved(state, hrm_core::sync::hub::start_over(ctx, &s(a, "admin_token")?)?) }
+
+pub fn hub_leave(state: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
+    let (fresh, still) = hrm_core::sync::hub::leave(ctx)?;
+    let mut st = hub_moved(state, fresh)?;
     // the hub still lists this computer: the page says so, and how to remove it, instead of "Left the hub"
     st["still_listed"] = json!(still);
     Ok(st)
 }
-pub fn hub_join(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_join_or_hub_leave(state, ctx, a, "hub_join") }
-pub fn hub_leave(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_join_or_hub_leave(state, ctx, a, "hub_leave") }
 
-pub fn hub_invite(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_core::sync::hub::invite(ctx) }
+// the new computer: the code typed, then a step a second until the other one approved it
+pub fn hub_guest_start(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    let g = Guest::start(ctx, &s(a, "url")?, &s(a, "code")?)?;
+    let v = g.status();
+    *state.hub_guest.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
+    Ok(v)
+}
+
+/// `{state: "waiting", words?}`, or `{state: "joined", status}`; an error may be the network's, so the wait goes on.
+pub fn hub_guest_step(state: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
+    let mut guest = state.hub_guest.lock().unwrap_or_else(|e| e.into_inner());
+    match guest.as_mut().context("this computer is not waiting to join")?.step(ctx)? {
+        Step::Waiting(v) => Ok(v),
+        Step::Joined(fresh) => { *guest = None; drop(guest); Ok(json!({"state": "joined", "status": hub_moved(state, *fresh)?})) }
+    }
+}
+
+pub fn hub_guest_cancel(state: &AppState, _: &Ctx, _: &Value) -> Result<Value> {
+    if let Some(g) = state.hub_guest.lock().unwrap_or_else(|e| e.into_inner()).take() { g.cancel(); }
+    Ok(Value::Null)
+}
+
+// the computer that shows the code; the owner's decision names the attempt on screen
+pub fn hub_invite(state: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
+    let h = Host::start(ctx)?;
+    let v = h.status();
+    *state.hub_host.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    Ok(v)
+}
+
+fn hub_host(state: &AppState, a: &Value, f: impl FnOnce(&mut Host) -> Result<Value>) -> Result<Value> {
+    let attempt = s(a, "attempt")?;
+    f(state.hub_host.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|h| h.attempt() == attempt).context("that code is no longer shown")?)
+}
+
+pub fn hub_invite_step(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_host(state, a, |h| h.step(ctx)) }
+
+pub fn hub_invite_approve(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_host(state, a, |h| h.approve(ctx)) }
+
+pub fn hub_invite_refuse(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_host(state, a, |h| h.refuse(ctx)) }
+
+pub fn hub_invite_cancel(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_host(state, a, |h| { h.close(ctx); Ok(Value::Null) }) }
 
 pub fn ring_key_show(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { Ok(json!({"key": hrm_core::sync::hub::ring_show(ctx)?})) }
 

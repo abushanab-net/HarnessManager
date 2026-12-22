@@ -107,9 +107,8 @@ export const TOURS = {
   computers: [
     ['[data-testid=computer-cards]', 'Your computers', 'A row per computer, this one first: its system and version, when it was last seen, how it is reached and what runs there. Its ⋯ has the details, renames this computer, and syncs with or forgets another.'],
     ['[data-testid=phones]', 'Phones', 'The phones paired with this computer, and what each may do: read summaries, read transcripts, answer and control. A switch saves at once; Revoke… takes the access away.'],
-    ['[data-testid=computers]', 'How your computers sync', 'Pick a shared folder your other computers also sync, or join a hub you host with a code. Each computer writes its own history there and reads the others\', so Today, Sessions and Usage add them all up. Logins never go in either, and API keys only sealed, with Sync API keys on; the hub only ever holds sealed data.'],
-    ['[data-key=setting-direct]', 'Direct connection', 'With this on, your computers find each other on this network or at an address you give and talk directly: what runs there within ten seconds, their history the moment it is written. The folder keeps working underneath.'],
-    ['[data-testid=pair-head]', 'Pair a computer', 'Once per pair of computers: one shows a six-digit code, the other types it. Each row then says how that computer is reached, and Forget in its ⋯ drops it again.'],
+    ['[data-testid=computers]', 'How your computers sync', 'One way at a time, the same on every computer: a hub you host, a shared folder, or a direct connection. Change how you sync… switches. Each computer writes its own history there and reads the others\', so Today, Sessions and Usage add them all up. Logins never go in either, and API keys only sealed, with Sync API keys on; the hub only ever holds sealed data.'],
+    ['[data-testid=pair-head], [data-testid=add-head]', 'Add a computer', 'One computer shows a six-digit code, the other types it. On a hub you then approve the new computer here; both show the same three words.'],
   ],
 };
 

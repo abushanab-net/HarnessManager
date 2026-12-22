@@ -301,7 +301,8 @@ million tokens.
 ## Across computers: the journal and three transports
 
 `crates/core/src/journal.rs` and `crates/core/src/sync/`. The sync mode in settings is `off`, `folder` or
-`hub`; the direct connection is a separate switch that works beside either.
+`hub`; with `off`, computers paired directly talk to each other (`peer::direct`). The `direct_connection`
+setting keeps the listener up in every mode, because phones connect to it.
 
 **The journal.** While sync or the direct connection is on (`Ctx::open_at` in `ctx.rs`), each change on this computer is appended to the `outbox` table in the same
 transaction as the change. `journal::publish` cuts unpublished entries into chunk files of up to 1 MB, each
@@ -363,12 +364,14 @@ as the password of a SPAKE2 exchange; the two identity payloads travel encrypted
 three wrong tries or two minutes end it.
 
 **The hub** (`sync/hub.rs` on the client, `crates/hub` for the service): every computer pushes its chunks to
-the hub and pulls the others', with presence, transcripts and rendezvous addresses for the direct connection.
+the hub and pulls the others', with presence and transcripts.
 Chunks, presence and transcripts are sealed with the ring key (each bound to its computer, kind and name since
 1.28; one sealed without is read only as a chunk or a transcript, which its signature or the journal's hash checks), a 32-byte secret shared by the owner's computers
 (carried in the pairing payload, or typed as the recovery key), so the hub stores what it cannot read; the
 signed device records are plain. Each request carries a bearer token: the admin token for the first join, a
-per-computer token minted at join and stored hashed after that; it is checked before a request's body is read. While the app runs, `hub::watch` keeps the
+per-computer token minted at join and stored hashed after that. Every other computer comes in by the door
+(`sync/door.rs`, `crates/hub/src/door.rs`): SPAKE2 with a six-digit code only the two computers know, relayed by the
+hub, then the owner's approval, which carries the ring key and the vault key sealed and tells the hub whose record to admit. The token is checked before a request's body is read. While the app runs, `hub::watch` keeps the
 hub's events socket open and runs a round on each change, with a round every 30 s as the fallback. The service
 keeps SQLite at `<data>/hub.db` and the bytes under `<data>/blobs/` (`crates/hub/src/lib.rs`); its settings come
 from `HUB_ADMIN_TOKEN`, `HUB_DATA`, `HUB_BIND`, `HUB_MAX_BLOB_MB` and `HUB_RETAIN_MB` (`main.rs`).
@@ -384,7 +387,8 @@ snapshot, `vault.bin` in its data folder, replaced as a whole: the journal is ap
 the folder and cached by relays, so a key written there could never be taken back. The snapshot is sealed with
 ChaCha20-Poly1305 under the **vault key**, with the publisher, the format and the key id as associated data that
 is always checked (no fallback, unlike the hub's `decrypt`). The vault key is a recovery key of its own, made on
-the first computer and typed on each other one; pairing never carries it, so a paired computer that did not turn
+the first computer, given to each computer approved onto the hub (key sync stays off there until its owner turns it
+on) and typed on any other; pairing never carries it, so a paired computer that did not turn
 key sync on gets ciphertext only. The same sealed bytes travel on all three transports: `GET /v1/vault` on the
 direct connection, one slot per computer on the hub (`GET`/`PUT /v1/vault`, written only when it changed), and
 `devices/<id>/vault.bin` in the folder.

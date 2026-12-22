@@ -79,11 +79,11 @@ async fn joined(hub: &Hub) -> (Dev, Dev) {
 }
 
 #[tokio::test]
-async fn join_with_the_admin_token_then_an_invite_code() {
+async fn only_the_admin_token_joins_directly() {
     let hub = start(2048).await;
     let mut a = Dev::new("aaaa");
     assert_eq!(a.join(&hub, json!({"admin_token": "nope"})).await, StatusCode::UNAUTHORIZED);
-    assert_eq!(a.join(&hub, json!({})).await, StatusCode::BAD_REQUEST);
+    assert_eq!(a.join(&hub, json!({})).await, StatusCode::UNAUTHORIZED);
     assert_eq!(a.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
     // an unsigned record is refused
     let mut rec = a.record();
@@ -91,15 +91,11 @@ async fn join_with_the_admin_token_then_an_invite_code() {
     let r = Client::new().post(format!("{}/v1/join", hub.url)).json(&json!({"admin_token": ADMIN, "device": rec})).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 
-    let inv: Value = a.req(reqwest::Method::POST, &hub, "/v1/invite").send().await.unwrap().json().await.unwrap();
-    let code = inv["code"].as_str().unwrap().to_string();
-    assert_eq!(code.len(), 6);
-    assert!(inv["expires_at"].as_i64().unwrap() > 0);
+    // a code from a version up to 1.28 is told to update, never tried
+    assert_eq!(a.req(reqwest::Method::POST, &hub, "/v1/invite").send().await.unwrap().status(), StatusCode::GONE);
     let mut b = Dev::new("bbbb");
-    assert_eq!(b.join(&hub, json!({"code": "000000"})).await, StatusCode::UNAUTHORIZED, "a wrong code");
-    assert_eq!(b.join(&hub, json!({"code": code})).await, StatusCode::OK);
-    let mut c = Dev::new("cccc");
-    assert_eq!(c.join(&hub, json!({"code": code})).await, StatusCode::UNAUTHORIZED, "a used code");
+    assert_eq!(b.join(&hub, json!({"code": "000000"})).await, StatusCode::GONE);
+    assert_eq!(b.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
 
     let list: Value = b.req(reqwest::Method::GET, &hub, "/v1/devices").send().await.unwrap().json().await.unwrap();
     let ids: Vec<&str> = list.as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
@@ -111,22 +107,86 @@ async fn join_with_the_admin_token_then_an_invite_code() {
     assert_eq!(Client::new().get(format!("{}/v1/devices", hub.url)).bearer_auth("made-up").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
 
+async fn json_of(r: reqwest::RequestBuilder) -> (StatusCode, Value) {
+    let r = r.send().await.unwrap();
+    (r.status(), r.json().await.unwrap_or(Value::Null))
+}
+
+/// A knock at `host`'s door for the computer named in `record`, admitted at once: the hub's answer.
+async fn admitted(hub: &Hub, host: &Dev, record: Value) -> StatusCode {
+    let door = json_of(host.req(reqwest::Method::POST, hub, "/v1/door")).await.1["door"].as_str().unwrap().to_string();
+    let knock = json_of(Client::new().post(format!("{}/v1/join/knock", hub.url)).json(&json!({"device": record["id"], "msg": "m"}))).await.1["knock"].as_str().unwrap().to_string();
+    json_of(host.req(reqwest::Method::POST, hub, &format!("/v1/door/{door}/{knock}")).json(&json!({"device": record, "payload": "sealed"}))).await.0
+}
+
+/// The door: only the computer that opened it sees who knocks and lets one in; the new computer's token works, and only
+/// for what the door's computer admitted.
+#[tokio::test]
+async fn a_knock_is_answered_and_admitted_by_the_door_s_computer_alone() {
+    use reqwest::Method;
+    let hub = start(2048).await;
+    let (a, b) = joined(&hub).await;
+    let post = |path: String, v: Value| Client::new().post(format!("{}{path}", hub.url)).json(&v);
+    let get = |path: String| Client::new().get(format!("{}{path}", hub.url));
+    assert_eq!(json_of(post("/v1/join/knock".into(), json!({"device": "cccc", "msg": "m"}))).await.0, StatusCode::GONE, "no door open");
+    assert_eq!(json_of(post("/v1/door".into(), json!({}))).await.0, StatusCode::UNAUTHORIZED);
+    let door = json_of(a.req(Method::POST, &hub, "/v1/door")).await.1["door"].as_str().unwrap().to_string();
+    assert_eq!(json_of(post("/v1/join/knock".into(), json!({"device": "../x", "msg": "m"}))).await.0, StatusCode::BAD_REQUEST);
+    let knock = json_of(post("/v1/join/knock".into(), json!({"device": "cccc", "msg": "m"}))).await.1["knock"].as_str().unwrap().to_string();
+    let (at, says) = (format!("/v1/join/knock/{knock}"), format!("/v1/door/{door}/{knock}"));
+    // another computer on the hub neither looks nor speaks at A's door
+    assert_eq!(json_of(b.req(Method::GET, &hub, &format!("/v1/door/{door}"))).await.0, StatusCode::GONE);
+    let c = Dev::new("cccc");
+    assert_eq!(json_of(b.req(Method::POST, &hub, &says).json(&json!({"device": c.record(), "payload": "p"}))).await.0, StatusCode::GONE);
+    assert_eq!(json_of(get(at.clone())).await.1, json!({"state": "waiting", "answer": null}));
+    assert_eq!(json_of(a.req(Method::POST, &hub, &says).json(&json!({"answer": "back"}))).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(json_of(get(at.clone())).await.1["answer"], "back");
+    // the first payload stays: what the owner is asked about cannot change
+    for p in ["one", "two"] { assert_eq!(json_of(Client::new().put(format!("{}{at}", hub.url)).json(&json!({"payload": p}))).await.0, StatusCode::NO_CONTENT); }
+    assert_eq!(json_of(a.req(Method::GET, &hub, &format!("/v1/door/{door}"))).await.1[0]["payload"], "one");
+    // a record that is not the knocking computer's is not let in
+    assert_eq!(json_of(a.req(Method::POST, &hub, &says).json(&json!({"device": Dev::new("dddd").record(), "payload": "p"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(json_of(a.req(Method::POST, &hub, &says).json(&json!({"device": c.record(), "payload": "p"}))).await.0, StatusCode::NO_CONTENT);
+    let end = json_of(get(at.clone())).await.1;
+    assert_eq!((end["state"].as_str(), end["payload"].as_str(), end["devices"].as_array().unwrap().len()), (Some("approved"), Some("p"), 3));
+    assert_eq!(as_token(Method::GET, &hub, end["token"].as_str().unwrap(), "/v1/devices").send().await.unwrap().status(), StatusCode::OK);
+    // the code let one computer in: the door takes no more knocks, and what ended is still told
+    assert_eq!(json_of(post("/v1/join/knock".into(), json!({"device": "eeee", "msg": "m"}))).await.0, StatusCode::GONE);
+    assert_eq!(json_of(get(at)).await.1["state"], "approved");
+}
+
+/// Starting over takes the admin token, and leaves nothing: no computer's token works and no byte is kept.
+#[tokio::test]
+async fn starting_over_empties_the_hub() {
+    let hub = start(2048).await;
+    let (mut a, b) = joined(&hub).await;
+    assert_eq!(a.put_chunk(&hub, "aaaa", "inc1-1-2.zst", 1, 2, vec![7; 9]).await.is_success(), true);
+    let (_, phone_token) = phone(&hub, &a).await;
+    assert_eq!(json_of(a.req(reqwest::Method::DELETE, &hub, "/v1/devices")).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(as_token(reqwest::Method::DELETE, &hub, ADMIN, "/v1/devices").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    for t in [&a.token, &b.token, &phone_token] { assert_eq!(as_token(reqwest::Method::GET, &hub, t, "/v1/devices").send().await.unwrap().status(), StatusCode::UNAUTHORIZED); }
+    assert_eq!(std::fs::read_dir(hub._dir.path().join("blobs")).unwrap().count(), 0);
+    // set up again, it takes the same chunk as new
+    assert_eq!(a.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
+    assert_eq!(a.chunks(&hub, "aaaa", 0).await["chunks"], json!([]));
+    assert!(a.put_chunk(&hub, "aaaa", "inc1-1-2.zst", 1, 2, vec![7; 9]).await.is_success());
+}
+
 #[tokio::test]
 async fn a_code_does_not_take_over_a_computer_already_here() {
     let hub = start(2048).await;
     let mut a = Dev::new("aaaa");
     assert_eq!(a.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
-    let code = |a: &Dev| { let r = a.req(reqwest::Method::POST, &hub, "/v1/invite").send(); async move { r.await.unwrap().json::<Value>().await.unwrap()["code"].as_str().unwrap().to_string() } };
-    let post = |code: String, device: Value| { let url = format!("{}/v1/join", hub.url); async move { Client::new().post(url).json(&json!({"code": code, "device": device})).send().await.unwrap().status() } };
-    // another key under its id
+    // another key under its id, then its own record sent again (every computer here can read that one): refused
     let thief = Dev::new("aaaa");
-    assert_eq!(post(code(&a).await, thief.record_at(99)).await, StatusCode::FORBIDDEN);
-    // its own record sent again: every computer here can read that one
-    assert_eq!(post(code(&a).await, a.record()).await, StatusCode::FORBIDDEN);
+    let mut b = Dev::new("bbbb");
+    assert_eq!(b.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
+    assert_eq!(admitted(&hub, &b, thief.record_at(99)).await, StatusCode::FORBIDDEN);
+    assert_eq!(admitted(&hub, &b, a.record()).await, StatusCode::FORBIDDEN);
     let alive = a.req(reqwest::Method::GET, &hub, "/v1/devices").send().await.unwrap().status();
     assert_eq!(alive, StatusCode::OK, "its token still works");
     // the computer itself, with a record only its key can have signed just now
-    assert_eq!(post(code(&a).await, a.record_at(2)).await, StatusCode::OK);
+    assert_eq!(admitted(&hub, &b, a.record_at(2)).await, StatusCode::NO_CONTENT);
     // and the admin can always put a computer back
     let mut again = Dev::new("aaaa");
     assert_eq!(again.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
@@ -137,13 +197,11 @@ async fn wrong_join_attempts_are_held_up() {
     let hub = start(2048).await;
     let mut a = Dev::new("aaaa");
     assert_eq!(a.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
-    let inv: Value = a.req(reqwest::Method::POST, &hub, "/v1/invite").send().await.unwrap().json().await.unwrap();
     let mut b = Dev::new("bbbb");
-    for i in 0..super::JOIN_FAILS_A_MINUTE {
-        let wrong = if inv["code"] == "999999" { format!("99999{}", i % 8) } else { "999999".to_string() };
-        assert_eq!(b.join(&hub, json!({"code": wrong})).await, StatusCode::UNAUTHORIZED);
-    }
-    assert_eq!(b.join(&hub, json!({"code": inv["code"]})).await, StatusCode::TOO_MANY_REQUESTS, "even the right code waits: a guess must not be told apart");
+    for _ in 0..super::JOIN_FAILS_A_MINUTE { assert_eq!(b.join(&hub, json!({"admin_token": "nope"})).await, StatusCode::UNAUTHORIZED); }
+    // a knock counts with them
+    let r = Client::new().post(format!("{}/v1/join/knock", hub.url)).json(&json!({"device": "bbbb", "msg": "m"})).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(b.join(&hub, json!({"admin_token": "nope"})).await, StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -304,9 +362,6 @@ async fn a_phone_invite_is_a_computers_and_is_redeemed_once() {
     assert_eq!(join(json!(wrong)).await, StatusCode::UNAUTHORIZED, "a wrong code");
     assert_eq!(join(inv["code"].clone()).await, StatusCode::OK);
     assert_eq!(join(inv["code"].clone()).await, StatusCode::UNAUTHORIZED, "a used code");
-    // a computer's invite code is not a phone's
-    let cinv: Value = a.req(reqwest::Method::POST, &hub, "/v1/invite").send().await.unwrap().json().await.unwrap();
-    assert_eq!(join(cinv["code"].clone()).await, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -319,7 +374,7 @@ async fn a_phone_token_reaches_only_its_own_mailbox() {
     for path in ["/v1/devices", "/v1/presence", "/v1/rendezvous", "/v1/chunks/aaaa", "/v1/chunk/aaaa/x", "/v1/transcripts/aaaa/k", "/v1/vault"] {
         assert_eq!(as_token(reqwest::Method::GET, &hub, &t1, path).send().await.unwrap().status(), StatusCode::UNAUTHORIZED, "{path}");
     }
-    assert_eq!(as_token(reqwest::Method::POST, &hub, &t1, "/v1/invite").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(as_token(reqwest::Method::POST, &hub, &t1, "/v1/door").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(as_token(reqwest::Method::POST, &hub, &t1, "/v1/phones/invite").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(as_token(reqwest::Method::PUT, &hub, &t1, "/v1/presence").body("x").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(as_token(reqwest::Method::PUT, &hub, &t1, "/v1/vault").body("x").send().await.unwrap().status(), StatusCode::UNAUTHORIZED, "no key vault for a phone");
@@ -459,13 +514,13 @@ async fn a_phone_whose_computer_is_gone_is_refused() {
     assert_eq!(as_token(reqwest::Method::GET, &hub, &t, &format!("/v1/mail/{p}/down")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
 
-/// #12: six digits a live computer invite holds are never a phone invite's, nor the other way round.
+/// #12: six digits a live phone invite holds are never another's.
 #[test]
-fn an_invite_code_is_unique_across_computers_and_phones() {
+fn an_invite_code_is_unique() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch(super::SCHEMA).unwrap();
     let later = super::now_ms() + 60_000;
-    db.execute("insert into invites(code, expires_at, used) values('123456', ?, 0)", [later]).unwrap();
+    db.execute("insert into phones(id, device, code, expires_at) values('ph-0', 'aaaa', '123456', ?)", [later]).unwrap();
     db.execute("insert into phones(id, device, code, expires_at) values('ph-1', 'aaaa', '222222', ?)", [later]).unwrap();
     let mut draws = vec![123456u32, 222222, 333333].into_iter();
     assert_eq!(super::fresh_code(&db, || Ok(draws.next().unwrap())).unwrap(), "333333");
@@ -490,7 +545,7 @@ async fn wrong_joins_at_once_do_not_pass_the_budget_together() {
 #[test]
 fn a_success_gives_back_only_its_own_minutes_place() {
     let hub = super::Hub { cfg: Config { data_dir: std::env::temp_dir(), admin_token: ADMIN.into(), bind: "127.0.0.1:0".parse().unwrap(), max_blob_mb: 4, retain_mb: 4 },
-        admin_hash: String::new(), db: std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap()), events: tokio::sync::broadcast::channel(4).0, join_fails: Default::default(), guesses: Default::default(), joins: tokio::sync::Semaphore::new(1) };
+        admin_hash: String::new(), db: std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap()), events: tokio::sync::broadcast::channel(4).0, join_fails: Default::default(), guesses: Default::default(), door: Default::default(), joins: tokio::sync::Semaphore::new(1) };
     let first = hub.join_admit("a").unwrap();
     // that minute ends; a wrong attempt is the first of the next one
     hub.join_fails.lock().unwrap().began -= 61_000;
@@ -763,6 +818,11 @@ async fn a_removed_computers_events_socket_closes() {
     macro_rules! next { ($ws:expr) => { tokio::time::timeout(std::time::Duration::from_secs(5), $ws.next()).await.expect("it neither spoke nor closed").and_then(|m| m.ok()).filter(|m| m.is_text()).map(|m| m.to_string()) } }
     assert_eq!(b.req(reqwest::Method::PUT, &hub, "/v1/devices/bbbb").json(&b.record_at(2)).send().await.unwrap().status(), StatusCode::NO_CONTENT);
     assert!(next!(wa).is_some() && next!(wb).is_some(), "its own record changed: still open");
+    // a computer's post for the others is told at once; a transcript is not
+    for key in ["claude", "hrm-mail"] {
+        assert_eq!(b.req(reqwest::Method::PUT, &hub, &format!("/v1/transcripts/bbbb/{key}")).header("X-Sha256", "x").header("X-Bytes", "1").body("x").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    }
+    for ws in [&mut wa, &mut wb] { assert!(next!(ws).is_some_and(|m| m.contains("post") && m.contains("bbbb"))); }
     assert_eq!(b.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
     assert!(next!(wa).is_some());
     assert_eq!(next!(wb), None, "its token was replaced");
