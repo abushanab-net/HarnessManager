@@ -808,10 +808,15 @@ pub fn import_skills(ctx: &Ctx, reg: &mut Registry, harness_id: &str) -> Result<
 
 fn prompt_files(ctx: &Ctx, reg: &Registry, harness_id: &str) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = vec![];
+    let file = |p: &crate::registry::Profile| harness::of(p).item_paths(ctx, p).prompt;
+    let main = reg.profiles.iter().find(|p| p.harness == harness_id && p.main).and_then(file);
     for p in reg.profiles.iter().filter(|p| p.harness == harness_id) {
-        if let Some(f) = harness::of(p).item_paths(ctx, p).prompt {
-            // a Claude profile whose CLAUDE.md imports the main one follows it
-            let follows = std::fs::read_to_string(&f).map(|t| t.trim_start().starts_with('@') && t.lines().count() <= 2).unwrap_or(false);
+        if let Some(f) = file(p) {
+            // a Claude profile whose CLAUDE.md is an import of the main one (and a line at most) follows it; an import of anything else is its own text
+            let follows = harness_id == "claude" && !p.main && main.as_ref().is_some_and(|m| std::fs::read_to_string(&f).is_ok_and(|t| t.lines().count() <= 2 && t.trim_start().lines().next().and_then(|l| l.trim_end().strip_prefix('@')).is_some_and(|to| {
+                let to = to.strip_prefix("~/").map(|r| ctx.home.join(r)).unwrap_or_else(|| f.with_file_name(to));
+                &to == m || std::fs::canonicalize(&to).is_ok_and(|t| std::fs::canonicalize(m).is_ok_and(|m| t == m))
+            })));
             if !follows && !files.contains(&f) { files.push(f); }
         }
     }
@@ -823,6 +828,7 @@ fn prompt_files(ctx: &Ctx, reg: &Registry, harness_id: &str) -> Vec<PathBuf> {
 pub fn enable_prompt(ctx: &Ctx, reg: &mut Registry, id: &str) -> Result<()> {
     let harness_id = reg.prompts.iter().find(|p| p.id == id).map(|p| p.harness.clone()).context("no such prompt")?;
     let files = prompt_files(ctx, reg, &harness_id);
+    if files.is_empty() { bail!("no {harness_id} account here has a prompt file to write"); }
     let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     let mut cur_taken = false;
     for (n, f) in files.iter().enumerate() {
@@ -872,11 +878,12 @@ fn hint_body(harness_id: &str) -> String {
 }
 
 /// A prompt file's text without the hrm block: the text as its owner wrote it, to the byte. The block goes with
-/// the blank line put before it and the line end after it.
+/// the blank line put before it and the line end after it. A start mark whose end is gone is no block: what stands
+/// between it and the next block is the owner's.
 pub fn strip_hint(text: &str) -> String {
-    let Some(a) = text.find(HINT_START) else { return text.to_string() };
-    let Some(len) = text[a..].find(HINT_END) else { return text.to_string() };
-    let (mut start, mut end) = (a, a + len + HINT_END.len());
+    let Some(first) = text.find(HINT_START) else { return text.to_string() };
+    let Some(len) = text[first..].find(HINT_END) else { return text.to_string() };
+    let (mut start, mut end) = (text[..first + len].rfind(HINT_START).unwrap_or(first), first + len + HINT_END.len());
     if text[end..].starts_with("\r\n") { end += 2; } else if text[end..].starts_with('\n') { end += 1; }
     for _ in 0..2 {
         if text[..start].ends_with("\r\n") { start -= 2; } else if text[..start].ends_with('\n') { start -= 1; }
@@ -894,7 +901,8 @@ pub fn with_hint(base: &str, harness_id: &str) -> String {
 /// Put every account's prompt file in step with the `agent_hint` setting: on, the file ends with the block (added,
 /// or replaced where an older wording stands); off, the block is taken out. Nothing outside the marks changes, and
 /// a file that is already right is not written. Answers the files it changed. A file that held only the block is
-/// removed with it; an account whose folder is not made yet, and a file that cannot be read, are left alone.
+/// removed with it; an account whose folder is not made yet, a file that cannot be read, and (while the setting is
+/// on) one with a start mark whose end is gone are left alone.
 pub fn apply_hint(ctx: &Ctx, reg: &Registry) -> Result<Vec<String>> {
     let (mut changed, mut seen) = (vec![], BTreeSet::new());
     for h in reg.profiles.iter().map(|p| p.harness.as_str()).collect::<BTreeSet<_>>() {
@@ -904,6 +912,10 @@ pub fn apply_hint(ctx: &Ctx, reg: &Registry) -> Result<Vec<String>> {
             if !seen.insert(file) || !f.parent().map(|d| d.is_dir()).unwrap_or(false) { continue; }
             let live = match crate::util::read_or_empty(&f) { Ok(t) => t, Err(e) => { crate::log::info(&format!("the hrm block: {e:#}")); continue; } };
             let base = strip_hint(&live);
+            if ctx.settings.agent_hint && base.contains(HINT_START) {
+                crate::log::warn(&format!("the hrm block: {} has a start mark ({HINT_START}) with no end; left alone. Delete that line to get the block again", f.display()));
+                continue;
+            }
             let want = if ctx.settings.agent_hint { with_hint(&base, h) } else { base };
             if want == live { continue; }
             if want.is_empty() && !crate::shared::is_link(&f) { std::fs::remove_file(&f).with_context(|| format!("could not remove {}", f.display()))?; } else { write_atomic(&f, want.as_bytes())?; }
