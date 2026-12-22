@@ -62,7 +62,7 @@ pub static OPS: &[Op] = &[
     op("account_share", accounts::account_share, 0),
     op("accounts_share_choose", accounts::accounts_share_choose, 0),
     op("accounts_offered", accounts::accounts_offered, NO_LOCK | NO_CHANGE),
-    op("accounts_bring", accounts::accounts_bring, 0),
+    op("accounts_bring", accounts::accounts_bring, NO_LOCK),
     op("library_share", accounts::library_share, 0),
     op("library_dismiss", accounts::library_dismiss, NO_LOCK),
     op("account_link", accounts::account_link, 0),
@@ -111,6 +111,7 @@ pub static OPS: &[Op] = &[
     op("computers_pair_cancel", computers::computers_pair_cancel, NO_LOCK),
     op("computers_pair_join", computers::computers_pair_join, NO_LOCK),
     op("computers_forget", computers::computers_forget, NO_LOCK),
+    op("computers_remember", computers::computers_remember, NO_LOCK),
     op("computers_set_peer", computers::computers_set_peer, NO_LOCK),
     op("phones_list", computers::phones_list, NO_LOCK | NO_CHANGE),
     op("phones_set_grants", computers::phones_set_grants, NO_LOCK),
@@ -143,11 +144,11 @@ pub static OPS: &[Op] = &[
     op("mcp_last_import", setup::mcp_last_import, NO_LOCK | NO_CHANGE),
     op("sync", setup::sync, 0),
     op("sync_last", setup::sync_last, NO_LOCK | NO_CHANGE),
-    op("skill_install", setup::skill_install, 0),
+    op("skill_install", setup::skill_install, NO_LOCK),
     op("discover", setup::discover, NO_LOCK | NO_CHANGE),
     op("skill_repo_add", setup::skill_repo_add, 0),
     op("skill_repo_remove", setup::skill_repo_remove, 0),
-    op("skill_update", setup::skill_update, 0),
+    op("skill_update", setup::skill_update, NO_LOCK),
     op("skill_adopt", setup::skill_adopt, 0),
     op("skill_takeover", setup::skill_takeover, 0),
     op("skill_import", setup::skill_import, 0),
@@ -204,7 +205,7 @@ mod tests {
     use super::*;
 
     /// Answered by `call` itself, before the table is read: they need the window's handle.
-    const WINDOW: &[&str] = &["self_update_check", "self_update_install", "open_main"];
+    const WINDOW: &[&str] = &["self_update_check", "self_update_install", "self_update_why", "open_main"];
 
     /// The operations the interface asks for: every `call('name'` in app/ui/*.js, with its file. A call whose name is
     /// not written out there fails the test, since it could not be checked.

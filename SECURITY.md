@@ -40,8 +40,13 @@ These are the rules a report would show broken:
   Mac whose keychain is locked) keeps the same secrets in one file, `secrets.json` in the data folder, which only its owner can read
   (mode 0600). The values in it are encoded, not encrypted: the file's permissions are its whole protection. It
   is never in a backup, and `hrm secrets check` says which of the two a computer uses.
+- On macOS and Linux the data folder is its owner's alone (mode 0700): the database in it holds the local router's
+  token.
 - What another computer, the shared folder or the hub sends is checked before it is used: names must be plain
-  names, sizes have a limit, and another computer's journal can change only its own rows.
+  names, sizes have a limit, and another computer's journal never changes what this computer
+  recorded itself. Where two other computers report the same response or session, the fuller or newer copy counts.
+  A message for a session that comes through the shared folder is delivered only when a computer this one already
+  knew signed it.
 - The environment switches the test suite uses are ignored by an installed copy working on its own data folder.
 - The local router listens on 127.0.0.1 only and refuses any request without its token.
 - Updates install only when signed by the release key.

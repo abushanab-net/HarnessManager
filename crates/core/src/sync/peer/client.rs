@@ -142,6 +142,15 @@ impl Client {
         if !r.status().is_success() { bail!("{path} answered {}", r.status()); }
         body_capped(r, max, path)
     }
+
+    /// `bytes`, unless they are still the ones whose sha256 is `have` (None then). A peer from before this was asked
+    /// for sends them all, as it did.
+    pub fn bytes_unless(&self, path: &str, have: &str, max: u64) -> Result<Option<Vec<u8>>> {
+        let r = self.http.get(format!("{}{path}?have={have}", self.base)).send()?;
+        if r.status() == reqwest::StatusCode::NOT_MODIFIED { return Ok(None); }
+        if !r.status().is_success() { bail!("{path} answered {}", r.status()); }
+        body_capped(r, max, path).map(Some)
+    }
 }
 
 /// `host` or `host:port` (an IPv6 literal in brackets) as the owner or the pairing gave it; without a port, the
@@ -205,6 +214,12 @@ pub fn transcript_from_peers(ctx: &Ctx, origin: &str, harness: &str, profile: &s
     None
 }
 
+/// The transcript of a session as the paired computer it ran on has it now (compressed); None when it still is the one
+/// whose sha256 is `have`. An open session's page asks every few seconds.
+pub fn transcript_now(ctx: &Ctx, origin: &str, harness: &str, profile: &str, session: &str, have: &str) -> Result<Option<Vec<u8>>> {
+    reach_device(ctx, origin)?.bytes_unless(&format!("/v1/transcript/{origin}/{harness}/{profile}/{session}"), have, crate::transcripts::MAX_FETCH_BYTES)
+}
+
 /// A paired computer, greeted.
 fn reach_device(ctx: &Ctx, device: &str) -> Result<Client> {
     let id = identity::load(ctx)?;
@@ -229,6 +244,8 @@ impl journal::Source for Via<'_> {
     fn presence(&self) -> Result<Vec<(String, Value)>> { Ok(self.c.json("/v1/presence")?.map(|v| (self.id.to_string(), v)).into_iter().collect()) }
 
     fn live(&self) -> bool { true }
+
+    fn refills(&self, origin: &str) -> Option<&'static str> { (origin == self.id).then_some("itself") }
 }
 
 /// Every paired computer, now: found by mDNS or its address, greeted, its journal and presence taken and the

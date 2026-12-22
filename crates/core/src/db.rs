@@ -45,8 +45,10 @@ create table if not exists tags(kind text not null, key text not null, tag text 
 create table if not exists tag_times(kind text not null, key text not null, ts integer not null, device text not null, primary key(kind, key));
 create table if not exists outbox(seq integer primary key autoincrement, ts integer not null, op text not null, key text not null, data text not null);
 create index if not exists outbox_key on outbox(op, key);
+create table if not exists outbox_trimmed(seq integer primary key);
 create table if not exists peers(device_id text primary key, name text, os text, app_version text, incarnation text, last_seen integer,
   last_seq integer, applied_seq integer, roots text, transport text, presence text);
+create table if not exists forgotten(device_id text primary key, name text not null, at integer not null, left_hub text not null default '');
 create table if not exists cursors2(device_id text not null, incarnation text not null, seq integer not null, primary key(device_id, incarnation));
 create table if not exists phones(phone_id text primary key, name text, platform text, cert_pem text, pubkey text, x25519 text,
   grants text, paired_at integer, last_seen integer, revoked_at integer, relay_handle text);
@@ -140,13 +142,16 @@ pub fn prefix_end(prefix: &str) -> String {
 /// The journal key of a session: `<harness>/<profile>/<id>`.
 pub fn session_key(m: &SessionMeta) -> String { format!("{}/{}/{}", m.harness, m.profile, m.id) }
 
-/// A session as the other computers know it: by its journal key, newest `last_active_at` wins.
+/// A session as the other computers know it: by its journal key, newest `last_active_at` wins. One that did not move
+/// is taken again when its computer files it under another project; by the same file, as two copies of a session in
+/// two folders would take turns.
 pub fn upsert_session(c: &Connection, key: &str, m: &SessionMeta, device: &str) -> rusqlite::Result<usize> {
     c.execute(&format!("insert into sessions(key, profile, harness, path, mtime, len, json, device, {COLS}) values(?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?)
         on conflict(key) do update set profile=excluded.profile, harness=excluded.harness, path=excluded.path, mtime=excluded.mtime, json=excluded.json, device=excluded.device,
         id=excluded.id, title=excluded.title, cwd=excluded.cwd, started_at=excluded.started_at, last_active_at=excluded.last_active_at, tokens=excluded.tokens,
         project_key=excluded.project_key, project_name=excluded.project_name
-        where excluded.mtime > sessions.mtime"),
+        where excluded.mtime > sessions.mtime or (excluded.mtime = sessions.mtime and excluded.device = sessions.device and excluded.path = sessions.path
+            and (excluded.project_key <> sessions.project_key or excluded.project_name <> sessions.project_name))"),
         params![key, m.profile, m.harness, m.source_path, m.last_active_at, serde_json::to_string(m).unwrap_or_default(), device,
             m.id, m.title, m.cwd, m.started_at, m.last_active_at, m.tokens, m.project_key, m.project_name])
 }
@@ -237,6 +242,8 @@ create index if not exists usage_session on usage(session_id);
 -- the router's readers ask for the last minutes, the last day or the newest rows: each scanned the whole log
 create index if not exists router_log_ts on router_log(ts);
 create table if not exists project_index(key text primary key, name text not null, root text not null, remote text);
+-- the repository each folder was last seen in: a session of a worktree removed since stays in its project
+create table if not exists folder_repo(folder text primary key, root text not null, remote text not null);
 create virtual table if not exists sessions_fts using fts5(title, cwd, profile, content='sessions', content_rowid='rowid');
 "#;
 
@@ -329,13 +336,21 @@ impl Db {
         }
         // a phone paired before enrollments had generations gets one of its own; receipts kept from then name none,
         // so no enrollment can read them (the id may have been paired again before this version)
-        conn.execute("update phones set generation = lower(hex(randomblob(16))) where generation = ''", [])?;
+        // (looked for first, here and below: an update that finds nothing still waits for the write lock, and every
+        // `hrm` command and hook opens the database)
+        if conn.prepare("select 1 from phones where generation = ''")?.exists([])? {
+            conn.execute("update phones set generation = lower(hex(randomblob(16))) where generation = ''", [])?;
+        }
         crate::phones::migrate_push_keys(&mut conn)?;
         // reply timings came later: add the columns, and read every log once more so older requests get them
-        let has: bool = conn.prepare("select 1 from pragma_table_info('usage') where name = 'gen_ms'")?.exists([])?;
-        if !has {
-            conn.execute_batch("alter table usage add column ttft_ms integer; alter table usage add column gen_ms integer;
-                delete from cursors; delete from kv where k like 'opencode:usage:%';")?;
+        let has = |table: &str, col: &str| conn.prepare("select 1 from pragma_table_info(?1) where name = ?2")?.exists([table, col]);
+        if !has("usage", "gen_ms")? {
+            // together: an upgrade stopped half way must find the step undone, or the logs would never be read again
+            let tx = conn.unchecked_transaction()?;
+            add_column(&tx, "usage", "ttft_ms", "integer")?;
+            add_column(&tx, "usage", "gen_ms", "integer")?;
+            tx.execute_batch("delete from cursors; delete from kv where k like 'opencode:usage:%';")?;
+            tx.commit()?;
         }
         // sessions learned their failed tool calls later: read each one again
         let done: bool = conn.prepare("select 1 from kv where k = 'migrated:session-failed'")?.exists([])?;
@@ -358,33 +373,33 @@ impl Db {
                 insert or replace into kv values('migrated:quota-once', '1'); commit;").is_err() {
             let _ = conn.execute_batch("rollback");
         }
-        // the router's time to the first chunk came later too
-        let has: bool = conn.prepare("select 1 from pragma_table_info('router_log') where name = 'first_ms'")?.exists([])?;
-        if !has { conn.execute_batch("alter table router_log add column first_ms integer;")?; }
-        // a request's cached tokens, priced apart from its input; older rows have them counted into input, or not at all
-        let has: bool = conn.prepare("select 1 from pragma_table_info('router_log') where name = 'cache_read'")?.exists([])?;
-        if !has { conn.execute_batch("alter table router_log add column cache_read integer not null default 0; alter table router_log add column cache_write integer not null default 0;")?; }
-        // a limit reading says which computer read it, so a later backfill publishes only this computer's
-        let has: bool = conn.prepare("select 1 from pragma_table_info('quota_hist') where name = 'device'")?.exists([])?;
-        if !has { conn.execute_batch("alter table quota_hist add column device text;")?; }
-        let has: bool = conn.prepare("select 1 from pragma_table_info('quota_hist') where name = 'account'")?.exists([])?;
-        if !has { conn.execute_batch("alter table quota_hist add column account text;")?; }
+        // each column by its own check: an upgrade can stop between any two
+        for (table, col, ty) in [
+            // the router's time to the first chunk came later too
+            ("router_log", "first_ms", "integer"),
+            // a request's cached tokens, priced apart from its input; older rows have them counted into input, or not at all
+            ("router_log", "cache_read", "integer not null default 0"),
+            ("router_log", "cache_write", "integer not null default 0"),
+            // a limit reading says which computer read it, so a later backfill publishes only this computer's
+            ("quota_hist", "device", "text"),
+            ("quota_hist", "account", "text"),
+            // across computers: every row says which computer it ran on, and its cost is frozen at the price of its day
+            ("usage", "device", "text not null default ''"),
+            ("usage", "cost_usd", "real"),
+            ("usage", "price_rev", "text"),
+            ("sessions", "device", "text not null default ''"),
+        ] {
+            if !has(table, col)? { add_column(&conn, table, col, ty)?; }
+        }
         // Codex replies are timed since: read its logs once more so earlier replies get their timing
         let done: bool = conn.prepare("select 1 from kv where k = 'migrated:codex-timing'")?.exists([])?;
         if !done {
             conn.execute_batch("delete from cursors where path like '%rollout-%'; insert or replace into kv values('migrated:codex-timing', '1');")?;
         }
-        // across computers: every row says which computer it ran on, and its cost is frozen at the price of its day
-        let has: bool = conn.prepare("select 1 from pragma_table_info('usage') where name = 'device'")?.exists([])?;
-        if !has {
-            conn.execute_batch("alter table usage add column device text not null default ''; alter table usage add column cost_usd real;
-                alter table usage add column price_rev text; alter table sessions add column device text not null default '';")?;
-        }
         conn.execute_batch("create index if not exists usage_unpriced on usage(model) where cost_usd is null;")?;
         // the direct connection: how a peer is reached and what it signs with
         for (col, ty) in [("address", "text"), ("last_error", "text"), ("port", "integer"), ("cert_pem", "text"), ("pubkey", "text"), ("paired_at", "integer"), ("last_pull", "integer"), ("path", "text"), ("connected", "integer"), ("relayed_by", "text"), ("gap", "text"), ("presence_seen", "integer"), ("presence_checked", "integer"), ("last_good", "text")] {
-            let has: bool = conn.prepare("select 1 from pragma_table_info('peers') where name = ?")?.exists([col])?;
-            if !has { add_column(&conn, "peers", col, ty)?; }
+            if !has("peers", col)? { add_column(&conn, "peers", col, ty)?; }
         }
         let done: bool = conn.prepare("select 1 from kv where k = 'migrated:device'")?.exists([])?;
         if !done {
@@ -393,10 +408,10 @@ impl Db {
             if n > 0 { crate::log::info(&format!("{n} rows stamped as this computer's ({device})")); }
         }
         // a row written without a computer (seen once after an update) belongs to this one
-        if !device.is_empty() {
+        if !device.is_empty() && conn.prepare("select 1 where exists(select 1 from usage where device = '') or exists(select 1 from sessions where device = '')")?.exists([])? {
             // rows that became this computer's after the journal's catch-up passed them: it looks at all again. One
             // transaction: a stamp kept without the mark's removal would leave those rows unjournaled for good
-            let tx = conn.transaction()?;
+            let tx = conn.unchecked_transaction()?;
             if tx.execute("update usage set device=?1 where device=''", [device])? > 0 { tx.execute("delete from kv where k = 'journal:usage_mark'", [])?; }
             tx.execute("update sessions set device=?1 where device=''", [device])?;
             tx.commit()?;
@@ -404,8 +419,7 @@ impl Db {
         // the index (WP-10): the pages read the sessions table, so its filter and sort columns leave the JSON
         for (col, ty) in [("id", "text not null default ''"), ("title", "text not null default ''"), ("cwd", "text not null default ''"), ("started_at", "integer not null default 0"),
             ("last_active_at", "integer not null default 0"), ("tokens", "integer not null default 0"), ("project_key", "text not null default ''"), ("project_name", "text not null default ''"), ("open", "integer not null default 0")] {
-            let has: bool = conn.prepare("select 1 from pragma_table_info('sessions') where name = ?")?.exists([col])?;
-            if !has { conn.execute_batch(&format!("alter table sessions add column {col} {ty};"))?; }
+            if !has("sessions", col)? { add_column(&conn, "sessions", col, ty)?; }
         }
         conn.pragma_update(None, "recursive_triggers", "on")?;
         crate::archive::tables(&conn)?;
@@ -527,8 +541,7 @@ impl Db {
         let key = session_key(m);
         self.with(|c| {
             if upsert_session(c, &key, m, &self.device)? == 0 { return Ok(()); }
-            crate::journal::record(c, "session", &key, &serde_json::to_value(m)?)?;
-            Ok(())
+            crate::journal::record_session(c, &key, m)
         })
     }
 
@@ -539,6 +552,23 @@ impl Db {
             let v = st.query_map([&self.device], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.flatten()
                 .filter_map(|(d, j)| serde_json::from_str(&j).ok().map(|m| (d, m))).collect();
             Ok(v)
+        })
+    }
+
+    /// The other computers' sessions filed again under this computer's merges. Each row's JSON keeps the project its own
+    /// computer gave it, so a merge taken off puts it back.
+    pub fn refile_remote(&self, aliases: &[crate::registry::ProjectAlias]) -> Result<usize> {
+        self.with(|c| {
+            let keys: Vec<(String, String)> = c.prepare("select distinct json_extract(json, '$.project_key'), project_key from sessions where device <> ? and coalesce(json_extract(json, '$.project_key'), '') <> ''")?
+                .query_map([&self.device], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            let tx = c.transaction()?;
+            let mut n = 0;
+            for (theirs, now) in keys {
+                let to = crate::projects::merged(aliases, &theirs);
+                if to != now { n += tx.execute("update sessions set project_key = ?1 where device <> ?2 and project_key = ?3 and json_extract(json, '$.project_key') = ?4", params![to, self.device, now, theirs])?; }
+            }
+            tx.commit()?;
+            Ok(n)
         })
     }
 
@@ -608,18 +638,19 @@ impl Db {
     }
 
     /// This computer's sessions into the journal, in one transaction, only those whose activity moved since
-    /// their last record (one statement per session was a second on every page open).
+    /// their last record or whose project changed since (one statement per session was a second on every page open).
     pub fn journal_sessions(&self, list: &[SessionMeta]) -> Result<()> {
         if !self.journal || list.is_empty() { return Ok(()); }
         self.with(|c| {
-            let known: std::collections::HashMap<String, i64> = c.prepare("select key, mtime from sessions where device = ? and key like '%/%'")?
-                .query_map([&self.device], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            type Known = std::collections::HashMap<String, (i64, String, String, String)>;
+            let known: Known = c.prepare("select key, mtime, path, project_key, project_name from sessions where device = ? and key like '%/%'")?
+                .query_map([&self.device], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?.collect::<rusqlite::Result<_>>()?;
             let tx = c.transaction()?;
             for m in list {
                 let key = session_key(m);
-                if known.get(&key).map(|t| *t >= m.last_active_at).unwrap_or(false) { continue; }
+                if known.get(&key).is_some_and(|(at, path, pk, pn)| *at > m.last_active_at || (*at == m.last_active_at && (*path != m.source_path || (*pk == m.project_key && *pn == m.project_name)))) { continue; }
                 if upsert_session(&tx, &key, m, &self.device)? == 0 { continue; }
-                crate::journal::record(&tx, "session", &key, &serde_json::to_value(m)?)?;
+                crate::journal::record_session(&tx, &key, m)?;
             }
             tx.commit()?;
             Ok(())
@@ -674,7 +705,7 @@ impl Db {
             tx.execute("delete from tags where kind=? and key=?", [kind, key])?;
             for t in tags { tx.execute("insert or ignore into tags values(?,?,?)", [kind, key, t.as_str()])?; }
             // later than the change it replaces even when this computer's clock is behind: every computer must take it
-            let at: i64 = tx.query_row("select max(?1, coalesce((select ts + 1 from tag_times where kind=?2 and key=?3), 0))", params![crate::util::now_ms(), kind, key], |r| r.get(0))?;
+            let at: i64 = tx.query_row("select max(?1, coalesce((select min(ts, ?4) + 1 from tag_times where kind=?2 and key=?3), 0))", params![crate::util::now_ms(), kind, key, crate::journal::LATEST], |r| r.get(0))?;
             tx.execute("insert or replace into tag_times values(?,?,?,?)", params![kind, key, at, self.device])?;
             if self.journal { crate::journal::record_at(&tx, at, "tag", &format!("{kind}/{key}"), &serde_json::json!({"tags": tags}))?; }
             tx.commit()?;
@@ -810,6 +841,50 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_database_opens_while_another_process_holds_the_write_lock() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("hm.db");
+        drop(Db::open(&path, "here", false).unwrap());
+        let mut other = Connection::open(&path).unwrap();
+        let tx = other.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+        tx.execute("insert into kv values('k', 'v')", []).unwrap();
+        // a database with nothing to migrate has nothing to write: `hrm list` used to wait for the lock, then fail
+        let at = std::time::Instant::now();
+        Db::open(&path, "here", false).expect("nothing to write, so no lock to wait for");
+        assert!(at.elapsed() < std::time::Duration::from_secs(5), "{:?}", at.elapsed());
+        tx.commit().unwrap();
+        // a row without a computer is still stamped, and the journal's mark goes with it
+        other.execute_batch("insert into usage(request_id, profile, harness, ts, day, model, project, session_id, input, output, cache_read, cache_write, device) values('r', 'p', 'claude', 1, '', 'm', '', 's', 1, 1, 0, 0, '');
+            insert into kv values('journal:usage_mark', '9');").unwrap();
+        let db = Db::open(&path, "here", false).unwrap();
+        assert_eq!(db.kv_get("journal:usage_mark").unwrap(), None);
+        assert_eq!(db.with(|c| Ok(c.query_row("select device from usage", [], |r| r.get::<_, String>(0))?)).unwrap(), "here");
+    }
+
+    #[test]
+    fn an_upgrade_that_stopped_between_two_columns_goes_on_at_the_next_open() {
+        for (table, gone) in [("usage", &["gen_ms"][..]), ("usage", &["price_rev"]), ("usage", &["cost_usd", "price_rev"]), ("sessions", &["device"]), ("router_log", &["cache_write"]), ("quota_hist", &["account"])] {
+            let t = tempfile::tempdir().unwrap();
+            let path = t.path().join("hm.db");
+            // the tables as an earlier version left them: without what is made from the newest columns
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            for (table, col, ty) in [("usage", "ttft_ms", "integer"), ("usage", "gen_ms", "integer"), ("usage", "device", "text not null default ''"), ("usage", "cost_usd", "real"), ("usage", "price_rev", "text"),
+                ("sessions", "device", "text not null default ''"), ("router_log", "first_ms", "integer"), ("router_log", "cache_read", "integer not null default 0"), ("router_log", "cache_write", "integer not null default 0"),
+                ("quota_hist", "device", "text"), ("quota_hist", "account", "text")] {
+                add_column(&c, table, col, ty).unwrap();
+            }
+            c.execute("insert into cursors values('C:\\log.jsonl', 'work', 5, 1, 5, '')", []).unwrap();
+            for col in gone { c.execute_batch(&format!("alter table {table} drop column {col}")).unwrap(); }
+            drop(c);
+            let db = Db::open(&path, "here", false).unwrap_or_else(|e| panic!("{table} without {gone:?}: {e:#}"));
+            db.with(|c| { for col in gone { assert!(c.prepare("select 1 from pragma_table_info(?1) where name = ?2")?.exists([table, col])?, "{table}.{col}"); } Ok(()) }).unwrap();
+            // the logs are read again only when the timings were what was missing
+            assert_eq!(db.cursor("C:\\log.jsonl").unwrap().is_none(), gone == ["gen_ms"], "{table} {gone:?}");
+        }
+    }
 
     #[test]
     fn the_router_log_keeps_thirty_days_and_its_readers_count_what_they_counted() {

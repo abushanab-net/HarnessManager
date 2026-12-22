@@ -108,6 +108,82 @@ pub fn lines(path: &Path) -> Result<impl Iterator<Item = std::io::Result<String>
     Ok(std::io::BufReader::with_capacity(1 << 16, r).split(b'\n').map(|l| l.map(|b| String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))))
 }
 
+/// A log parser that takes its log a line at a time, so a log that grew is read on from where it was left.
+pub trait LogParser: Clone + Send {
+    /// One line. False: a line that changes how the ones before it count, so the log must be read from its start again.
+    fn line(&mut self, line: &str) -> bool;
+    fn done(self) -> crate::model::Transcript;
+}
+
+/// A log as far as it was read: every whole line before `at` is in `parser`. `mark`: the bytes just before `at`, which
+/// say that the file is still the one that was read, only longer.
+struct ReadSoFar<P> { path: std::path::PathBuf, profile: String, at: u64, mark: Vec<u8>, parser: P }
+
+/// The logs being followed, as far as each was read. A session that is open has its page read it again at every change;
+/// a log untouched for `LIVE_MS` is read whole and not kept, so an old session's page holds no memory.
+pub struct Followed<P>(std::sync::Mutex<Vec<ReadSoFar<P>>>);
+const LIVE_MS: u64 = 10 * 60 * 1000;
+const FOLLOWED: usize = 2;
+const MARK: usize = 256;
+
+impl<P: LogParser> Followed<P> {
+    pub const fn new() -> Self { Followed(std::sync::Mutex::new(vec![])) }
+
+    /// The transcript of a plain (not `.zst`) log that only grows. After the first time only what was added is read;
+    /// a file cut or written anew is read from its start. `fresh` makes the parser for that. Also the bytes read.
+    pub fn read(&self, path: &Path, profile: &str, fresh: impl Fn() -> Result<P>) -> Result<(crate::model::Transcript, u64)> {
+        let kept = { let mut v = self.0.lock().unwrap_or_else(|e| e.into_inner()); v.iter().position(|r| r.path == path && r.profile == profile).map(|i| v.remove(i)) };
+        let start = || -> Result<ReadSoFar<P>> { Ok(ReadSoFar { path: path.into(), profile: profile.into(), at: 0, mark: vec![], parser: fresh()? }) };
+        let mut f = std::fs::File::open(path)?;
+        let mut r = match kept { Some(k) if k.holds(&mut f)? => k, _ => start()? };
+        let mut read = 0;
+        let rest = match r.on(&mut f, &mut read)? {
+            Some(rest) => rest,
+            None => { r = start()?; r.on(&mut f, &mut read)?.unwrap_or_default() }
+        };
+        let mut p = r.parser.clone();
+        // the last line may still be being written: it counts now if it is whole, and is read again next time
+        if !rest.is_empty() { p.line(&String::from_utf8_lossy(&rest)); }
+        let live = std::fs::metadata(path)?.modified().ok().is_some_and(|m| m.elapsed().map_or(true, |e| e.as_millis() < LIVE_MS as u128));
+        if live {
+            let mut v = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            v.retain(|x| !(x.path == r.path && x.profile == r.profile));
+            v.insert(0, r);
+            v.truncate(FOLLOWED);
+        }
+        Ok((p.done(), read))
+    }
+}
+
+impl<P: LogParser> ReadSoFar<P> {
+    /// Whether `f` still begins with what was read, as its length and the bytes before `at` say.
+    fn holds(&self, f: &mut std::fs::File) -> Result<bool> {
+        if f.metadata()?.len() < self.at { return Ok(false); }
+        let mut b = vec![0; self.mark.len()];
+        f.seek(SeekFrom::Start(self.at - b.len() as u64))?;
+        f.read_exact(&mut b)?;
+        Ok(b == self.mark)
+    }
+
+    /// Take every whole line after `at`; what follows the last line end is returned. None: a line asked for a new start.
+    fn on(&mut self, f: &mut std::fs::File, read: &mut u64) -> Result<Option<Vec<u8>>> {
+        use std::io::BufRead;
+        f.seek(SeekFrom::Start(self.at))?;
+        let mut r = std::io::BufReader::with_capacity(1 << 16, f);
+        let mut line = vec![];
+        loop {
+            line.clear();
+            let n = r.read_until(b'\n', &mut line)?;
+            *read += n as u64;
+            if n == 0 || line.last() != Some(&b'\n') { return Ok(Some(line)); }
+            if !self.parser.line(&String::from_utf8_lossy(&line)) { return Ok(None); }
+            self.at += n as u64;
+            if line.len() >= MARK { self.mark = line[line.len() - MARK..].to_vec(); }
+            else { self.mark.extend_from_slice(&line); let over = self.mark.len().saturating_sub(MARK); self.mark.drain(..over); }
+        }
+    }
+}
+
 /// The first line of a log, reading only as much as needed (`.zst` decompressed as it is read).
 pub fn first_line(path: &Path) -> Option<String> {
     use std::io::BufRead;
@@ -171,7 +247,8 @@ pub fn refresh_session_later(ctx: &Ctx, key: String, path: std::path::PathBuf, m
 /// A file that shrank or whose bytes before the cursor changed is read again from the start; usage ids
 /// are deduplicated, so a re-read never double counts. Compressed files are re-read whole when their size
 /// or time changes. The cursor is looked up by the caller (an import fetches all of an account's cursors in one
-/// query), and the file's size and time come from the directory listing.
+/// query), and the file's size and time come from the directory listing. The file is read a line at a time and never
+/// held whole: a first import reads the largest logs of every account side by side.
 pub fn for_new_lines_sig(profile: &str, path: &Path, mtime: i64, len: u64, cur: Option<(i64, i64, i64, String)>, mut f: impl FnMut(&str)) -> Result<Option<NewCursor>> {
     let key = path.display().to_string();
     let compressed = is_zst(path);
@@ -181,8 +258,8 @@ pub fn for_new_lines_sig(profile: &str, path: &Path, mtime: i64, len: u64, cur: 
         }
     }
     if compressed {
-        for line in read_text(path)?.lines() {
-            f(line);
+        for line in lines(path)? {
+            f(line?.trim_end_matches('\r'));
         }
         return Ok(Some(NewCursor { key, profile: profile.into(), offset: len as i64, mtime, len: len as i64, tail: String::new() }));
     }
@@ -200,14 +277,18 @@ pub fn for_new_lines_sig(profile: &str, path: &Path, mtime: i64, len: u64, cur: 
         }
     }
     file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    // only complete lines; a half-written last line waits for the next import
-    let end = bytes.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
-    for line in String::from_utf8_lossy(&bytes[..end]).lines() {
-        f(line);
+    let mut new_off = start;
+    let mut r = std::io::BufReader::with_capacity(1 << 16, &mut file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        std::io::BufRead::read_until(&mut r, b'\n', &mut line)?;
+        // only complete lines; a half-written last line waits for the next import
+        let Some(text) = line.strip_suffix(b"\n") else { break };
+        new_off += line.len() as u64;
+        f(&String::from_utf8_lossy(text.strip_suffix(b"\r").unwrap_or(text)));
     }
-    let new_off = start + end as u64;
+    drop(r);
     let tail = if new_off >= 32 {
         let mut buf = [0u8; 32];
         file.seek(SeekFrom::Start(new_off - 32))?;

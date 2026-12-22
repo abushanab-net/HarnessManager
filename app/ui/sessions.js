@@ -7,7 +7,7 @@
 
 import { S, pinsOf, call, view, go, toast, attempt, mutate, changed, pickFolder, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, ic, md, icon, blockMeter } from './lib.js';
-import { computersStatus, syncOn, nameOf, cdot } from './computers.js';
+import { computersStatus, syncOn, nameOf, cdot, isRemote } from './computers.js';
 import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets, resumeSplit } from './resume.js';
 import { nameEl, area, refreshProjects, tellApart, projectsPage, bestFor } from './projects.js';
 import { pinBtn as pinOf, shelfHtml } from './shelf.js';
@@ -66,7 +66,7 @@ const clean = (p) => Object.fromEntries(Object.entries(p).filter(([, v]) => v !=
 const sq = (patchParams) => go('sessions', clean({ ...S.route.params, ...patchParams }));
 export const href = (view, p) => '#' + view + (Object.keys(clean(p)).length ? '?' + new URLSearchParams(clean(p)) : '');
 export const money = (c, d = 2) => (c == null ? '—' : '$' + c.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }));
-const sMore = new Set(), sFold = new Set();
+const sMore = new Map(), sFold = new Set(); // sMore: the groups opened past the page's rows, with how many rows each shows
 // what the Project and Tag pickers list: the data of the last draw, and whether every project was asked for
 let pick = null, pickMore = false;
 // the page reads the index in pages of 50 rows; the search, the computer and every filter are the backend's
@@ -74,10 +74,21 @@ const PER = 50;
 /** A segmented choice that sets one parameter of the hash. */
 const sseg = (k, opts, cur, label, tid) => seg(label, opts, cur, (v) => `data-act="s-set" data-k="${k}" data-v="${esc(v)}" data-testid="${esc(tid(v))}"`);
 
-/** A session from another computer: its account, its login and its log file are that computer's. */
-const isRemote = (s, pcs) => !!(pcs && pcs.this && s.device && s.device !== pcs.this.id);
-/** The address of a session's full page. */
-const sessionHash = (s, pcs) => href('session', { profile: s.profile, id: s.id, device: isRemote(s, pcs) && !s.archived ? s.device : '' });
+/** The computer a session's page is asked to read it from: none for one of this computer, and none for an archived one
+ * (its copy is in the archive, which is read here). */
+const farOf = (s, pcs) => (isRemote(s, pcs) && !s.archived ? s.device : '');
+/** The address of a session's full page: every link to a session is this, so one of another computer opens as such. */
+export const sessionHash = (s, pcs) => href('session', { profile: s.profile, id: s.id, device: farOf(s, pcs) });
+/** The attributes of a button that opens that page. */
+export const openAttrs = (s, pcs) => `data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}"${farOf(s, pcs) ? ` data-device="${esc(s.device)}"` : ''}`;
+/** A row's one action. Archived: Restore; running, here or there: Follow; from another computer: Resume here when its
+ * repository and account are here, else why not; else Resume. `icons`: with the icons the Projects cards have. */
+export function sessionAct(s, pcs, icons = false) {
+  const ico = (n) => (icons ? icon(n, true) : ''), remote = isRemote(s, pcs), device = s.device_name || nameOf(pcs, s.device);
+  return s.archived ? (s.resumable ? '' : restoreBtn(s, 'btn sm', `arestore-${esc(s.id)}`)) : s.open || (remote && s.open_elsewhere) ? `<button class="btn sm" ${openAttrs(s, pcs)}>${ico('terminal')}Follow</button>`
+    : remote ? (canResume(s.resumable) ? `<button class="btn sm" data-act="resume-here" data-s="${resumeData(s)}" data-testid="resume-here-${esc(s.id)}">${ico('play')}Resume here</button>` : `<span class="a-reason" title="${esc(s.resumable || '')}" data-testid="reason-${esc(s.id)}">${esc(reasonShort(s.resumable) || 'on ' + device)}</span>`)
+    : resumeSplit(s);
+}
 const sessionDetailKey = ({ profile, id, device }) => device ? `${device}|${profile}/${id}` : `${profile}/${id}`;
 const low = (t) => String(t).replace(/^(Today|Yesterday)/, (w) => w.toLowerCase());
 /** A session's state as [tone, icon, words]: said in words with an icon, never by colour alone. A session that waits
@@ -125,7 +136,7 @@ action('fam-fold', (el) => { famSet.set(el.dataset.k, el.getAttribute('aria-expa
 /** The rows of a group, a folded family's children left out (they follow their parent in the backend's order). */
 const familyRows = (list) => { const shown = new Map(); return list.filter((s) => { const p = s.link ? shown.get(s.link.parent) : undefined, vis = p === undefined ? true : p; shown.set(skey(s), vis && (!s.children || famOpen(s))); return vis; }); };
 /** A family member's page. */
-const famHref = (k) => { const [, profile, ...id] = k.split('/'); return `#session?profile=${encodeURIComponent(profile)}&id=${encodeURIComponent(id.join('/'))}`; };
+const famHref = (x) => { const [, profile, ...id] = x.key.split('/'); return esc(sessionHash({ ...x, profile, id: id.join('/') })); };
 /** On a session's page: on the one that started the family, a timeline of every member on its own clock with their
  * tokens; on a member, the banner that says what started it, its task, and its brothers and sisters to step through. */
 function famBlock(fam, me) {
@@ -134,13 +145,13 @@ function famBlock(fam, me) {
     const self = byKey.get(me), parent = self && byKey.get(self.parent);
     if (!self || !parent) return '';
     const sibs = ms.filter((x) => x.parent === self.parent), i = sibs.indexOf(self), prev = sibs[i - 1], next = sibs[i + 1];
-    const step = (x, dir) => (x ? `<a class="btn sm" href="${famHref(x.key)}" title="${esc(x.title || 'Untitled session')}" data-testid="fam-${dir}">${dir === 'prev' ? icon('left', true) : ''}<span class="trunc">${esc(x.label || x.title || 'Untitled')}</span>${dir === 'next' ? icon('right', true) : ''}</a>` : '');
-    return `<section class="a-famban" aria-label="What started this session" data-testid="fam-banner">${kindTag(self, self.harness)}<div class="grow small">Started by <a class="td-lnk" href="${famHref(parent.key)}" data-testid="fam-parent">${esc(parent.title || 'Untitled session')}</a> ${esc(when(self.started_at).toLowerCase())}${self.depth > 1 ? `, depth ${self.depth}` : ''}${self.task ? `, with the task: <i>${esc(self.task)}</i>` : '.'}</div><span class="row">${step(prev, 'prev')}${step(next, 'next')}<a class="btn sm tonal" href="${famHref(parent.key)}">Open parent</a></span></section>`;
+    const step = (x, dir) => (x ? `<a class="btn sm" href="${famHref(x)}" title="${esc(x.title || 'Untitled session')}" data-testid="fam-${dir}">${dir === 'prev' ? icon('left', true) : ''}<span class="trunc">${esc(x.label || x.title || 'Untitled')}</span>${dir === 'next' ? icon('right', true) : ''}</a>` : '');
+    return `<section class="a-famban" aria-label="What started this session" data-testid="fam-banner">${kindTag(self, self.harness)}<div class="grow small">Started by <a class="td-lnk" href="${famHref(parent)}" data-testid="fam-parent">${esc(parent.title || 'Untitled session')}</a> ${esc(when(self.started_at).toLowerCase())}${self.depth > 1 ? `, depth ${self.depth}` : ''}${self.task ? `, with the task: <i>${esc(self.task)}</i>` : '.'}</div><span class="row">${step(prev, 'prev')}${step(next, 'next')}<a class="btn sm tonal" href="${famHref(parent)}">Open parent</a></span></section>`;
   }
   const t0 = Math.min(...ms.map((x) => x.started_at || now)), t1 = Math.max(...ms.map((x) => (x.open ? now : x.last_active_at || now))), span = Math.max(60000, t1 - t0);
   const at = (t) => (((t - t0) / span) * 100).toFixed(2) + '%', wd = (a, b) => Math.max(0.6, ((b - a) / span) * 100).toFixed(2) + '%';
   const own = ms[0].tokens || 0, all = ms.reduce((a, x) => a + (x.tokens || 0), 0), running = ms.filter((x) => x.open).length;
-  const row = (x, j) => `<a class="a-frow ${j ? '' : 'root'}" href="${famHref(x.key)}" style="--d:${x.depth || 0}" data-testid="fam-row">${toolIcon(x.harness, 14)}<span class="nm trunc" title="${esc(x.title || 'Untitled session')}">${j ? esc(x.label || (KIND[x.kind] || KIND.manual)[1]) + ' · ' : ''}${esc(x.title || 'Untitled session')}</span><span class="tl" aria-hidden="true"><i class="k-${esc(x.kind || 'root')} ${x.open ? 'live' : ''}" style="left:${at(x.started_at || t0)};width:${wd(x.started_at || t0, x.open ? now : x.last_active_at || t1)}"></i></span><span class="num">${fmt(x.tokens || 0)}</span><span class="st ${x.open ? 'ok' : ''}">${x.open ? 'running' : 'ended'}</span></a>`;
+  const row = (x, j) => `<a class="a-frow ${j ? '' : 'root'}" href="${famHref(x)}" style="--d:${x.depth || 0}" data-testid="fam-row">${toolIcon(x.harness, 14)}<span class="nm trunc" title="${esc(x.title || 'Untitled session')}">${j ? esc(x.label || (KIND[x.kind] || KIND.manual)[1]) + ' · ' : ''}${esc(x.title || 'Untitled session')}</span><span class="tl" aria-hidden="true"><i class="k-${esc(x.kind || 'root')} ${x.open ? 'live' : ''}" style="left:${at(x.started_at || t0)};width:${wd(x.started_at || t0, x.open ? now : x.last_active_at || t1)}"></i></span><span class="num">${fmt(x.tokens || 0)}</span><span class="st ${x.open ? 'ok' : ''}">${x.open ? 'running' : 'ended'}</span></a>`;
   return `<section class="panel-card a-family" aria-label="Family" data-testid="family"><div class="panel-head"><h2 class="panel-title">Family</h2><span class="muted small">${plural(ms.length - 1, 'session')} inside this one${running ? ` · ${running} running` : ''}</span><span class="grow"></span><span class="small">This session <b>${fmt(own)}</b> · with its family <b>${fmt(all)}</b> tokens</span></div>
     <div class="a-faxis" aria-hidden="true"><span>${esc(hm(t0))}</span><span>${running ? 'now' : esc(hm(t1))}</span></div>${ms.map(row).join('')}</section>`;
 }
@@ -150,17 +161,13 @@ function sessionRow(s, pcs, running, sel = '', paned = false) {
   // the login is this computer's: on another computer the same account name is often another login
   const mail = remote ? '' : acctEmail(s.profile);
   const path = s.cwd ? s.cwd.split(/[\\/]/).slice(-2).join('\\') : '';
-  // archived: read only; open: follow; from another computer: resume here when its repository and account are here, else why not
-  const act = s.archived ? (s.resumable ? '' : restoreBtn(s, 'btn sm', `arestore-${esc(s.id)}`)) : s.open || (remote && s.open_elsewhere) ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" ${remote ? `data-device="${esc(s.device)}"` : ''}>Follow</button>`
-    : remote ? (canResume(s.resumable) ? `<button class="btn sm" data-act="resume-here" data-s="${resumeData(s)}" data-testid="resume-here-${esc(s.id)}">Resume here</button>` : `<span class="a-reason" title="${esc(s.resumable || '')}" data-testid="reason-${esc(s.id)}">${esc(reasonShort(s.resumable) || 'on ' + device)}</span>`)
-    : resumeSplit(s);
   const [tone, ico, word] = stateOf(s, pcs), say = running && s.open ? `${word}, started ${low(when(s.started_at))}` : word;
   // nested: a child sits under its parent, indented by its depth
   const kid = s.link && subMode() === 'nested' ? ` a-kid" style="--depth:${Math.min(3, s.link.depth || 1)}` : '';
   return `<div class="a-srow${kid}" ${rowAttrs(key, sessionHash(s, pcs), key === sel)} data-key="row:${esc(s.profile)}/${esc(s.id)}" data-testid="session-${esc(s.id)}"><span class="a-tool" title="${esc(TOOL[s.harness] || s.harness)}">${toolIcon(s.harness, 18)}</span>
     <div class="a-tcell">${s.link ? kindTag(s.link, s.harness) : ''}<button class="a-title" data-sel-title ${key === sel ? 'aria-current="true"' : ''} data-testid="read-${esc(s.id)}" title="${esc(s.cwd || 'No folder')}"><b>${esc(s.title || 'Untitled session')}</b></button>${remote ? '' : needsMark(s.profile, s.id)}${s.failed ? `<span class="pill bad a-fail" title="${plural(s.failed, 'failed command')}">${icon('alert', true)}${s.failed} failed</span>` : ''}${s.children && s.children.n ? famPill(s, famOpen(s)) : ''}${s.continued_from ? `<span class="pill a-cont" data-testid="continued-${esc(s.id)}">${icon('fork', true)}continued from ${esc(s.continued_from)}</span>` : ''}${tagsHtml(s.tags, 'session', s.profile + '/' + s.id, s.title || 'this session')}${paned ? '' : `<span class="a-where" title="${esc(plural(s.messages, 'message') + (s.cwd ? ' · ' + s.cwd : ''))}"><span class="a-wtx">${plural(s.messages, 'msg')}${path ? ` · <span class="mono">${esc(path)}</span>` : ''}</span></span>`}</div>
     <span class="a-acct" title="${esc((TOOL[s.harness] || s.harness) + ' · ' + s.profile + (mail ? ' · logged in as ' + mail : ''))}" data-testid="acct-${esc(s.id)}"><span class="a-acctwho"><span>${esc(acctName(s.profile))}</span>${mail ? `<small>${esc(mail)}</small>` : ''}</span></span>${sync ? `<span class="a-pc" title="Ran on ${esc(device)}">${cdot(pcs, s.device, device, 'on')}<span>${esc(device)}</span></span>` : ''}
-    ${paned ? '' : `<span class="num">${fmt(s.tokens)}</span>`}<span class="a-state"><span class="pill ${tone} a-when ${s.open || s.open_elsewhere ? 'live' : ''}" title="${esc(say)}" ${s.archived ? `data-testid="archived-${esc(s.id)}"` : ''}>${icon(ico, true)}<span class="trunc">${esc(word)}</span></span></span>${paned ? '' : `<span class="a-act">${act}</span>`}
+    ${paned ? '' : `<span class="num">${fmt(s.tokens)}</span>`}<span class="a-state"><span class="pill ${tone} a-when ${s.open || s.open_elsewhere ? 'live' : ''}" title="${esc(say)}" ${s.archived ? `data-testid="archived-${esc(s.id)}"` : ''}>${icon(ico, true)}<span class="trunc">${esc(word)}</span></span></span>${paned ? '' : `<span class="a-act">${sessionAct(s, pcs)}</span>`}
     ${pinOf(s.cwd ? s.project_key : '', s.project_name, pinned.has(s.project_key), true)}</div>`;
 }
 
@@ -185,6 +192,7 @@ view('sessions', async (sheet, params) => {
     draw(sheet);
     if (only) return;
   }
+  if (last && last.key !== listKey(params)) sMore.clear(); // another list: its groups start at the page's rows
   if (!S.state) await loadState();
   const scope = pc === 'here' ? 'here' : 'all';
   const filter = { harness: params.harness || null, profile: params.profile || null, days: days === 'all' || live ? null : +days, query: q || null, text: (q && text) || null, open: live || null, project: project || null, tag: tag || null, device: pc && pc !== 'here' ? pc : null, per: PER, page, subagents: sub || null };
@@ -196,13 +204,14 @@ view('sessions', async (sheet, params) => {
   // (a pinned project with no session in the range stays on the shelf, as it was last read)
   drawPins([...plist, ...(S.pins || []).filter((p) => !plist.some((x) => x.key === p.key))]);
   const groups = ans.groups;
-  // a group opened in full fetches its own rows: the page carries at most 50 rows across every group
-  const gfilter = (k) => ({ ...filter, per: 1000, page: 0, ...{ project: { project: k }, account: { profile: k }, tool: { harness: k }, tag: { tag: k }, date: { day: k } }[group] });
+  // a group opened further fetches its own rows, as many as were asked for: the page carries at most 50 rows across every group
+  const gfilter = (k) => ({ ...filter, per: sMore.get(group + ':' + k), page: 0, ...{ project: { project: k }, account: { profile: k }, tool: { harness: k }, tag: { tag: k }, date: { day: k } }[group] });
   await Promise.all(groups.filter((g) => sMore.has(group + ':' + g.key) && g.sessions.length < g.total).map(async (g) => {
     const r = await call('sessions', { filter: gfilter(g.key), group, scope }).catch(() => null);
     const full = r && r.groups.find((x) => x.key === g.key);
     if (full) g.sessions = full.sessions;
   }));
+  if (!sheet.isConnected) return; // the reader is on another page
   last = { key: listKey(params), params, ans, plist, tlist, pcs };
   draw(sheet);
 });
@@ -277,7 +286,7 @@ function draw(sheet) {
       <span class="a-tot">${plural(n, 'session')} · ${fmt(g.tokens)} tokens${p && p.cost != null ? ' · ' + money(p.cost) + ' ≈' : ''}</span><span class="grow"></span>
       ${byProject && g.key ? `<span class="a-gacts">${pinOf(g.root || g.remote ? g.key : '', g.name, pinned.has(g.key), false, 'group-pin')}${newHere(g.root, g.name, g.sessions[0] ? g.sessions[0].profile : '')}${pmenu(p || g, g.name)}</span>` : ''}</div>`;
     return `<div class="a-sec ${shown ? '' : 'shut'}" data-key="grp:${esc(k)}" data-testid="group">${band}
-      ${shown || !band ? familyRows(g.sessions).map((s) => sessionRow(s, pcs, false, sel, paned)).join('') + (g.sessions.length < n ? `<div class="a-more-row"><button class="btn sm quiet" data-act="s-more" data-k="${esc(k)}" data-testid="s-more-${esc(g.key)}">Show all ${plural(n, 'session')}</button></div>` : '') : ''}</div>`;
+      ${shown || !band ? familyRows(g.sessions).map((s) => sessionRow(s, pcs, false, sel, paned)).join('') + (g.sessions.length < n && g.sessions.length >= (sMore.get(k) || 0) ? `<div class="a-more-row"><button class="btn sm quiet" data-act="s-more" data-k="${esc(k)}" data-testid="s-more-${esc(g.key)}">${n - (sMore.get(k) || 0) > MORE ? `Show ${MORE.toLocaleString()} more of ${n.toLocaleString()} sessions` : `Show all ${plural(n, 'session')}`}</button></div>` : '') : ''}</div>`;
   };
   // A project's own view (Projects folded into Sessions): its name, renamed in place, with Pinned, its tags and where
   // it lives; Pin project, New session here and its ⋯; its numbers; and, when it spans several folders or accounts, what
@@ -287,7 +296,7 @@ function draw(sheet) {
   const ptags = cur ? [...new Set([...(cur.tags || []), ...all.flatMap((s) => s.tags || [])])] : [];
   const about = cur && (folders.length > 1 || accts.length > 1) ? `<aside class="a-about well" aria-label="This project" data-testid="project-about">
       ${cur.series && cur.series.some((v) => v) ? `<div><div class="a-rail-sec">${days === 'all' ? 'Activity' : esc(days) + ' days'}</div>${area(cur.series)}</div>` : ''}
-      ${running.length ? `<div><div class="a-rail-sec">Running</div>${running.map((s) => `<a class="a-rail-item" href="#session?profile=${encodeURIComponent(s.profile)}&id=${encodeURIComponent(s.id)}">${icon('play', true)}<span>${esc(s.title || 'Untitled session')}</span></a>`).join('')}</div>` : ''}
+      ${running.length ? `<div><div class="a-rail-sec">Running</div>${running.map((s) => `<a class="a-rail-item" href="${esc(sessionHash(s, pcs))}">${icon('play', true)}<span>${esc(s.title || 'Untitled session')}</span></a>`).join('')}</div>` : ''}
       ${accts.length > 1 ? `<div><div class="a-rail-sec">Accounts</div>${accts.map((a) => { const n = all.filter((s) => s.profile === a).length; return `<div class="a-arow"><span>${esc(acctName(a))}</span><span>${n}${all.length ? ' · ' + Math.round((n / all.length) * 100) + '%' : ''}</span></div>`; }).join('')}</div>` : ''}
       ${folders.length > 1 ? `<div><div class="a-rail-sec">Folders</div>${folders.slice(0, 6).map((f) => `<div class="a-afold mono" title="${esc(f)}">${esc(f)}</div>`).join('')}${folders.length > 6 ? `<div class="a-afold">${folders.length - 6} more</div>` : ''}</div>` : ''}</aside>` : '';
   const phead = cur ? `<div class="a-phead" data-testid="project-head"><div class="a-phl"><h2 class="a-ptitle" data-testid="project-title">${nameEl(cur)}</h2><button class="btn sm icon quiet" data-act="project-rename" data-key="${esc(cur.key)}" title="Rename (or double-click the name)" aria-label="Rename ${esc(cur.name)}">${icon('edit', true)}</button>${pinTag(cur.key)}${tagsHtml(cur.tags, 'project', cur.key, cur.name)}<span class="mono a-path trunc" title="${esc(cur.remote || cur.root || '')}">${esc(cur.remote || cur.root || '')}</span><span class="grow"></span>
@@ -347,7 +356,9 @@ action('s-pick-project', (el) => {
 });
 action('s-pick-tag', (el) => openMenu(el, pick.tlist.map((t) => ({ html: pk('', `<span class="a-tag ${tagColor(t.tag)}">${esc(t.tag)}</span>`, cnt(t.sessions + t.projects)), on: pick.tag === t.tag, testid: 'pick-tag-' + t.tag, run: () => go('sessions', { ...pick.keep, tag: t.tag }) }))));
 action('s-clear', () => { document.getElementById('find').value = ''; sq({ live: '', tag: '', pc: '', profile: '', harness: '', q: '', page: '' }); });
-action('s-more', (el) => { sMore.add(el.dataset.k); render(); });
+/** How many rows more a press shows: a group can hold ten thousand sessions, too many to draw at once. */
+const MORE = 1000;
+action('s-more', (el) => { sMore.set(el.dataset.k, (sMore.get(el.dataset.k) || 0) + MORE); render(); });
 action('s-fold', (el) => { const k = el.dataset.k; if (sFold.has(k)) sFold.delete(k); else sFold.add(k); show(); });
 paneOf('sessions', show);
 action('go-live', () => go('sessions', { live: '1' }));
@@ -439,7 +450,7 @@ async function readPane(key, again = false) {
   if (pn.key !== key) Object.assign(pn, { key, t: null, ss: null, gone: false, at: null });
   pn.busy = true;
   const i = key.indexOf('/'), who = { profile: key.slice(0, i), id: key.slice(i + 1) };
-  const [t, ss] = await Promise.all([call('transcript', who).catch(() => null), call('session_stats', who).catch(() => null)]);
+  const [t, ss] = await Promise.all([call('transcript', { ...who, brief: TURNS }).catch(() => null), call('session_stats', who).catch(() => null)]);
   if (pn.key !== key) return; // another session was selected while this one was read
   Object.assign(pn, { busy: false, t: t || pn.t, ss: ss || pn.ss, gone: !t && !pn.t });
   if (S.route.view !== 'sessions' || !last || last.sel !== key) return;
@@ -460,13 +471,15 @@ function followPane(key, s, pcs) {
   watchFile(s, () => { const on = S.route.view === 'sessions' && !!last && last.sel === key && !!document.getElementById('pane'); if (!on) paneWatch = ''; return on; }, () => readPane(key, true));
 }
 // Open transcript on a running session: its page from the start, not following (Follow live opens it at its end)
-action('pane-transcript', (el) => { Object.assign(rv, { sessionKey: el.dataset.key, open: new Set(), more: new Set(), mode: 'all', follow: false }); location.hash = el.getAttribute('href'); });
+action('pane-transcript', (el) => { Object.assign(rv, { sessionKey: el.dataset.key, open: new Set(), more: new Set(), mode: 'all', follow: false, from: -1, whole: false }); location.hash = el.getAttribute('href'); });
 
 // ---------- read a session ----------
 // a header, five numbers, and the conversation as a chat with each turn's steps (folded) where they happened;
 // Changes and Failed list only those steps. open: the steps unfolded; more: the long runs shown in full;
 // follow: stay at the end of the conversation as a live session grows
-const rv = { mode: 'all', open: new Set(), more: new Set(), sessionKey: '', follow: false, pending: [] };
+const rv = { mode: 'all', open: new Set(), more: new Set(), sessionKey: '', follow: false, pending: [], from: 0, whole: false };
+/** How many of the last turns a session's page draws at first; the ones before them wait behind a button. */
+const TURNS = 60;
 /** The task notifications a prompt is made of, or null when it is not one: what Claude Code says when a background agent or command ends. */
 export const notices = (p) => {
   if (!/^\s*<task-notification>/.test(p || '')) return null;
@@ -486,13 +499,17 @@ view('session', async (sheet, params) => {
   // a redraw of the shown session (live update, unfolding a step) keeps it on screen until the new one is ready
   if (rv.sessionKey !== key || !sheet.querySelector('#chat')) sheet.innerHTML = `<div class="page-body">${pageHead('sessions', 'Opening the session…')}</div>`;
   if (params.device && rv.sessionKey !== key) toast('Fetching the transcript…');
-  const [t, ss, tl] = await Promise.all([call('transcript', { profile: params.profile, id: params.id, device: params.device }), call('session_stats', { profile: params.profile, id: params.id }).catch(() => null), S.cache.tags ? null : call('tag_list').catch(() => [])]);
+  const [t, ss, tl] = await Promise.all([call('transcript', { profile: params.profile, id: params.id, device: params.device, ...(rv.sessionKey !== key ? { brief: TURNS } : rv.whole ? {} : { brief: TURNS, from: Math.max(0, rv.from) }) }), call('session_stats', { profile: params.profile, id: params.id }).catch(() => null), S.cache.tags ? null : call('tag_list').catch(() => [])]);
   if (tl) S.cache.tags = tl;
   if (!S.state) await loadState();
+  if (!sheet.isConnected) return; // the reader moved on while it was read, maybe to another session
   const run = !params.device && runOf(params.profile, params.id);
-  if (rv.sessionKey !== key) { rv.sessionKey = key; rv.open = new Set(); rv.more = new Set(); rv.follow = t.meta.open || !!run || !!(params.device && t.meta.open_elsewhere); rv.mode = 'all'; }
+  if (rv.sessionKey !== key) { rv.sessionKey = key; rv.open = new Set(); rv.more = new Set(); rv.follow = t.meta.open || !!run || !!(params.device && t.meta.open_elsewhere); rv.mode = 'all'; rv.from = -1; rv.whole = false; }
+  // where the drawn turns begin is set once, so nothing leaves the page while the reader follows it
+  if (rv.from < 0) rv.from = Math.max(0, t.turns.length - TURNS);
   // its family, when it has one: the timeline on the parent's page, the banner on a child's
   const fam = params.device ? null : await call('session_family', { key: `${t.meta.harness}/${params.profile}/${params.id}` }).catch(() => null);
+  if (!sheet.isConnected) return;
   read = { t, ss, params, fam: fam && fam.members.length > 1 ? fam : null };
   S.cache.transcript = t;
   drawSession(sheet);
@@ -505,9 +522,10 @@ view('session', async (sheet, params) => {
 let read = null;
 function showSession() {
   const p = S.route.params;
-  if (read && S.route.view === 'session' && S.drawn === location.hash && sessionDetailKey(read.params) === sessionDetailKey(p)) drawSession(document.getElementById('sheet')); else render();
+  if (read && S.route.view === 'session' && S.drawn === location.hash && sessionDetailKey(read.params) === sessionDetailKey(p)) drawSession(document.getElementById('sheet'), true); else render();
 }
-function drawSession(sheet) {
+/** `hold`: the reader changed only what is shown, so a reply or an answer not sent yet stays in its field. */
+function drawSession(sheet, hold = false) {
   const { t, ss, params } = read;
   const m = t.meta, pcs = S.cache.computers;
   if (read.fam) m.linked = read.fam.root !== `${m.harness}/${m.profile}/${m.id}`;
@@ -528,7 +546,7 @@ function drawSession(sheet) {
   const byCall = new Map(kids.filter((x) => x.tool_use_id).map((x) => [x.tool_use_id, x]));
   const turnOf = (x) => { let i = -1; t.turns.forEach((tu, j) => { if ((tu.prompt_at || 0) <= (x.started_at || 0)) i = j; }); return Math.max(0, i); };
   const late = kids.filter((x) => !x.tool_use_id || !t.turns.some((tu) => tu.steps.some((st) => st.id === x.tool_use_id)));
-  const spawnCard = (x) => `<div class="a-spawn k-${esc(x.kind || 'manual')}" data-key="spawn:${esc(x.key)}" data-testid="spawn-card">${kindTag(x, x.harness)}<div class="grow"><a class="t" href="${famHref(x.key)}">${esc(x.title || 'Untitled session')}</a><span class="sub">${x.task ? esc(x.task) + ' · ' : ''}${esc(hm(x.started_at || 0))} · ${x.open ? 'running' : 'ended'} · ${fmt(x.tokens || 0)} tokens</span></div><a class="btn sm" href="${famHref(x.key)}">${x.open ? 'Follow' : 'Open'}</a></div>`;
+  const spawnCard = (x) => `<div class="a-spawn k-${esc(x.kind || 'manual')}" data-key="spawn:${esc(x.key)}" data-testid="spawn-card">${kindTag(x, x.harness)}<div class="grow"><a class="t" href="${famHref(x)}">${esc(x.title || 'Untitled session')}</a><span class="sub">${x.task ? esc(x.task) + ' · ' : ''}${esc(hm(x.started_at || 0))} · ${x.open ? 'running' : 'ended'} · ${fmt(x.tokens || 0)} tokens</span></div><a class="btn sm" href="${famHref(x)}">${x.open ? 'Follow' : 'Open'}</a></div>`;
   // one step, a flat line: ✓ / ✗ / …, the tool, what it worked on, its time, its change; it unfolds to its output or diff
   const row = (st, k) => (st.id && byCall.has(st.id) ? stepRow(st, k) + spawnCard(byCall.get(st.id)) : stepRow(st, k));
   const stepRow = (st, k) => {
@@ -549,7 +567,8 @@ function drawSession(sheet) {
   const who = (x) => `<span class="a-who">${toolIcon(m.harness, 14)}${esc(tool)}${x.answer_at ? ' · ' + hm(x.answer_at) : ''}${x.model ? ' · ' + esc(x.model) : ''}</span>`;
   // All: each turn in order, the prompt, then the replies with the steps between them where they happened
   let k = 0;
-  const chatAll = t.turns.map((x, ti) => {
+  const chatAll = (rv.from ? `<div class="a-more" data-key="earlier"><button class="btn sm" data-act="earlier-turns" data-testid="earlier-turns">Show ${plural(rv.from, 'earlier turn')}</button></div>` : '') + t.turns.map((x, ti) => {
+    if (ti < rv.from) { k += x.steps.filter((st) => st.kind !== 'thinking').length; return ''; }
     const tn = notices(x.prompt);
     let out = tn ? tn.map((n, i) => noticeCard(n, `tn:${ti}:${i}`, x.prompt_at)).join('')
       : x.prompt ? `<div class="a-msg you" data-key="you:${ti}"><span class="a-who">You${x.prompt_at ? ' · ' + hm(x.prompt_at) : ''}</span><div class="a-tx">${esc(x.prompt)}</div></div>` : '';
@@ -574,7 +593,7 @@ function drawSession(sheet) {
   // a Claude Code sub-agent is resumed through its parent: the tool resumes a session, never one of its sub-agents
   const me = read.fam && read.fam.members.find((x) => x.key === `${m.harness}/${m.profile}/${m.id}`), par = me && me.parent && read.fam.members.find((x) => x.key === me.parent);
   const subOnly = !!(me && me.kind === 'subagent' && m.harness === 'claude' && par);
-  const primary = subOnly ? `<p class="a-note" data-testid="resume-reason">${icon('spark', true)}<span>Claude Code resumes a session, not one of its sub-agents.</span></p><a class="btn tonal" href="${famHref(par.key)}" data-testid="resume-parent">${icon('play', true)}Open the parent to resume</a>`
+  const primary = subOnly ? `<p class="a-note" data-testid="resume-reason">${icon('spark', true)}<span>Claude Code resumes a session, not one of its sub-agents.</span></p><a class="btn tonal" href="${famHref(par)}" data-testid="resume-parent">${icon('play', true)}Open the parent to resume</a>`
     : m.archived ? (typeof m.resumable === 'string' ? `<p class="a-note" data-testid="resume-reason">${icon('archive', true)}<span>${esc(m.resumable)}</span></p>` : restoreBtn(m, 'btn tonal', 'archive-restore'))
     : live ? `<button class="btn tonal" data-act="follow-end" data-testid="follow-live">${icon('play', true)}Follow</button>`
     : params.device ? (canResume(m.resumable) ? `<button class="btn tonal" data-act="resume-here" data-s="${resumeData(m)}" data-testid="resume-here">${icon('play', true)}Resume here</button>` : `<p class="a-note" title="${esc(m.resumable || '')}" data-testid="resume-reason">${icon('monitor', true)}<span>${esc(reasonShort(m.resumable))}</span></p>`)
@@ -607,7 +626,7 @@ function drawSession(sheet) {
       actions: `<span data-tour="modes">${seg('Show', [['all', 'All'], ['changes', 'Changes'], ['failed', 'Failed']], rv.mode, (v) => `data-act="rv-mode" data-v="${v}" data-testid="mode-${v}"`)}</span>` })}
     <div class="a-sess"><div class="a-sess-main">${read.fam ? famBlock(read.fam, `${m.harness}/${m.profile}/${m.id}`) : ''}<section class="panel-card a-conv" data-testid="conv-panel" data-tour="conversation"><h2 class="b-sr">Conversation</h2>
       <div class="a-chat" id="chat" data-testid="chat" tabindex="0" aria-label="Conversation; scroll to read">${body || (pending || r ? '' : '<div class="a-empty">This session has no messages yet.</div>')}${pending}${waits ? `<div class="a-stopped" data-key="stopped" data-testid="stopped"><span>${icon('clock', true)}Stopped here${r.ts ? ' at ' + hm(r.ts) : ''}, waiting for your answer</span></div>` : ''}<div class="a-toend" id="toend" hidden><button class="btn" data-act="follow-end" data-testid="follow-end">↓ Latest${live ? ' · follow live' : ''}</button></div></div></section>
-      ${r ? `<section class="card a-q ${waits ? 'waits' : ''}" aria-label="${waits ? 'Waiting for you' : 'Reply to the session'}" data-testid="session-ask">${waits ? askCard(r) : ''}${replyBar(r)}</section>` : ''}</div>${rail}</div></div>`);
+      ${r ? `<section class="card a-q ${waits ? 'waits' : ''}" aria-label="${waits ? 'Waiting for you' : 'Reply to the session'}" data-testid="session-ask">${waits ? askCard(r) : ''}${replyBar(r)}</section>` : ''}</div>${rail}</div></div>`, hold);
   // a live session opens at its end, following; a redraw keeps the reader's place (patch), or the end while following
   const chat = document.getElementById('chat');
   if (rv.follow) chat.scrollTop = chat.scrollHeight;
@@ -758,9 +777,26 @@ action('follow-end', () => {
   const chat = document.getElementById('chat');
   if (chat) chat.scrollTop = chat.scrollHeight;
 });
+/** The turns before the last ones come without their replies and output (Transcript::brief), since an open session is
+ * read again at every change: asked for once the reader wants them, and with every read from then on. */
+async function wholeTurns() {
+  if (rv.whole || !read || !read.t || read.t.turns.length <= TURNS) return true;
+  const key = rv.sessionKey, t = await attempt(() => call('transcript', { profile: read.params.profile, id: read.params.id, device: read.params.device }));
+  if (!t || rv.sessionKey !== key || !read) return false;
+  rv.whole = true; read.t = t; S.cache.transcript = t;
+  return true;
+}
+action('earlier-turns', async () => {
+  if (!(await wholeTurns())) return;
+  // the reader keeps the place they are at: what is added goes above it
+  const chat = document.getElementById('chat'); if (!chat) return;
+  const below = chat.scrollHeight - chat.scrollTop;
+  rv.from = 0; rv.follow = false; showSession();
+  chat.scrollTop = chat.scrollHeight - below;
+});
 action('more-steps', (el) => { rv.more.add(el.dataset.run); showSession(); });
 action('step-open', (el) => { const k = /^\d+$/.test(el.dataset.k) ? +el.dataset.k : el.dataset.k; if (rv.open.has(k)) rv.open.delete(k); else rv.open.add(k); showSession(); });
-action('rv-mode', (el) => { rv.mode = el.dataset.v; showSession(); });
+action('rv-mode', async (el) => { const v = el.dataset.v; if (v !== 'all' && !(await wholeTurns())) return; rv.mode = v; showSession(); });
 const terminals = () => [
   { label: 'Open sessions in Windows Terminal', run: () => setTerminal('wt') },
   { label: 'Open sessions in a console window', run: () => setTerminal('console') },
@@ -781,7 +817,8 @@ action('session-menu', (el) => { const d = el.dataset, win = !S.state || !S.stat
   { label: 'Move under a session…', testid: 'menu-move-under', run: () => moveUnder(d) },
   ...(d.linked ? [{ label: 'Detach from its parent', testid: 'menu-detach', run: () => mutate(() => call('session_link_clear', { child: d.skey }), 'Detached. It stands on its own.') }] : []),
   ...((d.resume || d.terms) && win ? terminals() : []),
-  { label: 'Open the log file folder', run: () => call('open_folder', { path: d.path.replace(/[\\/][^\\/]*$/, '') }) },
+  // the log of another computer's session is there, and a path from there is not opened here
+  ...(d.device && d.terms ? [] : [{ label: 'Open the log file folder', run: () => call('open_folder', { path: d.path.replace(/[\\/][^\\/]*$/, '') }) }]),
 ]); });
 /** Rename a session in its tool's own record, so the tool's resume list shows the name too. Enter saves. */
 function renameSession(d) {

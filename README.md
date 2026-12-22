@@ -59,7 +59,7 @@ Silent install on Windows:
 
 The app updates itself: it checks for a new version at launch and every hour, and installs only updates
 signed by the release key. The notice of a new version opens Settings › Updates, where **Update and restart**
-installs it. The first start after an update shows **What's new** once: the changes of every version since the
+installs it, after naming what it would cut short. The first start after an update shows **What's new** once: the changes of every version since the
 one you had, read from the [CHANGELOG.md](CHANGELOG.md) the app carries, so it needs no network.
 
 **Install updates automatically** (Settings › Updates, off by default; `hrm settings auto_update true`) downloads
@@ -155,14 +155,14 @@ you are on. The **?** button replays the page's tour.
   **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
   Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
   each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). A session of
-  another tool takes no message yet, and one sent to it is refused at once. Sessions Harness Manager starts also get its
+  another tool takes no message yet, and one sent to it is refused at once. `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours. Sessions Harness Manager starts also get its
   `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
   unless `hrm settings messages_any_session true`, and at most 30 messages an hour from one session), `inbox` and
   `report`. A message always reads as coming
   from a session or from you through Harness Manager, never as the user's prompt, and can never approve a permission.
   A session on another of your computers is told once that computer turns on **Take messages from your other
   computers** (off by default): over the direct connection at once, or through the hub or the sync folder within a
-  minute (sealed with the ring key on a hub); until it is taken, the message waits here and is offered again. A message waits a day for its session; `hrm mail` lists the last day's as queued, delivered (its session took it), answered (its session replied to the sender), expired or failed. The rows are deleted after a week. A session's `send` answers before a slow delivery ran (to Codex, to another computer); when that delivery fails, Harness Manager tells the sending session in a message of its own. A message left queued because the process that carried it ended first is carried again the next time a session starts or calls one of these tools.
+  minute (sealed with the ring key on a hub, signed by the computer that wrote it in the folder, where only a paired computer or one that was known when you turned this on is listened to); until it is taken, the message waits here and is offered again. A message waits a day for its session; `hrm mail` lists the last day's as queued, delivered (its session took it), answered (its session replied to the sender), expired or failed. The rows are deleted after a week. A session's `send` answers before a slow delivery ran (to Codex, to another computer); when that delivery fails, Harness Manager tells the sending session in a message of its own. A message left queued because the process that carried it ended first is carried again the next time a session starts or calls one of these tools.
 - **MCP servers, skills and prompts, kept once:** each MCP server is written into every tool you tick.
   Skills live once in `~/.agents/skills` and are linked into each tool; Discover installs skills from
   GitHub repositories. A ledger records what Harness Manager wrote, so it only ever removes its own entries.
@@ -197,7 +197,9 @@ you are on. The **?** button replays the page's tour.
   requests, tokens, sessions, limit history, archived transcripts, the newest date) and merges it by the same
   rules sync uses, so nothing is counted twice and restoring again adds nothing. When the source names this
   computer, "Restore and continue as <name>" takes over that identity (its id, a new incarnation, so the other
-  computers see a continuation); otherwise the restored computer stays a past computer in the lists. **The
+  computers see a continuation); otherwise the restored computer stays a past computer in the lists. Restoring
+  a backup from the list itself puts the account list and settings back too, but never the sync or archive
+  settings: those stay as this computer has them, and an account left out here or in the backup stays left out. **The
   archive** is off until you choose an age (Never by default, since it deletes the tools' files); then it moves
   the transcripts of sessions older than that out of the tools' folders into `archive\<this computer>` in the
   sync folder and into a folder of your choice, compressed, each copy checked byte for byte before the original
@@ -233,7 +235,9 @@ you are on. The **?** button replays the page's tour.
   TLS that only paired computers can open. They find each other by mDNS on the same network; across a VPN give
   the computer an address (⋯ › Details on its row), a stable name or IP. Journal chunks are signed by the computer they come
   from, and a computer reachable only through another paired computer is relayed. Forget removes a computer
-  and its certificate (what was merged from it stays).
+  and its certificate (what was merged from it stays), and nothing of it is taken any more, not from the folder, the
+  hub or a computer that relays it either, until you pair the two again or let it back. A lost computer must also be
+  forgotten on your other computers and removed from the hub and the folder: it can read what is there until then.
 
   **A hub you host:** the other choice beside the folder: a small service on a VPS behind Caddy, in Docker
   (`deploy/hub/`), that every computer pushes its journal to and pulls the others' from, with presence,
@@ -357,7 +361,7 @@ Router
   hrm router serve|status|stop|log|models    the local router
 
 Computers
-  hrm computers status|now|set|pair|join|peers|forget|serve
+  hrm computers status|now|set|pair|join|peers|forget|remember|serve
   hrm transcripts                            transcripts carried and known from the other computers
   hrm resume-here <computer>/<tool>/<account>/<id> [--cwd <folder>]
   hrm hub join <url> --code <c> | --admin    --admin asks for the token (in a script: --admin <token>)
@@ -522,8 +526,8 @@ data, set `HRM_HOME` and `HRM_PROFILES_HOME` to empty folders and `HRM_CRED_PREF
 changes more than documentation. On Windows it builds once, then runs the Rust tests and the UI tests (with the
 three across-computers switches) at the same time; on macOS and Linux it runs the tests of `hrm-core` and the
 hub. The jobs run on the project's self-hosted runners, named by the `RUNNER_*` repository variables; a missing
-variable fails the job. Pull requests from forks run on GitHub's own runners, so outside code never runs on the
-project's machines. Before a release, the commit that sets the version gives it an entry in
+variable fails the job. Pull requests from forks run on GitHub's own runners, and wait for the owner's approval.
+Before a release, the commit that sets the version gives it an entry in
 [CHANGELOG.md](CHANGELOG.md) (the file says how): the app shows those entries after the update, and a test
 fails when the version has none. To release, tag a commit on `develop` (`git tag v1.0.1; git push origin v1.0.1`):
 `.github/workflows/release.yml` runs `ci.yml` first and builds nothing unless it passes. It then builds

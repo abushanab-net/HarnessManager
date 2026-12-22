@@ -75,9 +75,12 @@ when set.
 | `journal-cache/` | The published chunks of this computer and of every origin it received, for relay | `sync/peer/store.rs` |
 | `transcripts/` | Transcripts fetched from other computers | `transcripts.rs` |
 
-Writes go through `util::write_atomic` (a temporary `<file>.hrm-tmp-<pid>-<n>`, then a rename). Code that loads,
+Writes go through `util::write_atomic` (a temporary `<file>.hrm-tmp-<pid>-<n>`, then a rename). On macOS and Linux
+a file keeps its mode, a file that is a symbolic link stays one and its target is written, and a new config that can
+hold a login or an MCP value is made with mode 0600 (`write_atomic_config`). Code that loads,
 changes and saves the account list holds a named lock across the three (`Ctx::lock_registry`), so the app and
-`hrm` never lose each other's change. The skill store is `~/.agents/skills` (`items::skill_store`).
+`hrm` never lose each other's change. A skill is downloaded before the lock is taken, and a writer that waited 10 s
+for it in vain is refused at its save, since the list it read may be old. The skill store is `~/.agents/skills` (`items::skill_store`).
 
 ## Tool adapters
 
@@ -102,7 +105,8 @@ another computer. `harness::all()` lists the eight adapters; adding a tool is on
 
 Antigravity keeps its login in the credential store under one name. On Windows, starting another account saves
 the login in the slot back to its owner and puts the other account's copy in (`agy::can_swap()` is
-`cfg!(windows)`); Start refuses while Antigravity runs for a different account. On macOS and Linux it runs as its
+`cfg!(windows)`); Start refuses while Antigravity runs for a different account, or is being started for one
+(`agy:starter`). The swap holds a named lock and first lets a limits reading of Harness Manager's own finish. On macOS and Linux it runs as its
 main account only.
 
 ## How a start works
@@ -171,7 +175,8 @@ values), `HarnessManager:agy:<account>` (saved Antigravity logins, `harness/agy.
   code that walks the tools' folders. `watch.rs` watches the session folders with the `notify` crate and puts a
   changed file into the index within about a second; the periodic refresh is the safety net.
 - **Projects** (`projects.rs`): a session's folder is mapped to its git repository root and keyed by the remote
-  URL, so one repository cloned in two places is one project.
+  URL, so one repository cloned in two places is one project. The `folder_repo` table keeps the repository each
+  folder was last seen in, so the sessions of a worktree removed since stay in its project.
 
 ## MCP servers, skills and prompts
 
@@ -222,7 +227,7 @@ The app reads the table every second and emits `needs` when it changes: Today le
 one card each, their rows (and a folded group's head) get an amber mark, the rail counts them, a toast says when
 one starts waiting, and the tray's tooltip and menu name them. Today's Read the session first, the row's mark and the toast's
 Show open the session's page, where a held request sits at the end of the conversation (the tool, the whole command
-or file and its description, Approve once and Deny; or the questions with their options and Send answer). Terminal
+or file, or the whole input of a tool that has neither, and its description, Approve once and Deny; or the questions with their options and Send answer). Terminal
 brings the console window `hrm run` recorded to the front; in Windows Terminal that is the window, not the tab.
 
 Under the conversation of such a session is a reply box: Enter sends one line with `terminal::reply`, and Stop is
@@ -307,7 +312,7 @@ once its key is known, the signature, and applies them in order with a cursor pe
 
 | Kind | Carries |
 |---|---|
-| `usage` | One model response with its request id and the cost it was valued at; merged by id, so never counted twice |
+| `usage` | One model response with its request id and the cost it was valued at; merged by id, so never counted twice; a row this computer recorded itself is never replaced |
 | `session` | A session's index row, keyed `<tool>/<account>/<id>`; a session this computer holds as its own is never taken over |
 | `quota` | One limit reading |
 | `tag` | The tags of a session or a project |
@@ -317,24 +322,38 @@ once its key is known, the signature, and applies them in order with a cursor pe
 An entry of a kind this version does not know stops that computer's merge just before it, and its card asks for
 an update. Names that arrive from another computer are checked before they become paths.
 
-Three rules sit on top of the entries:
+Four rules sit on top of the entries:
 
 - **Tags:** the `tag_times` table keeps the time and computer of each item's last tag change. A merged change
   applies only when it is later, and the computer's id decides between equal times, so two computers that tagged
   the same item before syncing end with the same tags.
 - **Presence** is stamped with this computer's clock when it arrives, so "running on another computer" does not
   depend on the other computer's clock.
+- **Project merges** travel in the device record (`merges`: the key, the project it goes into, the time), not in
+  the journal, so an older version passes over them. The later change of a key holds, one taken off included
+  (`projects::take_merges`). The `project_key` column of another computer's session follows the merges; its JSON
+  keeps the project that computer gave it. A session whose project changed is journaled again, though it did not move.
 - **Missing entries:** a relay keeps the newest 50 MB of another computer's journal and the hub drops old
   chunks. A chunk list that starts past the cursor is taken all the same, and the range passed is kept on that
-  computer's row; its card then says that part of its history is missing here.
+  computer's row; its card then says that part of its history is missing here. Once a source lists that whole range
+  (the computer itself over the direct connection, the folder or the hub, each asked at most once an hour), the cursor goes back
+  to its start and the journal is applied again from there (`journal::refill`).
+
+- **Forgotten computers:** the `forgotten` table keeps the id of each computer the owner forgot. Its journal, record,
+  accounts and keys are refused on every transport, relays included, until the owner pairs with it again, lets it back
+  (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`).
 
 This computer's own chunk files are kept whole. Chunks older than the newest 100 are joined into files of up to
 1 MB, one run per publish; a reader skips the entries its cursor is past, so a reader of any version takes a
 joined file as an ordinary chunk. One writer changes a chunk list at a time (a named lock per origin), and a
-listed chunk whose file is gone is cut again from the outbox.
+listed chunk whose file is gone is cut again from the outbox. `journal::trim` takes a session's record off the outbox
+once a later one of the same session is published, and keeps its number in `outbox_trimmed`.
 
 **The shared folder** (`sync/folder.rs`): one folder per computer under `devices/<id>/`, holding its journal
-chunks and manifest, `device.json` and `presence.json`. Nothing in it is encrypted; the folder is the owner's.
+chunks and manifest, `device.json`, `presence.json` and `mail.json`. Nothing in it is encrypted; the folder is the
+owner's. `mail.json` (messages between computers) is signed: its messages are taken only from the key known for that
+computer, never older than the last post seen, and only from a computer that is paired or was known when messages were
+turned on (`mail::take_folder_post`). From 1.27 and before, which do not sign it, only the receipts are read.
 
 **The direct connection** (`sync/peer/`): paired computers talk HTTPS with mutual TLS on `listen_port`, each
 pinning the other's certificate (`listener.rs`, `client.rs`). They find each other by mDNS
@@ -345,10 +364,11 @@ three wrong tries or two minutes end it.
 
 **The hub** (`sync/hub.rs` on the client, `crates/hub` for the service): every computer pushes its chunks to
 the hub and pulls the others', with presence, transcripts and rendezvous addresses for the direct connection.
-Chunks, presence and transcripts are sealed with the ring key, a 32-byte secret shared by the owner's computers
+Chunks, presence and transcripts are sealed with the ring key (each bound to its computer, kind and name since
+the version after 1.27; blobs sealed without are still read), a 32-byte secret shared by the owner's computers
 (carried in the pairing payload, or typed as the recovery key), so the hub stores what it cannot read; the
 signed device records are plain. Each request carries a bearer token: the admin token for the first join, a
-per-computer token minted at join and stored hashed after that. While the app runs, `hub::watch` keeps the
+per-computer token minted at join and stored hashed after that; it is checked before a request's body is read. While the app runs, `hub::watch` keeps the
 hub's events socket open and runs a round on each change, with a round every 30 s as the fallback. The service
 keeps SQLite at `<data>/hub.db` and the bytes under `<data>/blobs/` (`crates/hub/src/lib.rs`); its settings come
 from `HUB_ADMIN_TOKEN`, `HUB_DATA`, `HUB_BIND`, `HUB_MAX_BLOB_MB` and `HUB_RETAIN_MB` (`main.rs`).
@@ -455,11 +475,18 @@ one running (`selfupdate::since`), and the window shows them once.
   account that needs attention.
 - Styles: `app.css` for the shell and shared parts, then one stylesheet per page group: `pages-overview.css`,
   `pages-sessions.css`, `pages-accounts.css`, `pages-setup.css`, `pages-system.css`, `pages-settings.css`, `pages-palette.css`.
-- **Redraw model.** Renders run one after another, and a burst of requests collapses into one. A page draws
+- **Redraw model.** Renders of one page run one after another, and a burst of requests collapses into one. Moving to
+  another page does not wait for one still loading: the new page gets a sheet of its own (`overtake` in `core.js`),
+  and the old run ends at its next `patch`. A view that draws other than through its `sheet` argument, or keeps
+  what it read, checks `sheet.isConnected` first. A page draws
   with `patch(sheet, html)`: the reconciler matches children by id, `data-key` or `data-testid` and keeps scroll
   positions, focus, the caret and fields the reader is editing. When the backend emits `refreshed`, `app.js`
   redraws Today, Accounts, Usage, the projects list and Sessions in the background, at most one redraw at a time and at
   least four seconds apart; a window hidden in the tray draws once when it is shown again.
+- **Links to a session** are `sessionHash` and `openAttrs`, and a row's button is `sessionAct` (`sessions.js`): they
+  carry the computer of a session that ran elsewhere, which the core refuses to read or resume as one of its own.
+- **An open session's log** is read on from where it was left (`Followed` in `harness/parse.rs`, Claude Code and
+  Codex); the page draws the last 60 turns and the earlier ones on request.
 - **Text size** (`text_size`: compact, comfortable, large) zooms the whole window to 0.92, 1 or 1.12
   (`applyTheme` in `core.js`); the tray popup keeps one size.
 
@@ -490,16 +517,22 @@ one running (`selfupdate::since`), and the window shows them once.
 The Windows job builds once and runs the Rust tests and the UI suite in parallel; the macOS job checks the
 workspace builds and runs the tests of `hrm-core` and `hrm-hub`; the Linux job runs the same tests. Each job runs
 on a self-hosted runner named by a `RUNNER_*` repository variable and fails when the variable is missing; a pull
-request from a fork runs on GitHub-hosted runners instead, so outside code never runs on the project's machines.
+request from a fork runs on GitHub-hosted runners instead. A pull request can change that line of its own copy of the
+workflow, so what keeps outside code off the project's machines is set on GitHub: every run of an outside contributor
+waits for approval (read a change to `.github/` before approving it), and the runner groups should admit only this
+repository's own workflows. `RUNNER_MAC` can name another Mac for these jobs than the one that signs releases.
 
 `.github/workflows/release.yml` starts on a `vX.Y.Z` tag. It calls `ci.yml` first; only when that passes does it
 create a draft release and build Windows x64, Windows ARM64 (cross-compiled, allowed to fail), macOS (`.app`,
 then a `.dmg` made with `hdiutil`) and Linux (AppImage and deb) one after the other, because each build rewrites
 the release's `latest.json`. The version is taken from the tag and the updater files are signed. `CHANGELOG.md`
 must hold that version's entry before the tag: `the_changelog_has_the_version_being_built` fails in `ci.yml`
-otherwise, and nothing is built. The hub's Docker image goes to `ghcr.io` from the `homek8-general` runner. The
-release is then published with its `latest.json`, and all but the newest 2 releases are deleted (their tags
-stay). When a build fails or is cancelled, the draft is deleted.
+otherwise, and nothing is built. The builds start from a clean checkout. The Docker images of the hub and the
+push relay go to `ghcr.io` from the `homek8-general` runner under the version only. The release is then
+published with its `latest.json`, and all but the newest 2 releases are deleted (their tags stay). When a build
+fails or is cancelled, the draft is deleted. After the release is out, the `images` job puts the digest of each
+image on it (`image-hub.digest`, `image-relay.digest`) and moves `latest` to them; the edge server runs only the
+image a release names (`deploy/edge/hrm-deploy.sh`).
 
 ## Rules every change keeps
 

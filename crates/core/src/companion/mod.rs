@@ -223,7 +223,7 @@ pub(crate) fn session_actions(p: &Phone, s: &crate::model::SessionMeta, run: Opt
     let allowed = |why: Option<String>| api::Allowed { ok: why.is_none(), reason: why };
     let reply = Some(may_answer(p)).filter(|a| !a.ok).unwrap_or_else(|| allowed(actions::no_reply(s)));
     let stop = if !p.grants.control { Some(format!("{}; grant it on the computer", actions::NO_CONTROL)) } else {
-        run.map_or(Some(actions::NOT_RUNNING), |r| actions::no_stop(r.terminal, &r.state)).map(String::from)
+        run.map_or(Some(actions::NOT_RUNNING), |r| actions::no_stop(&r.harness, r.terminal, &r.state)).map(String::from)
     };
     api::RunActions { reply, stop: allowed(stop) }
 }
@@ -367,7 +367,7 @@ async fn transcript(State(ctx): State<Arc<Ctx>>, Path((harness, profile, id)): P
 }
 
 /// What a phone is shown of a request's tool input: a question's text and its options; nothing of a permission's
-/// (a file's new content, say), whose command or file is already in `what`.
+/// (a file's new content, say): its command, file or fields are already in `what`, and `left_out` says what is not.
 fn summary(kind: &str, input: &Value) -> Value {
     if kind != "question" { return json!({}); }
     let qs: Vec<Value> = input["questions"].as_array().into_iter().flatten().map(|q| json!({
@@ -381,15 +381,18 @@ fn summary(kind: &str, input: &Value) -> Value {
 /// When a request stops being a phone's to answer: its own expiry, or `MAX_REQUEST_SECONDS` after it opened.
 pub(crate) fn phone_expiry(created: i64, expires: i64) -> i64 { expires.min(created + i64::from(hooks::MAX_REQUEST_SECONDS) * 1000) }
 
+/// A request a phone cannot be shown whole: it does not answer it.
+pub(crate) const TOO_LONG: &str = "Answer it at the computer: it is too long to show whole on a phone";
 pub(crate) const AT_COMPUTER: &str = "Answer it at the computer: a phone answers a request within 5 minutes of its opening";
 /// What a phone without Transcripts is told of a request, instead of what it asks.
 pub(crate) const OPEN_AT_COMPUTER: &str = "Open it at the computer to see what it asks";
 
 /// A request as every phone view shows it (list, `needs` event, overview): its phone expiry, and why it is the
-/// computer's to answer once that passed.
+/// computer's to answer: that passed, or it cannot be shown whole.
 pub(crate) fn phone_view(a: &hooks::Ask, now: i64) -> (i64, Option<String>) {
     let expires = phone_expiry(a.created, a.expires);
-    (expires, (expires <= now).then(|| AT_COMPUTER.to_string()))
+    let long = a.kind == "permission" && hooks::left_out(&a.tool, &a.input) == Some("input");
+    (expires, if expires <= now { Some(AT_COMPUTER.to_string()) } else { long.then(|| TOO_LONG.to_string()) })
 }
 
 /// How long a question whose window ended stays listed, as expired.
@@ -426,10 +429,11 @@ fn request(ctx: &Ctx, r: &hooks::Run, a: &hooks::Ask, now: i64, transcripts: boo
     };
     let description = (transcripts && a.kind == "permission").then(|| a.input["description"].as_str()).flatten().map(|d| d.chars().take(500).collect());
     let at_computer = if transcripts || ended { at_computer } else { at_computer.or_else(|| Some(OPEN_AT_COMPUTER.into())) };
+    let left_out = (transcripts && a.kind == "permission").then(|| hooks::left_out(&a.tool, &a.input)).flatten().map(String::from);
     let shown = |v: &str| if transcripts { v.to_string() } else { String::new() };
     api::Request { input: if transcripts { summary(&a.kind, &a.input) } else { json!({}) }, run: r.run.clone(), ask_id: a.id.clone(), kind: a.kind.clone(), tool: shown(&a.tool),
         what: shown(&a.what), profile: r.profile.clone(), expires, state_version: r.version, at_computer, state: if ended { "expired" } else { "open" }.into(),
-        ended_at: ended.then_some(a.expires), opened_at: a.created, session_id: r.session_id.clone(), cwd: r.cwd.clone(), title, last_line, description }
+        ended_at: ended.then_some(a.expires), opened_at: a.created, session_id: r.session_id.clone(), cwd: r.cwd.clone(), title, last_line, description, left_out }
 }
 
 async fn requests(State(ctx): State<Arc<Ctx>>, Extension(p): Extension<Phone>) -> Response {

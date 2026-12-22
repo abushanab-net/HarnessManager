@@ -150,8 +150,11 @@ refused on `/c1`, and phone certificates on `/v1`.
 | `GET /c1/actions/{action_id}` | control | the stored receipt, for "delivery unknown" |
 | `PUT /c1/push` / `DELETE /c1/push` | any | registers or removes the phone's relay handle |
 
-Nothing of a request's tool input reaches a phone beyond its command or file (`what`), a permission's `description`,
-and a question's text and options; and these, every session title (one can be the session's first prompt) and
+Of a request's tool input a phone gets its command or file (`what`), a permission's `description`, and a question's
+text and options. A tool with neither command nor file (a web address, an MCP tool's arguments) has its whole input in
+`what`, a field to a line, up to 4,000 characters: a phone must not approve what it was not shown. `left_out` says what
+is missing: "change" for an edit, of which only the file is named, and "input" for one that is longer, which is marked
+`at_computer` and refused from a phone. All these, every session title (one can be the session's first prompt) and
 Claude's last line reach a phone only with **Transcripts**. A phone with Transcripts already reads the transcripts,
 which hold the same commands word for word, so hiding parts of a request from it protects nothing; a phone with
 Summaries alone gets none of that content, and no attempt is made to guess what in it is a credential. Without
@@ -222,7 +225,9 @@ POST /c1/actions
   owns its terminal and its hooks say a turn runs or a request waits (at an idle prompt Ctrl+C exits Codex and asks
   Claude Code to exit), and it names and consumes the state version, so a second tap on the same screen is
   `expired`. Nothing is killed, and a session Harness Manager did not start in its own terminal is never touched.
-  Codex and the other tools report no state yet, so today only a Claude Code run is offered Stop.
+  Only a Claude Code run is offered Stop. No hook reports an interrupt made in the terminal, so its log is read first:
+  one that ends with an interrupt is at its prompt, and the Stop is refused. Codex reports its turns now, but not that
+  one was interrupted, and Ctrl+C at its prompt ends it: a phone is told to stop it at the computer.
 - Every item of `GET /c1/sessions` carries `actions` (`reply`, `stop`), each with the reason when this phone may
   not. The desktop's own Reply and Stop and `hrm reply` / `hrm stop` are unchanged.
 - The origin rechecks grant, run, request and state version immediately before it acts, serialises actions per run,
@@ -344,7 +349,8 @@ before it is turned on by default is WP-M5b below.
   null and `refused` saying why. A snapshot is built under the enrollment read after the messages were answered, and
   not sent if its grants changed (or it was revoked or paired again) before the very PUT that would carry it, its
   retries included; it is sent when what it
-  shows changes (the requests, runs, usage, limits, grants) and at least every 5 minutes. Sessions and transcripts stay
+  shows changes (the requests, runs and grants at once, usage and limits at most once a minute) and at least every 5
+  minutes. Sessions and transcripts stay
   on the direct connection.
 - The phone (`companion_proto::mailbox`): `join_hub_qr` / `join_hub` → `HubJoining` (`words`, `result`, `wait`,
   `mailbox`; the invite's deadline is held to 15 minutes whatever the hub says), and `Mailbox` with the direct

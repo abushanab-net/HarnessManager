@@ -258,48 +258,30 @@ impl Harness for Codex {
         let prices = crate::pricing::load(ctx);
         let files = self.rollouts(ctx, p);
         let cursors = ctx.db.cursors_for(&p.name)?;
-        type Read = Option<(Vec<UsageRow>, Option<Quota>, Option<crate::harness::parse::NewCursor>, (String, i64, u64))>;
+        type Read = Option<(Vec<UsageRow>, Option<Quota>, crate::harness::parse::NewCursor)>;
         each_file_parallel_sig(&files, |f, mtime, len| -> Result<Read> {
             let key = f.display().to_string();
-            let compressed = f.extension().map(|e| e == "zst").unwrap_or(false);
-            // a plain rollout that grew is read from where the last import stopped, with its first line (the
-            // session_meta) read again so the session id and folder are known; a compressed one, archived and
-            // never growing, is read whole when its size or time changed
-            let (text, cursor) = if compressed {
-                if let Some((_, m, l, _)) = cursors.get(&key) { if *m == mtime && *l == len as i64 { return Ok(None); } }
-                (read_text(f)?, None)
-            } else {
-                let mut tail = String::new();
-                let Some(cur) = for_new_lines_sig(&p.name, f, mtime, len, cursors.get(&key).cloned(), |line| { tail.push_str(line); tail.push('\n'); })? else { return Ok(None) };
-                let mut buf = String::new();
-                {
-                    use std::io::BufRead;
-                    let mut first = String::new();
-                    if std::io::BufReader::new(std::fs::File::open(f)?).read_line(&mut first).is_ok() { buf.push_str(&first); if !first.ends_with('\n') { buf.push('\n'); } }
-                }
-                buf.push_str(&tail);
-                (buf, Some(cur))
-            };
+            if let Some((_, m, l, _)) = cursors.get(&key) { if *m == mtime && *l == len as i64 { return Ok(None); } }
             let mut rows = vec![];
             let (mut model, mut cwd, mut sid) = (String::new(), String::new(), String::new());
             // reply timing: a request starts at the user's message or a tool's output; its first item done is the first reply
             let (mut start, mut first): (Option<i64>, Option<i64>) = (None, None);
             let mut limits: Option<Quota> = None;
-            for line in text.lines() {
+            let mut read = |line: &str| {
                 // the last reading of these lines, as the limits read took the last of a file
                 if let Some(q) = limits_of(line) { limits = Some(q); }
                 if line.contains("\"type\":\"response_item\"") && (line.contains("\"role\":\"user\"") || line.contains("\"type\":\"function_call_output\"")) {
                     start = line_ts(line);
                     first = None;
-                    continue;
+                    return;
                 }
                 if line.contains("\"type\":\"item_completed\"") {
                     if start.is_some() && first.is_none() { first = line_ts(line); }
-                    continue;
+                    return;
                 }
                 // most of a rollout is tool output and messages: only these three kinds of line are parsed
-                if !(line.contains("\"token_usage_record\"") || line.contains("\"turn_context\"") || line.contains("\"session_meta\"")) { continue; }
-                let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+                if !(line.contains("\"token_usage_record\"") || line.contains("\"turn_context\"") || line.contains("\"session_meta\"")) { return; }
+                let Ok(v) = serde_json::from_str::<Value>(line) else { return };
                 let pl = &v["payload"];
                 match v["type"].as_str().unwrap_or("") {
                     "session_meta" => {
@@ -309,7 +291,7 @@ impl Harness for Codex {
                     "turn_context" => if let Some(m) = pl["model"].as_str() { model = m.into() },
                     "token_usage_record" => {
                         let u = &pl["usage"];
-                        let Some(id) = pl["response_id"].as_str() else { continue };
+                        let Some(id) = pl["response_id"].as_str() else { return };
                         let cached = u["cached_input_tokens"].as_i64().unwrap_or(0);
                         let ts = ts_ms(v["timestamp"].as_str().unwrap_or(""));
                         let (ttft_ms, gen_ms) = match (start, first) {
@@ -335,21 +317,26 @@ impl Harness for Codex {
                     }
                     _ => {}
                 }
-            }
+            };
+            // a rollout that grew is read from where the last import stopped, with its first line (the session_meta)
+            // read again so the session id and folder are known; a compressed one, archived and never growing, is read
+            // whole when its size or time changed. A line at a time: some are larger than 100 MB
+            if let Some(l) = crate::harness::parse::first_line(f) { read(&l); }
+            let Some(cursor) = for_new_lines_sig(&p.name, f, mtime, len, cursors.get(&key).cloned(), read)? else { return Ok(None) };
             // new lines that began mid-turn carry no turn_context: the session's last stored model stands in
             if !sid.is_empty() && rows.iter().any(|r| r.model == "codex") {
                 let last: Option<String> = ctx.db.with(|c| Ok(c.query_row("select model from usage where session_id = ? order by ts desc limit 1", [&sid], |r| r.get(0)).optional()?))?;
                 if let Some(m) = last { for r in rows.iter_mut().filter(|r| r.model == "codex") { r.model = m.clone(); } }
             }
-            Ok(Some((rows, limits, cursor, (key, mtime, len))))
+            Ok(Some((rows, limits, cursor)))
         }, |r| {
             match r {
                 // rows first, then the cursor: an interrupted import reads this file again
-                Ok(Some((rows, limits, cursor, (key, mtime, len)))) => {
+                Ok(Some((rows, limits, cursor))) => {
                     stored += ctx.db.insert_usage(&rows, &prices)?;
                     // the account's reading is the newest by Codex's own time, whichever file it came from
                     if let Some(q) = limits { ctx.db.put_quota_if_newer(&p.name, &q)?; }
-                    match cursor { Some(c) => c.save(ctx)?, None => ctx.db.set_cursor(&key, &p.name, len as i64, mtime, len as i64, "")? }
+                    cursor.save(ctx)?;
                 }
                 Ok(None) => {}
                 Err(e) => crate::log::warn(&format!("usage import for {}: {e:#}", p.name)),
@@ -374,7 +361,7 @@ impl Harness for Codex {
 
     fn transcript(&self, _ctx: &Ctx, p: &Profile, s: &SessionMeta) -> Result<Transcript> {
         let path = PathBuf::from(&s.source_path);
-        parse_rollout_file(&path, &p.name, true)
+        read_rollout(&path, &p.name)
     }
 
     fn resume_args(&self, id: &str) -> Vec<String> { vec!["resume".into(), id.into()] }
@@ -463,15 +450,51 @@ pub fn parse_rollout(text: &str, profile: &str, path: &Path, full: bool) -> Tran
 
 /// `has_events`: newer rollouts carry what the user typed as event_msg user_message; older ones only as messages.
 fn parse_lines<S: AsRef<str>>(lines: impl Iterator<Item = S>, has_events: bool, profile: &str, path: &Path, full: bool) -> Transcript {
-    let mut meta = SessionMeta { harness: "codex".into(), profile: profile.into(), source_path: path.display().to_string(), ..Default::default() };
-    let mut turns: Vec<Turn> = vec![];
-    let mut calls: HashMap<String, (usize, usize, i64)> = HashMap::new();
-    let mut first_prompt = String::new();
-    let mut first_answer = String::new();
-    let mut agent = String::new();
-    let mut last_total = 0i64;
-    for line in lines {
-        let Ok(v) = serde_json::from_str::<Value>(line.as_ref()) else { continue };
+    let mut p = Parser::new(has_events, profile, path, full);
+    for line in lines { p.line(line.as_ref()); }
+    p.done()
+}
+
+/// The rollouts of the sessions that are open, read on from where they were left (`Followed`).
+static FOLLOWED: Followed<Parser> = Followed::new();
+
+/// A rollout with its turns; one read before that only grew is read on from there.
+pub fn read_rollout(path: &Path, profile: &str) -> Result<Transcript> {
+    if is_zst(path) { return parse_rollout_file(path, profile, true); }
+    FOLLOWED.read(path, profile, || {
+        let mut has_events = false;
+        for line in lines(path)? { if user_message(&line?) { has_events = true; break; } }
+        Ok(Parser::new(has_events, profile, path, true))
+    }).map(|(t, _)| t)
+}
+
+/// A rollout as far as it was read.
+#[derive(Clone)]
+struct Parser {
+    has_events: bool,
+    profile: String,
+    full: bool,
+    meta: SessionMeta,
+    turns: Vec<Turn>,
+    calls: HashMap<String, (usize, usize, i64)>,
+    first_prompt: String,
+    first_answer: String,
+    agent: String,
+    last_total: i64,
+}
+
+impl Parser {
+    fn new(has_events: bool, profile: &str, path: &Path, full: bool) -> Parser {
+        let meta = SessionMeta { harness: "codex".into(), profile: profile.into(), source_path: path.display().to_string(), ..Default::default() };
+        Parser { has_events, profile: profile.into(), full, meta, turns: vec![], calls: HashMap::new(), first_prompt: String::new(), first_answer: String::new(), agent: String::new(), last_total: 0 }
+    }
+}
+
+impl LogParser for Parser {
+    fn line(&mut self, line: &str) -> bool {
+        let Parser { has_events, profile, full, meta, turns, calls, first_prompt, first_answer, agent, last_total } = self;
+        let (has_events, full) = (*has_events, *full);
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return true };
         let ts = v["timestamp"].as_str().map(ts_ms).unwrap_or(0);
         if ts > 0 {
             if meta.started_at == 0 { meta.started_at = ts; }
@@ -487,7 +510,7 @@ fn parse_lines<S: AsRef<str>>(lines: impl Iterator<Item = S>, has_events: bool, 
                 // a thread Codex spawned for a sub-agent: its task never appears as a prompt
                 let sub = &pl["source"]["subagent"]["thread_spawn"];
                 if sub.is_object() {
-                    agent = format!("Sub-agent {}{}", sub["agent_nickname"].as_str().unwrap_or("thread"), sub["agent_role"].as_str().map(|r| format!(" · {r}")).unwrap_or_default());
+                    *agent = format!("Sub-agent {}{}", sub["agent_nickname"].as_str().unwrap_or("thread"), sub["agent_role"].as_str().map(|r| format!(" · {r}")).unwrap_or_default());
                 }
                 // the thread that spawned it, or the session it was forked from (the first session_meta says; a resume repeats it)
                 if meta.link.is_none() {
@@ -501,9 +524,11 @@ fn parse_lines<S: AsRef<str>>(lines: impl Iterator<Item = S>, has_events: bool, 
                 }
             }
             "turn_context" => if let Some(m) = pl["model"].as_str() { meta.model = m.into() },
+            // the first event of a rollout read so far as an older one: its messages were counted as prompts
+            "event_msg" if ptype == "user_message" && !has_events => return false,
             "event_msg" => match ptype {
                 "user_message" => prompt = pl["message"].as_str().and_then(real_prompt),
-                "token_count" => if let Some(t) = pl["info"]["total_token_usage"]["total_tokens"].as_i64() { last_total = t },
+                "token_count" => if let Some(t) = pl["info"]["total_token_usage"]["total_tokens"].as_i64() { *last_total = t },
                 _ => {}
             },
             "response_item" => {
@@ -513,7 +538,7 @@ fn parse_lines<S: AsRef<str>>(lines: impl Iterator<Item = S>, has_events: bool, 
                     if pl["role"] == "user" && !has_events {
                         prompt = real_prompt(&text);
                     } else if pl["role"] == "assistant" && first_answer.is_empty() && !text.trim().is_empty() {
-                        first_answer = text.trim().lines().next().unwrap_or("").trim_start_matches('#').trim().to_string();
+                        *first_answer = text.trim().lines().next().unwrap_or("").trim_start_matches('#').trim().to_string();
                     }
                     if pl["role"] == "assistant" && full && !text.trim().is_empty() {
                         if turns.is_empty() { turns.push(Turn { prompt_at: ts, ..Default::default() }); }
@@ -549,8 +574,8 @@ fn parse_lines<S: AsRef<str>>(lines: impl Iterator<Item = S>, has_events: bool, 
                     let raw = match &pl["output"] { Value::String(s) => s.clone(), other => other.to_string() };
                     let failed = exit_code(&raw).map(|c| c != 0).unwrap_or(false) || out.to_ascii_lowercase().starts_with("error");
                     if failed { meta.failed += 1; }
-                    if !full { continue; }
-                    let Some(&(ti, si, started)) = pl["call_id"].as_str().and_then(|id| calls.get(id)) else { continue };
+                    if !full { return true; }
+                    let Some(&(ti, si, started)) = pl["call_id"].as_str().and_then(|id| calls.get(id)) else { return true };
                     let step = &mut turns[ti].steps[si];
                     step.status = if failed { "error".into() } else { "ok".into() };
                     if failed { step.error = truncate(&out.replace('\n', " "), 200); }
@@ -565,14 +590,19 @@ fn parse_lines<S: AsRef<str>>(lines: impl Iterator<Item = S>, has_events: bool, 
         }
         if let Some(pr) = prompt {
             meta.prompts += 1;
-            if first_prompt.is_empty() { first_prompt = pr.clone(); }
+            if first_prompt.is_empty() { *first_prompt = pr.clone(); }
             if full { turns.push(Turn { prompt: pr, prompt_at: ts, model: meta.model.clone(), ..Default::default() }); }
         }
+        true
     }
-    meta.tokens = last_total;
-    meta.title = truncate(&first_prompt, 80);
-    if meta.title.is_empty() { meta.title = if !agent.is_empty() { agent } else if !first_answer.is_empty() { truncate(&first_answer, 80) } else { "Codex session".into() }; }
-    Transcript { meta, turns }
+
+    fn done(self) -> Transcript {
+        let Parser { mut meta, turns, first_prompt, first_answer, agent, last_total, .. } = self;
+        meta.tokens = last_total;
+        meta.title = truncate(&first_prompt, 80);
+        if meta.title.is_empty() { meta.title = if !agent.is_empty() { agent } else if !first_answer.is_empty() { truncate(&first_answer, 80) } else { "Codex session".into() }; }
+        Transcript { meta, turns }
+    }
 }
 
 /// The first file of an apply_patch body, with its +/- lines.
@@ -606,9 +636,60 @@ fn exit_code(raw: &str) -> Option<i64> {
 }
 
 #[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn a_grown_rollout_is_read_from_where_it_stopped_with_its_first_line_again() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        let p = Profile { name: "cx".into(), label: None, harness: "codex".into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
+        let f = ctx.home.join(".codex").join("sessions").join("2026").join("11").join("01").join("rollout-2026-11-01T10-00-00-s1.jsonl");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let reply = |id: &str| serde_json::json!({"type": "token_usage_record", "timestamp": "2026-11-01T10:00:05.000Z", "payload": {"response_id": id, "usage": {"input_tokens": 10, "output_tokens": 5}}}).to_string();
+        let meta = serde_json::json!({"type": "session_meta", "timestamp": "2026-11-01T10:00:00.000Z", "payload": {"id": "s1", "cwd": "C:/work"}}).to_string();
+        let ctx_line = serde_json::json!({"type": "turn_context", "payload": {"model": "gpt-x"}}).to_string();
+        // CRLF line ends, a line that is not UTF-8, and a last line still being written
+        let mut bytes = format!("{meta}\r\n{ctx_line}\n").into_bytes();
+        bytes.extend_from_slice(b"\xff\xfe not text\n");
+        bytes.extend_from_slice(format!("{}\n{}", reply("r1"), &reply("r2")[..40]).as_bytes());
+        std::fs::write(&f, &bytes).unwrap();
+        assert_eq!(Codex.import_usage(&ctx, &p).unwrap(), 1, "the half-written line waits");
+        assert_eq!(Codex.import_usage(&ctx, &p).unwrap(), 0, "nothing new");
+        bytes.truncate(bytes.len() - 40);
+        bytes.extend_from_slice(format!("{}\n", reply("r2")).as_bytes());
+        std::fs::write(&f, &bytes).unwrap();
+        assert_eq!(Codex.import_usage(&ctx, &p).unwrap(), 1);
+        let rows: Vec<(String, String, String)> = ctx.db.with(|c| Ok(c.prepare("select session_id, project, model from usage order by request_id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)).unwrap();
+        let row = ("s1".to_string(), "C:/work".to_string(), "gpt-x".to_string());
+        assert_eq!(rows, vec![row.clone(), row], "the new reply has the session, folder and model of the lines read before");
+    }
+}
+
+#[cfg(test)]
 mod rollout_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_rollout_that_grew_reads_as_the_whole_would_also_when_its_first_event_comes_late() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("rollout-live.jsonl");
+        let line = |kind: &str, payload: Value| json!({"type": kind, "timestamp": "2026-11-01T10:00:00.000Z", "payload": payload}).to_string() + "\n";
+        let parts = [
+            line("session_meta", json!({"id": "c1", "cwd": "C:\\work"})) + &line("response_item", json!({"type": "message", "role": "user", "content": [{"text": "Bump ArgoCD"}]})),
+            line("event_msg", json!({"type": "user_message", "message": "Bump ArgoCD"})),
+            line("response_item", json!({"type": "function_call", "name": "exec_command", "call_id": "k1", "arguments": "{\"cmd\":\"helm\"}"})),
+            line("response_item", json!({"type": "function_call_output", "call_id": "k1", "output": "Exit code: 1\nno"})),
+        ];
+        let mut all = String::new();
+        for p in parts {
+            all += &p;
+            std::fs::write(&f, &all).unwrap();
+            assert_eq!(serde_json::to_value(read_rollout(&f, "cx").unwrap()).unwrap(), serde_json::to_value(parse_rollout(&all, "cx", &f, true)).unwrap());
+        }
+        assert_eq!(read_rollout(&f, "cx").unwrap().meta.prompts, 1, "the prompt is counted once");
+    }
 
     #[test]
     fn a_threads_name_is_its_last_line_in_the_session_index() {

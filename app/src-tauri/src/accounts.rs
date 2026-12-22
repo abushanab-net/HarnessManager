@@ -61,12 +61,13 @@ pub fn accounts_offered(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { h
 
 fn list(a: &Value, k: &str) -> Vec<String> { a[k].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect() }
 
-/// `{names?, rename?: {offered name: name here}, mcp?: [name], prompts?: [id], skills?: [name]}`: bring the picked
-/// accounts here, not logged in, and the picked MCP servers, prompts and skills.
+/// `{names?, rename?: {offered name: name here}, addresses?: {name: base_url}, mcp?: [name], prompts?: [id], skills?:
+/// [name]}`: bring the picked accounts here, not logged in, and the picked MCP servers, prompts and skills.
+/// `addresses`: the new address of an account that is here, as the owner saw it and agreed to.
 pub fn accounts_bring(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
-    let rename = a["rename"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
+    let texts = |k: &str| a[k].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
     let library = [("mcp", list(a, "mcp")), ("prompt", list(a, "prompts")), ("skill", list(a, "skills"))];
-    hrm_core::sync::accounts::bring(ctx, &list(a, "names"), &rename, &library)
+    hrm_core::sync::accounts::bring(ctx, &list(a, "names"), &texts("rename"), &library, &texts("addresses"))
 }
 
 /// `{kind: mcp|prompt|skill, name, on}`: share one MCP server, prompt (its id) or skill with the other computers, or stop.
@@ -136,7 +137,8 @@ pub fn set_key(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { service::s
 
 pub fn start(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let extra: Vec<String> = a["args"].as_array().map(|x| x.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-    service::start(ctx, &s(a, "name")?, opt(a, "cwd").map(PathBuf::from), &extra)?;
+    // skip_permissions: the dialog's box, ticked or not; left out, the setting decides
+    service::start_as(ctx, &s(a, "name")?, opt(a, "cwd").map(PathBuf::from), &extra, a["skip_permissions"].as_bool())?;
     Ok(json!(true))
 }
 

@@ -229,6 +229,22 @@ fn session_log(ctx: &Ctx, p: &Profile, id: &str, cwd: &Path, since: i64) -> Opti
     Some((f, id))
 }
 
+/// Whether the last thing said in a Claude Code session is that the person interrupted it (Esc or Ctrl+C in its
+/// terminal), after `since`, the last event its hooks gave: no hook reports an interrupt, so the run still reads as
+/// working while it is at its prompt.
+pub(crate) fn interrupted(ctx: &Ctx, profile: &str, session: &str, since: i64) -> bool {
+    let Some(p) = ctx.registry().ok().and_then(|r| r.profile(profile).cloned()).filter(|p| p.harness == "claude" && !session.is_empty()) else { return false };
+    let Some((log, _)) = session_log(ctx, &p, session, Path::new(""), 0) else { return false };
+    let text = tail(&log);
+    let last = text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| matches!(v["type"].as_str(), Some("user" | "assistant")) && v["isSidechain"] != true);
+    last.is_some_and(|v| {
+        let c = &v["message"]["content"];
+        let said = c.as_str().or_else(|| c.as_array().and_then(|a| a.iter().find_map(|b| b["text"].as_str()))).unwrap_or("");
+        // (the hook of what was interrupted may end a moment after it)
+        v["type"] == "user" && said.starts_with("[Request interrupted by user") && harness::parse::ts_ms(v["timestamp"].as_str().unwrap_or("")) + 2000 >= since
+    })
+}
+
 /// The end of a log, as text.
 fn tail(f: &Path) -> String {
     use std::io::{Read, Seek, SeekFrom};

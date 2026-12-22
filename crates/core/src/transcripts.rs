@@ -144,23 +144,35 @@ fn fetch_preferred(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &s
 }
 
 /// A transcript with no entry: computers paired directly carry none (only the folder and the hub do), so the
-/// computer it ran on is asked for its current copy. shortcut: asked again on every read, no copy is kept as
-/// current; keep one with its sha256 if reading remote sessions over the direct connection gets slow.
+/// computer it ran on is asked for its current copy, which it sends only when it is not the one sent last.
 fn fetch_direct(ctx: &Ctx, device: &str, name: &str, harness: &str, profile: &str, id: &str) -> Result<FetchedTranscript> {
-    let raw = crate::sync::peer::client::transcript_from_peers(ctx, device, harness, profile, id, None)
-        .with_context(|| format!("could not get this session's transcript from {name}: it is not connected now, or the transcript exceeds its size limit; it also comes through a sync folder or a hub"))?;
-    let plain = unpack(&raw)?;
-    let ext =if harness == "opencode" { "json" } else { "jsonl" };
+    let ext = if harness == "opencode" { "json" } else { "jsonl" };
     // A live snapshot has no journal hash and must not replace the verified copy used for resume.
     let path = transcript_path(&ctx.data.join("transcripts-direct"), device, harness, profile, &format!("{id}.{ext}.zst"))?;
-    write_atomic(&path, &plain)?;
+    // the snapshot read a moment ago, when the other computer says that it still is the current one
+    let have = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned().filter(|_| path.exists());
+    let raw = match have.map(|h| crate::sync::peer::client::transcript_now(ctx, device, harness, profile, id, &h)) {
+        Some(Ok(None)) => None,
+        Some(Ok(new)) => new,
+        _ => Some(crate::sync::peer::client::transcript_from_peers(ctx, device, harness, profile, id, None)
+        .with_context(|| format!("could not get this session's transcript from {name}: it is not connected now, or the transcript exceeds its size limit; it also comes through a sync folder or a hub"))?),
+    };
+    if let Some(raw) = &raw {
+        let plain = unpack(raw)?;
+        write_atomic(&path, &plain)?;
+        SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), sha256_hex(raw));
+        crate::log::info(&format!("transcripts: {harness}/{profile}/{id} came straight from {name} ({} bytes)", plain.len()));
+    }
     // the file's name where it ran is all the tools need of it (Codex and Pi keep it)
     let key = format!("{harness}/{profile}/{id}");
     let src: String = ctx.db.read(|c| Ok(c.query_row("select coalesce(json_extract(json, '$.source_path'), '') from sessions where device=? and key=?", [device, &key], |r| r.get(0)).optional()?))?.unwrap_or_default();
     let source_rel = src.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".zst").to_string();
-    crate::log::info(&format!("transcripts: {key} came straight from {name} ({} bytes)", plain.len()));
-    Ok(FetchedTranscript { device: device.into(), harness: harness.into(), profile: profile.into(), id: id.into(), path, source_rel, bytes: plain.len() as u64, replace: false })
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    Ok(FetchedTranscript { device: device.into(), harness: harness.into(), profile: profile.into(), id: id.into(), path, source_rel, bytes, replace: false })
 }
+
+/// The live snapshots this process wrote, by file: the sha256 of each as it came (compressed), so an unchanged one is not sent again.
+static SNAPSHOTS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// The repositories this computer has, by project key: the root of every folder its usage and sessions name.
 pub fn roots_here(ctx: &Ctx) -> Result<HashMap<String, String>> {
@@ -170,13 +182,8 @@ pub fn roots_here(ctx: &Ctx) -> Result<HashMap<String, String>> {
         let v = st.query_map([&ctx.db.device], |r| r.get::<_, Option<String>>(0))?.flatten().flatten().collect();
         Ok(v)
     })?;
-    let mut res = Resolver::new(&reg.projects);
-    let mut roots = HashMap::new();
-    for d in dirs {
-        let info = res.resolve(&d);
-        if !info.root.is_empty() && Path::new(&info.root).is_dir() { roots.entry(info.key).or_insert(info.root); }
-    }
-    Ok(roots)
+    let mut res = Resolver::of(ctx, &reg.projects);
+    Ok(crate::projects::roots_by_key(dirs.iter().map(|d| res.resolve(d)).filter(|i| !i.root.is_empty() && Path::new(&i.root).is_dir())))
 }
 
 /// `true`, or why a session from another computer cannot be resumed here, from what this computer knows.
@@ -214,7 +221,7 @@ pub fn resume_here(ctx: &Ctx, device: &str, harness_id: &str, profile: &str, id:
     let root = match cwd {
         Some(c) if c.is_dir() => c.to_path_buf(),
         Some(c) => bail!("{} is not a folder on this computer", c.display()),
-        None => PathBuf::from(roots_here(ctx)?.get(&s.project_key).with_context(|| format!("not cloned here: open {} once on this computer", s.project_name))?),
+        None => PathBuf::from(roots_here(ctx)?.get(&crate::projects::merged(&reg.projects, &s.project_key)).with_context(|| format!("not cloned here: open {} once on this computer", s.project_name))?),
     };
     let h = harness::by_id(harness_id).context("unknown harness")?;
     let p = reg.profiles.iter().find(|p| p.name == profile && p.harness == harness_id).with_context(|| format!("no account {profile} for {} on this computer", h.label()))?;
@@ -341,13 +348,13 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
 
 /// The transcript of a session from another computer, through the same parser the tool's own sessions use.
 pub fn remote_transcript(ctx: &Ctx, device: &str, profile: &str, id: &str) -> Result<Transcript> {
-    let f = crate::service::SessionFilter { profile: Some(profile.into()), ..Default::default() };
-    let s = crate::service::sessions(ctx, &f)?.into_iter().find(|s| s.id == id && s.device == device).context("session not found")?;
+    let f = crate::service::SessionFilter { profile: Some(profile.into()), id: Some(id.into()), ..Default::default() };
+    let s = crate::service::sessions(ctx, &f)?.into_iter().find(|s| s.device == device).context("session not found")?;
     let t = fetch_preferred(ctx, device, &s.harness, profile, id, s.open_elsewhere && !s.archived)?;
     let text = || std::fs::read_to_string(&t.path).with_context(|| format!("read {}", t.path.display()));
     let mut out = match s.harness.as_str() {
-        "claude" => harness::claude::parse_session(&text()?, profile, &t.path, true),
-        "codex" => harness::codex::parse_rollout(&text()?, profile, &t.path, true),
+        "claude" => harness::claude::read_session(&t.path, profile)?,
+        "codex" => harness::codex::read_rollout(&t.path, profile)?,
         "pi" | "omp" => harness::pi::parse_session(&text()?, &s.harness, profile, &t.path, true),
         "opencode" => Transcript { meta: s.clone(), turns: opencode_export_turns(&serde_json::from_str(&text()?).context("OpenCode export")?) },
         other => bail!("sessions from another computer are not readable for {other}"),

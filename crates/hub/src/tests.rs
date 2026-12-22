@@ -16,9 +16,11 @@ struct Hub {
     _handle: axum_server::Handle<std::net::SocketAddr>,
 }
 
-async fn start(retain_mb: u64) -> Hub {
+async fn start(retain_mb: u64) -> Hub { start_with(retain_mb, ADMIN).await }
+
+async fn start_with(retain_mb: u64, admin: &str) -> Hub {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = Config { data_dir: dir.path().to_path_buf(), admin_token: ADMIN.into(), bind: "127.0.0.1:0".parse().unwrap(), max_blob_mb: 4, retain_mb };
+    let cfg = Config { data_dir: dir.path().to_path_buf(), admin_token: admin.into(), bind: "127.0.0.1:0".parse().unwrap(), max_blob_mb: 4, retain_mb };
     let (addr, handle) = super::serve(cfg).await.unwrap();
     Hub { url: format!("http://{addr}"), _dir: dir, _handle: handle }
 }
@@ -409,14 +411,18 @@ async fn the_computer_is_told_of_its_phones_mail_and_a_phone_goes_with_its_revoc
 // ---------- the review's findings on the hub ----------
 
 /// #6: a message's limit applies while its body is read: a body over 1 MiB is refused before anything else looks at
-/// the request (before, it was buffered up to the server-wide limit and the token was checked first).
+/// the request (before, it was buffered up to the server-wide limit).
 #[tokio::test]
 async fn a_mail_body_over_its_limit_is_refused_while_it_is_read() {
     let hub = start(2048).await;
-    let r = Client::new().put(format!("{}/v1/mail/ph-x/up/1", hub.url)).bearer_auth("nobody").body(vec![0u8; 2 * super::MAIL_MAX]).send().await;
+    let (a, _b) = joined(&hub).await;
+    let (p, t) = phone(&hub, &a).await;
+    let r = as_token(reqwest::Method::PUT, &hub, &t, &format!("/v1/mail/{p}/up/1")).body(vec![0u8; 2 * super::MAIL_MAX]).send().await;
     assert!(r.map(|r| r.status() == StatusCode::PAYLOAD_TOO_LARGE).unwrap_or(true));
-    let r = Client::new().put(format!("{}/v1/mail/ph-x/up/1", hub.url)).bearer_auth("nobody").body(vec![0u8; super::MAIL_MAX + 1]).send().await.unwrap();
-    assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE, "refused at extraction, not 401 after buffering");
+    let r = as_token(reqwest::Method::PUT, &hub, &t, &format!("/v1/mail/{p}/up/1")).body(vec![0u8; super::MAIL_MAX + 1]).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE, "refused at extraction");
+    let r = as_token(reqwest::Method::PUT, &hub, "nobody", &format!("/v1/mail/{p}/up/1")).body(vec![0u8; super::MAIL_MAX + 1]).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "an unknown token is refused before any body is read");
 }
 
 /// #6 and #13: an empty message, or a number outside 1..=2^53, is refused; a direction keeps at most 1000 messages
@@ -484,13 +490,14 @@ async fn wrong_joins_at_once_do_not_pass_the_budget_together() {
 #[test]
 fn a_success_gives_back_only_its_own_minutes_place() {
     let hub = super::Hub { cfg: Config { data_dir: std::env::temp_dir(), admin_token: ADMIN.into(), bind: "127.0.0.1:0".parse().unwrap(), max_blob_mb: 4, retain_mb: 4 },
-        admin_hash: String::new(), db: std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap()), events: tokio::sync::broadcast::channel(4).0, join_fails: std::sync::Mutex::new((0, 0, 0)) };
-    let first = hub.join_admit().unwrap();
+        admin_hash: String::new(), db: std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap()), events: tokio::sync::broadcast::channel(4).0, join_fails: Default::default(), guesses: Default::default(), joins: tokio::sync::Semaphore::new(1) };
+    let first = hub.join_admit("a").unwrap();
     // that minute ends; a wrong attempt is the first of the next one
-    hub.join_fails.lock().unwrap().0 -= 61_000;
-    let _wrong = hub.join_admit().unwrap();
-    hub.join_ok(first);
-    assert_eq!(hub.join_fails.lock().unwrap().1, 1, "the late success took a place of the new minute's");
+    hub.join_fails.lock().unwrap().began -= 61_000;
+    let _wrong = hub.join_admit("a").unwrap();
+    hub.join_ok(first, "a");
+    let f = hub.join_fails.lock().unwrap();
+    assert_eq!((f.all, f.by["a"]), (1, 1), "the late success took a place of the new minute's");
 }
 
 /// P1: a hub whose database the first mailbox version made (its mail table has no `bytes`) still lists, takes and
@@ -599,4 +606,168 @@ async fn a_write_authenticated_by_a_token_replaced_since_brings_nothing() {
     assert!(v.get("eeee").is_none(), "{v}");
     let db = rusqlite::Connection::open(hub._dir.path().join("hub.db")).unwrap();
     assert_eq!(db.query_row("select count(*) from phones where device = 'ffff'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+const STRONG: &str = "0123456789abcdef0123456789abcdef";
+
+async fn health(hub: &Hub) -> String { Client::new().get(format!("{}/health", hub.url)).send().await.unwrap().text().await.unwrap() }
+
+/// F01: a deeply nested body around serde_json's private raw-value key once ended the whole process. It is a bad
+/// request like any other, and a join's body is small.
+#[tokio::test]
+async fn a_nested_join_body_is_refused_and_the_hub_goes_on() {
+    let hub = start(2048).await;
+    for layers in [0, 5, 20, 40, 60, 80] {
+        let mut v = "1".to_string();
+        for _ in 0..layers {
+            let inner = format!("{}{v}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+            v = format!("{{\"$serde_json::private::RawValue\":\"{inner}\"}}");
+        }
+        for (path, max) in [("/v1/join", super::JOIN_BODY_MAX), ("/v1/phones/join", super::PHONE_JOIN_BODY_MAX)] {
+            let body = format!("{{\"device\":{v}}}");
+            let long = body.len() > max;
+            match Client::new().post(format!("{}{path}", hub.url)).header("content-type", "application/json").body(body).send().await {
+                Ok(r) => assert!(r.status().is_client_error(), "{path}, {layers} layers: {}", r.status()),
+                // refused by its length alone: the hub may close before all of it is sent
+                Err(e) => assert!(long, "{path}, {layers} layers: {e:?}"),
+            }
+        }
+        assert_eq!(health(&hub).await, "ok");
+    }
+    if let Ok(r) = Client::new().post(format!("{}/v1/join", hub.url)).header("content-type", "application/json").body(vec![b' '; super::JOIN_BODY_MAX + 1]).send().await {
+        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    assert_eq!(health(&hub).await, "ok");
+}
+
+/// F06: a token the hub does not know is refused on the headers alone, and a removed computer half way through an
+/// upload still reads the 401 rather than a dropped connection.
+#[tokio::test]
+async fn an_unknown_token_is_refused_before_the_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let hub = start(2048).await;
+    for path in ["/v1/chunks/aaaa/inc1-1-2.jsonl", "/v1/vault", "/v1/mail/ph-x/up/1"] {
+        let mut c = tokio::net::TcpStream::connect(hub.url.trim_start_matches("http://")).await.unwrap();
+        c.write_all(format!("PUT {path} HTTP/1.1\r\nHost: hub\r\nAuthorization: Bearer nobody\r\nContent-Length: 1000000\r\n\r\n").as_bytes()).await.unwrap();
+        let mut b = [0u8; 12];
+        tokio::time::timeout(std::time::Duration::from_secs(5), c.read_exact(&mut b)).await.expect("answered without the body").unwrap();
+        assert_eq!(&b, b"HTTP/1.1 401", "{path}");
+    }
+    let (a, _b) = joined(&hub).await;
+    assert_eq!(a.req(reqwest::Method::DELETE, &hub, "/v1/devices/aaaa").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    for _ in 0..5 { assert_eq!(a.put_chunk(&hub, "aaaa", "inc1-1-2.jsonl", 1, 2, vec![0; 3 << 20]).await, StatusCode::UNAUTHORIZED); }
+}
+
+/// F38: wrong codes from one address hold up neither the admin nor another address; everyone's together have a limit too.
+#[tokio::test]
+async fn wrong_codes_hold_up_only_whoever_sends_them() {
+    let hub = start_with(2048, STRONG).await;
+    let guess = |from: String| { let url = format!("{}/v1/phones/join", hub.url); async move { Client::new().post(url).header("x-forwarded-for", format!("10.9.9.9, {from}")).json(&json!({"code": "nope"})).send().await.unwrap().status() } };
+    for _ in 0..super::JOIN_FAILS_A_MINUTE { assert_eq!(guess("203.0.113.1".into()).await, StatusCode::UNAUTHORIZED); }
+    assert_eq!(guess("203.0.113.1".into()).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(guess("203.0.113.2".into()).await, StatusCode::UNAUTHORIZED, "the address the proxy saw, not the ones it was told of");
+    for i in 0..super::JOIN_FAILS_A_MINUTE_ALL { guess(format!("198.51.100.{i}")).await; }
+    assert_eq!(guess("203.0.113.3".into()).await, StatusCode::TOO_MANY_REQUESTS);
+    let mut a = Dev::new("aaaa");
+    assert_eq!(a.join(&hub, json!({"admin_token": STRONG})).await, StatusCode::OK);
+    assert_eq!(a.join(&hub, json!({"admin_token": "nope"})).await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// The header counts only from a proxy near the hub: from the internet it is the sender's own word.
+#[test]
+fn a_forwarded_address_is_believed_from_a_private_one_only() {
+    let mut h = axum::http::HeaderMap::new();
+    h.insert("x-forwarded-for", "1.1.1.1, 2.2.2.2".parse().unwrap());
+    assert_eq!(super::client("172.18.0.2:1".parse().unwrap(), &h), "2.2.2.2");
+    assert_eq!(super::client("8.8.8.8:1".parse().unwrap(), &h), "8.8.8.8");
+    h.insert("x-forwarded-for", "2001:db8:1:2:3::4".parse().unwrap());
+    assert_eq!(super::client("[::ffff:127.0.0.1]:1".parse().unwrap(), &h), "20010db800010002", "one IPv6 host has a whole /64");
+}
+
+/// F39: a short admin token goes on working, but it cannot be guessed at as a bearer token without limit; computers
+/// are not held up, and a long one never is.
+#[tokio::test]
+async fn a_short_admin_token_is_not_guessed_at_without_limit() {
+    for (admin, after) in [(ADMIN, StatusCode::UNAUTHORIZED), (STRONG, StatusCode::OK)] {
+        let hub = start_with(2048, admin).await;
+        let mut a = Dev::new("aaaa");
+        assert_eq!(a.join(&hub, json!({"admin_token": admin})).await, StatusCode::OK);
+        assert_eq!(as_token(reqwest::Method::GET, &hub, admin, "/v1/devices").send().await.unwrap().status(), StatusCode::OK);
+        for i in 0..super::WEAK_TOKEN_GUESSES_A_MINUTE { assert_eq!(as_token(reqwest::Method::GET, &hub, &format!("guess-{i}"), "/v1/devices").send().await.unwrap().status(), StatusCode::UNAUTHORIZED); }
+        assert_eq!(as_token(reqwest::Method::GET, &hub, admin, "/v1/devices").send().await.unwrap().status(), after);
+        assert_eq!(a.req(reqwest::Method::GET, &hub, "/v1/devices").send().await.unwrap().status(), StatusCode::OK);
+    }
+}
+
+/// F40: a computer's transcripts have a quota by what they take on the hub: past it the oldest go, the newest stays.
+/// A hub from before the quota counts the ones it holds.
+#[tokio::test]
+async fn transcripts_have_a_quota_and_those_of_an_older_hub_count() {
+    let hub = start(1).await;
+    let (a, _b) = joined(&hub).await;
+    let put = |hub: &Hub, key: &str| a.req(reqwest::Method::PUT, hub, &format!("/v1/transcripts/aaaa/{key}")).header("X-Sha256", "s").header("X-Bytes", "1").body(vec![7u8; 5000]).send();
+    for key in ["one", "two"] { assert_eq!(put(&hub, key).await.unwrap().status(), StatusCode::NO_CONTENT); }
+    hub._handle.shutdown();
+    let db = rusqlite::Connection::open(hub._dir.path().join("hub.db")).unwrap();
+    db.execute_batch("alter table transcripts drop column stored").unwrap();
+    let cfg = Config { data_dir: hub._dir.path().to_path_buf(), admin_token: ADMIN.into(), bind: "127.0.0.1:0".parse().unwrap(), max_blob_mb: 4, retain_mb: 1 };
+    let (addr, handle) = super::serve(cfg).await.unwrap();
+    let hub = Hub { url: format!("http://{addr}"), _dir: hub._dir, _handle: handle };
+    let stored = |db: &rusqlite::Connection| -> Vec<(String, i64)> { db.prepare("select key, stored from transcripts order by key").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
+    assert_eq!(stored(&db), [("one".into(), 5000), ("two".into(), 5000)], "read from the files");
+    // the first takes the whole quota
+    db.execute("update transcripts set stored = ?, at = 1 where key = 'one'", [(super::TRANSCRIPTS_MIN_MB * super::MB) as i64]).unwrap();
+    assert_eq!(put(&hub, "three").await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(stored(&db), [("three".into(), 5000), ("two".into(), 5000)]);
+    assert_eq!(std::fs::read_dir(hub._dir.path().join("blobs/aaaa/transcripts")).unwrap().count(), 2, "its file went too");
+}
+
+/// F41: a chunk's or a transcript's bytes are written before the database is locked, so others are answered
+/// meanwhile; a computer deleted in that time leaves neither a row nor a file.
+#[tokio::test]
+async fn a_blob_write_holds_nobody_up_and_brings_nothing_back() {
+    let hub = start(2048).await;
+    let (_a, b) = joined(&hub).await;
+    for path in ["/v1/chunks/cccc/inc1-1-2.jsonl", "/v1/transcripts/cccc/claude/p/s1"] {
+        let mut dev = Dev::new("cccc");
+        assert_eq!(dev.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
+        let (told, told_rx) = tokio::sync::oneshot::channel();
+        let (go, go_rx) = tokio::sync::oneshot::channel();
+        super::AFTER_AUTH.lock().unwrap().push((hub._dir.path().to_path_buf(), told, go_rx));
+        let write = tokio::spawn(dev.req(reqwest::Method::PUT, &hub, path).header("X-From", 1).header("X-To", 2).header("X-Sha256", "s").header("X-Sig", "g").header("X-Bytes", 6).body("sealed").send());
+        told_rx.await.unwrap();
+        assert_eq!(b.req(reqwest::Method::GET, &hub, "/v1/devices").send().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(dev.req(reqwest::Method::DELETE, &hub, "/v1/devices/cccc").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(dev.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK, "joined again, same id, a new token");
+        go.send(()).unwrap();
+        assert_eq!(write.await.unwrap().unwrap().status(), StatusCode::UNAUTHORIZED, "{path}");
+        assert!(!hub._dir.path().join("blobs/cccc").exists());
+    }
+    let db = rusqlite::Connection::open(hub._dir.path().join("hub.db")).unwrap();
+    assert_eq!(db.query_row("select (select count(*) from chunks) + (select count(*) from transcripts)", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+/// F42: the events socket of a computer that is removed, or joined again under a new token, closes; its own record
+/// changing does not close it, and the others' stay open.
+#[tokio::test]
+async fn a_removed_computers_events_socket_closes() {
+    let hub = start(2048).await;
+    let (a, mut b) = joined(&hub).await;
+    let open = |token: &str| {
+        let mut req = format!("{}/v1/events", hub.url.replacen("http", "ws", 1)).into_client_request().unwrap();
+        req.headers_mut().insert("Authorization", format!("Bearer {token}").parse().unwrap());
+        async move { tokio_tungstenite::connect_async(req).await.unwrap().0 }
+    };
+    let (mut wa, mut wb) = (open(&a.token).await, open(&b.token).await);
+    // the next text, or None once it closed
+    macro_rules! next { ($ws:expr) => { tokio::time::timeout(std::time::Duration::from_secs(5), $ws.next()).await.expect("it neither spoke nor closed").and_then(|m| m.ok()).filter(|m| m.is_text()).map(|m| m.to_string()) } }
+    assert_eq!(b.req(reqwest::Method::PUT, &hub, "/v1/devices/bbbb").json(&b.record_at(2)).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert!(next!(wa).is_some() && next!(wb).is_some(), "its own record changed: still open");
+    assert_eq!(b.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
+    assert!(next!(wa).is_some());
+    assert_eq!(next!(wb), None, "its token was replaced");
+    let mut wb = open(&b.token).await;
+    assert_eq!(Client::new().delete(format!("{}/v1/devices/bbbb", hub.url)).bearer_auth(ADMIN).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(next!(wb), None, "it was removed");
+    assert!(next!(wa).is_some_and(|m| m.contains("bbbb")), "the others hear of it");
 }

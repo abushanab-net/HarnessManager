@@ -161,12 +161,17 @@ pub fn version_in(s: &str) -> Option<String> {
 }
 
 /// The npm package and version behind a tool installed in npm's global folder (`<prefix>\claude.cmd` with
-/// `<prefix>\node_modules\<package>`), read from its package.json.
+/// `<prefix>\node_modules\<package>`), read from its package.json. On macOS and Linux the command is a link into the
+/// package (`<prefix>/bin/claude` to `<prefix>/lib/node_modules/<package>/...`): the package.json above the real file.
 fn npm_install(id: &str, path: &Path) -> Option<(String, String)> {
+    let json = |dir: &Path| -> Option<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(dir.join("package.json")).ok()?).ok() };
+    let known = installer(id)?.npm;
     let modules = path.parent()?.join("node_modules");
-    installer(id)?.npm.iter().find_map(|p| {
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(modules.join(p).join("package.json")).ok()?).ok()?;
-        Some((p.to_string(), v["version"].as_str()?.to_string()))
+    known.iter().find_map(|p| Some((p.to_string(), json(&modules.join(p))?["version"].as_str()?.to_string()))).or_else(|| {
+        std::fs::canonicalize(path).ok()?.ancestors().skip(1).find_map(|d| {
+            let v = json(d)?;
+            Some((v["name"].as_str().filter(|n| known.contains(n))?.to_string(), v["version"].as_str()?.to_string()))
+        })
     })
 }
 
@@ -230,7 +235,7 @@ fn update_method(id: &str, ins: &Installer, c: &Copy) -> Option<Method> {
     let m = |id: &str, label: &str, command: String| Some(Method { id: id.into(), label: label.into(), command });
     let native_cmd = if cfg!(windows) { if ins.win_install.is_empty() { String::new() } else { ps(ins.win_install) } } else { ins.unix_install.to_string() };
     match c.kind {
-        Kind::Npm => m("npm", "Update with npm", format!("npm install -g {}@latest", c.package.clone().or_else(|| ins.npm.first().map(|s| s.to_string())).unwrap_or_default())),
+        Kind::Npm => m("npm", "Update with npm", format!("npm install -g {}@latest", c.package.as_ref()?)),
         Kind::Winget if !ins.winget.is_empty() => m("winget", "Update with winget", format!("winget upgrade {}", ins.winget)),
         Kind::Brew if !ins.brew.is_empty() => m("brew", "Update with Homebrew", format!("brew upgrade {}", ins.brew)),
         Kind::Scoop if !ins.scoop.is_empty() => m("scoop", "Update with Scoop", format!("scoop update {}", ins.scoop)),
@@ -443,7 +448,8 @@ fn remove_cmd(ins: Option<&Installer>, c: &Copy) -> Result<String> {
     let pm = |name: &str, f: fn(&Installer) -> &'static str, fmt: fn(&str) -> String| ins.map(f).filter(|s| !s.is_empty()).map(fmt)
         .ok_or_else(|| anyhow::anyhow!("remove the copy at {} with {name}, which installed it", c.path));
     Ok(match c.kind {
-        Kind::Npm => format!("npm uninstall -g {}", c.package.clone().unwrap_or_default()),
+        // npm answers "up to date" to an uninstall that names nothing, and the tool stays
+        Kind::Npm => format!("npm uninstall -g {}", c.package.as_ref().ok_or_else(|| anyhow::anyhow!("no package known for the copy at {}: remove it with npm, which installed it", c.path))?),
         Kind::Native | Kind::Unknown => if cfg!(windows) { ps(&format!("Remove-Item -Force {}", psq(&c.path))) } else { format!("rm -f {}", q(&c.path)) },
         Kind::Winget => pm("winget", |i| i.winget, |s| format!("winget uninstall {s}"))?,
         Kind::Brew => pm("Homebrew", |i| i.brew, |s| format!("brew uninstall {s}"))?,
@@ -546,6 +552,34 @@ mod tests {
         for cmd in [remove_cmd(Some(&AGY), &c).unwrap(), update_method("agy", &AGY, &c).unwrap().command] {
             if cfg!(windows) { assert!(cmd.contains(r"Remove-Item -Force 'C:\it''s here\agy.exe'"), "{cmd}"); } else { assert!(cmd.contains("rm -f \"C:\\it's here\\agy.exe\""), "{cmd}"); }
         }
+    }
+
+    /// npm off Windows: `<prefix>/bin/<tool>` is a link into `<prefix>/lib/node_modules/<package>`.
+    #[test]
+    fn the_npm_package_is_read_from_the_folder_the_command_is_in() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("lib").join("node_modules").join("opencode-ai").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("opencode"), "").unwrap();
+        std::fs::write(bin.parent().unwrap().join("package.json"), r#"{"name": "opencode-ai", "version": "1.4.12"}"#).unwrap();
+        #[allow(unused_mut)]
+        let mut found = vec![bin.join("opencode")];
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(t.path().join("bin")).unwrap();
+            std::os::unix::fs::symlink("../lib/node_modules/opencode-ai/bin/opencode", t.path().join("bin").join("opencode")).unwrap();
+            found.push(t.path().join("bin").join("opencode"));
+        }
+        for path in found {
+            let (package, version) = npm_install("opencode", &path).expect("the package is found");
+            assert_eq!((package.as_str(), version.as_str(), kind_of("opencode", &path)), ("opencode-ai", "1.4.12", Kind::Npm));
+            let c = Copy { path: path.display().to_string(), version: None, kind: Kind::Npm, package: Some(package), runs: true };
+            assert_eq!(update_method("opencode", &OPENCODE, &c).unwrap().command, "npm install -g opencode-ai@latest", "not the 2.x package, which would claim the same command");
+            assert_eq!(remove_cmd(Some(&OPENCODE), &c).unwrap(), "npm uninstall -g opencode-ai");
+        }
+        // a package that is not known: no command that names none, or another one
+        let c = Copy { path: "x".into(), version: None, kind: Kind::Npm, package: None, runs: true };
+        assert!(remove_cmd(Some(&OPENCODE), &c).is_err() && update_method("opencode", &OPENCODE, &c).is_none());
     }
 
     #[test]
