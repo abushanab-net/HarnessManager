@@ -1,13 +1,9 @@
 #!/bin/sh
 # Puts one release of the hub or the push relay on the owner's edge server, where both run beside Pangolin.
-# Installed as /root/bin/hrm-deploy.sh and bound to the release's deploy key in /root/.ssh/authorized_keys:
-#   command="/root/bin/hrm-deploy.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 ...
-# so that key can run this and nothing else. The release sends "hub 1.24.0" or "relay 1.24.0".
+# Installed as /root/bin/hrm-deploy.sh; hrm-update.sh beside it runs this for every new release.
 # By hand: /root/bin/hrm-deploy.sh hub 1.24.0
-# A version that does not answer its health check within a minute is rolled back to the one that ran before.
+# A version that does not answer its health check within a minute is rolled back to the one that ran before (exit 3).
 set -euf
-# shellcheck disable=SC2086 # the words are checked one by one below; -f keeps them from expanding
-set -- ${SSH_ORIGINAL_COMMAND:-$*}
 [ $# -eq 2 ] || { echo "usage: hub|relay X.Y.Z" >&2; exit 2; }
 case "$1" in
   hub)   dir=/root/hrm-hub;         image=ghcr.io/abushanab-net/hrm-hub;        var=HUB_TAG;   host=hub.abushanab.net ;;
@@ -41,4 +37,4 @@ fi
 echo "$1 $v failed its health check; back to ${prev:-latest}" >&2
 set_tag "${prev:-latest}"
 docker compose up -d
-exit 1
+exit 3

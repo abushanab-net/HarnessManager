@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for a new Harness Manager release every 10 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=1min
+
+[Install]
+WantedBy=timers.target

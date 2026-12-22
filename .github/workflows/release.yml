@@ -254,31 +254,6 @@ jobs:
           docker push "$image:$v"
           docker push "$image:latest"
 
-  edge:
-    # puts the new hub and push relay on the owner's edge server (deploy/edge/README.md), each only when what its
-    # image is built from changed since the previous release. The key can run deploy/edge/hrm-deploy.sh and nothing
-    # else; that script rolls a version back when it fails its health check. Skipped where EDGE_HOST is not set
-    needs: [hub, push-relay]
-    if: github.event_name == 'push' && vars.EDGE_HOST != ''
-    runs-on: homek8-general
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-        with: { fetch-depth: 0, clean: false }
-      - name: Deploy what changed
-        shell: bash
-        env: { KEY: '${{ secrets.EDGE_DEPLOY_KEY }}', KNOWN: '${{ vars.EDGE_KNOWN_HOSTS }}', HOST: '${{ vars.EDGE_HOST }}' }
-        run: |
-          command -v ssh >/dev/null || { echo "::error::the runner image has no ssh client; add openssh-client to it"; exit 1; }
-          v="${GITHUB_REF_NAME#v}"
-          prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
-          changed() { [ -z "$prev" ] || ! git diff --quiet "$prev" "$GITHUB_REF_NAME" -- Cargo.toml Cargo.lock "$@"; }
-          d="$RUNNER_TEMP/edge"; mkdir -p "$d"; trap 'rm -rf "$d"' EXIT
-          printf '%s\n' "$KEY" > "$d/key"; chmod 600 "$d/key"; printf '%s\n' "$KNOWN" > "$d/known"
-          deploy() { ssh -i "$d/key" -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile="$d/known" -o StrictHostKeyChecking=yes "root@$HOST" "$1 $v"; }
-          if changed crates/hub deploy/hub/Dockerfile; then deploy hub; else echo "hub: unchanged since $prev"; fi
-          if changed crates/push-relay crates/companion-proto deploy/push-relay/Dockerfile; then deploy relay; else echo "relay: unchanged since $prev"; fi
-
   android:
     # the phone app, built from the private app repository at the same tag (read through a read-only deploy key)
     # and signed with its release key: harness-manager-android-<version>-<abi>.apk and android.json, which the
