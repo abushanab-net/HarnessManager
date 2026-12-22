@@ -204,7 +204,7 @@ fn dispatch(state: &AppState, op: &str, a: &Value) -> Result<Value> {
     let ctx = state.ctx();
     let ctx = ctx.as_ref();
     // an operation not marked NO_LOCK loads, changes and saves the registry: one at a time across threads and processes
-    let _reg_lock = (o.flags & ops::NO_LOCK == 0).then(|| ctx.lock_registry());
+    let _reg_lock = (o.flags & ops::NO_LOCK == 0).then(|| ctx.lock_registry_to_change()).transpose()?;
     (o.run)(state, ctx, a)
 }
 

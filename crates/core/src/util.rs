@@ -2,15 +2,47 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-/// Write via a temp file in the same folder and rename, so readers never see half a file.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> { write_file(path, bytes, 0o666) }
+/// Write via a temp file in the same folder and rename, so readers never see half a file. On unix a file that is
+/// there keeps its mode, and one that is a symbolic link stays one: the file it leads to is written.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> { write_file(&link_target(path)?, bytes, 0o666, true) }
+
+/// `write_atomic` for a config that can hold a login or an MCP server's secret values: a new one is made for its
+/// owner alone (mode 0600). One that is there keeps the mode its tool or its owner gave it.
+pub fn write_atomic_config(path: &Path, bytes: &[u8]) -> Result<()> { write_file(&link_target(path)?, bytes, 0o600, true) }
 
 /// `write_atomic` for a key or a token kept as a file: on unix the file is its owner's alone (mode 0600) from the
 /// moment it exists. On Windows it is a plain file, under the user's own profile.
-pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> { write_file(path, bytes, 0o600) }
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> { write_file(&link_target(path)?, bytes, 0o600, false) }
 
+// replaces a link: what it led to may be another program's file
 #[cfg(target_os = "linux")]
-pub(crate) fn write_atomic_executable(path: &Path, bytes: &[u8]) -> Result<()> { write_file(path, bytes, 0o755) }
+pub(crate) fn write_atomic_executable(path: &Path, bytes: &[u8]) -> Result<()> { write_file(path, bytes, 0o755, false) }
+
+/// Where a write to `path` belongs: the end of its symbolic links (a dotfiles setup), also when nothing is there yet.
+#[cfg(unix)]
+fn link_target(path: &Path) -> Result<PathBuf> {
+    let mut p = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&p) else { return Ok(p) };
+        p = p.parent().unwrap_or(Path::new("")).join(to); // an absolute target takes the place of the whole path
+    }
+    bail!("{} is a symbolic link that leads back to itself", path.display())
+}
+#[cfg(not(unix))]
+fn link_target(path: &Path) -> Result<PathBuf> { Ok(path.to_path_buf()) }
+
+/// A folder for its owner alone, made when it is not there: on unix its mode is 0700, also when an earlier version
+/// made it for every user to enter. On Windows it is a plain folder, under the user's own profile.
+pub fn private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // a file system without modes, or a folder of another user: it stays as it is
+        if std::fs::metadata(dir).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) { let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)); }
+    }
+    Ok(())
+}
 
 /// A key file an earlier version wrote for every user to read, made its owner's alone; nothing to do on Windows.
 pub fn make_private(path: &Path) {
@@ -20,7 +52,8 @@ pub fn make_private(path: &Path) {
     let _ = path;
 }
 
-fn write_file(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+/// `mode` is a new file's, on unix; with `keep`, a file that is there keeps its own.
+fn write_file(path: &Path, bytes: &[u8], mode: u32, keep: bool) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -32,10 +65,15 @@ fn write_file(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
-    { std::os::unix::fs::OpenOptionsExt::mode(&mut o, mode); }
+    let kept = { use std::os::unix::fs::PermissionsExt; std::fs::metadata(path).ok().filter(|_| keep).map(|m| m.permissions().mode() & 0o777) };
+    #[cfg(unix)]
+    { std::os::unix::fs::OpenOptionsExt::mode(&mut o, kept.unwrap_or(mode)); }
     #[cfg(not(unix))]
-    let _ = mode;
+    let _ = (mode, keep);
     let mut f = o.open(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+    // the umask took bits off the kept mode: put back (where that is refused, the file is only narrower)
+    #[cfg(unix)]
+    if let Some(m) = kept { use std::os::unix::fs::PermissionsExt; let _ = f.set_permissions(std::fs::Permissions::from_mode(m)); }
     let written = f.write_all(bytes).and_then(|_| f.sync_all());
     drop(f);
     if let Err(e) = written.with_context(|| format!("write {}", tmp.display())).and_then(|_| {
@@ -74,8 +112,18 @@ pub fn read_or_empty(path: &Path) -> Result<String> {
 
 /// A system-wide named mutex shared by every Harness Manager process (and thread); released on drop.
 /// Re-taking it on a thread that already holds it does not block. Off Windows it is a locked file. The second
-/// field: whether this thread holds it, which it does not after the 10 s wait ran out.
-pub struct NamedLock(#[cfg(windows)] windows_sys::Win32::Foundation::HANDLE, #[cfg(not(windows))] Option<(std::fs::File, String)>, bool);
+/// field: whether this thread holds it, which it does not after the 10 s wait ran out; the third marks that wait.
+pub struct NamedLock(#[cfg(windows)] windows_sys::Win32::Foundation::HANDLE, #[cfg(not(windows))] Option<(std::fs::File, String)>, bool, #[allow(dead_code)] Option<Missed>);
+
+// the names this thread waited for in vain and goes on without
+thread_local! { static MISSED: std::cell::RefCell<Vec<String>> = Default::default(); }
+struct Missed(String);
+impl Missed {
+    fn mark(name: &str) -> Missed { MISSED.with(|m| m.borrow_mut().push(name.into())); Missed(name.into()) }
+}
+impl Drop for Missed {
+    fn drop(&mut self) { let _ = MISSED.try_with(|m| { let mut m = m.borrow_mut(); if let Some(i) = m.iter().rposition(|n| *n == self.0) { m.remove(i); } }); }
+}
 
 // the names this thread holds: a file lock taken twice through two handles would wait for itself
 #[cfg(not(windows))]
@@ -90,30 +138,30 @@ impl NamedLock {
             let h = unsafe { CreateMutexW(std::ptr::null(), 0, w.as_ptr()) };
             // shortcut: after 10 s we go on without the lock rather than hang; a holder that slow is stuck
             // held when the wait ended with the mutex (0), also one its last holder left without releasing (0x80)
-            let held = !h.is_null() && matches!(unsafe { WaitForSingleObject(h, 10_000) }, 0 | 0x80);
-            NamedLock(h, held)
+            let got = if h.is_null() { u32::MAX } else { unsafe { WaitForSingleObject(h, 10_000) } };
+            NamedLock(h, matches!(got, 0 | 0x80), (got == 0x102).then(|| Missed::mark(name)))
         }
         // an advisory lock on a file in the temp folder, which every process of this user shares; closing the file
         // (the drop) releases it, and so does the end of a process that held it
         #[cfg(not(windows))]
         {
-            if !HELD.with(|h| h.borrow_mut().insert(name.to_string())) { return NamedLock(None, true); }
+            if !HELD.with(|h| h.borrow_mut().insert(name.to_string())) { return NamedLock(None, true, None); }
             let path = std::env::temp_dir().join(format!("HarnessManager-{name}.lock"));
             // shortcut: on a shared /tmp every user locks the same file (another user's opens for reading, which is
             // enough), so two users wait for each other, 10 s at most; a folder per user if that ever shows
             let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).or_else(|_| std::fs::File::open(&path)).ok();
-            let mut held = false;
+            let (mut held, mut busy) = (false, false);
             if let Some(f) = &file {
                 // the same 10 s as on Windows, then on without the lock
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
                     match f.try_lock() {
                         Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
-                        r => { held = r.is_ok(); break; }
+                        r => { (held, busy) = (r.is_ok(), matches!(r, Err(std::fs::TryLockError::WouldBlock))); break; }
                     }
                 }
             }
-            NamedLock(file.map(|f| (f, name.to_string())).or_else(|| { HELD.with(|h| h.borrow_mut().remove(name)); None }), held)
+            NamedLock(file.map(|f| (f, name.to_string())).or_else(|| { HELD.with(|h| h.borrow_mut().remove(name)); None }), held, busy.then(|| Missed::mark(name)))
         }
     }
 }
@@ -121,6 +169,10 @@ impl NamedLock {
 impl NamedLock {
     /// Whether the lock was taken: what must not run beside another holder asks, the rest goes on as before.
     pub fn held(&self) -> bool { self.1 }
+
+    /// This thread goes on without the lock `name`, because another holder kept it past the wait: what it read since
+    /// may be old by now, so it must not write that back. (A lock that cannot be made at all is not counted.)
+    pub fn missed(name: &str) -> bool { MISSED.with(|m| m.borrow().iter().any(|n| n == name)) }
 }
 
 #[cfg(not(windows))]
@@ -356,6 +408,24 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_that_waited_for_a_lock_in_vain_knows_it_until_it_lets_go() {
+        let name = format!("test-missed-{}", std::process::id());
+        let held = NamedLock::take(&name);
+        assert!(!NamedLock::missed(&name));
+        let other = { let name = name.clone(); std::thread::spawn(move || {
+            let l = NamedLock::take(&name); // waits its 10 s
+            let during = (l.held(), NamedLock::missed(&name));
+            drop(l);
+            (during, NamedLock::missed(&name))
+        }) };
+        assert_eq!(other.join().unwrap(), ((false, true), false));
+        assert!(!NamedLock::missed(&name), "the holder is not the one that missed it");
+        drop(held);
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("HarnessManager-{name}.lock")));
+    }
+
+    #[test]
     fn unix_a_key_kept_as_a_file_is_its_owners_alone() {
         let t = tempfile::tempdir().unwrap();
         let f = t.path().join("keys").join("device.key");
@@ -374,6 +444,50 @@ mod tests {
             make_private(&f);
             assert_eq!(mode(), 0o600);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_a_config_keeps_its_mode_and_a_new_one_is_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let f = t.path().join("config.toml");
+        std::fs::write(&f, "old").unwrap();
+        for m in [0o600, 0o664] {
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap();
+            write_atomic(&f, b"new").unwrap();
+            assert_eq!(mode(&f), m);
+            write_atomic_config(&f, b"newer").unwrap();
+            assert_eq!(mode(&f), m);
+        }
+        write_atomic_config(&t.path().join("mcp.json"), b"{}").unwrap();
+        assert_eq!(mode(&t.path().join("mcp.json")), 0o600);
+        let d = t.path().join("data");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_a_config_that_is_a_link_stays_one_and_its_target_is_written() {
+        let t = tempfile::tempdir().unwrap();
+        let (dots, home) = (t.path().join("dotfiles"), t.path().join("home"));
+        for d in [&dots, &home] { std::fs::create_dir(d).unwrap(); }
+        std::fs::write(dots.join("AGENTS.md"), "old").unwrap();
+        // a relative link, one through another link, and one whose target is not there yet
+        std::os::unix::fs::symlink("../dotfiles/AGENTS.md", home.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink(home.join("AGENTS.md"), home.join("CLAUDE.md")).unwrap();
+        std::os::unix::fs::symlink(dots.join("new.toml"), home.join("config.toml")).unwrap();
+        for (link, target) in [("AGENTS.md", "AGENTS.md"), ("CLAUDE.md", "AGENTS.md"), ("config.toml", "new.toml")] {
+            write_atomic(&home.join(link), link.as_bytes()).unwrap();
+            assert!(std::fs::symlink_metadata(home.join(link)).unwrap().file_type().is_symlink(), "{link}");
+            assert_eq!(std::fs::read_to_string(dots.join(target)).unwrap(), link);
+        }
+        std::os::unix::fs::symlink("loop", home.join("loop")).unwrap();
+        assert!(write_atomic(&home.join("loop"), b"x").is_err());
     }
 
     #[test]

@@ -792,6 +792,59 @@ fn antigravity_profiles_swap_the_single_login() {
     assert_eq!(email_of(&live), "first@gmail.com");
 }
 
+/// Two Antigravity accounts signed in, `agy-two` (second@gmail.com) in the slot; and the email in a credential.
+fn two_agy_accounts() -> (Env, String) {
+    let mut e = Env::new();
+    for (name, email) in [("agy-one", "first@gmail.com"), ("agy-two", "second@gmail.com")] {
+        e.extra = vec![("FAKE_EMAIL".into(), email.into())];
+        e.ok(&["add", name, "--harness", "agy"]);
+    }
+    e.extra.clear();
+    let live = format!("{}-agylive", e.prefix);
+    (e, live)
+}
+fn agy_email(target: &str) -> String {
+    serde_json::from_slice::<Value>(&hrm_core::secrets::read(target).unwrap().1).unwrap()["email"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn an_antigravity_limits_reading_does_not_refuse_a_start() {
+    let (e, live) = two_agy_accounts();
+    // a reading that hangs, as one on a dead network does
+    let mut reading = KillOnDrop(e.cmd(&["quota", "agy-two", "--live"]).env("FAKE_HOLD_MS", "25000").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+    let t0 = std::time::Instant::now();
+    while hrm_core::procs::by_name(&["agy"], Some(&e.bin.join("agy.exe"))).is_empty() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(20), "the reading never ran Antigravity");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    e.ok(&["run", "agy-one"]);
+    assert_eq!(agy_email(&live), "first@gmail.com");
+    assert_eq!(agy_email(&format!("{}:agy:agy-two", e.prefix)), "second@gmail.com");
+    assert!(!reading.0.wait().unwrap().success(), "the reading was ended before the login was swapped");
+}
+
+#[test]
+fn antigravity_starts_at_one_moment_keep_each_login_with_its_account() {
+    let (e, live) = two_agy_accounts();
+    // a start of agy-two that has put its login in, and whose Antigravity is not up yet (this process stands for its hrm)
+    let ctx = hrm_core::Ctx::open_at(&e.data, &e.home).unwrap();
+    let me = std::process::id();
+    ctx.db.kv_set("agy:starter", &format!("{me}:{}", hrm_core::procs::start_ms(me).unwrap())).unwrap();
+    assert!(e.fail(&["run", "agy-one"]).contains("Antigravity is open for 'agy-two'"));
+    assert!(e.fail(&["login", "agy-one"]).contains("Close Antigravity"));
+    assert_eq!(agy_email(&live), "second@gmail.com");
+    ctx.db.kv_set("agy:starter", "").unwrap();
+    // both at once: whichever comes first, neither login is ever filed under the other account
+    for _ in 0..4 {
+        let runs: Vec<_> = ["agy-one", "agy-two"].iter().map(|n| e.cmd(&["run", n]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap()).collect();
+        let ok = runs.into_iter().map(|mut c| c.wait().unwrap().success()).filter(|ok| *ok).count();
+        assert!(ok >= 1, "one of them starts");
+        let owner = ctx.db.kv_get("agy:active").unwrap().unwrap();
+        assert_eq!(agy_email(&live), if owner == "agy-one" { "first@gmail.com" } else { "second@gmail.com" });
+        for (name, email) in [("agy-one", "first@gmail.com"), ("agy-two", "second@gmail.com")] { assert_eq!(agy_email(&format!("{}:agy:{name}", e.prefix)), email); }
+    }
+}
+
 #[test]
 fn a_folder_that_cannot_be_deleted_keeps_the_account_and_its_key() {
     use std::os::windows::fs::OpenOptionsExt;
@@ -1051,7 +1104,10 @@ fn live_claude_limits_use_the_saved_login_while_valid() {
     e.extra.push(("HRM_ANTHROPIC_USAGE_URL".into(), url));
     assert_eq!(e.json(&["quota", "live1", "--live"])["tiers"][0]["used"], 20.0);
     h.join().unwrap();
-    assert!(e.runs().iter().any(|r| r["args"] == json!(["-p", "/usage", "--no-session-persistence"])), "Claude Code was asked to renew");
+    let runs = e.runs();
+    let renew = runs.iter().find(|r| r["args"] == json!(["-p", "/usage", "--no-session-persistence"])).expect("Claude Code was asked to renew");
+    // in a folder of Harness Manager's own, never the temp folder, where another user of a Linux computer can leave project settings
+    assert_eq!(std::fs::canonicalize(renew["cwd"].as_str().unwrap()).unwrap(), std::fs::canonicalize(e.data.join("tool-reports")).unwrap());
     // without a refresh token Claude Code cannot renew it, and Harness Manager never does
     c["claudeAiOauth"].as_object_mut().unwrap().remove("refreshToken");
     std::fs::write(&creds, c.to_string()).unwrap();
