@@ -205,7 +205,7 @@ mod tests {
     use super::*;
 
     /// Answered by `call` itself, before the table is read: they need the window's handle.
-    const WINDOW: &[&str] = &["self_update_check", "self_update_install", "open_main"];
+    const WINDOW: &[&str] = &["self_update_check", "self_update_install", "self_update_why", "open_main"];
 
     /// The operations the interface asks for: every `call('name'` in app/ui/*.js, with its file. A call whose name is
     /// not written out there fails the test, since it could not be checked.

@@ -1042,6 +1042,11 @@ try {
         await waitFor(() => said().includes('fixture ready'), 'the tool ready for input');
         await waitFor(async () => exec("const t = document.querySelector('[data-testid=reply-text]'); return !!t && !t.disabled"), 'the reply box on');
         assert.ok(!(await page.$('[data-testid=reply-off]')), 'no line about the terminal');
+        // a reply not sent yet stays while the reader changes only what is shown
+        await page.fill('[data-testid=reply-text]', 'a draft');
+        await click('[data-testid=mode-failed]'); await sleep(200);
+        await click('[data-testid=mode-all]'); await sleep(200);
+        assert.equal(await exec("return document.querySelector('[data-testid=reply-text]').value"), 'a draft', 'the draft is kept');
         // several lines are refused, as the terminal refuses them
         await page.fill('[data-testid=reply-text]', 'one\ntwo');
         await click('[data-testid=reply-send]');
@@ -4472,6 +4477,149 @@ description: Bulk skill ${i}
   // A session from another computer, seeded in the sync folder with its compressed transcript: the row offers
   // Resume here when its repository and account are here (and says why not otherwise), reading it fetches the
   // transcript, and Resume here launches the tool on a copy in this computer's clone, as a fork.
+  await test('links to another computer\'s sessions: on Projects, on an account\'s page and in its pane they open, follow and resume as on Sessions', async () => {
+    // the first project is pinned; its latest sessions, and the account's, are the laptop's: one ended, one running there, one that cannot resume here
+    const change = `const row = (id, more) => ({ harness: 'claude', profile: 'claude-main', id, title: 'Far ' + id, cwd: 'C:\\\\laptop\\\\p', started_at: Date.now() - 7200000, last_active_at: Date.now() - 3600000, messages: 2, tokens: 10, source_path: 'C:\\\\laptop\\\\' + id + '.jsonl',
+        project_key: 'k', project_name: 'p', device: 'dev-laptop', device_name: 'LAPTOP', open: false, resumable: true, tags: [], ...more });
+      const far = [row('far-1'), row('far-2', { open_elsewhere: true }), row('far-3', { resumable: 'no account claude-main here' })];
+      if (op === 'projects' && r[0]) { r.forEach((p, i) => { p.pinned = !i; }); window.__pin = r[0].key; }
+      if (op === 'pinned_recent') { for (const k of Object.keys(r)) delete r[k]; r[window.__pin] = far; }
+      if (op === 'detail') r.sessions = far;`;
+    const link = (id) => `#session?profile=claude-main&id=${id}&device=dev-laptop`;
+    await withOps(async () => {
+      // twice: the first read of the projects names the one that is pinned
+      await nav('#home'); await nav('#projects'); await drawn(); await nav('#home'); await nav('#projects');
+      await $('[data-testid=pc-session-far-1]');
+      const seen = await exec(`return ['far-1', 'far-2', 'far-3'].map((id) => { const r = document.querySelector('[data-testid=pc-session-' + id + ']'), b = r.querySelector('button'); return [r.querySelector('a.t').getAttribute('href'), b ? b.dataset.act : r.querySelector('.a-reason').textContent, b ? b.dataset.device || '' : '', r.querySelector('.pill').textContent.split(' ')[0]]; })`);
+      assert.deepEqual(seen, [[link('far-1'), 'resume-here', '', 'Ended'], [link('far-2'), 'open-session', 'dev-laptop', 'Running'], [link('far-3'), 'no account claude-main here', '', 'Ended']]);
+      await shot('43b-projects-remote');
+      // Resume here asks first, and nothing is resumed as if it ran here
+      await click('[data-testid=pc-session-far-1] [data-act=resume-here]');
+      await $('[data-testid=resume-here-dialog]');
+      await click('.modal-foot [data-act=dialog-close]');
+      await nav('#account?name=claude-main&tab=sessions');
+      await $('[data-testid=session-far-2]');
+      assert.deepEqual(await exec("return ['far-1', 'far-2'].map((id) => { const b = document.querySelector('[data-testid=session-' + id + '] button'); return [b.textContent, b.dataset.device]; })"), [['Open', 'dev-laptop'], ['Follow', 'dev-laptop']]);
+      await click('[data-testid=session-far-1] button');
+      await waitFor(() => exec('return location.hash').then((h) => h === link('far-1')), 'the session opened as the laptop\'s');
+      await nav('#accounts?sel=claude-main');
+      await $('[data-testid=pane-recent] .pane-mini');
+      assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=pane-recent] .pane-mini')].map((a) => a.getAttribute('href'))"), ['far-1', 'far-2', 'far-3'].map(link));
+    }, change);
+    await nav('#home');
+  });
+
+  await test('a slow page does not hold the next one: from a session that is still being fetched, Today and another session open at once, and what comes late is not drawn over them', async () => {
+    // (right after the launch the first walk of the logs can hold Today back for a while)
+    await nav('#home'); await waitFor(async () => !!(await page.$('[data-testid=today-sessions]')), 'Today', 60000);
+    await withOps(async () => {
+      await nav('#session?profile=claude-main&id=slow-1&device=dev-asleep');
+      await hasText('#sheet', 'Opening the session…');
+      await nav('#home');
+      await $('[data-testid=today-sessions]');
+      await nav('#session?profile=claude-main&id=slow-1&device=dev-asleep');
+      await nav('#session?profile=claude-main&id=slow-2&device=dev-b');
+      await hasText('[data-testid=session-title]', 'Title slow-2');
+      await nav('#library?tab=mcp'); await drawn();
+      const before = await text('#sheet');
+      // the first two answer now: nothing of them is drawn, and the page takes a search and a redraw as before
+      assert.equal(await exec('return window.__late.splice(0).map((f) => f()).length'), 2);
+      await sleep(500);
+      assert.equal(await text('#sheet'), before, 'the page on screen is untouched');
+      assert.equal(await exec('return document.querySelectorAll("#sheet").length'), 1);
+      // a page that is still loading, left and opened again: the rail and the title say so at once, not when its first read ends
+      await exec("location.hash = '#usage'"); await sleep(100); await exec("location.hash = '#home'"); await sleep(100); await exec("location.hash = '#usage'"); await sleep(100);
+      assert.deepEqual(await exec("return [document.title, document.querySelector('.nav a.active').dataset.nav]"), ['Usage · Harness Manager', 'usage']);
+      await drawn();
+      await nav('#sessions'); await drawn();
+      await $('[data-tour=sessions]');
+    }, '', `window.__late = window.__late || [];
+      if (op !== 'transcript' || !String(a.id).startsWith('slow-')) return undefined;
+      const t = { meta: { harness: 'claude', profile: 'claude-main', id: a.id, title: 'Title ' + a.id, cwd: '', device: a.device, device_name: 'FAR', started_at: 1, last_active_at: 2, tokens: 1, tags: [], resumable: true }, turns: [] };
+      return a.id === 'slow-1' ? new Promise((ok) => window.__late.push(() => ok(t))) : t;`);
+    await nav('#home');
+  });
+
+  await test('small truths: a slip in the daily cap keeps it, None of these dismisses all that is listed, a removed copy is said once it is gone, a refused switch shows what is saved, a long group goes on past 1,000', async () => {
+    const said = () => exec('return window.__sent.splice(0)');
+    const fake = `window.__sent = window.__sent || [];
+      if (['set_cap', 'accounts_dismiss', 'library_dismiss'].includes(op)) { window.__sent.push([op, a.kind || '', a.names || a.cap]); return op === 'set_cap' ? true : { dismissed: a.names.length }; }
+      if (op === 'accounts_offered') return { accounts: [{ name: 'far', tool: 'claude', tool_label: 'Claude Code', state: 'new', from: { id: 'x', name: 'LAPTOP' }, dismissed: false }], mcp: [], prompts: [{ id: 'far', name: 'far', title: 'Tone', state: 'new', from: { id: 'x', name: 'LAPTOP' } }], skills: [{ name: 'notes', size: 3072, files: true, installable: true, state: 'new', from: { id: 'x', name: 'LAPTOP' } }] };
+      if (op === 'app_remove_copy') { window.__gone = false; return 'npm uninstall'; }
+      if (op === 'settings_set' && a.key === 'hidden_tools') return Promise.reject('Error: refused');
+      return undefined;`;
+    const change = `if (op === 'detail') { r.view.kind = 'routed'; r.view.daily_cap_usd = 5; }
+      if (op === 'apps') { const c = r.apps.find((x) => x.id === 'codex'); window.__copy = 'C:\\\\npm\\\\codex.cmd'; if (c && c.copies.length && !window.__gone) c.copies.push({ ...c.copies[0], path: window.__copy, runs: false }); }
+      if (op === 'sessions' && r.groups.length) { const g = r.groups[0], one = g.sessions[0]; window.__per = a.filter.per; if (one) { g.total = 1500; const n = Math.min(a.filter.per, 1500); g.sessions = Array.from({ length: n }, (_, i) => ({ ...one, id: 'n' + i, link: null, children: null, open: false, open_elsewhere: false })); r.groups = [g]; r.total = 1500; } }`;
+    await withOps(async () => {
+      await nav('#account?name=claude-main&tab=settings');
+      await $('[data-testid=cap-input]');
+      await page.focus('[data-testid=cap-input]'); await page.keyboard.press('Control+A'); await page.keyboard.type('1e');
+      await click('[data-testid=cap-save]');
+      await hasText('#notice', 'not an amount');
+      assert.deepEqual(await said(), [], 'the cap is not touched');
+      await page.fill('[data-testid=cap-input]', '');
+      await click('[data-testid=cap-save]');
+      await hasText('#toast', 'Cap removed');
+      assert.deepEqual(await said(), [['set_cap', '', null]]);
+
+      await exec("return import('./accounts.js').then((m) => m.bringDialog())");
+      await hasText('[data-testid=bring-skills-notes]', '3 KB');
+      await click('[data-testid=bring-dismiss]');
+      await hasText('#toast', '3 items not offered again');
+      assert.deepEqual(await said(), [['accounts_dismiss', '', ['far']], ['library_dismiss', 'prompt', ['far']], ['library_dismiss', 'skill', ['notes']]]);
+
+      await exec('window.__gone = false');
+      await nav('#library?tab=apps'); await drawn();
+      // a refused switch, its box without the focus as on macOS: the page shows what is saved
+      const show = 'input[data-act=app-show][data-id=codex]';
+      const was = await exec('return document.querySelector(arguments[0]).checked', [show]);
+      await exec('const b = document.querySelector(arguments[0]); b.click(); b.blur();', [show]);
+      await hasText('#notice', 'refused');
+      await waitFor(async () => (await exec('return document.querySelector(arguments[0]).checked', [show])) === was, 'the switch back as saved');
+      await sleep(1500);
+      assert.equal(await exec('return document.querySelector(arguments[0]).checked', [show]), was, 'and it stays so');
+      await click('[data-testid=app-remove-codex]');
+      await click('#confirm-ok');
+      await hasText('#toast', 'Running in a new terminal');
+      await sleep(6000); // past the first look, which used to say that the version changed
+      assert.ok(!/is now|is removed/.test(await exec("return (document.getElementById('toast') || {}).textContent || ''")), 'both copies are there: nothing is announced');
+      await exec('window.__gone = true');
+      await hasText('#toast', 'is removed');
+
+      await nav('#sessions?group=tool&days=all'); await drawn();
+      const more = '[data-testid^=s-more-]';
+      await hasText(more, 'Show 1,000 more of 1,500 sessions');
+      await click(more); await hasText(more, 'Show all 1,500 sessions');
+      await click(more); await waitFor(() => exec("return !document.querySelector('[data-testid^=s-more-]') && document.querySelectorAll('[data-testid^=session-n]').length === 1500"), 'every session, and no button left');
+    }, change, fake);
+    await nav('#home');
+  });
+
+  await test('a long session draws its last 60 turns, and the earlier ones when asked, with the reader kept in place', async () => {
+    await withOps(async () => {
+      await nav('#session?profile=claude-main&id=long-1&device=dev-b');
+      await hasText('[data-testid=earlier-turns]', 'Show 90 earlier turns');
+      const asked = () => exec("return [...document.querySelectorAll('#chat .a-msg.you .a-tx')].map((e) => e.textContent)");
+      assert.deepEqual([(await asked()).length, (await asked())[0]], [60, 'prompt 90']);
+      // a step keeps its number whether the turns before it are drawn or not: the one unfolded stays the one
+      await click('[data-key="st:149"] button');
+      await exec("document.getElementById('chat').scrollTop = 0");
+      const top = () => exec("return Math.round(document.querySelector('[data-key=\"you:90\"]').getBoundingClientRect().top)");
+      await click('[data-testid=mode-all]');
+      await exec("document.getElementById('chat').scrollTop = 0");
+      const before = await top();
+      await click('[data-testid=earlier-turns]');
+      await waitFor(async () => (await asked()).length === 150, 'every turn');
+      assert.ok(!(await page.$('[data-testid=earlier-turns]')), 'the button is gone');
+      assert.ok(Math.abs((await top()) - before) < 60, 'the reader stays at the turn they were at: ' + before + ' ' + (await top()));
+      assert.deepEqual(await exec("return [...document.querySelectorAll('#chat .a-step.open .a-what')].map((e) => e.textContent)"), ['cmd 149']);
+    }, '', `if (op !== 'transcript' || a.id !== 'long-1') return undefined;
+      return { meta: { harness: 'claude', profile: 'claude-main', id: a.id, title: 'Long', cwd: '', device: a.device, device_name: 'FAR', started_at: 1, last_active_at: 2, tokens: 1, tags: [], resumable: true },
+        turns: Array.from({ length: 150 }, (_, i) => ({ prompt: 'prompt ' + i, prompt_at: i + 1, answer_at: i + 1, model: '', steps: [{ kind: 'tool', tool: 'Bash', input: 'cmd ' + i, result: 'ok', status: 'ok', error: '' }], answer: ['done ' + i], answer_pos: [1] })) };`);
+    await nav('#home');
+  });
+
   await test('resume here: a remote session is read from the folder and resumed as a fork in the local clone', async () => {
     const { createHash } = await import('node:crypto');
     const sync = path.join(sb, 'sync-resume'), dev = 'e2e-laptop-7777', inc = 'inc-e2e-7', devDir = path.join(sync, 'devices', dev);

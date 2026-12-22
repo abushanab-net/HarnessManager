@@ -2,7 +2,7 @@
 // tools and one of the rest (Tool, Installed, Newest in amber when newer, Installed by, Action, Show), a second copy as
 // a sub-row, and the Harness Manager card. Installs and updates open in a terminal; the page watches the version after.
 
-import { S, call, view, go, toast, attempt, mutate, confirmDialog, openMenu, openDialog, closeDialog, dlgHead, action, render, setAppUpdates, patch } from './core.js';
+import { S, call, view, go, toast, attempt, mutate, confirmDialog, openMenu, openDialog, closeDialog, dlgHead, action, render, setAppUpdates, patch, asSaved } from './core.js';
 import { esc, hm, toolIcon, icon } from './lib.js';
 import { libHead, plural } from './parts.js';
 
@@ -67,17 +67,20 @@ action('apps-check', async () => {
   if (bad.length) toast(`Could not check ${bad.join(', ')}: ${r.errors[bad[0]]}`, true);
   render();
 });
-// after a terminal runs an install or update, the page watches the tool's version for two minutes and redraws when it changes
-function watchVersion(id, before) {
+// after a terminal runs an install or update, the page watches the tool for two minutes and redraws once `said` has
+// something to say of it: by default that its version changed
+const versionSaid = (before) => (a) => ((a.version || null) !== before ? (a.path ? `${a.label} is now ${a.version || 'installed'}` : `${a.label} is uninstalled`) : '');
+function watchApp(id, said) {
   const end = Date.now() + 120000;
   const t = setInterval(async () => {
     if (Date.now() > end || S.route.page !== 'apps') return clearInterval(t);
     const d = await call('apps').catch(() => null);
     const a = d && d.apps.find((x) => x.id === id);
-    if (a && (a.version || null) !== before) { clearInterval(t); toast(a.path ? `${a.label} is now ${a.version || 'installed'}` : `${a.label} is uninstalled`); render(); }
+    const s = a && said(a);
+    if (s) { clearInterval(t); toast(s); render(); }
   }, 5000);
 }
-const runIn = (cmd, id, before) => { if (cmd) { toast(`Running in a new terminal: ${cmd}`); watchVersion(id, before); } };
+const runIn = (cmd, id, before, said = versionSaid(before)) => { if (cmd) { toast(`Running in a new terminal: ${cmd}`); watchApp(id, said); } };
 action('app-update', async (el) => {
   const id = el.dataset.id, a = (S.cache.apps || []).find((x) => x.id === id) || {};
   // a running tool can hold its own files open; say so before the update fails on them
@@ -94,13 +97,15 @@ action('app-install', (el) => {
 action('app-install-method', async (el) => { closeDialog(); runIn(await attempt(() => call('app_install', { id: el.dataset.id, method: el.dataset.m })), el.dataset.id, null); });
 action('app-remove-copy', async (el) => {
   if (!(await confirmDialog('Remove this copy?', `The ${esc(el.dataset.kind)} copy at <span class="mono">${esc(el.dataset.path)}</span> is removed in a terminal window. The copy your terminals run stays.`, 'Remove'))) return;
-  runIn(await attempt(() => call('app_remove_copy', { id: el.dataset.id, path: el.dataset.path })), el.dataset.id, '__copies__');
+  // done when that copy is gone: the version the terminals run does not change with it
+  const { id, path, kind } = el.dataset;
+  runIn(await attempt(() => call('app_remove_copy', { id, path })), id, null, (a) => ((a.copies || []).some((c) => c.path === path) ? '' : `The ${kind} copy of ${a.label} is removed`));
 });
 action('app-show', async (el) => {
   const st = S.state || (await call('state'));
   const hidden = new Set(st.settings.hidden_tools || []);
   if (el.checked) hidden.delete(el.dataset.id); else hidden.add(el.dataset.id);
-  if (!(await mutate(() => call('settings_set', { key: 'hidden_tools', value: [...hidden] })))) el.checked = !el.checked;
+  if (!(await mutate(() => call('settings_set', { key: 'hidden_tools', value: [...hidden] })))) asSaved(el);
 });
 action('app-site', (el) => attempt(() => call('open_url', { url: el.dataset.url })));
 action('app-menu', (el) => {

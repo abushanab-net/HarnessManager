@@ -535,8 +535,16 @@ pub fn resume(ctx: &Ctx, profile: &str, session_id: &str, cwd: Option<PathBuf>) 
     let args = harness::of(p).resume_args(session_id);
     if args.is_empty() { bail!("{} cannot resume sessions", harness::of(p).label()); }
     if crate::archive::is_archived(ctx, profile, session_id) { bail!("{}", crate::archive::REFUSAL); }
+    // a session only another computer has: its tool here does not know it, and would open an empty terminal
+    if let Ok(s) = session_row(ctx, &reg, profile, session_id) { ran_here(ctx, &s)?; }
     let cwd = resume_cwd(ctx, &reg, profile, session_id, cwd)?;
     start(ctx, profile, cwd, &args)
+}
+
+/// Refuses the row of a session that ran on another computer: its log file and its tool's record are there.
+fn ran_here(ctx: &Ctx, s: &SessionMeta) -> Result<()> {
+    if s.archived || s.device.is_empty() || s.device == ctx.db.device { return Ok(()); }
+    bail!("this session ran on {}, not on this computer: open it from Sessions, which reads it from there and offers Resume here", s.device_name)
 }
 
 /// Where a resumed session's terminal opens: `cwd`, which must be a folder here; without one, the folder the
@@ -1086,13 +1094,13 @@ pub fn session_family(ctx: &Ctx, key: &str) -> Result<serde_json::Value> {
     let root = g.root(key);
     let members: Vec<(String, u32)> = std::iter::once((root.clone(), 0)).chain(g.below(&root)).collect();
     let keys = serde_json::to_string(&members.iter().map(|(k, _)| k).collect::<Vec<_>>())?;
-    // a session archived and here again has two rows: the one here wins
+    // a session archived and here again has two rows, and so has one continued here from another computer: the one here wins
     let rows: HashMap<String, serde_json::Value> = ctx.db.read(|c| {
         let mut st = c.prepare(&format!("select harness || '/' || profile || '/' || id, title, harness, profile, started_at, last_active_at, open and not archived, tokens,
-            coalesce(json_extract(json, '$.messages'), 0) from ({ROWS}) where (harness || '/' || profile || '/' || id) in (select value from json_each(?2)) order by archived desc"))?;
+            coalesce(json_extract(json, '$.messages'), 0), device, archived from ({ROWS}) where (harness || '/' || profile || '/' || id) in (select value from json_each(?2)) order by archived desc, device = ?1"))?;
         let v = st.query_map(rusqlite::params![ctx.db.device, keys], |r| Ok((r.get::<_, String>(0)?, serde_json::json!({"title": r.get::<_, String>(1)?, "harness": r.get::<_, String>(2)?,
             "profile": r.get::<_, String>(3)?, "started_at": r.get::<_, i64>(4)?, "last_active_at": r.get::<_, i64>(5)?, "open": r.get::<_, i64>(6)? != 0, "tokens": r.get::<_, i64>(7)?,
-            "messages": r.get::<_, i64>(8)?}))))?.collect::<rusqlite::Result<_>>()?;
+            "messages": r.get::<_, i64>(8)?, "device": r.get::<_, String>(9)?, "archived": r.get::<_, i64>(10)? != 0}))))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })?;
     let members: Vec<serde_json::Value> = members.into_iter().filter_map(|(k, depth)| {
@@ -1377,6 +1385,7 @@ pub fn transcript(ctx: &Ctx, profile: &str, session_id: &str) -> Result<Transcri
 /// The transcript of a row already read (`sessions_of`), without a second look for it.
 pub(crate) fn transcript_of(ctx: &Ctx, reg: &Registry, s: SessionMeta) -> Result<Transcript> {
     if s.archived { return crate::archive::transcript(ctx, &s); }
+    ran_here(ctx, &s)?;
     let p = reg.get(&s.profile)?;
     let mut t = harness::of(p).transcript(ctx, p, &s)?;
     t.meta = s;
@@ -2620,6 +2629,22 @@ mod tests {
         assert_eq!(at("c1", None).unwrap(), Some(own.clone()));
         assert_eq!(at("c2", None).unwrap(), None, "its folder is gone: wherever a terminal opens");
         assert_eq!(at("c9", None).unwrap(), None, "a session the index does not have");
+    }
+
+    #[test]
+    fn a_session_only_another_computer_has_is_neither_read_nor_resumed_as_if_it_ran_here() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = ctx(&t);
+        two_codex_accounts(&ctx);
+        ctx.db.kv_set("index:refreshed_at", "1").unwrap();
+        let m = SessionMeta { harness: "codex".into(), profile: "codex-main".into(), id: "far".into(), title: "Far".into(), source_path: "C:\\laptop\\far.jsonl".into(), last_active_at: 5, ..Default::default() };
+        ctx.db.put_session("codex|codex-main|far.jsonl", &m, 5, 10).unwrap();
+        ctx.db.with(|c| { c.execute("update sessions set device = 'laptop-id' where id = 'far'", [])?; Ok(()) }).unwrap();
+        let said = "this session ran on laptop-id, not on this computer";
+        assert!(refused(transcript(&ctx, "codex-main", "far")).starts_with(said));
+        assert!(refused(resume(&ctx, "codex-main", "far", None)).starts_with(said));
+        // its family names the computer, so a link to it can too
+        assert_eq!(session_family(&ctx, "codex/codex-main/far").unwrap()["members"][0]["device"], "laptop-id");
     }
 
     #[test]

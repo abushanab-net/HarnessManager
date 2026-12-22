@@ -6,8 +6,8 @@
 // have a button beside them. Computers is a page of its own (computers-page.js, which draws its rows with the parts
 // exported here). Harness Manager's own update lives here.
 
-import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dialogOpen, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName } from './core.js';
-import { esc, when, icon } from './lib.js';
+import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dialogOpen, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName, asSaved } from './core.js';
+import { esc, when, icon, kb } from './lib.js';
 import { computersStatus, ringShowDialog } from './computers.js';
 import { pageHead, seg, plural } from './parts.js';
 
@@ -28,7 +28,6 @@ const pathv = (v, none, testid = '') => `<span class="pathv ${v ? 'mono' : 'is-n
 /** Each section's mark in the list. */
 const MARK = { appearance: 'brush', window: 'monitor', sessions: 'chat', updates: 'refresh', limits: 'usage', connections: 'plug', log: 'list', maintenance: 'box', backups: 'shield', archive: 'archive' };
 const btn = (label, act, extra = '') => `<button class="btn sm" data-act="${act}" ${extra}>${label}</button>`;
-const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 const stamp = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 // ---------- the sections: [id, name, rows] ----------
@@ -139,6 +138,7 @@ view('settings', async (sheet, params) => {
   const st = await loadState();
   // (the sync folder's state, for the backup rows)
   const [b, ar, path] = await Promise.all([call('backups').catch(() => null), call('archive_status').catch(() => null), call('path_status').catch(() => null), computersStatus().catch(() => null)]);
+  if (!sheet.isConnected) return; // the reader is on another page
   drawn = sections(st, b, ar, path);
   // #settings?tab=updates (Apps › Settings › Updates): that section; an address without one, or with one this system lacks, opens the first
   chosen = drawn.some(([id]) => id === (params && params.tab)) ? params.tab : 'appearance';
@@ -279,7 +279,9 @@ action('self-check', async () => {
   render();
 });
 action('self-install', async (el) => {
-  if (!(await confirmDialog('Update and restart', `${selfUpd && selfUpd.notes ? esc(selfUpd.notes) + ' ' : ''}Install the signed update ${esc((selfUpd || {}).version || '')} and restart?`, 'Update and restart', false))) return;
+  // what the install would cut short is said first; going on is the reader's choice
+  const why = await call('self_update_why').catch(() => []);
+  if (!(await confirmDialog('Update and restart', `${why.length ? `<b class="warnT">In the way now: ${esc(why.join('; '))}.</b> ` : ''}${selfUpd && selfUpd.notes ? esc(selfUpd.notes) + ' ' : ''}Install the signed update ${esc((selfUpd || {}).version || '')} and restart?`, 'Update and restart', false))) return;
   el.disabled = true;
   el.textContent = 'Updating…';
   // on success the app restarts, so only a failure comes back, or "nothing newer" when the offer was out of date
@@ -291,12 +293,12 @@ action('set-now', async (el) => {
   // a box's state, a choice's value, or a dropdown's choice (numbers as numbers)
   const raw = el.tagName === 'SELECT' ? el.value : el.dataset.v;
   const value = raw === undefined ? el.checked : /^\d+$/.test(raw) ? +raw : raw;
-  if (await mutate(() => call('settings_set', { key: el.dataset.key, value }), 'Saved') === undefined && el.type === 'checkbox') el.checked = !el.checked;
+  if (await mutate(() => call('settings_set', { key: el.dataset.key, value }), 'Saved') === undefined && el.type === 'checkbox') asSaved(el);
 });
-action('live-now', async (el) => { if (!(await mutate(() => call('live_quota_set', { on: el.checked }), 'Saved'))) el.checked = !el.checked; });
+action('live-now', async (el) => { if (!(await mutate(() => call('live_quota_set', { on: el.checked }), 'Saved'))) asSaved(el); });
 action('autostart', async (el) => {
   const on = await mutate(() => call('autostart_set', { on: el.checked }));
-  if (on === undefined) { el.checked = !el.checked; return; }
+  if (on === undefined) { asSaved(el); return; }
   toast(on ? 'Harness Manager starts in the tray when you sign in' : 'It no longer starts at sign-in');
 });
 // a typed setting (the port, the account list's place): saved by the button beside it
