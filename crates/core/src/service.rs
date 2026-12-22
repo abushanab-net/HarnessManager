@@ -538,7 +538,7 @@ pub fn usage_summary_in(ctx: &Ctx, days_back: i64, profile: Option<&str>, scope:
 pub fn profile_projects(ctx: &Ctx, profile: &str, days_back: i64) -> Result<Vec<(String, String, i64)>> {
     let reg = ctx.registry()?;
     let s = usage_summary(ctx, days_back, Some(profile))?;
-    let mut res = Resolver::new(&reg.projects);
+    let mut res = Resolver::of(ctx, &reg.projects);
     let mut merged: BTreeMap<String, (String, i64)> = BTreeMap::new();
     for (dir, t) in s.by_project {
         let info = res.resolve(&dir);
@@ -1001,10 +1001,11 @@ pub fn pinned_recent(ctx: &Ctx, per: i64) -> Result<HashMap<String, Vec<SessionM
     let g = graph(ctx)?;
     let roots = Default::default();
     let mut out = HashMap::new();
-    for key in &ctx.settings.pinned_projects {
+    let aliases = ctx.registry()?.projects;
+    for key in ctx.settings.pinned_projects.iter().map(|k| crate::projects::merged(&aliases, k)) {
         let f = SessionFilter { project: Some(key.clone()), per: Some(per), page: Some(0), ..Default::default() };
         let rows: Vec<SessionMeta> = grouped_in(ctx, &f, "date", Some(&g), &roots)?.into_iter().flat_map(|g| g.sessions).take(per.max(0) as usize).collect();
-        out.insert(key.clone(), rows);
+        out.insert(key, rows);
     }
     Ok(out)
 }
@@ -1247,7 +1248,7 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
         }
         Ok(v)
     })?;
-    let mut res = Resolver::new(&reg.projects);
+    let mut res = Resolver::of(ctx, &reg.projects);
     let mut by_key: HashMap<String, (Option<f64>, i64, i64, Vec<i64>)> = HashMap::new(); // cost, priced tokens, all tokens, series
     for (theirs, dir, day, tokens, cost, priced) in rows {
         let key = theirs.unwrap_or_else(|| res.resolve(&dir).key);
@@ -1256,7 +1257,8 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
         if let Some(c) = cost { e.0 = Some(e.0.unwrap_or(0.0) + c); e.1 += priced; }
         if let Some(di) = day_list.iter().position(|d| *d == day) { e.3[di] += tokens; }
     }
-    let pins = &ctx.settings.pinned_projects;
+    // a pinned project merged into another pins that one
+    let pins: Vec<String> = ctx.settings.pinned_projects.iter().map(|k| crate::projects::merged(&reg.projects, k)).collect();
     let ptags = ctx.db.tags_of("project").unwrap_or_default();
     let mut out: Vec<ProjectStat> = groups.into_iter().map(|(key, ss)| {
         let (cost, priced, all, series) = by_key.remove(&key).unwrap_or((None, 0, 0, vec![0; day_list.len()]));
@@ -1317,9 +1319,16 @@ pub(crate) fn transcript_of(ctx: &Ctx, reg: &Registry, s: SessionMeta) -> Result
 pub fn alias_project(ctx: &Ctx, key: &str, name: Option<String>, merge_into: Option<String>) -> Result<()> {
     let _lock = ctx.lock_registry();
     let mut reg = ctx.registry()?;
-    reg.projects.retain(|a| a.key != key);
-    if name.is_some() || merge_into.is_some() {
-        reg.projects.push(crate::registry::ProjectAlias { key: key.into(), name, merge_into });
+    if let Some(into) = &merge_into {
+        if into.is_empty() { bail!("choose the project to merge into"); }
+        if crate::projects::merged(&reg.projects, into) == key { bail!("{into} is merged into this project already"); }
+    }
+    let was = reg.projects.iter().position(|a| a.key == key).map(|i| reg.projects.remove(i));
+    let (was_into, was_at) = was.map(|a| (a.merge_into, a.merged_at)).unwrap_or_default();
+    // the other computers take the later change of a merge; one taken off stays in the list for them to learn of
+    let merged_at = if merge_into == was_into { was_at } else { now_ms().max(was_at + 1) };
+    if name.is_some() || merge_into.is_some() || merged_at > 0 {
+        reg.projects.push(crate::registry::ProjectAlias { key: key.into(), name, merge_into, merged_at });
     }
     ctx.save_registry(&reg)?;
     // the index carries the project of every session: resolved again with the new names and merges

@@ -171,7 +171,8 @@ values), `HarnessManager:agy:<account>` (saved Antigravity logins, `harness/agy.
   code that walks the tools' folders. `watch.rs` watches the session folders with the `notify` crate and puts a
   changed file into the index within about a second; the periodic refresh is the safety net.
 - **Projects** (`projects.rs`): a session's folder is mapped to its git repository root and keyed by the remote
-  URL, so one repository cloned in two places is one project.
+  URL, so one repository cloned in two places is one project. The `folder_repo` table keeps the repository each
+  folder was last seen in, so the sessions of a worktree removed since stay in its project.
 
 ## MCP servers, skills and prompts
 
@@ -315,13 +316,17 @@ once its key is known, the signature, and applies them in order with a cursor pe
 An entry of a kind this version does not know stops that computer's merge just before it, and its card asks for
 an update. Names that arrive from another computer are checked before they become paths.
 
-Three rules sit on top of the entries:
+Four rules sit on top of the entries:
 
 - **Tags:** the `tag_times` table keeps the time and computer of each item's last tag change. A merged change
   applies only when it is later, and the computer's id decides between equal times, so two computers that tagged
   the same item before syncing end with the same tags.
 - **Presence** is stamped with this computer's clock when it arrives, so "running on another computer" does not
   depend on the other computer's clock.
+- **Project merges** travel in the device record (`merges`: the key, the project it goes into, the time), not in
+  the journal, so an older version passes over them. The later change of a key holds, one taken off included
+  (`projects::take_merges`). The `project_key` column of another computer's session follows the merges; its JSON
+  keeps the project that computer gave it. A session whose project changed is journaled again, though it did not move.
 - **Missing entries:** a relay keeps the newest 50 MB of another computer's journal and the hub drops old
   chunks. A chunk list that starts past the cursor is taken all the same, and the range passed is kept on that
   computer's row; its card then says that part of its history is missing here.

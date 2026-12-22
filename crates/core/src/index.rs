@@ -73,7 +73,7 @@ pub(crate) fn refresh_profiles(ctx: &Ctx, reg: &Registry, names: &[String], all:
     // the parse in the background), so a rollout being written is not re-read whole on every burst of writes
     harness::parse::PARSE_NOW.store(all, std::sync::atomic::Ordering::Relaxed);
     let _now = Now;
-    let mut res = Resolver::new(&reg.projects);
+    let mut res = Resolver::of(ctx, &reg.projects);
     let mut rep = Report::default();
     let mut to_journal: Vec<SessionMeta> = vec![];
     let mut infos: HashMap<String, ProjectInfo> = HashMap::new();
@@ -102,11 +102,18 @@ pub(crate) fn refresh_profiles(ctx: &Ctx, reg: &Registry, names: &[String], all:
     }
     // a walk sees every account's consoles: the ones started inside another session are kept as such
     if all { crate::links::note_seen(ctx, &consoles); }
+    if let Err(e) = res.remember(ctx) { crate::log::warn(&format!("projects: keeping the folders' repositories: {e:#}")); }
+    // the other computers' sessions follow this one's merges, as their own rows keep the project they came with
+    if all { ctx.db.refile_remote(&reg.projects)?; }
     // the other computers learn of this one's sessions here, once their projects are known
     if let Err(e) = ctx.db.journal_sessions(&to_journal) { crate::log::warn(&format!("journal: sessions: {e:#}")); }
     ctx.db.with(|c| {
         let tx = c.transaction()?;
-        for i in infos.values() { tx.execute("insert or replace into project_index(key, name, root, remote) values(?,?,?,?)", params![i.key, i.name, i.root, i.remote])?; }
+        for i in infos.values() {
+            // a folder that is gone names its project only while no folder that is there does
+            let put = if i.remembered { "insert or ignore" } else { "insert or replace" };
+            tx.execute(&format!("{put} into project_index(key, name, root, remote) values(?,?,?,?)"), params![i.key, i.name, i.root, i.remote])?;
+        }
         if all { tx.execute("insert or replace into kv values('index:refreshed_at', ?)", [now_ms().to_string()])?; }
         tx.commit()?;
         Ok(())
@@ -149,7 +156,8 @@ fn reconcile(ctx: &Ctx, h: &dyn Harness, p: &Profile, list: Vec<SessionMeta>, op
         let tx = c.transaction()?;
         for (m, info) in list {
             let key = local_key(&m);
-            infos.entry(info.key.clone()).or_insert_with(|| info.clone());
+            let i = infos.entry(info.key.clone()).or_insert_with(|| info.clone());
+            if i.remembered && !info.remembered { *i = info.clone(); }
             let is_open = match open { Some(o) => o.contains(&m.id), None => existing.get(&key).is_some_and(|e| e.3) };
             let json = serde_json::to_string(&m)?;
             match existing.get(&key) {

@@ -68,14 +68,15 @@ pub fn device_record(ctx: &Ctx) -> Result<Value> {
         let v = st.query_map([&ctx.db.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })?;
-    let mut res = Resolver::new(&reg.projects);
+    let mut res = Resolver::of(ctx, &reg.projects);
     let mut roots = serde_json::Map::new();
     for d in dirs {
         let info = res.resolve(&d);
+        if info.remembered { continue; }
         roots.entry(info.key).or_insert(json!(info.root));
     }
     let mut v = json!({"id": ctx.settings.device_id, "name": ctx.settings.device_name, "os": std::env::consts::OS, "app_version": env!("CARGO_PKG_VERSION"),
-        "incarnation": ctx.settings.incarnation, "roots": roots, "updated_at": now_ms()});
+        "incarnation": ctx.settings.incarnation, "roots": roots, "merges": crate::projects::merges(&reg), "updated_at": now_ms()});
     crate::sync::peer::identity::load(ctx)?.sign_record(&mut v);
     Ok(v)
 }
@@ -87,7 +88,7 @@ pub fn write_device(ctx: &Ctx, root: &Path) -> Result<()> {
 /// What runs here now and the last five minutes' pace, for the other computers' live views.
 pub fn presence(ctx: &Ctx) -> Result<Value> {
     let reg = ctx.registry()?;
-    let mut res = Resolver::new(&reg.projects);
+    let mut res = Resolver::of(ctx, &reg.projects);
     // each account looks for its consoles side by side, as the account list does
     let found: Vec<(&crate::registry::Profile, Vec<crate::RunningConsole>)> = std::thread::scope(|s| {
         let hs: Vec<_> = reg.profiles.iter().map(|p| s.spawn(move || (p, harness::of(p).running(ctx, p)))).collect();

@@ -5108,6 +5108,39 @@ description: Bulk skill ${i}
     await waitFor(async () => (await renders()) > n, 'the redraw that waited, once the window shows', 15000);
   });
 
+  await test('projects: a folder with the name of a repository offers to merge into it, and its sessions move there', async () => {
+    const repo = path.join(home, 'Work', 'clone', 'twinshop'), folder = path.join(home, 'Work', 'codex', 'twinshop');
+    write(path.join(repo, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/twinshop.git\n');
+    fs.mkdirSync(folder, { recursive: true });
+    const files = [repo, folder].map((dir, i) => {
+      const f = path.join(home, '.claude', 'projects', 'p', `s-shop-${i}.jsonl`);
+      write(f, jl([{ type: 'user', sessionId: `s-shop-${i}`, cwd: dir, timestamp: new Date().toISOString(), message: { role: 'user', content: `Shop session ${i}` } }]));
+      return f;
+    });
+    let key = '';
+    try {
+      hrm('index', 'refresh');
+      await nav('#sessions?list=projects&days=30');
+      await $('[data-testid=project-cards]');
+      await nav('#sessions?list=projects&days=all&per=50'); // another range, so the list is read again
+      const rows = () => exec("return [...document.querySelectorAll('.a-pcard')].filter((r) => r.querySelector('.a-pname').textContent === 'twinshop').map((r) => [r.dataset.key, !!r.querySelector('[data-act=project-merge]'), Math.round(r.getBoundingClientRect().height)])");
+      await waitFor(async () => (await rows()).length === 2, 'two rows named twinshop');
+      const two = await rows();
+      key = two.map(([k]) => k).find((k) => k !== 'github.com/acme/twinshop');
+      assert.deepEqual(two.map(([k, m]) => [k === key, m]).sort(), [[false, false], [true, true]], 'the folder offers it, the repository does not: ' + JSON.stringify(two));
+      assert.ok(two.every(([, , h]) => h === 52), 'the button keeps the row its height: ' + JSON.stringify(two));
+      await shot('61d-projects-merge-offer');
+      await click('.a-pcard [data-act=project-merge]');
+      await $('[data-testid=merge-into]');
+      assert.equal(await exec("return document.querySelector('[data-testid=merge-into]').value"), 'github.com/acme/twinshop', 'the repository is chosen already');
+      await shot('61e-projects-merge-dialog');
+      await click('#pj-ok');
+      await waitFor(async () => { const r = await rows(); return r.length === 1 && r[0][0] === 'github.com/acme/twinshop'; }, 'one project');
+      await nav('#sessions?days=all&project=' + encodeURIComponent('github.com/acme/twinshop'));
+      await waitFor(async () => (await exec("return document.querySelectorAll('.a-srow').length")) === 2, 'with the sessions of both');
+    } finally { for (const f of files) fs.rmSync(f, { force: true }); if (key) hrm('projects', 'reset', key); hrm('index', 'refresh'); }
+  });
+
   // (last: its two folders are projects of every later list)
   await test('two projects of one name are told apart: in the Sessions groups, the Project picker and the Projects rows', async () => {
     // two folders named api, neither a repository: nothing but their paths tells them apart

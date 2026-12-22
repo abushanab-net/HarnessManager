@@ -235,7 +235,7 @@ fn tag_newer(tx: &Connection, kind: &str, key: &str, ts: i64, device: &str) -> R
 
 /// One entry of another computer's (`device`) journal into this database, on the computer `here`. `Ok(false)`:
 /// its kind is one this version does not know (a newer version wrote it), and nothing was done.
-fn apply(tx: &Connection, device: &str, here: &str, e: &Entry) -> Result<bool> {
+fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::ProjectAlias], e: &Entry) -> Result<bool> {
     match e.op.as_str() {
         "usage" => {
             let r: UsageRow = serde_json::from_value(e.data.clone()).context("usage entry")?;
@@ -247,6 +247,9 @@ fn apply(tx: &Connection, device: &str, here: &str, e: &Entry) -> Result<bool> {
             // a session this computer holds as its own (one continued here) is never another computer's to take over
             if tx.query_row("select 1 from sessions where key=? and device=?", [e.key.as_str(), here], |_| Ok(())).optional()?.is_some() { bail!("session entry for a session of this computer"); }
             upsert_session(tx, &e.key, &m, device)?;
+            // filed by this computer's merges; the JSON keeps the project it came with
+            let to = crate::projects::merged(aliases, &m.project_key);
+            if to != m.project_key { tx.execute("update sessions set project_key=? where key=? and device=?", [to.as_str(), e.key.as_str(), device])?; }
         }
         "quota" => {
             let (profile, tier) = e.key.split_once('/').context("quota key")?;
@@ -311,6 +314,7 @@ pub fn apply_manifest(ctx: &Ctx, id: &str, man: &Value, read: &dyn Fn(&str) -> R
     if !store::safe_origin(id) { bail!("{id} is not a computer's id"); }
     let inc = man["incarnation"].as_str().context("manifest without incarnation")?;
     let pubkey = pubkey_of(ctx, id)?;
+    let aliases = ctx.registry().map(|r| r.projects).unwrap_or_default();
     let mut cur: i64 = ctx.db.with(|c| Ok(c.query_row("select seq from cursors2 where device_id=? and incarnation=?", [id, inc], |r| r.get(0)).optional()?))?.unwrap_or(0);
     let (mut newer, mut through) = (false, false);
     // by where each starts, the longest first: a relay lists the small chunks it took beside a joined one that
@@ -341,7 +345,7 @@ pub fn apply_manifest(ctx: &Ctx, id: &str, man: &Value, read: &dyn Fn(&str) -> R
             for line in text.lines().filter(|l| !l.trim().is_empty()) {
                 let Ok(e) = serde_json::from_str::<Entry>(line) else { bad += 1; continue };
                 if e.seq <= cur { continue; }
-                match apply(&tx, id, &ctx.db.device, &e) {
+                match apply(&tx, id, &ctx.db.device, &aliases, &e) {
                     Ok(true) => n += 1,
                     // skipped, it would be lost for good: it and all after it wait, the cursor just before it
                     Ok(false) => { upto = e.seq - 1; newer = true; break; }
@@ -451,6 +455,7 @@ pub fn learn_device(ctx: &Ctx, id: &str, dev: &Value) -> Result<bool> {
         Ok(())
     })?;
     store::put_device(ctx, id, dev)?;
+    if let Err(e) = crate::projects::take_merges(ctx, &dev["merges"]) { crate::log::warn(&format!("projects: the merges of {id}: {e:#}")); }
     Ok(true)
 }
 
@@ -1379,6 +1384,70 @@ mod tests {
         round(&a).unwrap();
         round(&b).unwrap();
         assert!(b.db.remote_sessions().unwrap().is_empty());
+    }
+
+    /// The project each computer files session `id` under.
+    fn filed(ctx: &Ctx, id: &str) -> String {
+        let f = crate::service::SessionFilter { id: Some(id.into()), ..Default::default() };
+        crate::service::sessions(ctx, &f).unwrap().remove(0).project_key
+    }
+
+    #[test]
+    fn a_session_filed_under_another_project_is_so_on_every_computer_without_moving() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
+        let _k = keys(&[&a, &b]);
+        let m = |key: &str, file: &str| SessionMeta { harness: "claude".into(), profile: "work".into(), id: "s1".into(), last_active_at: 5, project_key: key.into(), project_name: "r".into(), source_path: file.into(), ..Default::default() };
+        let sent = || count(&a, "select count(*) from outbox");
+        a.db.journal_sessions(&[m("c:\\folder", "f1")]).unwrap();
+        round(&a).unwrap();
+        round(&b).unwrap();
+        assert_eq!(filed(&b, "s1"), "c:\\folder");
+        a.db.journal_sessions(&[m("github.com/o/r", "f1")]).unwrap();
+        a.db.journal_sessions(&[m("github.com/o/r", "f1")]).unwrap();
+        assert_eq!(sent(), 2, "sent once more, and not again");
+        // a second file of the same session in another folder does not take turns with the first
+        a.db.journal_sessions(&[m("c:\\copy", "f2")]).unwrap();
+        assert_eq!(sent(), 2);
+        round(&a).unwrap();
+        round(&b).unwrap();
+        assert_eq!(filed(&b, "s1"), "github.com/o/r");
+    }
+
+    #[test]
+    fn a_merge_made_on_one_computer_holds_on_all_and_so_does_taking_it_off() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (mut a, b, c) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared), computer(t.path(), "C", &shared));
+        let _k = keys(&[&a, &b, &c]);
+        let (folder, repo) = ("c:\\codex\\r", "github.com/o/r");
+        let m = |id: &str, at: i64| SessionMeta { harness: "claude".into(), profile: "work".into(), id: id.into(), last_active_at: at, project_key: folder.into(), project_name: "r".into(), source_path: id.into(), ..Default::default() };
+        a.settings.pinned_projects = vec![folder.into()];
+        // C's sessions reach both others
+        c.db.journal_sessions(&[m("s1", 5)]).unwrap();
+        for x in [&c, &a, &b] { round(x).unwrap(); }
+        // A merges the project of sessions that are not its own; B learns of it
+        crate::service::alias_project(&a, folder, None, Some(repo.into())).unwrap();
+        assert_eq!(filed(&a, "s1"), repo, "at once where it was made");
+        assert!(crate::service::projects(&a, None, None).unwrap().iter().any(|p| p.key == repo && p.pinned), "the pin follows");
+        assert!(crate::service::alias_project(&a, repo, None, Some(folder.into())).is_err(), "not both ways");
+        for x in [&a, &b] { round(x).unwrap(); }
+        assert_eq!(filed(&b, "s1"), repo);
+        // a session that comes after the merge is filed by it as it arrives
+        c.db.journal_sessions(&[m("s2", 6)]).unwrap();
+        for x in [&c, &b] { round(x).unwrap(); }
+        assert_eq!(filed(&b, "s2"), repo);
+        // B takes it off: A follows, though its own list had the merge, and C never brings it back
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        crate::service::alias_project(&b, folder, None, None).unwrap();
+        for x in [&b, &a, &c, &b] { round(x).unwrap(); }
+        assert_eq!([&a, &b].map(|x| filed(x, "s1")), [folder, folder]);
+        // and nothing more is news
+        let (at, _) = (a.registry().unwrap().projects, round(&a).unwrap());
+        assert_eq!(at.iter().map(|p| (p.merged_at, p.merge_into.clone())).collect::<Vec<_>>(), a.registry().unwrap().projects.iter().map(|p| (p.merged_at, p.merge_into.clone())).collect::<Vec<_>>());
     }
 
     /// What another computer publishes, merged here: `entries` as one chunk of `id`'s journal. No key is known for

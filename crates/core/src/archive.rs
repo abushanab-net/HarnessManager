@@ -165,7 +165,7 @@ fn archive_one(ctx: &Ctx, s: &SessionMeta, roots: &[PathBuf]) -> Result<i64> {
 /// files, with its project named.
 fn due(ctx: &Ctx, days: u32) -> Result<Vec<SessionMeta>> {
     let reg = ctx.registry()?;
-    let mut res = Resolver::new(&reg.projects);
+    let mut res = Resolver::of(ctx, &reg.projects);
     let cutoff = now_ms() - days as i64 * 86_400_000;
     let (big, idle) = (ctx.settings.archive_big_mb as u64 * 1_048_576, now_ms() - 86_400_000);
     let large = |s: &SessionMeta| big > 0 && s.last_active_at < idle && std::fs::metadata(&s.source_path).map(|m| m.len() >= big).unwrap_or(false);

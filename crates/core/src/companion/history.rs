@@ -74,7 +74,7 @@ pub(super) fn project_key(key: &str) -> String { crate::util::sha256_hex(key.as_
 pub(super) fn project(ctx: &Ctx, key: &str) -> Result<ProjectUsage> {
     let days = last_days(30);
     let reg = ctx.registry()?;
-    let mut resolver = Resolver::new(&reg.projects);
+    let mut resolver = Resolver::of(ctx, &reg.projects);
     ctx.db.read(|c| {
         let mut keys = c.prepare("select key from project_index union select distinct project_key from sessions
             union select json_extract(json,'$.project_key') from archived")?;

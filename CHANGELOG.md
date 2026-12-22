@@ -16,6 +16,16 @@ How it is kept:
 
 ## Unreleased
 
+### Changes
+
+- Merging a project into another holds on all your computers, and covers the sessions of every one of them.
+- Merge into another project picks the project from a list. In the projects list, a folder that has the name of a repository offers Merge… on its row.
+
+### Fixes
+
+- A session whose project changes is listed under the new project on your other computers too, without waiting for its next message.
+- The sessions of a deleted worktree or clone stay in their repository's project.
+
 ## 1.26.0 - 2026-12-22
 
 ### Changes

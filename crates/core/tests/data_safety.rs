@@ -34,7 +34,7 @@ fn an_account_list_from_a_newer_version_is_read_but_not_saved_over() {
     let newer = r#"{"version": 3, "profiles": [], "groups": [{"name": "team"}]}"#;
     std::fs::write(&path, newer).unwrap();
     let mut reg = Registry::load(&path).unwrap();
-    reg.projects.push(ProjectAlias { key: "k".into(), name: Some("n".into()), merge_into: None });
+    reg.projects.push(ProjectAlias { key: "k".into(), name: Some("n".into()), merge_into: None, merged_at: 0 });
     let err = reg.save(&path).unwrap_err();
     assert!(format!("{err:#}").contains("newer Harness Manager"), "{err:#}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), newer, "the fields this version does not know are still there");
@@ -49,7 +49,7 @@ fn parallel_registry_writers_lose_nothing() {
             s.spawn(move || {
                 let _lock = ctx.lock_registry();
                 let mut reg = ctx.registry().unwrap();
-                reg.projects.push(ProjectAlias { key: format!("k{i}"), name: Some(format!("n{i}")), merge_into: None });
+                reg.projects.push(ProjectAlias { key: format!("k{i}"), name: Some(format!("n{i}")), merge_into: None, merged_at: 0 });
                 ctx.save_registry(&reg).unwrap();
             });
         }

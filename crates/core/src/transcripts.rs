@@ -170,7 +170,7 @@ pub fn roots_here(ctx: &Ctx) -> Result<HashMap<String, String>> {
         let v = st.query_map([&ctx.db.device], |r| r.get::<_, Option<String>>(0))?.flatten().flatten().collect();
         Ok(v)
     })?;
-    let mut res = Resolver::new(&reg.projects);
+    let mut res = Resolver::of(ctx, &reg.projects);
     let mut roots = HashMap::new();
     for d in dirs {
         let info = res.resolve(&d);
@@ -214,7 +214,7 @@ pub fn resume_here(ctx: &Ctx, device: &str, harness_id: &str, profile: &str, id:
     let root = match cwd {
         Some(c) if c.is_dir() => c.to_path_buf(),
         Some(c) => bail!("{} is not a folder on this computer", c.display()),
-        None => PathBuf::from(roots_here(ctx)?.get(&s.project_key).with_context(|| format!("not cloned here: open {} once on this computer", s.project_name))?),
+        None => PathBuf::from(roots_here(ctx)?.get(&crate::projects::merged(&reg.projects, &s.project_key)).with_context(|| format!("not cloned here: open {} once on this computer", s.project_name))?),
     };
     let h = harness::by_id(harness_id).context("unknown harness")?;
     let p = reg.profiles.iter().find(|p| p.name == profile && p.harness == harness_id).with_context(|| format!("no account {profile} for {} on this computer", h.label()))?;
