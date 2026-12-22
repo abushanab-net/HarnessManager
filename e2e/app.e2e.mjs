@@ -4435,6 +4435,38 @@ description: Bulk skill ${i}
   // A session from another computer, seeded in the sync folder with its compressed transcript: the row offers
   // Resume here when its repository and account are here (and says why not otherwise), reading it fetches the
   // transcript, and Resume here launches the tool on a copy in this computer's clone, as a fork.
+  await test('links to another computer\'s sessions: on Projects, on an account\'s page and in its pane they open, follow and resume as on Sessions', async () => {
+    // the first project is pinned; its latest sessions, and the account's, are the laptop's: one ended, one running there, one that cannot resume here
+    const change = `const row = (id, more) => ({ harness: 'claude', profile: 'claude-main', id, title: 'Far ' + id, cwd: 'C:\\\\laptop\\\\p', started_at: Date.now() - 7200000, last_active_at: Date.now() - 3600000, messages: 2, tokens: 10, source_path: 'C:\\\\laptop\\\\' + id + '.jsonl',
+        project_key: 'k', project_name: 'p', device: 'dev-laptop', device_name: 'LAPTOP', open: false, resumable: true, tags: [], ...more });
+      const far = [row('far-1'), row('far-2', { open_elsewhere: true }), row('far-3', { resumable: 'no account claude-main here' })];
+      if (op === 'projects' && r[0]) { r.forEach((p, i) => { p.pinned = !i; }); window.__pin = r[0].key; }
+      if (op === 'pinned_recent') { for (const k of Object.keys(r)) delete r[k]; r[window.__pin] = far; }
+      if (op === 'detail') r.sessions = far;`;
+    const link = (id) => `#session?profile=claude-main&id=${id}&device=dev-laptop`;
+    await withOps(async () => {
+      // twice: the first read of the projects names the one that is pinned
+      await nav('#home'); await nav('#projects'); await drawn(); await nav('#home'); await nav('#projects');
+      await $('[data-testid=pc-session-far-1]');
+      const seen = await exec(`return ['far-1', 'far-2', 'far-3'].map((id) => { const r = document.querySelector('[data-testid=pc-session-' + id + ']'), b = r.querySelector('button'); return [r.querySelector('a.t').getAttribute('href'), b ? b.dataset.act : r.querySelector('.a-reason').textContent, b ? b.dataset.device || '' : '', r.querySelector('.pill').textContent.split(' ')[0]]; })`);
+      assert.deepEqual(seen, [[link('far-1'), 'resume-here', '', 'Ended'], [link('far-2'), 'open-session', 'dev-laptop', 'Running'], [link('far-3'), 'no account claude-main here', '', 'Ended']]);
+      await shot('43b-projects-remote');
+      // Resume here asks first, and nothing is resumed as if it ran here
+      await click('[data-testid=pc-session-far-1] [data-act=resume-here]');
+      await $('[data-testid=resume-here-dialog]');
+      await click('.modal-foot [data-act=dialog-close]');
+      await nav('#account?name=claude-main&tab=sessions');
+      await $('[data-testid=session-far-2]');
+      assert.deepEqual(await exec("return ['far-1', 'far-2'].map((id) => { const b = document.querySelector('[data-testid=session-' + id + '] button'); return [b.textContent, b.dataset.device]; })"), [['Open', 'dev-laptop'], ['Follow', 'dev-laptop']]);
+      await click('[data-testid=session-far-1] button');
+      await waitFor(() => exec('return location.hash').then((h) => h === link('far-1')), 'the session opened as the laptop\'s');
+      await nav('#accounts?sel=claude-main');
+      await $('[data-testid=pane-recent] .pane-mini');
+      assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=pane-recent] .pane-mini')].map((a) => a.getAttribute('href'))"), ['far-1', 'far-2', 'far-3'].map(link));
+    }, change);
+    await nav('#home');
+  });
+
   await test('resume here: a remote session is read from the folder and resumed as a fork in the local clone', async () => {
     const { createHash } = await import('node:crypto');
     const sync = path.join(sb, 'sync-resume'), dev = 'e2e-laptop-7777', inc = 'inc-e2e-7', devDir = path.join(sync, 'devices', dev);

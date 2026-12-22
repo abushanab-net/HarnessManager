@@ -7,7 +7,7 @@
 
 import { S, pinsOf, call, view, go, toast, attempt, mutate, changed, pickFolder, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, ic, md, icon, blockMeter } from './lib.js';
-import { computersStatus, syncOn, nameOf, cdot } from './computers.js';
+import { computersStatus, syncOn, nameOf, cdot, isRemote } from './computers.js';
 import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets, resumeSplit } from './resume.js';
 import { nameEl, area, refreshProjects, tellApart, projectsPage, bestFor } from './projects.js';
 import { pinBtn as pinOf, shelfHtml } from './shelf.js';
@@ -74,10 +74,21 @@ const PER = 50;
 /** A segmented choice that sets one parameter of the hash. */
 const sseg = (k, opts, cur, label, tid) => seg(label, opts, cur, (v) => `data-act="s-set" data-k="${k}" data-v="${esc(v)}" data-testid="${esc(tid(v))}"`);
 
-/** A session from another computer: its account, its login and its log file are that computer's. */
-const isRemote = (s, pcs) => !!(pcs && pcs.this && s.device && s.device !== pcs.this.id);
-/** The address of a session's full page. */
-const sessionHash = (s, pcs) => href('session', { profile: s.profile, id: s.id, device: isRemote(s, pcs) && !s.archived ? s.device : '' });
+/** The computer a session's page is asked to read it from: none for one of this computer, and none for an archived one
+ * (its copy is in the archive, which is read here). */
+const farOf = (s, pcs) => (isRemote(s, pcs) && !s.archived ? s.device : '');
+/** The address of a session's full page: every link to a session is this, so one of another computer opens as such. */
+export const sessionHash = (s, pcs) => href('session', { profile: s.profile, id: s.id, device: farOf(s, pcs) });
+/** The attributes of a button that opens that page. */
+export const openAttrs = (s, pcs) => `data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}"${farOf(s, pcs) ? ` data-device="${esc(s.device)}"` : ''}`;
+/** A row's one action. Archived: Restore; running, here or there: Follow; from another computer: Resume here when its
+ * repository and account are here, else why not; else Resume. `icons`: with the icons the Projects cards have. */
+export function sessionAct(s, pcs, icons = false) {
+  const ico = (n) => (icons ? icon(n, true) : ''), remote = isRemote(s, pcs), device = s.device_name || nameOf(pcs, s.device);
+  return s.archived ? (s.resumable ? '' : restoreBtn(s, 'btn sm', `arestore-${esc(s.id)}`)) : s.open || (remote && s.open_elsewhere) ? `<button class="btn sm" ${openAttrs(s, pcs)}>${ico('terminal')}Follow</button>`
+    : remote ? (canResume(s.resumable) ? `<button class="btn sm" data-act="resume-here" data-s="${resumeData(s)}" data-testid="resume-here-${esc(s.id)}">${ico('play')}Resume here</button>` : `<span class="a-reason" title="${esc(s.resumable || '')}" data-testid="reason-${esc(s.id)}">${esc(reasonShort(s.resumable) || 'on ' + device)}</span>`)
+    : resumeSplit(s);
+}
 const sessionDetailKey = ({ profile, id, device }) => device ? `${device}|${profile}/${id}` : `${profile}/${id}`;
 const low = (t) => String(t).replace(/^(Today|Yesterday)/, (w) => w.toLowerCase());
 /** A session's state as [tone, icon, words]: said in words with an icon, never by colour alone. A session that waits
@@ -125,7 +136,7 @@ action('fam-fold', (el) => { famSet.set(el.dataset.k, el.getAttribute('aria-expa
 /** The rows of a group, a folded family's children left out (they follow their parent in the backend's order). */
 const familyRows = (list) => { const shown = new Map(); return list.filter((s) => { const p = s.link ? shown.get(s.link.parent) : undefined, vis = p === undefined ? true : p; shown.set(skey(s), vis && (!s.children || famOpen(s))); return vis; }); };
 /** A family member's page. */
-const famHref = (k) => { const [, profile, ...id] = k.split('/'); return `#session?profile=${encodeURIComponent(profile)}&id=${encodeURIComponent(id.join('/'))}`; };
+const famHref = (x) => { const [, profile, ...id] = x.key.split('/'); return esc(sessionHash({ ...x, profile, id: id.join('/') })); };
 /** On a session's page: on the one that started the family, a timeline of every member on its own clock with their
  * tokens; on a member, the banner that says what started it, its task, and its brothers and sisters to step through. */
 function famBlock(fam, me) {
@@ -134,13 +145,13 @@ function famBlock(fam, me) {
     const self = byKey.get(me), parent = self && byKey.get(self.parent);
     if (!self || !parent) return '';
     const sibs = ms.filter((x) => x.parent === self.parent), i = sibs.indexOf(self), prev = sibs[i - 1], next = sibs[i + 1];
-    const step = (x, dir) => (x ? `<a class="btn sm" href="${famHref(x.key)}" title="${esc(x.title || 'Untitled session')}" data-testid="fam-${dir}">${dir === 'prev' ? icon('left', true) : ''}<span class="trunc">${esc(x.label || x.title || 'Untitled')}</span>${dir === 'next' ? icon('right', true) : ''}</a>` : '');
-    return `<section class="a-famban" aria-label="What started this session" data-testid="fam-banner">${kindTag(self, self.harness)}<div class="grow small">Started by <a class="td-lnk" href="${famHref(parent.key)}" data-testid="fam-parent">${esc(parent.title || 'Untitled session')}</a> ${esc(when(self.started_at).toLowerCase())}${self.depth > 1 ? `, depth ${self.depth}` : ''}${self.task ? `, with the task: <i>${esc(self.task)}</i>` : '.'}</div><span class="row">${step(prev, 'prev')}${step(next, 'next')}<a class="btn sm tonal" href="${famHref(parent.key)}">Open parent</a></span></section>`;
+    const step = (x, dir) => (x ? `<a class="btn sm" href="${famHref(x)}" title="${esc(x.title || 'Untitled session')}" data-testid="fam-${dir}">${dir === 'prev' ? icon('left', true) : ''}<span class="trunc">${esc(x.label || x.title || 'Untitled')}</span>${dir === 'next' ? icon('right', true) : ''}</a>` : '');
+    return `<section class="a-famban" aria-label="What started this session" data-testid="fam-banner">${kindTag(self, self.harness)}<div class="grow small">Started by <a class="td-lnk" href="${famHref(parent)}" data-testid="fam-parent">${esc(parent.title || 'Untitled session')}</a> ${esc(when(self.started_at).toLowerCase())}${self.depth > 1 ? `, depth ${self.depth}` : ''}${self.task ? `, with the task: <i>${esc(self.task)}</i>` : '.'}</div><span class="row">${step(prev, 'prev')}${step(next, 'next')}<a class="btn sm tonal" href="${famHref(parent)}">Open parent</a></span></section>`;
   }
   const t0 = Math.min(...ms.map((x) => x.started_at || now)), t1 = Math.max(...ms.map((x) => (x.open ? now : x.last_active_at || now))), span = Math.max(60000, t1 - t0);
   const at = (t) => (((t - t0) / span) * 100).toFixed(2) + '%', wd = (a, b) => Math.max(0.6, ((b - a) / span) * 100).toFixed(2) + '%';
   const own = ms[0].tokens || 0, all = ms.reduce((a, x) => a + (x.tokens || 0), 0), running = ms.filter((x) => x.open).length;
-  const row = (x, j) => `<a class="a-frow ${j ? '' : 'root'}" href="${famHref(x.key)}" style="--d:${x.depth || 0}" data-testid="fam-row">${toolIcon(x.harness, 14)}<span class="nm trunc" title="${esc(x.title || 'Untitled session')}">${j ? esc(x.label || (KIND[x.kind] || KIND.manual)[1]) + ' · ' : ''}${esc(x.title || 'Untitled session')}</span><span class="tl" aria-hidden="true"><i class="k-${esc(x.kind || 'root')} ${x.open ? 'live' : ''}" style="left:${at(x.started_at || t0)};width:${wd(x.started_at || t0, x.open ? now : x.last_active_at || t1)}"></i></span><span class="num">${fmt(x.tokens || 0)}</span><span class="st ${x.open ? 'ok' : ''}">${x.open ? 'running' : 'ended'}</span></a>`;
+  const row = (x, j) => `<a class="a-frow ${j ? '' : 'root'}" href="${famHref(x)}" style="--d:${x.depth || 0}" data-testid="fam-row">${toolIcon(x.harness, 14)}<span class="nm trunc" title="${esc(x.title || 'Untitled session')}">${j ? esc(x.label || (KIND[x.kind] || KIND.manual)[1]) + ' · ' : ''}${esc(x.title || 'Untitled session')}</span><span class="tl" aria-hidden="true"><i class="k-${esc(x.kind || 'root')} ${x.open ? 'live' : ''}" style="left:${at(x.started_at || t0)};width:${wd(x.started_at || t0, x.open ? now : x.last_active_at || t1)}"></i></span><span class="num">${fmt(x.tokens || 0)}</span><span class="st ${x.open ? 'ok' : ''}">${x.open ? 'running' : 'ended'}</span></a>`;
   return `<section class="panel-card a-family" aria-label="Family" data-testid="family"><div class="panel-head"><h2 class="panel-title">Family</h2><span class="muted small">${plural(ms.length - 1, 'session')} inside this one${running ? ` · ${running} running` : ''}</span><span class="grow"></span><span class="small">This session <b>${fmt(own)}</b> · with its family <b>${fmt(all)}</b> tokens</span></div>
     <div class="a-faxis" aria-hidden="true"><span>${esc(hm(t0))}</span><span>${running ? 'now' : esc(hm(t1))}</span></div>${ms.map(row).join('')}</section>`;
 }
@@ -150,17 +161,13 @@ function sessionRow(s, pcs, running, sel = '', paned = false) {
   // the login is this computer's: on another computer the same account name is often another login
   const mail = remote ? '' : acctEmail(s.profile);
   const path = s.cwd ? s.cwd.split(/[\\/]/).slice(-2).join('\\') : '';
-  // archived: read only; open: follow; from another computer: resume here when its repository and account are here, else why not
-  const act = s.archived ? (s.resumable ? '' : restoreBtn(s, 'btn sm', `arestore-${esc(s.id)}`)) : s.open || (remote && s.open_elsewhere) ? `<button class="btn sm" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" ${remote ? `data-device="${esc(s.device)}"` : ''}>Follow</button>`
-    : remote ? (canResume(s.resumable) ? `<button class="btn sm" data-act="resume-here" data-s="${resumeData(s)}" data-testid="resume-here-${esc(s.id)}">Resume here</button>` : `<span class="a-reason" title="${esc(s.resumable || '')}" data-testid="reason-${esc(s.id)}">${esc(reasonShort(s.resumable) || 'on ' + device)}</span>`)
-    : resumeSplit(s);
   const [tone, ico, word] = stateOf(s, pcs), say = running && s.open ? `${word}, started ${low(when(s.started_at))}` : word;
   // nested: a child sits under its parent, indented by its depth
   const kid = s.link && subMode() === 'nested' ? ` a-kid" style="--depth:${Math.min(3, s.link.depth || 1)}` : '';
   return `<div class="a-srow${kid}" ${rowAttrs(key, sessionHash(s, pcs), key === sel)} data-key="row:${esc(s.profile)}/${esc(s.id)}" data-testid="session-${esc(s.id)}"><span class="a-tool" title="${esc(TOOL[s.harness] || s.harness)}">${toolIcon(s.harness, 18)}</span>
     <div class="a-tcell">${s.link ? kindTag(s.link, s.harness) : ''}<button class="a-title" data-sel-title ${key === sel ? 'aria-current="true"' : ''} data-testid="read-${esc(s.id)}" title="${esc(s.cwd || 'No folder')}"><b>${esc(s.title || 'Untitled session')}</b></button>${remote ? '' : needsMark(s.profile, s.id)}${s.failed ? `<span class="pill bad a-fail" title="${plural(s.failed, 'failed command')}">${icon('alert', true)}${s.failed} failed</span>` : ''}${s.children && s.children.n ? famPill(s, famOpen(s)) : ''}${s.continued_from ? `<span class="pill a-cont" data-testid="continued-${esc(s.id)}">${icon('fork', true)}continued from ${esc(s.continued_from)}</span>` : ''}${tagsHtml(s.tags, 'session', s.profile + '/' + s.id, s.title || 'this session')}${paned ? '' : `<span class="a-where" title="${esc(plural(s.messages, 'message') + (s.cwd ? ' · ' + s.cwd : ''))}"><span class="a-wtx">${plural(s.messages, 'msg')}${path ? ` · <span class="mono">${esc(path)}</span>` : ''}</span></span>`}</div>
     <span class="a-acct" title="${esc((TOOL[s.harness] || s.harness) + ' · ' + s.profile + (mail ? ' · logged in as ' + mail : ''))}" data-testid="acct-${esc(s.id)}"><span class="a-acctwho"><span>${esc(acctName(s.profile))}</span>${mail ? `<small>${esc(mail)}</small>` : ''}</span></span>${sync ? `<span class="a-pc" title="Ran on ${esc(device)}">${cdot(pcs, s.device, device, 'on')}<span>${esc(device)}</span></span>` : ''}
-    ${paned ? '' : `<span class="num">${fmt(s.tokens)}</span>`}<span class="a-state"><span class="pill ${tone} a-when ${s.open || s.open_elsewhere ? 'live' : ''}" title="${esc(say)}" ${s.archived ? `data-testid="archived-${esc(s.id)}"` : ''}>${icon(ico, true)}<span class="trunc">${esc(word)}</span></span></span>${paned ? '' : `<span class="a-act">${act}</span>`}
+    ${paned ? '' : `<span class="num">${fmt(s.tokens)}</span>`}<span class="a-state"><span class="pill ${tone} a-when ${s.open || s.open_elsewhere ? 'live' : ''}" title="${esc(say)}" ${s.archived ? `data-testid="archived-${esc(s.id)}"` : ''}>${icon(ico, true)}<span class="trunc">${esc(word)}</span></span></span>${paned ? '' : `<span class="a-act">${sessionAct(s, pcs)}</span>`}
     ${pinOf(s.cwd ? s.project_key : '', s.project_name, pinned.has(s.project_key), true)}</div>`;
 }
 
@@ -287,7 +294,7 @@ function draw(sheet) {
   const ptags = cur ? [...new Set([...(cur.tags || []), ...all.flatMap((s) => s.tags || [])])] : [];
   const about = cur && (folders.length > 1 || accts.length > 1) ? `<aside class="a-about well" aria-label="This project" data-testid="project-about">
       ${cur.series && cur.series.some((v) => v) ? `<div><div class="a-rail-sec">${days === 'all' ? 'Activity' : esc(days) + ' days'}</div>${area(cur.series)}</div>` : ''}
-      ${running.length ? `<div><div class="a-rail-sec">Running</div>${running.map((s) => `<a class="a-rail-item" href="#session?profile=${encodeURIComponent(s.profile)}&id=${encodeURIComponent(s.id)}">${icon('play', true)}<span>${esc(s.title || 'Untitled session')}</span></a>`).join('')}</div>` : ''}
+      ${running.length ? `<div><div class="a-rail-sec">Running</div>${running.map((s) => `<a class="a-rail-item" href="${esc(sessionHash(s, pcs))}">${icon('play', true)}<span>${esc(s.title || 'Untitled session')}</span></a>`).join('')}</div>` : ''}
       ${accts.length > 1 ? `<div><div class="a-rail-sec">Accounts</div>${accts.map((a) => { const n = all.filter((s) => s.profile === a).length; return `<div class="a-arow"><span>${esc(acctName(a))}</span><span>${n}${all.length ? ' · ' + Math.round((n / all.length) * 100) + '%' : ''}</span></div>`; }).join('')}</div>` : ''}
       ${folders.length > 1 ? `<div><div class="a-rail-sec">Folders</div>${folders.slice(0, 6).map((f) => `<div class="a-afold mono" title="${esc(f)}">${esc(f)}</div>`).join('')}${folders.length > 6 ? `<div class="a-afold">${folders.length - 6} more</div>` : ''}</div>` : ''}</aside>` : '';
   const phead = cur ? `<div class="a-phead" data-testid="project-head"><div class="a-phl"><h2 class="a-ptitle" data-testid="project-title">${nameEl(cur)}</h2><button class="btn sm icon quiet" data-act="project-rename" data-key="${esc(cur.key)}" title="Rename (or double-click the name)" aria-label="Rename ${esc(cur.name)}">${icon('edit', true)}</button>${pinTag(cur.key)}${tagsHtml(cur.tags, 'project', cur.key, cur.name)}<span class="mono a-path trunc" title="${esc(cur.remote || cur.root || '')}">${esc(cur.remote || cur.root || '')}</span><span class="grow"></span>
@@ -528,7 +535,7 @@ function drawSession(sheet) {
   const byCall = new Map(kids.filter((x) => x.tool_use_id).map((x) => [x.tool_use_id, x]));
   const turnOf = (x) => { let i = -1; t.turns.forEach((tu, j) => { if ((tu.prompt_at || 0) <= (x.started_at || 0)) i = j; }); return Math.max(0, i); };
   const late = kids.filter((x) => !x.tool_use_id || !t.turns.some((tu) => tu.steps.some((st) => st.id === x.tool_use_id)));
-  const spawnCard = (x) => `<div class="a-spawn k-${esc(x.kind || 'manual')}" data-key="spawn:${esc(x.key)}" data-testid="spawn-card">${kindTag(x, x.harness)}<div class="grow"><a class="t" href="${famHref(x.key)}">${esc(x.title || 'Untitled session')}</a><span class="sub">${x.task ? esc(x.task) + ' · ' : ''}${esc(hm(x.started_at || 0))} · ${x.open ? 'running' : 'ended'} · ${fmt(x.tokens || 0)} tokens</span></div><a class="btn sm" href="${famHref(x.key)}">${x.open ? 'Follow' : 'Open'}</a></div>`;
+  const spawnCard = (x) => `<div class="a-spawn k-${esc(x.kind || 'manual')}" data-key="spawn:${esc(x.key)}" data-testid="spawn-card">${kindTag(x, x.harness)}<div class="grow"><a class="t" href="${famHref(x)}">${esc(x.title || 'Untitled session')}</a><span class="sub">${x.task ? esc(x.task) + ' · ' : ''}${esc(hm(x.started_at || 0))} · ${x.open ? 'running' : 'ended'} · ${fmt(x.tokens || 0)} tokens</span></div><a class="btn sm" href="${famHref(x)}">${x.open ? 'Follow' : 'Open'}</a></div>`;
   // one step, a flat line: ✓ / ✗ / …, the tool, what it worked on, its time, its change; it unfolds to its output or diff
   const row = (st, k) => (st.id && byCall.has(st.id) ? stepRow(st, k) + spawnCard(byCall.get(st.id)) : stepRow(st, k));
   const stepRow = (st, k) => {
@@ -574,7 +581,7 @@ function drawSession(sheet) {
   // a Claude Code sub-agent is resumed through its parent: the tool resumes a session, never one of its sub-agents
   const me = read.fam && read.fam.members.find((x) => x.key === `${m.harness}/${m.profile}/${m.id}`), par = me && me.parent && read.fam.members.find((x) => x.key === me.parent);
   const subOnly = !!(me && me.kind === 'subagent' && m.harness === 'claude' && par);
-  const primary = subOnly ? `<p class="a-note" data-testid="resume-reason">${icon('spark', true)}<span>Claude Code resumes a session, not one of its sub-agents.</span></p><a class="btn tonal" href="${famHref(par.key)}" data-testid="resume-parent">${icon('play', true)}Open the parent to resume</a>`
+  const primary = subOnly ? `<p class="a-note" data-testid="resume-reason">${icon('spark', true)}<span>Claude Code resumes a session, not one of its sub-agents.</span></p><a class="btn tonal" href="${famHref(par)}" data-testid="resume-parent">${icon('play', true)}Open the parent to resume</a>`
     : m.archived ? (typeof m.resumable === 'string' ? `<p class="a-note" data-testid="resume-reason">${icon('archive', true)}<span>${esc(m.resumable)}</span></p>` : restoreBtn(m, 'btn tonal', 'archive-restore'))
     : live ? `<button class="btn tonal" data-act="follow-end" data-testid="follow-live">${icon('play', true)}Follow</button>`
     : params.device ? (canResume(m.resumable) ? `<button class="btn tonal" data-act="resume-here" data-s="${resumeData(m)}" data-testid="resume-here">${icon('play', true)}Resume here</button>` : `<p class="a-note" title="${esc(m.resumable || '')}" data-testid="resume-reason">${icon('monitor', true)}<span>${esc(reasonShort(m.resumable))}</span></p>`)
