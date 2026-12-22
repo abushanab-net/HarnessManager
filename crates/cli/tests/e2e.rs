@@ -1847,14 +1847,15 @@ fn a_codex_session_whose_newest_reading_has_a_window_used_up_continues_as_the_ot
         "rate_limits": {"primary": {"used_percent": used, "window_minutes": 300, "resets_at": chrono::Utc::now().timestamp() + 7200}, "secondary": {"used_percent": 30, "window_minutes": 10080, "resets_at": 4102444800i64}}}});
     // cy's limits as its last session left them: room
     write(&e.home.join(".codex-cy").join("sessions").join("2026").join("12").join("01").join("rollout-2026-12-01T10-00-00-old.jsonl"), &jsonl(&[reading(&now_iso(), 20)]));
-    let ts = (chrono::Utc::now() + chrono::Duration::seconds(3)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let ts = (chrono::Utc::now() + chrono::Duration::seconds(10)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let rollout = json!({"file": "sessions/2026/12/17/rollout-2026-12-17T10-00-00-c9.jsonl", "lines": [
         {"type": "session_meta", "timestamp": ts, "payload": {"id": "c9", "cwd": cwd}},
         {"type": "event_msg", "timestamp": ts, "payload": {"type": "user_message", "message": "Bump ArgoCD"}},
         reading(&ts, 100)]});
     e.ok(&["settings", "switch_at_limit", "true"]);
+    // held open well past the switch, which reads both accounts first: 8 s on a busy computer
     // Codex runs without hooks: its session is the newest rollout of the account written in this folder since the run started
-    let said = run_at_a_limit(&e, "cx", &[], &app, None, Some(rollout), 6000);
+    let said = run_at_a_limit(&e, "cx", &[], &app, None, Some(rollout), 20_000);
     let t = e.terminals();
     assert_eq!(t.len(), 1, "{t:?}\n{said}");
     assert_eq!(t[0]["args"], json!(["run", "cy", "--", "--dangerously-bypass-approvals-and-sandbox", "-C", cwd, "resume", "c9"]));
