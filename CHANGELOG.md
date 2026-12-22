@@ -19,6 +19,8 @@ How it is kept:
 ### Fixes
 
 - On Windows, a key or token you remove is checked to be gone from Credential Manager, and removed again if Windows kept it.
+- A secret value you change or remove on a shared MCP server changes or goes on your other computers too, once they run this version. Before, another computer could put the old value back.
+- Emptying a secret value of an MCP server in the Library also removes it from the tools' own config files.
 
 ## 1.28.0 - 2026-12-22
 

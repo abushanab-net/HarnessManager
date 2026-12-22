@@ -25,7 +25,6 @@ issue with the label `known-limit`.
 | KL-14 | Account sync | A computer on an older version drops the sharing choices when it saves the account list | Cannot for old versions; workaround | — |
 | KL-15 | Account sync | A hub that runs an older release does not carry accounts | Workaround | — |
 | KL-16 | Account sync | Logins and API keys never travel with an account | By design | — |
-| KL-18 | Account sync | Removing a secret value from a shared MCP server does not remove it on your other computers | Fixable | [#19](https://github.com/abushanab-net/HarnessManager/issues/19) |
 | KL-19 | Account sync | A computer without key sync cannot read the account offer of one that has it | By design; workaround | — |
 | KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
 | KL-29 | Sessions | A computer on an older version keeps listing sessions under their former project | Workaround | — |
@@ -152,17 +151,6 @@ list.
 out, and moving them widens what a stolen sync folder exposes. API keys travel only through the sealed key vault.
 
 **Verdict.** By design. A later phase may copy a login once, only for a tool that passes a two-computer test.
-
-### KL-18. Removing a secret value from a shared MCP server does not remove it on your other computers
-
-**What happens.** With key sync on, an MCP server's secret values (an `env` value, a header) reach the other computers
-that brought the server. If you later empty one of those values here, the other computers keep theirs.
-
-**Why.** The key vault carries values that are set; an emptied value is not sent as a removal.
-
-**Fix.** Send an emptied value as a removal through the vault, as a removed API key is.
-
-**Workaround today.** Empty the value on each computer, in Library › MCP servers.
 
 ### KL-19. A computer without key sync cannot read the account offer of one that has it
 
