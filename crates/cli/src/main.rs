@@ -323,6 +323,8 @@ enum AccountsCmd {
         #[arg(long)] prompt: Vec<String>,
         /// An offered skill to bring too (repeatable)
         #[arg(long)] skill: Vec<String>,
+        /// An account here may take this new address: its API key goes there from now on (repeatable)
+        #[arg(long, value_name = "NAME=URL")] address: Vec<String>,
     },
     /// The account here by this name and the one that computer offers are one account
     Link { name: String, #[arg(long)] from: String },
@@ -598,15 +600,25 @@ fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
                     "skill" if x["installable"] != true => " (too large, and not from GitHub: cannot come)", _ => "" };
                 println!("{:<6} {:<28} from {:<16} {}{}{}", k, x["name"].as_str().unwrap_or(""), x["from"]["name"].as_str().unwrap_or(""), x["state"].as_str().unwrap_or(""), note,
                     if x["dismissed"] == true { " (dismissed)" } else { "" });
+                // what it runs, or where it connects
+                if *k == "mcp" {
+                    let what = |v: &serde_json::Value| std::iter::once(&v["command"]).chain(v["args"].as_array().into_iter().flatten()).chain([&v["url"]]).filter_map(|s| s.as_str()).map(|s| format!("{s:?}")).collect::<Vec<_>>().join(" ");
+                    println!("       {}", what(x));
+                    if x["here"].is_object() && what(&x["here"]) != what(x) { println!("       here now: {}", what(&x["here"])); }
+                }
             }
             for a in list {
                 println!("{:<28} {:<12} {:<14} from {:<16} {}{}", a["name"].as_str().unwrap_or(""), a["tool_label"].as_str().unwrap_or(""), a["plan"].as_str().unwrap_or(""),
                     a["from"]["name"].as_str().unwrap_or(""), a["state"].as_str().unwrap_or(""), if a["dismissed"] == true { " (dismissed)" } else { "" });
+                let url = |k: &str| a[k].as_str().unwrap_or("none").to_string();
+                if a["differs"].as_array().is_some_and(|d| d.iter().any(|f| f == "base_url")) { println!("       its address changes from {} to {}", url("base_url_here"), url("base_url")); }
+                else if a["base_url"].is_string() { println!("       its address: {}", url("base_url")); }
             }
         }
-        AccountsCmd::Bring { names, rename, mcp, prompt, skill } => {
+        AccountsCmd::Bring { names, rename, mcp, prompt, skill, address } => {
             let rename = rename.iter().map(|r| r.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).with_context(|| format!("--as {r}: give it as offered=here"))).collect::<Result<_>>()?;
-            let r = accounts::bring(&ctx, &names, &rename, &[("mcp", mcp), ("prompt", prompt), ("skill", skill)])?;
+            let address = address.iter().map(|r| r.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).with_context(|| format!("--address {r}: give it as name=url"))).collect::<Result<_>>()?;
+            let r = accounts::bring(&ctx, &names, &rename, &[("mcp", mcp), ("prompt", prompt), ("skill", skill)], &address)?;
             for (k, label) in [("mcp", "MCP server"), ("prompts", "prompt (turned off: `hrm prompts enable <id>`)"), ("skills", "skill")] {
                 for n in r["library"][k].as_array().into_iter().flatten() { println!("brought {label} {}", n.as_str().unwrap_or("")); }
             }
@@ -618,7 +630,8 @@ fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
             let mut code = 0;
             for s in r["skipped"].as_array().into_iter().flatten() {
                 code = 1;
-                let why = match s["why"].as_str() { Some("same_name") => "an account by that name is here: `link` it, or bring it with --as", Some("not_offered") => "not offered", Some(w) => w, None => "" };
+                let why = match s["why"].as_str() { Some("same_name") => "an account by that name is here: `link` it, or bring it with --as", Some("not_offered") => "not offered",
+                    Some("new_address") => "its address changed there, and its API key would go to the new one: see `hrm computers accounts offered`, then agree with --address name=url", Some(w) => w, None => "" };
                 eprintln!("skipped {}{}: {why}", s["kind"].as_str().map(|k| format!("{k} ")).unwrap_or_default(), s["name"].as_str().unwrap_or(""));
             }
             return Ok(code);

@@ -203,9 +203,10 @@ fn fingerprint(o: &Offer) -> String { crate::util::sha256_hex(o.entry["profile"]
 
 /// What the other computers offer that this one does not have as they have it:
 /// `{share_chosen, accounts: [{name, label, tool, tool_label, kind, plan, email, main, created_at, logged_in_there,
-/// from: {id, name}, seen_at, state, differs, dismissed}], mcp, prompts, skills (see `library::offered`), computers:
+/// from: {id, name}, seen_at, state, differs, dismissed, base_url, base_url_here}], mcp, prompts, skills (see `library::offered`), computers:
 /// [{id, name, shared, seen_at}]}`. One account or item offered by two computers is listed once, from the one heard
-/// from last.
+/// from last. `base_url`: the address its requests, and its API key, go to there; `base_url_here`: the one of the
+/// account of that name here.
 pub fn offered(ctx: &Ctx) -> Result<Value> {
     let reg = ctx.registry()?;
     let all = offers(ctx)?;
@@ -219,7 +220,8 @@ pub fn offered(ctx: &Ctx) -> Result<Value> {
         let dismissed = ctx.db.kv_get(&dismissed_kv(&key_of(p)))?.as_deref() == Some(&fingerprint(o));
         accounts.push(json!({"name": p.name, "label": p.label.clone().unwrap_or_else(|| p.name.clone()), "tool": p.harness, "tool_label": h.label(), "kind": p.kind,
             "plan": o.entry["plan"], "email": o.entry["email"].as_str().or(p.email.as_deref()), "main": p.main, "created_at": p.created_at,
-            "logged_in_there": o.entry["logged_in"] == true, "from": {"id": o.from, "name": o.from_name}, "seen_at": o.seen_at, "state": st, "differs": d, "dismissed": dismissed}));
+            "logged_in_there": o.entry["logged_in"] == true, "from": {"id": o.from, "name": o.from_name}, "seen_at": o.seen_at, "state": st, "differs": d, "dismissed": dismissed,
+            "base_url": p.base_url, "base_url_here": reg.profile(&p.name).and_then(|q| q.base_url.clone())}));
     }
     let mut computers: BTreeMap<String, Value> = BTreeMap::new();
     for o in &all {
@@ -296,11 +298,13 @@ pub fn dismiss(ctx: &Ctx, names: &[String]) -> Result<usize> {
 /// name (`rename`: offered name → name here); else it is skipped, to be linked (`link`) or renamed. A main account
 /// stays main only where this computer has no main account of that tool. A routed account brings its route and
 /// providers when this computer has none by those ids. `library`: the MCP servers, prompts (by id) and skills picked
-/// with them, as `[("mcp", names), ("prompt", ids), ("skill", names)]` (see `library::bring`). The caller holds the
+/// with them, as `[("mcp", names), ("prompt", ids), ("skill", names)]` (see `library::bring`). `addresses`: the new
+/// address of an account here (its `base_url`, "" for none) that the owner agreed to, by name: its API key stays here
+/// and would go there, so an update that changes the address without it is skipped (`new_address`). The caller holds the
 /// registry lock. Returns `{brought, updated, routes, providers, library: {mcp, prompts, skills}, mcp_empty:
 /// [{name, keys}], skipped: [{name, why}, {kind, name, why}]}`. `mcp_empty`: brought servers whose secret values are
 /// still empty here (key sync off, or the vault has not brought them yet).
-pub fn bring(ctx: &Ctx, names: &[String], rename: &BTreeMap<String, String>, library: &[(&str, Vec<String>)]) -> Result<Value> {
+pub fn bring(ctx: &Ctx, names: &[String], rename: &BTreeMap<String, String>, library: &[(&str, Vec<String>)], addresses: &BTreeMap<String, String>) -> Result<Value> {
     let mut reg = ctx.registry()?;
     let all = offers(ctx)?;
     let (mut brought, mut updated, mut routes, mut providers, mut skipped) = (vec![], vec![], vec![], vec![], vec![]);
@@ -313,6 +317,10 @@ pub fn bring(ctx: &Ctx, names: &[String], rename: &BTreeMap<String, String>, lib
         match state(&reg, &p).map(|s| s.0) {
             Some("differs") => {
                 let q = reg.profiles.iter_mut().find(|q| q.name == p.name).expect("state found it");
+                if q.base_url != p.base_url && addresses.get(name).map(String::as_str) != Some(p.base_url.as_deref().unwrap_or("")) {
+                    skipped.push(json!({"name": name, "why": "new_address"}));
+                    continue;
+                }
                 (q.label, q.kind, q.email, q.base_url, q.model, q.route, q.daily_cap_usd, q.intro, q.remote_control, q.chrome) =
                     (p.label.clone(), p.kind, p.email.clone(), p.base_url.clone(), p.model.clone(), p.route.clone(), p.daily_cap_usd, p.intro.clone(), p.remote_control, p.chrome);
                 updated.push(p.name.clone());
