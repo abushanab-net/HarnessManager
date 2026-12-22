@@ -223,7 +223,7 @@ pub(crate) fn session_actions(p: &Phone, s: &crate::model::SessionMeta, run: Opt
     let allowed = |why: Option<String>| api::Allowed { ok: why.is_none(), reason: why };
     let reply = Some(may_answer(p)).filter(|a| !a.ok).unwrap_or_else(|| allowed(actions::no_reply(s)));
     let stop = if !p.grants.control { Some(format!("{}; grant it on the computer", actions::NO_CONTROL)) } else {
-        run.map_or(Some(actions::NOT_RUNNING), |r| actions::no_stop(r.terminal, &r.state)).map(String::from)
+        run.map_or(Some(actions::NOT_RUNNING), |r| actions::no_stop(&r.harness, r.terminal, &r.state)).map(String::from)
     };
     api::RunActions { reply, stop: allowed(stop) }
 }
