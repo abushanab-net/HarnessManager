@@ -210,48 +210,54 @@ jobs:
             "https://uploads.github.com/repos/$GH_REPO/releases/${{ needs.draft.outputs.id }}/assets?name=$name" > /dev/null
 
   hub:
-    # the hub's image, ghcr.io/<owner>/hrm-hub:<X.Y.Z> and :latest. The job needs the docker CLI and a daemon
+    # the hub's image, ghcr.io/<owner>/hrm-hub:<X.Y.Z> (:latest moves in the job images). The job needs the docker CLI and a daemon
     # (or buildx) on the homek8-general runners; if they have none, give them Docker rather than moving this
     # job to a GitHub-hosted runner. It waits for the build: no image is pushed for a release that failed
     needs: build
     runs-on: homek8-general
     permissions: { contents: read, packages: write }
     timeout-minutes: 30
+    outputs: { digest: '${{ steps.push.outputs.digest }}' }
     steps:
-      - uses: actions/checkout@v5
-        with: { clean: false }
+      - uses: actions/checkout@v5   # clean: the image holds only what the tag does
       - name: Build and push
+        id: push
         shell: bash
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           v="${GITHUB_REF_NAME#v}"
           image="ghcr.io/${GH_REPO,,}"; image="${image%/*}/hrm-hub"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build -f deploy/hub/Dockerfile -t "$image:$v" -t "$image:latest" .
+          docker build -f deploy/hub/Dockerfile -t "$image:$v" .
           docker push "$image:$v"
-          docker push "$image:latest"
+          digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image:$v" | sed -n "s#^$image@##p" | head -n1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $image:$v"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
   push-relay:
-    # the phone push relay's image, ghcr.io/<owner>/hrm-push-relay:<X.Y.Z> and :latest, built as the hub's is and on
+    # the phone push relay's image, ghcr.io/<owner>/hrm-push-relay:<X.Y.Z>, built as the hub's is and on
     # the same home office runners. It holds no secret: the relay reads its signing key and the Firebase and Apple
     # keys from the files its config names, mounted where it runs (deploy/push-relay/README.md)
     needs: build
     runs-on: homek8-general
     permissions: { contents: read, packages: write }
     timeout-minutes: 30
+    outputs: { digest: '${{ steps.push.outputs.digest }}' }
     steps:
-      - uses: actions/checkout@v5
-        with: { clean: false }
+      - uses: actions/checkout@v5   # clean: the image holds only what the tag does
       - name: Build and push
+        id: push
         shell: bash
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           v="${GITHUB_REF_NAME#v}"
           image="ghcr.io/${GH_REPO,,}"; image="${image%/*}/hrm-push-relay"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build -f deploy/push-relay/Dockerfile -t "$image:$v" -t "$image:latest" .
+          docker build -f deploy/push-relay/Dockerfile -t "$image:$v" .
           docker push "$image:$v"
-          docker push "$image:latest"
+          digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image:$v" | sed -n "s#^$image@##p" | head -n1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $image:$v"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
   android:
     # the phone app, built from the private app repository at the same tag (read through a read-only deploy key)
@@ -378,6 +384,39 @@ jobs:
           gh release list --limit 100 --exclude-drafts --json tagName,publishedAt \
             --jq 'sort_by(.publishedAt) | reverse | .[2:][] | .tagName' |
             while read -r tag; do echo "deleting release $tag (its tag stays)"; gh release delete "$tag" -y; done
+
+  images:
+    # after the release is out, and only then: its image digests become assets of it (image-hub.digest and
+    # image-relay.digest), which the edge server runs and nothing else (deploy/edge/hrm-deploy.sh), and :latest moves
+    # to the same images. Someone who can only write the packages cannot change what a release names
+    needs: [draft, publish, hub, push-relay]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { service: hub, image: hrm-hub, digest: '${{ needs.hub.outputs.digest }}' }
+          - { service: relay, image: hrm-push-relay, digest: '${{ needs.push-relay.outputs.digest }}' }
+    runs-on: homek8-general
+    permissions: { contents: write, packages: write }
+    timeout-minutes: 15
+    steps:
+      - name: The digest on the release, then latest
+        shell: bash
+        env: { GH_TOKEN: '${{ github.token }}', SERVICE: '${{ matrix.service }}', IMAGE: '${{ matrix.image }}', DIGEST: '${{ matrix.digest }}', RELEASE_ID: '${{ needs.draft.outputs.id }}' }
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the $SERVICE image was not built"; exit 1; }
+          api="repos/$GH_REPO/releases/$RELEASE_ID/assets" auth="Authorization: Bearer $GH_TOKEN"
+          # a re-run replaces what an earlier try uploaded
+          curl -sSf -H "$auth" "https://api.github.com/$api?per_page=100" | jq -r --arg n "image-$SERVICE.digest" '.[] | select(.name == $n) | .id' |
+            while read -r id; do curl -sSf -X DELETE -H "$auth" "https://api.github.com/repos/$GH_REPO/releases/assets/$id"; done
+          curl -sSf -X POST -H "$auth" -H "Content-Type: text/plain" --data-binary "$DIGEST" \
+            "https://uploads.github.com/$api?name=image-$SERVICE.digest" > /dev/null
+          image="ghcr.io/${GH_REPO,,}"; image="${image%/*}/$IMAGE"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull -q "$image@$DIGEST"
+          docker tag "$image@$DIGEST" "$image:latest"
+          docker push "$image:latest"
 
   # a build that failed or was cancelled leaves no draft behind: a re-run of the tag starts from a clean slate
   discard:

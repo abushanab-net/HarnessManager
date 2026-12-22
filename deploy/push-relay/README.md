@@ -64,7 +64,7 @@ The phone needs no setting of its own. It reads the relay's address from its com
 
 ## The published image, and the home cluster
 
-A release tag `vX.Y.Z` publishes `ghcr.io/abushanab-net/hrm-push-relay:X.Y.Z` and `latest` from the release workflow, built from this Dockerfile on the home office runners. Nothing in the image is secret. To build it by hand from the repository root: `docker build -f deploy/push-relay/Dockerfile -t ghcr.io/abushanab-net/hrm-push-relay:dev .`
+A release tag `vX.Y.Z` publishes `ghcr.io/abushanab-net/hrm-push-relay:X.Y.Z` from the release workflow (`latest` moves once the release is published), built from this Dockerfile on the home office runners. Nothing in the image is secret. To build it by hand from the repository root: `docker build -f deploy/push-relay/Dockerfile -t ghcr.io/abushanab-net/hrm-push-relay:dev .`
 
 On Kubernetes the relay is one Deployment with exactly one replica (`strategy: Recreate`), because the replay window and the rate limits live in that one process and its SQLite file:
 
