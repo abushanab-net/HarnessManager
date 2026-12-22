@@ -1170,6 +1170,30 @@ try {
     await waitFor(() => readLines(termLog).some((t) => t.cwd === repo && t.args.join(' ') === 'run claude-main -- --dangerously-skip-permissions --model opus --append-system-prompt Be brief'), 'started there with those arguments');
   });
 
+  await test('Start in a folder and New session: the skip box opens as the setting says, and unticking it makes that session ask', async () => {
+    // as the switch in Settings saves it, so the page knows
+    const setting = (v) => exec(`return import('./core.js').then((c) => c.mutate(() => c.call('settings_set', { key: 'bypass_permissions', value: ${v} })))`);
+    const started = (n) => readLines(termLog).slice(n).map((t) => t.args.join(' '));
+    await setting(true);
+    try {
+      await nav('#account?name=claude-main'); await drawn();
+      await click('[data-act=start-in-folder]');
+      await $('[data-testid=sd-skip]');
+      assert.equal(await exec("return document.querySelector('[data-testid=sd-skip]').checked"), true, 'ticked while the setting is on');
+      let n = readLines(termLog).length;
+      await click('[data-testid=sd-skip]');
+      await click('[data-testid=sd-ok]');
+      await waitFor(() => started(n).length === 1, 'a session started');
+      assert.deepEqual(started(n), ['run claude-main'], 'unticked: no flag, though the setting is on');
+      await nav('#sessions'); await drawn();
+      await click('[data-testid=new-session]');
+      await click('[data-testid=np-codex-main]');
+      await $('[data-testid=np-skip]');
+      assert.equal(await exec("return document.querySelector('[data-testid=np-skip]').checked"), true, 'New session opens as the setting says too');
+      await click('.dlg .dh [data-act=dialog-close]');
+    } finally { await setting(false); await nav('#home'); }
+  });
+
   await test('sessions are grouped by repository across Claude Code and Codex', async () => {
     await nav('#sessions');
     await $('[data-testid=group]');

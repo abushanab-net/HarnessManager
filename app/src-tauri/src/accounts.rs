@@ -136,7 +136,8 @@ pub fn set_key(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { service::s
 
 pub fn start(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let extra: Vec<String> = a["args"].as_array().map(|x| x.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-    service::start(ctx, &s(a, "name")?, opt(a, "cwd").map(PathBuf::from), &extra)?;
+    // skip_permissions: the dialog's box, ticked or not; left out, the setting decides
+    service::start_as(ctx, &s(a, "name")?, opt(a, "cwd").map(PathBuf::from), &extra, a["skip_permissions"].as_bool())?;
     Ok(json!(true))
 }
 

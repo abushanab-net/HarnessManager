@@ -495,13 +495,17 @@ pub fn launch_spec(ctx: &Ctx, name: &str, args: &[String]) -> Result<crate::laun
 }
 
 /// Open a terminal running `hrm run <profile>` (optionally in a folder, with extra args for the harness).
-pub fn start(ctx: &Ctx, name: &str, cwd: Option<PathBuf>, extra: &[String]) -> Result<()> {
+pub fn start(ctx: &Ctx, name: &str, cwd: Option<PathBuf>, extra: &[String]) -> Result<()> { start_as(ctx, name, cwd, extra, None) }
+
+/// `start`, with the owner's choice for this session: permission prompts skipped or asked, whatever the setting says;
+/// None: as `Settings::bypass_permissions` says.
+pub fn start_as(ctx: &Ctx, name: &str, cwd: Option<PathBuf>, extra: &[String], skip_permissions: Option<bool>) -> Result<()> {
     let reg = ctx.registry()?;
     let p = reg.get(name)?;
     // say so here, not in the terminal that `hrm run` would open and fail in
     if p.harness == "agy" { harness::agy::Agy.check_switch(ctx, p)?; }
     let mut extra = extra.to_vec();
-    if let Some(f) = bypass_flag(&p.harness).filter(|f| ctx.settings.bypass_permissions && !extra.iter().any(|a| a == f)) { extra.insert(0, f.into()); }
+    if let Some(f) = bypass_flag(&p.harness).filter(|f| skip_permissions.unwrap_or(ctx.settings.bypass_permissions) && !extra.iter().any(|a| a == f)) { extra.insert(0, f.into()); }
     let mut args = vec!["run".to_string(), name.to_string()];
     if !extra.is_empty() {
         args.push("--".into());

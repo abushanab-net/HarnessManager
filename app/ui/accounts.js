@@ -598,7 +598,10 @@ view('account', async (sheet, params) => {
 // ---------- actions ----------
 action('start', (el) => attempt(() => call('start', { name: el.dataset.name }), `Opened a terminal for ${acctName(el.dataset.name)}`));
 // the tool's own flag for running without asking before each step, where it has one
-const SKIP = { claude: '--dangerously-skip-permissions', codex: '--dangerously-bypass-approvals-and-sandbox' };
+// the tools' own flags (service.rs bypass_flag). The box opens as Settings › Skip permission prompts says, and what it
+// says when the session starts holds for that session, on or off
+const SKIP = { claude: '--dangerously-skip-permissions', codex: '--dangerously-bypass-approvals-and-sandbox', copilot: '--allow-all', agy: '--dangerously-skip-permissions', opencode: '--auto' };
+const skipDefault = () => ((S.state && S.state.settings) || {}).bypass_permissions !== false;
 const startable = () => (S.state.profiles || []).filter((p) => listedTools(S.state).some((h) => h.id === p.harness) && (p.kind !== 'subscription' || p.identity.logged_in));
 
 /** Start an account in a folder: a recent project of this account or any folder, optionally without
@@ -614,7 +617,7 @@ async function startDialog(name) {
     <div class="form-field"><label for="sd-acct">Account</label><select id="sd-acct" data-act="sd-acct"><option value="${esc(name)}" selected>${esc(label)}${p.identity.plan ? ' (' + esc(p.identity.plan) + ')' : ''}</option>${others.map((x) => `<option value="${esc(x.name)}">${esc(x.label)}${x.identity.plan ? ' (' + esc(x.identity.plan) + ')' : ''}</option>`).join('')}</select></div>
     <span class="dlg-text">Runs as <b>${esc(label)}</b>, with its own login, history and usage. Other accounts, and the consoles they have open, are not affected.</span>
     <div class="form-field"><label for="sd-recent">Folder</label><div class="field-row">${recent.length ? `<select id="sd-recent" class="mono" aria-label="Recent folders of this account">${recent.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select>` : ''}<button class="btn-secondary" id="sd-choose">Choose folder…</button></div><span class="mono muted" id="sd-dir" data-testid="sd-dir">${esc(dir || 'No folder chosen')}</span></div>
-    ${SKIP[p.harness] ? `<label class="check-row"><input type="checkbox" id="sd-skip" data-testid="sd-skip"><span>Skip permission prompts (<code class="mono">${SKIP[p.harness]}</code>)</span></label><span class="muted">${esc(p.harness_label)} then runs commands and edits files without asking first. Only for folders you trust.</span>` : ''}
+    ${SKIP[p.harness] ? `<label class="check-row"><input type="checkbox" id="sd-skip" data-testid="sd-skip" ${skipDefault() ? 'checked' : ''}><span>Skip permission prompts (<code class="mono">${SKIP[p.harness]}</code>)</span></label><span class="muted">${esc(p.harness_label)} then runs commands and edits files without asking first. Only for folders you trust.</span>` : ''}
     <div class="form-field"><label for="sd-args">Extra arguments <span class="opt">(optional)</span></label><input class="mono" id="sd-args" placeholder='e.g. --model opus --append-system-prompt "Be brief"' data-testid="sd-args"><span class="muted">Added after the start command, for this terminal only. Separate with spaces; quote values that contain spaces.</span></div>
     <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="sd-ok" data-testid="sd-ok" ${dir ? '' : 'disabled'}>▶ Open terminal</button></span></div>`, { size: 'sm', label: 'Start in a folder' });
   const set = (v) => { dir = v; document.getElementById('sd-dir').textContent = v || 'No folder chosen'; document.getElementById('sd-ok').disabled = !v; };
@@ -623,8 +626,7 @@ async function startDialog(name) {
   document.getElementById('sd-ok').onclick = async () => {
     const extra = (document.getElementById('sd-args').value.match(/"[^"]*"|'[^']*'|\S+/g) || []).map((a) => a.replace(/^(["'])(.*)\1$/, '$2'));
     const skip = document.getElementById('sd-skip'), who = document.getElementById('sd-acct').value;
-    const args = [...(skip && skip.checked ? [SKIP[p.harness]] : []), ...extra];
-    if (await attempt(() => call('start', { name: who, cwd: dir, args }), `Opened ${acctName(who)} in ${dir}`)) closeDialog();
+    if (await attempt(() => call('start', { name: who, cwd: dir, args: extra, ...(skip ? { skip_permissions: skip.checked } : {}) }), `Opened ${acctName(who)} in ${dir}`)) closeDialog();
   };
 }
 action('start-in-folder', (el) => startDialog(el.dataset.name));
@@ -651,7 +653,7 @@ function newInProject(dir, project, preferred) {
     document.querySelectorAll('.np-accts .filter-chip').forEach((b) => { b.classList.toggle('active', b.dataset.name === n); b.setAttribute('aria-pressed', b.dataset.name === n); });
     document.getElementById('np-skipw').hidden = !flag;
     document.getElementById('np-flag').textContent = flag || '';
-    document.getElementById('np-skip').checked = false;
+    document.getElementById('np-skip').checked = skipDefault();
   };
   document.querySelectorAll('.np-accts .filter-chip').forEach((b) => (b.onclick = () => pick(b.dataset.name)));
   if (name) pick(name);
@@ -659,7 +661,7 @@ function newInProject(dir, project, preferred) {
   if (choose) choose.onclick = async () => { const v = await pickFolder(); if (!v) return; document.getElementById('np-dir').textContent = dir = v; document.getElementById('np-ok').disabled = !name; };
   document.getElementById('np-ok').onclick = async () => {
     const p = ps.find((x) => x.name === name), skip = document.getElementById('np-skip').checked;
-    if (await attempt(() => call('start', { name, cwd: dir, args: skip ? [SKIP[p.harness]] : [] }), `Opened ${p.label} in ${project || dir}`)) closeDialog();
+    if (await attempt(() => call('start', { name, cwd: dir, args: [], ...(SKIP[p.harness] ? { skip_permissions: skip } : {}) }), `Opened ${p.label} in ${project || dir}`)) closeDialog();
   };
 }
 action('project-new', (el) => newInProject(el.dataset.dir, el.dataset.name, el.dataset.profile));
