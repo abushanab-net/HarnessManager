@@ -140,13 +140,16 @@ pub fn prefix_end(prefix: &str) -> String {
 /// The journal key of a session: `<harness>/<profile>/<id>`.
 pub fn session_key(m: &SessionMeta) -> String { format!("{}/{}/{}", m.harness, m.profile, m.id) }
 
-/// A session as the other computers know it: by its journal key, newest `last_active_at` wins.
+/// A session as the other computers know it: by its journal key, newest `last_active_at` wins. One that did not move
+/// is taken again when its computer files it under another project; by the same file, as two copies of a session in
+/// two folders would take turns.
 pub fn upsert_session(c: &Connection, key: &str, m: &SessionMeta, device: &str) -> rusqlite::Result<usize> {
     c.execute(&format!("insert into sessions(key, profile, harness, path, mtime, len, json, device, {COLS}) values(?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?)
         on conflict(key) do update set profile=excluded.profile, harness=excluded.harness, path=excluded.path, mtime=excluded.mtime, json=excluded.json, device=excluded.device,
         id=excluded.id, title=excluded.title, cwd=excluded.cwd, started_at=excluded.started_at, last_active_at=excluded.last_active_at, tokens=excluded.tokens,
         project_key=excluded.project_key, project_name=excluded.project_name
-        where excluded.mtime > sessions.mtime"),
+        where excluded.mtime > sessions.mtime or (excluded.mtime = sessions.mtime and excluded.device = sessions.device and excluded.path = sessions.path
+            and (excluded.project_key <> sessions.project_key or excluded.project_name <> sessions.project_name))"),
         params![key, m.profile, m.harness, m.source_path, m.last_active_at, serde_json::to_string(m).unwrap_or_default(), device,
             m.id, m.title, m.cwd, m.started_at, m.last_active_at, m.tokens, m.project_key, m.project_name])
 }
@@ -237,6 +240,8 @@ create index if not exists usage_session on usage(session_id);
 -- the router's readers ask for the last minutes, the last day or the newest rows: each scanned the whole log
 create index if not exists router_log_ts on router_log(ts);
 create table if not exists project_index(key text primary key, name text not null, root text not null, remote text);
+-- the repository each folder was last seen in: a session of a worktree removed since stays in its project
+create table if not exists folder_repo(folder text primary key, root text not null, remote text not null);
 create virtual table if not exists sessions_fts using fts5(title, cwd, profile, content='sessions', content_rowid='rowid');
 "#;
 
@@ -542,6 +547,23 @@ impl Db {
         })
     }
 
+    /// The other computers' sessions filed again under this computer's merges. Each row's JSON keeps the project its own
+    /// computer gave it, so a merge taken off puts it back.
+    pub fn refile_remote(&self, aliases: &[crate::registry::ProjectAlias]) -> Result<usize> {
+        self.with(|c| {
+            let keys: Vec<(String, String)> = c.prepare("select distinct json_extract(json, '$.project_key'), project_key from sessions where device <> ? and coalesce(json_extract(json, '$.project_key'), '') <> ''")?
+                .query_map([&self.device], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            let tx = c.transaction()?;
+            let mut n = 0;
+            for (theirs, now) in keys {
+                let to = crate::projects::merged(aliases, &theirs);
+                if to != now { n += tx.execute("update sessions set project_key = ?1 where device <> ?2 and project_key = ?3 and json_extract(json, '$.project_key') = ?4", params![to, self.device, now, theirs])?; }
+            }
+            tx.commit()?;
+            Ok(n)
+        })
+    }
+
     /// Every cursor of one account, by file path: one query per import instead of one per file.
     pub fn cursors_for(&self, profile: &str) -> Result<std::collections::HashMap<String, (i64, i64, i64, String)>> {
         self.read(|c| {
@@ -608,16 +630,17 @@ impl Db {
     }
 
     /// This computer's sessions into the journal, in one transaction, only those whose activity moved since
-    /// their last record (one statement per session was a second on every page open).
+    /// their last record or whose project changed since (one statement per session was a second on every page open).
     pub fn journal_sessions(&self, list: &[SessionMeta]) -> Result<()> {
         if !self.journal || list.is_empty() { return Ok(()); }
         self.with(|c| {
-            let known: std::collections::HashMap<String, i64> = c.prepare("select key, mtime from sessions where device = ? and key like '%/%'")?
-                .query_map([&self.device], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            type Known = std::collections::HashMap<String, (i64, String, String, String)>;
+            let known: Known = c.prepare("select key, mtime, path, project_key, project_name from sessions where device = ? and key like '%/%'")?
+                .query_map([&self.device], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?.collect::<rusqlite::Result<_>>()?;
             let tx = c.transaction()?;
             for m in list {
                 let key = session_key(m);
-                if known.get(&key).map(|t| *t >= m.last_active_at).unwrap_or(false) { continue; }
+                if known.get(&key).is_some_and(|(at, path, pk, pn)| *at > m.last_active_at || (*at == m.last_active_at && (*path != m.source_path || (*pk == m.project_key && *pn == m.project_name)))) { continue; }
                 if upsert_session(&tx, &key, m, &self.device)? == 0 { continue; }
                 crate::journal::record(&tx, "session", &key, &serde_json::to_value(m)?)?;
             }

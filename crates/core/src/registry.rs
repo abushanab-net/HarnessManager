@@ -218,7 +218,12 @@ pub struct ProjectAlias {
     /// Merge this project into another key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_into: Option<String>,
+    /// When `merge_into` last changed, taken off included: the owner's computers share their merges, and the later
+    /// change holds (`projects::take_merges`). 0: from before merges were shared.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub merged_at: i64,
 }
+fn is_zero(n: &i64) -> bool { *n == 0 }
 
 /// Account sync, per account: whether this computer offers it to the owner's other computers, and the computer it
 /// was brought from. Kept beside the accounts, not in them: it never travels, and a list without it shares nothing.

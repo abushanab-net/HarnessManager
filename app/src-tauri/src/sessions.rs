@@ -154,7 +154,8 @@ pub fn project_alias(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { serv
 pub fn project_pin(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let key = s(a, "key")?;
     let mut fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
-    fresh.settings.pinned_projects.retain(|k| k != &key);
+    let aliases = fresh.registry()?.projects;
+    fresh.settings.pinned_projects.retain(|k| hrm_core::projects::merged(&aliases, k) != key);
     if a["on"] == true { fresh.settings.pinned_projects.push(key); }
     fresh.save_settings()?;
     *state.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(fresh);

@@ -35,6 +35,15 @@ export function tellApart(list) {
     return [p.key, { hint: p.remote || tail(at(p), n), dup: same.length > 1 }];
   }));
 }
+/** A project that is a folder and no repository, by its key. */
+const isFolder = (key) => /^([a-z]:)?[\\/]/i.test(key);
+/** The repository of `list` a folder project shares its name with: the sessions of one project on two computers, when
+ * one of them ran in a folder above its clone. Null when there is none, or more than one. */
+export function twinOf(p, list) {
+  if (!isFolder(p.key)) return null;
+  const same = list.filter((o) => o.key.includes('/') && !isFolder(o.key) && o.name.toLowerCase() === p.name.toLowerCase());
+  return same.length === 1 ? same[0] : null;
+}
 /** The area sparkline of a series; `max` puts every row on one y-scale (the critics' fix), alone it scales to itself. */
 export const area = (s, max) => {
   const w = 300, h = 44, m = Math.max(1, max || 0, ...s), n = Math.max(2, s.length);
@@ -102,7 +111,7 @@ function draw() {
   const period = pj.days === 'all' ? 'Activity' : pj.days + ' days', apart = tellApart(list);
   const share = (v) => `<span class="a-share"><svg class="a-track" aria-hidden="true"><rect width="${((v / total) * 100).toFixed(1)}%" height="100%" rx="3"/></svg><span class="num">${Math.round((v / total) * 100)}%</span></span>`;
   const row = (p) => { const a = apart.get(p.key), where = p.remote || p.root || ''; return `<div class="a-prow a-pcard ${p.live ? 'running' : ''}" data-act="project-open" data-key="${esc(p.key)}" role="link" tabindex="0" aria-label="Sessions of ${esc(p.name)}" data-testid="pcard-${esc(p.key)}">
-      <div class="a-pwho"><div class="a-phd">${nameEl(p)}${a.dup && a.hint !== where ? `<span class="a-dup" data-testid="dup-hint">${esc(a.hint)}</span>` : ''}${tagsHtml(p.tags, 'project', p.key, p.name)}${editBtn(p)}</div><span class="a-path mono" title="${esc(where)}">${esc(where)}</span></div>
+      <div class="a-pwho"><div class="a-phd">${nameEl(p)}${a.dup && a.hint !== where ? `<span class="a-dup" data-testid="dup-hint">${esc(a.hint)}</span>` : ''}${tagsHtml(p.tags, 'project', p.key, p.name)}${editBtn(p)}${twinOf(p, list) ? `<button class="btn sm quiet" data-act="project-merge" data-key="${esc(p.key)}" data-name="${esc(p.name)}" title="${esc(twinOf(p, list).key)} has the same name" data-testid="merge-${esc(p.key)}">Merge…</button>` : ''}</div><span class="a-path mono" title="${esc(where)}">${esc(where)}</span></div>
       ${share(val(p))}
       <span class="num ${on('cost')}">${money(p.cost)}${p.cost != null && p.priced_share < 0.95 ? `<small>${Math.round(p.priced_share * 100)}% priced</small>` : ''}</span><span class="num ${on('tokens')}">${fmt(p.tokens)}</span><span class="num ${on('sessions')}">${p.sessions}<small>${plural(p.accounts.length, 'account')}</small></span>
       <div class="a-spark" title="Tokens a day, ${esc(period.toLowerCase())}; every row on one scale, peak ${fmt(peak)}">${area(p.series, peak)}</div>
@@ -192,16 +201,26 @@ action('project-menu', (el) => openMenu(el, [
   { label: 'Merge into another project', run: () => projectDialog(el.dataset.key, el.dataset.name, 'merge') },
   // (the Tags dialog is Sessions' own; the event keeps this module from calling into it while both are loading)
   ...(el.dataset.tags ? [{ label: 'Tags…', testid: 'project-tags', run: () => document.dispatchEvent(new CustomEvent('hm:edit-tags', { detail: { kind: 'project', key: el.dataset.key, name: el.dataset.name, tags: el.dataset.tags } })) }] : []),
-  { label: 'Reset name', danger: true, run: () => mutate(() => call('project_alias', { key: el.dataset.key }), 'Reset') },
+  { label: 'Reset name', danger: true, run: () => mutate(async () => { await call('project_alias', { key: el.dataset.key }); pj.fetched = ''; }, 'Reset') },
 ]));
-function projectDialog(key, name, mode) {
+action('project-merge', (el) => projectDialog(el.dataset.key, el.dataset.name, 'merge'));
+async function projectDialog(key, name, mode) {
+  // every project it can go into, those of the same name first; the one repository of that name is chosen already
+  let into = '';
+  if (mode === 'merge') {
+    const all = (await call('projects', { days: null }).catch(() => [])).filter((p) => p.key !== key && p.key !== '(no folder)');
+    const twin = twinOf({ key, name }, all), same = (p) => p.name.toLowerCase() === name.toLowerCase();
+    all.sort((a, b) => same(b) - same(a) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+    into = `<select id="pj-v" data-testid="merge-into"><option value="">Choose a project</option>${all.map((p) => `<option value="${esc(p.key)}" ${twin && twin.key === p.key ? 'selected' : ''}>${esc(p.name === p.key ? p.key : `${p.name} (${p.key})`)}</option>`).join('')}</select><span class="a-hint">Its sessions on every computer are listed under that project. Your other computers follow when they sync.</span>`;
+  }
   openDialog(`${dlgHead(mode === 'rename' ? 'Rename project' : 'Merge project')}
     <dl class="facts-grid"><dt>Project</dt><dd>${esc(name)} <span class="mono muted">${esc(key)}</span></dd></dl>
-    <div class="form-field"><label for="pj-v">${mode === 'rename' ? 'New name' : 'Merge into key'}</label><input id="pj-v" value="${mode === 'rename' ? esc(name) : ''}">${mode === 'merge' ? '<span class="a-hint">The key of the project to merge into, as shown under its name.</span>' : ''}</div>
+    <div class="form-field"><label for="pj-v">${mode === 'rename' ? 'New name' : 'Merge into'}</label>${into || `<input id="pj-v" value="${esc(name)}">`}</div>
     <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="pj-ok">Save</button></span></div>`, { size: 'sm', label: mode === 'rename' ? 'Rename project' : 'Merge project' });
   document.getElementById('pj-ok').onclick = async () => {
     const v = document.getElementById('pj-v').value.trim();
-    if (await attempt(() => call('project_alias', mode === 'rename' ? { key, name: v } : { key, merge_into: v }), 'Saved')) { closeDialog(); changed(); }
+    if (!v) return document.getElementById('pj-v').focus();
+    if (await attempt(() => call('project_alias', mode === 'rename' ? { key, name: v } : { key, merge_into: v }), 'Saved')) { closeDialog(); pj.fetched = ''; changed(); }
   };
 }
 

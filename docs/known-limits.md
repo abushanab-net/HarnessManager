@@ -28,6 +28,7 @@ issue with the label `known-limit`.
 | KL-18 | Account sync | Removing a secret value from a shared MCP server does not remove it on your other computers | Fixable | [#19](https://github.com/abushanab-net/HarnessManager/issues/19) |
 | KL-19 | Account sync | A computer without key sync cannot read the account offer of one that has it | By design; workaround | — |
 | KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
+| KL-29 | Sessions | A computer on an older version keeps listing sessions under their former project | Workaround | — |
 | KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
 | KL-22 | Messages | A message for another computer that is not connected directly takes up to a minute, while both apps run | Workaround | — |
 | KL-23 | Messages | A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn | Fixable; workaround | — |
@@ -89,6 +90,14 @@ lives in its own repository, does not read them yet.
 **What happens.** Links you set by hand (Move under a session…, Detach) travel to your other computers as their own
 journal entries. A computer that runs an older version does not know that entry, and reads no further in that
 computer's journal until it is updated.
+
+**Workaround today.** Update Harness Manager on every computer that syncs.
+
+### KL-29. A computer on an older version keeps listing sessions under their former project
+
+**What happens.** Project merges, and a session's move to another project, reach your other computers. A computer on
+version 1.26.0 or older ignores both: it lists a session under its new project only after the session's next message.
+Sessions that such a computer filed under a deleted worktree's folder stay there until it is updated.
 
 **Workaround today.** Update Harness Manager on every computer that syncs.
 
