@@ -111,6 +111,17 @@ pub(crate) fn read_sidecar(ctx: &Ctx, path: &Path) -> Option<Value> {
     serde_json::from_slice(&opened).ok()
 }
 
+/// A copy already at `out` may be written over only by the same session gone on: its log begins with all the copy
+/// holds. Any other file of the same id would take the place of a session whose own file is gone.
+fn may_replace(ctx: &Ctx, out: &Path, plain: &[u8], source: &str) -> bool {
+    if !out.exists() { return true; }
+    match open_copy(ctx, out) {
+        Ok((held, _)) => plain.starts_with(&held),
+        // half written by a run that stopped: only this same file, still here, was being copied
+        Err(_) => read_sidecar(ctx, &sidecar(out)).is_none_or(|v| v["original"].as_str() == Some(source)),
+    }
+}
+
 fn archive_one(ctx: &Ctx, s: &SessionMeta, roots: &[PathBuf]) -> Result<i64> {
     let src = PathBuf::from(&s.source_path);
     let before = stamp(&src).context("the session file is gone")?;
@@ -127,6 +138,7 @@ fn archive_one(ctx: &Ctx, s: &SessionMeta, roots: &[PathBuf]) -> Result<i64> {
     meta.archived = true;
     meta.open = false;
     meta.open_elsewhere = false;
+    if let Some(root) = roots.iter().find(|r| !may_replace(ctx, &r.join(&rel), &plain, &s.source_path)) { bail!("another session with this id is archived at {}", root.join(&rel).display()); }
     let mut first: Option<PathBuf> = None;
     for root in roots {
         let out = root.join(&rel);
@@ -183,7 +195,11 @@ fn due(ctx: &Ctx, days: u32) -> Result<Vec<SessionMeta>> {
         recent.sort_by_key(|s| std::cmp::Reverse(s.last_active_at));
         let open: Vec<String> = running.iter().filter_map(|r| r.session_id.clone())
             .chain(recent.iter().take(running.iter().filter(|r| r.session_id.is_none()).count()).map(|s| s.id.clone())).collect();
+        // two files of one id: the archive names a session by its id, so both stay where they are
+        let mut files: std::collections::HashMap<String, usize> = Default::default();
+        for s in &list { *files.entry(s.id.clone()).or_default() += 1; }
         for mut s in list {
+            if files.get(&s.id).is_some_and(|n| *n > 1) { continue; }
             if (s.last_active_at >= cutoff && !large(&s)) || s.id.is_empty() || open.contains(&s.id) || elsewhere.contains(&s.id) { continue; }
             let info = res.resolve(&s.cwd);
             s.project_key = info.key;
@@ -489,6 +505,41 @@ mod tests {
         let cwd = t.join("app");
         std::fs::create_dir_all(&cwd).unwrap();
         (ctx, cwd)
+    }
+
+    #[test]
+    fn two_files_of_one_session_id_never_share_a_copy_and_a_session_gone_on_replaces_its_own() {
+        let t = tempfile::tempdir().unwrap();
+        let mut ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        ctx.settings.archive_dir = t.path().join("arch").display().to_string();
+        let mut reg = ctx.registry().unwrap();
+        reg.add_profile(profile("claude-main", "claude")).unwrap();
+        ctx.save_registry(&reg).unwrap();
+        // two folders of one name, as two worktrees are, each with a file of the same id
+        let (one, two) = (t.path().join("a").join("app"), t.path().join("b").join("app"));
+        for d in [&one, &two] { std::fs::create_dir_all(d).unwrap(); }
+        let f1 = claude_session(&ctx, "same", &one, "2026-01-10T10:00:00.000Z");
+        let f2 = claude_session(&ctx, "same", &two, "2026-01-11T10:00:00.000Z");
+        let text1 = std::fs::read(&f1).unwrap();
+        assert_eq!(run(&ctx, 30).unwrap()["archived"], 0, "both stay while there are two");
+        assert!(f1.exists() && f2.exists());
+        // another appears in a third folder after the first was archived: its copy would take the first one's place
+        std::fs::remove_file(&f2).unwrap();
+        assert_eq!(run(&ctx, 30).unwrap()["archived"], 1);
+        let three = t.path().join("c").join("app");
+        std::fs::create_dir_all(&three).unwrap();
+        let f3 = claude_session(&ctx, "same", &three, "2026-01-11T10:00:00.000Z");
+        let r = run(&ctx, 30).unwrap();
+        assert_eq!((r["archived"].as_i64(), r["failed"].as_i64()), (Some(0), Some(1)), "{r}");
+        assert!(f3.exists(), "it stays where it is");
+        let copy = t.path().join("arch").join("app").join("2026-01").join("claude-claude-main-same.jsonl.zst");
+        assert_eq!(open_copy(&ctx, &copy).unwrap().0, text1, "the first copy is untouched");
+        // the first session itself, restored and gone on, is archived over its older copy
+        std::fs::remove_file(&f3).unwrap();
+        let on = [&text1[..], b"{\"type\":\"user\"}\n"].concat();
+        std::fs::write(&f1, &on).unwrap();
+        assert_eq!(run(&ctx, 30).unwrap()["archived"], 1);
+        assert_eq!(open_copy(&ctx, &copy).unwrap().0, on);
     }
 
     #[test]
