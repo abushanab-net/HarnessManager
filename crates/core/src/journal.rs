@@ -84,6 +84,16 @@ pub fn record_at(c: &Connection, ts: i64, op: &str, key: &str, data: &Value) -> 
     Ok(())
 }
 
+/// A session's record, unless the last thing the journal said of that session is this very record: the index can be
+/// made again, and every session of it is new to it then, but not to the other computers. A removal said since
+/// counts: they dropped the session, so it is said again.
+pub(crate) fn record_session(c: &Connection, key: &str, m: &SessionMeta) -> Result<()> {
+    let data = serde_json::to_value(m)?;
+    let last: Option<(String, String)> = c.query_row("select op, data from outbox where (op = 'session' and key = ?1) or (op = 'tombstone' and key = 'session/' || ?1) order by seq desc limit 1", [key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    if last.is_some_and(|(op, was)| op == "session" && serde_json::from_str::<Value>(&was).is_ok_and(|was| was == data)) { return Ok(()); }
+    Ok(record(c, "session", key, &data)?)
+}
+
 /// Everything this computer has that its outbox does not, in one transaction: once when sync is turned on,
 /// and again should the outbox be found empty beside a full usage table. Returns how many entries were added.
 pub fn backfill(ctx: &Ctx) -> Result<usize> { record_missing(ctx, true) }
@@ -132,11 +142,13 @@ fn record_missing(ctx: &Ctx, quota: bool) -> Result<usize> {
     Ok(n)
 }
 
+/// Whether the outbox is empty beside usage of this computer. Its own rows: merged ones must not trigger a backfill
+/// (which would journal merged tags as ours). Each looks for one row: a count read every entry, at every round.
+const LOST_OUTBOX: &str = "select not exists(select 1 from outbox) and exists(select 1 from usage where device = ?)";
+
 fn backfill_if_needed(ctx: &Ctx) -> Result<()> {
     let done = ctx.db.kv_get("journal:backfilled")?.as_deref() == Some("1");
-    // this computer's own rows: merged ones must not trigger a backfill (which would journal merged tags as ours)
-    let (outbox, usage): (i64, i64) = ctx.db.with(|c| Ok(c.query_row("select (select count(*) from outbox), (select count(*) from usage where device = ?)", [&ctx.db.device], |r| Ok((r.get(0)?, r.get(1)?)))?))?;
-    if !done || (outbox == 0 && usage > 0) { backfill(ctx)?; }
+    if !done || ctx.db.read(|c| Ok(c.query_row(LOST_OUTBOX, [&ctx.db.device], |r| r.get::<_, bool>(0))?))? { backfill(ctx)?; }
     Ok(())
 }
 
@@ -599,38 +611,42 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
 /// a backfill for the next round.
 pub fn configure(data: &Path, home: &Path, a: &Value) -> Result<Ctx> {
     let mut ctx = Ctx::open_at(data, home)?;
-    let before = on(&ctx);
-    let s = &mut ctx.settings;
-    if let Some(n) = a["device_name"].as_str() {
-        let n = n.trim();
-        if n.is_empty() || n.chars().count() > 60 { bail!("give this computer a name of up to 60 characters"); }
-        s.device_name = n.into();
-    }
-    if let Some(f) = a["sync_folder"].as_str() { s.sync_folder = f.trim().trim_end_matches(['/', '\\']).into(); }
-    if let Some(u) = a["hub_url"].as_str() { s.hub_url = if u.trim().is_empty() { String::new() } else { crate::sync::hub::normalize_url(u)? }; }
-    if let Some(m) = a["sync_mode"].as_str() {
-        match m {
-            "off" | "folder" | "hub" => s.sync_mode = m.into(),
-            _ => bail!("the mode is off, folder or hub"),
+    let mut before = false;
+    crate::ctx::change_settings(data, |s| {
+        before = s.sync_mode != "off" || s.direct_connection;
+        if let Some(n) = a["device_name"].as_str() {
+            let n = n.trim();
+            if n.is_empty() || n.chars().count() > 60 { bail!("give this computer a name of up to 60 characters"); }
+            s.device_name = n.into();
         }
-    }
-    if let Some(b) = a["sync_transcripts"].as_bool() { s.sync_transcripts = b; }
-    if let Some(b) = a["sync_presence"].as_bool() { s.sync_presence = b; }
-    if let Some(b) = a["direct_connection"].as_bool() { s.direct_connection = b; }
-    if let Some(b) = a["messages_from_computers"].as_bool() { s.messages_from_computers = b; }
-    if let Some(b) = a["phones_via_hub"].as_bool() { s.phones_via_hub = b; }
-    if let Some(b) = a["sync_keys"].as_bool() { s.sync_keys = b; }
-    if let Some(p) = a["listen_port"].as_i64() {
-        if !(0..=65535).contains(&p) { bail!("the port is a number up to 65535, or 0 to pick one"); }
-        s.listen_port = p as u16;
-    }
-    if s.sync_mode == "folder" {
-        let p = Path::new(&s.sync_folder);
-        if s.sync_folder.is_empty() || !p.is_absolute() || !p.is_dir() { bail!("choose an existing folder (its full path) to sync through"); }
-    }
-    if s.sync_mode == "hub" && (s.hub_url.is_empty() || crate::sync::hub::token(&ctx).is_none()) { bail!("join a hub first: Join with a code… on the hub card"); }
-    if ctx.settings.sync_keys && !crate::sync::vault::has_key(&ctx) { bail!("key sync needs the vault key: turn it on with `hrm computers keys on`"); }
-    ctx.save_settings()?;
+        if let Some(f) = a["sync_folder"].as_str() { s.sync_folder = f.trim().trim_end_matches(['/', '\\']).into(); }
+        if let Some(u) = a["hub_url"].as_str() { s.hub_url = if u.trim().is_empty() { String::new() } else { crate::sync::hub::normalize_url(u)? }; }
+        if let Some(m) = a["sync_mode"].as_str() {
+            match m {
+                "off" | "folder" | "hub" => s.sync_mode = m.into(),
+                _ => bail!("the mode is off, folder or hub"),
+            }
+        }
+        if let Some(b) = a["sync_transcripts"].as_bool() { s.sync_transcripts = b; }
+        if let Some(b) = a["sync_presence"].as_bool() { s.sync_presence = b; }
+        if let Some(b) = a["direct_connection"].as_bool() { s.direct_connection = b; }
+        if let Some(b) = a["messages_from_computers"].as_bool() { s.messages_from_computers = b; }
+        if let Some(b) = a["phones_via_hub"].as_bool() { s.phones_via_hub = b; }
+        if let Some(b) = a["sync_keys"].as_bool() { s.sync_keys = b; }
+        if let Some(p) = a["listen_port"].as_i64() {
+            if !(0..=65535).contains(&p) { bail!("the port is a number up to 65535, or 0 to pick one"); }
+            s.listen_port = p as u16;
+        }
+        if s.sync_mode == "folder" {
+            let p = Path::new(&s.sync_folder);
+            if s.sync_folder.is_empty() || !p.is_absolute() || !p.is_dir() { bail!("choose an existing folder (its full path) to sync through"); }
+        }
+        // the hub's token and the vault's key are looked up for the settings as they will be
+        ctx.settings = s.clone();
+        if s.sync_mode == "hub" && (s.hub_url.is_empty() || crate::sync::hub::token(&ctx).is_none()) { bail!("join a hub first: Join with a code… on the hub card"); }
+        if s.sync_keys && !crate::sync::vault::has_key(&ctx) { bail!("key sync needs the vault key: turn it on with `hrm computers keys on`"); }
+        Ok(())
+    })?;
     if on(&ctx) != before { ctx.db.kv_set("journal:backfilled", "0")?; }
     Ctx::open_at(data, home)
 }
@@ -723,6 +739,63 @@ mod tests {
         assert_eq!(count(&b, "select count(*) from usage"), 2);
         assert_eq!(count(&b, "select count(*) from quota_hist"), 1);
         assert_eq!(count(&b, "select count(*) from cursors2"), 1);
+    }
+
+    #[test]
+    fn a_session_the_journal_already_holds_as_it_is_is_not_written_again() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
+        let _k = keys(&[&a, &b]);
+        let m = |at: i64| SessionMeta { harness: "claude".into(), profile: "work".into(), id: "s1".into(), title: "fix".into(), source_path: "C:\\p\\s1.jsonl".into(), last_active_at: at, project_key: "k".into(), ..Default::default() };
+        let entries = || count(&a, "select count(*) from outbox where op = 'session'");
+        a.db.journal_sessions(&[m(5)]).unwrap();
+        round(&a).unwrap();
+        // the index was made again (an update does that): the row is new here, and says nothing new to the others
+        let reread = || a.db.with(|c| Ok(c.execute("delete from sessions", [])?)).unwrap();
+        reread();
+        a.db.journal_sessions(&[m(5)]).unwrap();
+        reread();
+        a.db.journal_session(&m(5)).unwrap();
+        assert_eq!((entries(), count(&a, "select count(*) from sessions")), (1, 1), "in the index, and in the journal once");
+        // one that moved is written, and one the others were told to drop is written though it did not move
+        a.db.journal_sessions(&[m(6)]).unwrap();
+        assert_eq!(entries(), 2);
+        a.db.forget_profile("work").unwrap();
+        round(&a).unwrap();
+        round(&b).unwrap();
+        assert_eq!(count(&b, "select count(*) from sessions"), 0);
+        a.db.journal_sessions(&[m(6)]).unwrap();
+        assert_eq!(entries(), 3);
+        round(&a).unwrap();
+        round(&b).unwrap();
+        assert_eq!(count(&b, "select last_active_at from sessions"), 6, "the account was added again: its session is back");
+    }
+
+    #[test]
+    fn a_round_with_nothing_new_reads_no_whole_index_and_still_finds_what_a_backfill_must_write() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let a = computer(t.path(), "A", &shared);
+        let _k = keys(&[&a]);
+        a.db.insert_usage(&[row("claude:1", 1_000), UsageRow { project: String::new(), ..row("claude:2", 2_000) }], &Prices::new()).unwrap();
+        // another computer's row, in a folder this one never worked in
+        a.db.with(|c| Ok(upsert_usage(c, &UsageRow { project: "D:\\theirs".into(), ..row("claude:3", 3_000) }, "far", None, None)?)).unwrap();
+        let folders = |sql: &str| -> Vec<String> { a.db.read(|c| Ok(c.prepare(sql)?.query_map([&a.db.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)).unwrap() };
+        assert_eq!(folders(folder::FOLDERS_HERE), ["C:\\p"]);
+        let plan: Vec<String> = a.db.read(|c| Ok(c.prepare(&format!("explain query plan {}", folder::FOLDERS_HERE))?.query_map([&a.db.device], |r| r.get(3))?.collect::<rusqlite::Result<_>>()?)).unwrap();
+        assert!(!plan.iter().any(|p| p.split(' ').any(|w| w == "usage")), "the usage of each day, not of every request: {plan:?}");
+        // an outbox found empty beside this computer's usage is filled again; beside another computer's only, it is not
+        backfill_if_needed(&a).unwrap();
+        let n = count(&a, "select count(*) from outbox");
+        a.db.with(|c| Ok(c.execute("delete from outbox", [])?)).unwrap();
+        backfill_if_needed(&a).unwrap();
+        assert_eq!(count(&a, "select count(*) from outbox"), n);
+        a.db.with(|c| Ok(c.execute_batch("delete from outbox; delete from usage where device <> 'far'")?)).unwrap();
+        backfill_if_needed(&a).unwrap();
+        assert_eq!(count(&a, "select count(*) from outbox"), 0);
     }
 
     #[test]

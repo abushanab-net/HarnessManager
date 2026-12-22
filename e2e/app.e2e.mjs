@@ -4754,9 +4754,12 @@ description: Bulk skill ${i}
     write(path.join(devDir, 'journal', file), chunk);
     write(path.join(devDir, 'device.json'), JSON.stringify({ id: dev, name: 'DESK', os: 'windows', app_version: '1.5.0', incarnation: inc, roots: { [key]: cwd }, updated_at: Date.now() }));
     write(path.join(devDir, 'manifest.json'), JSON.stringify({ incarnation: inc, last_seq: 3, chunks: [{ file, from: 1, to: 3, sha256: createHash('sha256').update(chunk).digest('hex'), bytes: Buffer.byteLength(chunk) }] }));
+    // a backup there that does not read: said in the dialog, and the rest is offered all the same
+    write(path.join(sync, 'backups', dev, '2026-01-02 03.04.05 Automatic.zip'), 'half a copy');
     // what the chooser does after the picker: the folder is set, then Welcome back asks
     await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: { sync_mode: 'folder', sync_folder: arguments[0] } })", [sync]);
     await exec("import('./restore.js').then((m) => m.welcomeBack(arguments[0]))", [sync]);
+    await hasText('[data-testid=restore-passed-over]', '2026-01-02 03.04.05 Automatic.zip');
     await hasText('[data-testid=welcome-back]', 'DESK');
     await hasText('[data-testid=restore-computers]', 'DESK · 2 requests · 1 sessions');
     assert.ok(!(await exec("return !!document.querySelector('[data-testid=welcome-adopt]')")), 'no record with this computer\'s name: no adopt');

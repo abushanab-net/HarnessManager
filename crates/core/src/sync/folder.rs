@@ -59,12 +59,16 @@ pub fn read_manifest(dir: &Path) -> Option<Value> { read_json(&dir.join("manifes
 
 pub fn write_manifest(dir: &Path, m: &Value) -> Result<()> { write_atomic(&dir.join("manifest.json"), serde_json::to_string_pretty(m)?.as_bytes()) }
 
+/// The folders this computer worked in, from the usage added up by day: a few thousand rows, where the requests
+/// themselves are over a million, read at every round.
+pub(crate) const FOLDERS_HERE: &str = "select distinct project from usage_day where device = ? and project <> '' order by project";
+
 /// `device.json`: who this computer is, where its projects live (so "resume here" can map them later), and its
 /// key, signed by it so the record stands alone wherever it travels.
 pub fn device_record(ctx: &Ctx) -> Result<Value> {
     let reg = ctx.registry()?;
-    let dirs: Vec<String> = ctx.db.with(|c| {
-        let mut st = c.prepare("select distinct project from usage where device = ? and project <> ''")?;
+    let dirs: Vec<String> = ctx.db.read(|c| {
+        let mut st = c.prepare(FOLDERS_HERE)?;
         let v = st.query_map([&ctx.db.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })?;
