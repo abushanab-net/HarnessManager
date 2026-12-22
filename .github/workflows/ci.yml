@@ -18,8 +18,9 @@ env:
 jobs:
   test:
     # the self-hosted Windows runner (variable RUNNER_WIN); with the variable missing the job fails instead of
-    # moving to a hosted runner. The one exception: a pull request from a fork runs on GitHub's runner, because
-    # code from outside must never run on our machines
+    # moving to a hosted runner. The one exception: a pull request from a fork runs on GitHub's runner. That is a
+    # convenience, not the guard: a pull request runs its own copy of this file and can change the line. What keeps
+    # outside code off our machines is in GitHub's settings (docs/architecture.md, CI and releases)
     runs-on: ${{ (github.event.pull_request.head.repo.fork && 'windows-latest') || vars.RUNNER_WIN }}
     # one at a time on the Windows computer: the push to develop and the release tag arrive together, and two
     # suites side by side made the timed checks (the watcher's two seconds, the first page) run out of time
@@ -62,9 +63,9 @@ jobs:
 
   macos:
     # the app compiles on macOS, and hrm-core and the hub pass their tests there. The self-hosted Mac (variable
-    # RUNNER_MAC_RELEASE), or a failed job when the variable is missing; a fork's pull request runs on GitHub's Mac
-    # for the same reason as the Windows job
-    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-latest') || vars.RUNNER_MAC_RELEASE }}
+    # RUNNER_MAC, or RUNNER_MAC_RELEASE while there is only the one Mac), or a failed job when both are missing; a
+    # fork's pull request runs on GitHub's Mac, as the Windows job does on GitHub's Windows
+    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-latest') || vars.RUNNER_MAC || vars.RUNNER_MAC_RELEASE }}
     timeout-minutes: 30
     # the tests' credential names: under them a test keeps its credentials in a private file, never in this Mac's
     # Keychain (the tests set their own; this covers one that forgets)
