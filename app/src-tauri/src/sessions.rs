@@ -21,10 +21,12 @@ pub fn sessions(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
 
 // with `device` another computer's: its fetched transcript (phase 3)
 pub fn transcript(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
-    Ok(match opt(a, "device").filter(|d| d != &ctx.db.device) {
-        Some(d) => json!(hrm_core::transcripts::remote_transcript(ctx, &d, &s(a, "profile")?, &s(a, "id")?)?),
-        None => json!(service::transcript(ctx, &s(a, "profile")?, &s(a, "id")?)?),
-    })
+    let t = match opt(a, "device").filter(|d| d != &ctx.db.device) {
+        Some(d) => hrm_core::transcripts::remote_transcript(ctx, &d, &s(a, "profile")?, &s(a, "id")?)?,
+        None => service::transcript(ctx, &s(a, "profile")?, &s(a, "id")?)?,
+    };
+    // brief: only that many of the last turns whole, and those from number `from` on; an open session is read again at every change
+    Ok(json!(match a["brief"].as_u64() { Some(n) => t.brief(n as usize, a["from"].as_u64().map(|n| n as usize)), None => t }))
 }
 
 // size and time only: an open session's page polls it and re-reads the transcript when it changes

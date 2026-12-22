@@ -29,7 +29,7 @@ issue with the label `known-limit`.
 | KL-19 | Account sync | A computer without key sync cannot read the account offer of one that has it | By design; workaround | — |
 | KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
 | KL-29 | Sessions | A computer on an older version keeps listing sessions under their former project | Workaround | — |
-| KL-30 | Sync | The journal of a computer that syncs only grows, earlier records of a session included | Fixable | — |
+| KL-30 | Sync | The journal of a computer that syncs keeps each request once more in full | Fixable | — |
 | KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
 | KL-22 | Messages | A message for another computer that is not connected directly takes up to a minute, while both apps run | Workaround | — |
 | KL-23 | Messages | A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn | Fixable; workaround | — |
@@ -102,33 +102,19 @@ Sessions that such a computer filed under a deleted worktree's folder stay there
 
 **Workaround today.** Update Harness Manager on every computer that syncs.
 
-### KL-30. The journal of a computer that syncs only grows, earlier records of a session included
+### KL-30. The journal of a computer that syncs keeps each request once more in full
 
-**What happens.** While sync or the direct connection is on, every change is appended to the `outbox` table of `hm.db`
-and nothing is taken off it. Each request is there once more in full, and a session's whole record is there once for
-every time the session moved, though only the last one counts. On a computer with over a million requests that is
-hundreds of MB. It costs disk space; the sync rounds read only what is new.
+**What happens.** While sync or the direct connection is on, every change is appended to the `outbox` table of `hm.db`.
+A session's earlier records are taken off once a later one is published (`journal::trim`). Each request stays there once
+more in full, and so do the limit readings. On a computer with over a million requests that is hundreds of MB. It costs
+disk space; the sync rounds read only what is new. The space of what is taken off is used again, not given back to the disk.
 
-**Why.** Losing or sending history again is worse than a large file, and three things rely on the outbox being whole:
+**Why.** `journal::publish` cuts the outbox again when this computer's chunk list is lost or a restore starts a new
+incarnation, and `store::mend` when a chunk file is lost. A request exists once, so taking it off could lose it. The
+table `outbox_trimmed` holds the numbers of what `trim` took off, which tells those entries from lost ones: a chunk cut
+again covers their numbers, and no reader, of any version, sees a gap.
 
-- `journal::publish` cuts all of it again when this computer's chunk list is lost or a restore starts a new incarnation.
-- `store::mend` cuts a lost chunk file again only when the outbox still holds every sequence number of its range;
-  otherwise the chunk leaves the list, with the usage rows that were in it.
-- A reader of any version takes a list that starts past its cursor as entries missing, and says so on the computer's card.
-
-**Fix.** Take off an entry only when all of these hold: it is a `session`, `tag`, `link` or `transcript` entry; a later
-entry of the same kind and key, or a `tombstone` for it, exists; and both are in published chunks. Never `usage`, which
-exists once per request, nor `quota`, where each entry is a reading of its own and not a newer version of the last. Before that:
-
-1. A chunk cut from an outbox with holes keeps the `from` and `to` of the full range, so no reader sees a gap: `publish`
-   starts each chunk just after the one before it, not at its first entry.
-2. `mend` tells a trimmed entry from a lost one: the trim keeps the ranges it took from (a small table), and `cut` checks
-   its count against them.
-3. The trim runs under the publish lock, a few thousand entries at a time, and never while the lock is not held.
-4. Tests for: a fresh reader through the folder, a relay and the hub, a reader half way through a trimmed range, a lost chunk
-   list, a lost chunk file, a restore with a new incarnation, `record_missing` adding nothing, and a 1.27.0 reader.
-
-The file itself shrinks only with a `vacuum`, which locks the database for as long as it takes to write it anew.
+**Fix.** Cut the requests again from the `usage` table, which holds the same values, and keep only their keys in the outbox.
 
 ## Usage
 

@@ -1618,6 +1618,8 @@ try {
         chips: [...document.querySelectorAll('[data-testid=tool-filter] [data-act=acct-tool]')].map((a) => a.textContent.trim().replace(/ \\d+$/, '')),
         icons: [...document.querySelectorAll('[data-testid=tool-filter] [data-act=acct-tool] img.ticon, .tool-group-header img.ticon')].map((i) => i.getAttribute('src')),
       };`);
+    // GitHub Copilot is found where this computer has it, outside the test's own home: it counts for nothing here
+    d.groups = d.groups.filter((x) => x !== 'GitHub Copilot'); d.chips = d.chips.filter((x) => x !== 'GitHub Copilot'); d.icons = d.icons.filter((x) => !x.includes('copilot'));
     assert.deepEqual(d.groups, ['Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi'], 'accounts grouped by tool, one card each');
     assert.deepEqual(d.chips, ['All', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi'], 'a chip for each tool, with its count');
     const svgs = ['claude', 'codex', 'opencode', 'agy', 'pi', 'omp'].map((t) => `icons/${t}.svg`);
@@ -4269,11 +4271,8 @@ description: Bulk skill ${i}
     await hasText('[data-testid=session-laptop-s1] .a-when', 'Running on LAPTOP');
     await click('[data-testid=read-laptop-s1]');
     await hasText('[data-testid=pane-primary]', 'Follow');
-    // its log is on the other computer: ⋯ offers no folder to open here
-    await click('[data-testid=pane-menu]');
-    await hasText('.menu', 'Tags…');
-    assert.ok(!(await text('.menu')).includes('Open the log file folder'), 'a path of another computer is not opened here');
-    await page.keyboard.press('Escape');
+    // the pane of another computer's session has no ⋯: its log, name and terminal are there
+    assert.equal(await exec("return document.querySelectorAll('[data-testid=pane-menu]').length"), 0);
     // Projects: the repository both computers have carries two dots; the counts sum both
     await nav('#sessions?list=projects&days=all');
     const card = () => exec("return [...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops'))?.querySelector('[data-testid=pcard-pcs]')?.outerHTML || ''");
@@ -4600,6 +4599,14 @@ description: Bulk skill ${i}
     await withOps(async () => {
       await nav('#session?profile=claude-main&id=long-1&device=dev-b');
       await hasText('[data-testid=earlier-turns]', 'Show 90 earlier turns');
+      // the turns before those come without their replies until they are asked for, here and at every later read
+      const reads = () => exec("return window.__reads");
+      assert.deepEqual((await reads()).at(-1), { brief: 60 });
+      // its log is on the other computer: ⋯ offers no folder to open here
+      await click('[data-testid=session-menu]');
+      await hasText('.menu', 'Tags…');
+      assert.ok(!(await text('.menu')).includes('Open the log file folder'), 'a path of another computer is not opened here');
+      await page.keyboard.press('Escape');
       const asked = () => exec("return [...document.querySelectorAll('#chat .a-msg.you .a-tx')].map((e) => e.textContent)");
       assert.deepEqual([(await asked()).length, (await asked())[0]], [60, 'prompt 90']);
       // a step keeps its number whether the turns before it are drawn or not: the one unfolded stays the one
@@ -4611,10 +4618,12 @@ description: Bulk skill ${i}
       const before = await top();
       await click('[data-testid=earlier-turns]');
       await waitFor(async () => (await asked()).length === 150, 'every turn');
+      assert.deepEqual((await reads()).at(-1), {}, 'all of it is read once the earlier turns are shown');
       assert.ok(!(await page.$('[data-testid=earlier-turns]')), 'the button is gone');
       assert.ok(Math.abs((await top()) - before) < 60, 'the reader stays at the turn they were at: ' + before + ' ' + (await top()));
       assert.deepEqual(await exec("return [...document.querySelectorAll('#chat .a-step.open .a-what')].map((e) => e.textContent)"), ['cmd 149']);
     }, '', `if (op !== 'transcript' || a.id !== 'long-1') return undefined;
+      (window.__reads ||= []).push({ ...(a.brief ? { brief: a.brief } : {}), ...(a.from != null ? { from: a.from } : {}) });
       return { meta: { harness: 'claude', profile: 'claude-main', id: a.id, title: 'Long', cwd: '', device: a.device, device_name: 'FAR', started_at: 1, last_active_at: 2, tokens: 1, tags: [], resumable: true },
         turns: Array.from({ length: 150 }, (_, i) => ({ prompt: 'prompt ' + i, prompt_at: i + 1, answer_at: i + 1, model: '', steps: [{ kind: 'tool', tool: 'Bash', input: 'cmd ' + i, result: 'ok', status: 'ok', error: '' }], answer: ['done ' + i], answer_pos: [1] })) };`);
     await nav('#home');

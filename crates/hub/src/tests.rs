@@ -623,14 +623,21 @@ async fn a_nested_join_body_is_refused_and_the_hub_goes_on() {
             let inner = format!("{}{v}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
             v = format!("{{\"$serde_json::private::RawValue\":\"{inner}\"}}");
         }
-        for path in ["/v1/join", "/v1/phones/join"] {
-            let r = Client::new().post(format!("{}{path}", hub.url)).header("content-type", "application/json").body(format!("{{\"device\":{v}}}")).send().await.unwrap();
-            assert!(r.status().is_client_error(), "{path}, {layers} layers: {}", r.status());
+        for (path, max) in [("/v1/join", super::JOIN_BODY_MAX), ("/v1/phones/join", super::PHONE_JOIN_BODY_MAX)] {
+            let body = format!("{{\"device\":{v}}}");
+            let long = body.len() > max;
+            match Client::new().post(format!("{}{path}", hub.url)).header("content-type", "application/json").body(body).send().await {
+                Ok(r) => assert!(r.status().is_client_error(), "{path}, {layers} layers: {}", r.status()),
+                // refused by its length alone: the hub may close before all of it is sent
+                Err(e) => assert!(long, "{path}, {layers} layers: {e:?}"),
+            }
         }
         assert_eq!(health(&hub).await, "ok");
     }
-    let r = Client::new().post(format!("{}/v1/join", hub.url)).header("content-type", "application/json").body(vec![b' '; super::JOIN_BODY_MAX + 1]).send().await.unwrap();
-    assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    if let Ok(r) = Client::new().post(format!("{}/v1/join", hub.url)).header("content-type", "application/json").body(vec![b' '; super::JOIN_BODY_MAX + 1]).send().await {
+        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    assert_eq!(health(&hub).await, "ok");
 }
 
 /// F06: a token the hub does not know is refused on the headers alone, and a removed computer half way through an
