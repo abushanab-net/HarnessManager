@@ -155,7 +155,7 @@ you are on. The **?** button replays the page's tour.
   **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
   Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
   each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). A session of
-  another tool takes no message yet, and one sent to it is refused at once. Sessions Harness Manager starts also get its
+  another tool takes no message yet, and one sent to it is refused at once. `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours. Sessions Harness Manager starts also get its
   `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
   unless `hrm settings messages_any_session true`, and at most 30 messages an hour from one session), `inbox` and
   `report`. A message always reads as coming

@@ -931,8 +931,8 @@ fn real_main(cli: Cli) -> Result<i32> {
             }
         }
         Cmd::Tell { session, text, j } => {
-            let a = hrm_core::mail::resolve(&ctx, &session)?;
-            let m = hrm_core::mail::send(&ctx, &a, &text, &hrm_core::mail::Sender::you())?;
+            // in the shell of a session Harness Manager runs, it is that session's message
+            let m = hrm_core::mail::mcp::tell(&ctx, std::env::var(hrm_core::hooks::RUN_VAR).ok().as_deref(), &session, &text)?;
             if j.json { return print_json(&m).map(|_| 0); }
             println!("{} {}{}{}", m.id, m.state, if m.route.is_empty() { String::new() } else { format!(" ({})", m.route) }, if m.note.is_empty() { String::new() } else { format!(": {}", m.note) });
             if m.state == "failed" { return Ok(1); }
