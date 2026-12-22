@@ -19,7 +19,7 @@ records (names, ids, public keys, project roots), sizes and times.
 8. On every other computer: Invite a computer… on a joined one gives a six-digit code good for ten minutes;
    join with it (`hrm hub join https://hub.example.com --code 123456`).
 9. Updates: `docker compose pull && docker compose up -d`.
-10. Backup: the volume `hub-data` (`/data`: `hub.db` and `blobs/`). Losing it loses nothing the computers do
+10. Backup: the volume `hub-data` (`/data`: `hub.db` with its `-wal` file, and `blobs/`). Losing it loses nothing the computers do
     not have; they push again.
 
 ## What runs
@@ -32,6 +32,11 @@ records (names, ids, public keys, project roots), sizes and times.
 
 Tokens are per computer, minted at join and stored hashed; the admin token only joins and forgets
 computers. `DELETE /v1/devices/<id>` with the admin token forgets a computer that was lost.
+
+The hub reads nothing but a join from a sender whose token it does not know, and a join is small. Wrong join codes
+are counted per address (10 a minute, 60 from everyone together). The address is the last one in `X-Forwarded-For`,
+believed only when the connection comes from a private address, as it does from the proxy. An admin token of 32
+characters or more is never held up by them; a shorter one still works, with a warning in the log and limited guesses.
 
 ## Build the image yourself
 
