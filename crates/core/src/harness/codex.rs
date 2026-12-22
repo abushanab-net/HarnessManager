@@ -258,48 +258,30 @@ impl Harness for Codex {
         let prices = crate::pricing::load(ctx);
         let files = self.rollouts(ctx, p);
         let cursors = ctx.db.cursors_for(&p.name)?;
-        type Read = Option<(Vec<UsageRow>, Option<Quota>, Option<crate::harness::parse::NewCursor>, (String, i64, u64))>;
+        type Read = Option<(Vec<UsageRow>, Option<Quota>, crate::harness::parse::NewCursor)>;
         each_file_parallel_sig(&files, |f, mtime, len| -> Result<Read> {
             let key = f.display().to_string();
-            let compressed = f.extension().map(|e| e == "zst").unwrap_or(false);
-            // a plain rollout that grew is read from where the last import stopped, with its first line (the
-            // session_meta) read again so the session id and folder are known; a compressed one, archived and
-            // never growing, is read whole when its size or time changed
-            let (text, cursor) = if compressed {
-                if let Some((_, m, l, _)) = cursors.get(&key) { if *m == mtime && *l == len as i64 { return Ok(None); } }
-                (read_text(f)?, None)
-            } else {
-                let mut tail = String::new();
-                let Some(cur) = for_new_lines_sig(&p.name, f, mtime, len, cursors.get(&key).cloned(), |line| { tail.push_str(line); tail.push('\n'); })? else { return Ok(None) };
-                let mut buf = String::new();
-                {
-                    use std::io::BufRead;
-                    let mut first = String::new();
-                    if std::io::BufReader::new(std::fs::File::open(f)?).read_line(&mut first).is_ok() { buf.push_str(&first); if !first.ends_with('\n') { buf.push('\n'); } }
-                }
-                buf.push_str(&tail);
-                (buf, Some(cur))
-            };
+            if let Some((_, m, l, _)) = cursors.get(&key) { if *m == mtime && *l == len as i64 { return Ok(None); } }
             let mut rows = vec![];
             let (mut model, mut cwd, mut sid) = (String::new(), String::new(), String::new());
             // reply timing: a request starts at the user's message or a tool's output; its first item done is the first reply
             let (mut start, mut first): (Option<i64>, Option<i64>) = (None, None);
             let mut limits: Option<Quota> = None;
-            for line in text.lines() {
+            let mut read = |line: &str| {
                 // the last reading of these lines, as the limits read took the last of a file
                 if let Some(q) = limits_of(line) { limits = Some(q); }
                 if line.contains("\"type\":\"response_item\"") && (line.contains("\"role\":\"user\"") || line.contains("\"type\":\"function_call_output\"")) {
                     start = line_ts(line);
                     first = None;
-                    continue;
+                    return;
                 }
                 if line.contains("\"type\":\"item_completed\"") {
                     if start.is_some() && first.is_none() { first = line_ts(line); }
-                    continue;
+                    return;
                 }
                 // most of a rollout is tool output and messages: only these three kinds of line are parsed
-                if !(line.contains("\"token_usage_record\"") || line.contains("\"turn_context\"") || line.contains("\"session_meta\"")) { continue; }
-                let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+                if !(line.contains("\"token_usage_record\"") || line.contains("\"turn_context\"") || line.contains("\"session_meta\"")) { return; }
+                let Ok(v) = serde_json::from_str::<Value>(line) else { return };
                 let pl = &v["payload"];
                 match v["type"].as_str().unwrap_or("") {
                     "session_meta" => {
@@ -309,7 +291,7 @@ impl Harness for Codex {
                     "turn_context" => if let Some(m) = pl["model"].as_str() { model = m.into() },
                     "token_usage_record" => {
                         let u = &pl["usage"];
-                        let Some(id) = pl["response_id"].as_str() else { continue };
+                        let Some(id) = pl["response_id"].as_str() else { return };
                         let cached = u["cached_input_tokens"].as_i64().unwrap_or(0);
                         let ts = ts_ms(v["timestamp"].as_str().unwrap_or(""));
                         let (ttft_ms, gen_ms) = match (start, first) {
@@ -335,21 +317,26 @@ impl Harness for Codex {
                     }
                     _ => {}
                 }
-            }
+            };
+            // a rollout that grew is read from where the last import stopped, with its first line (the session_meta)
+            // read again so the session id and folder are known; a compressed one, archived and never growing, is read
+            // whole when its size or time changed. A line at a time: some are larger than 100 MB
+            if let Some(l) = crate::harness::parse::first_line(f) { read(&l); }
+            let Some(cursor) = for_new_lines_sig(&p.name, f, mtime, len, cursors.get(&key).cloned(), read)? else { return Ok(None) };
             // new lines that began mid-turn carry no turn_context: the session's last stored model stands in
             if !sid.is_empty() && rows.iter().any(|r| r.model == "codex") {
                 let last: Option<String> = ctx.db.with(|c| Ok(c.query_row("select model from usage where session_id = ? order by ts desc limit 1", [&sid], |r| r.get(0)).optional()?))?;
                 if let Some(m) = last { for r in rows.iter_mut().filter(|r| r.model == "codex") { r.model = m.clone(); } }
             }
-            Ok(Some((rows, limits, cursor, (key, mtime, len))))
+            Ok(Some((rows, limits, cursor)))
         }, |r| {
             match r {
                 // rows first, then the cursor: an interrupted import reads this file again
-                Ok(Some((rows, limits, cursor, (key, mtime, len)))) => {
+                Ok(Some((rows, limits, cursor))) => {
                     stored += ctx.db.insert_usage(&rows, &prices)?;
                     // the account's reading is the newest by Codex's own time, whichever file it came from
                     if let Some(q) = limits { ctx.db.put_quota_if_newer(&p.name, &q)?; }
-                    match cursor { Some(c) => c.save(ctx)?, None => ctx.db.set_cursor(&key, &p.name, len as i64, mtime, len as i64, "")? }
+                    cursor.save(ctx)?;
                 }
                 Ok(None) => {}
                 Err(e) => crate::log::warn(&format!("usage import for {}: {e:#}", p.name)),
@@ -603,6 +590,37 @@ fn exit_code(raw: &str) -> Option<i64> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn a_grown_rollout_is_read_from_where_it_stopped_with_its_first_line_again() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        let p = Profile { name: "cx".into(), label: None, harness: "codex".into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
+        let f = ctx.home.join(".codex").join("sessions").join("2026").join("11").join("01").join("rollout-2026-11-01T10-00-00-s1.jsonl");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let reply = |id: &str| serde_json::json!({"type": "token_usage_record", "timestamp": "2026-11-01T10:00:05.000Z", "payload": {"response_id": id, "usage": {"input_tokens": 10, "output_tokens": 5}}}).to_string();
+        let meta = serde_json::json!({"type": "session_meta", "timestamp": "2026-11-01T10:00:00.000Z", "payload": {"id": "s1", "cwd": "C:/work"}}).to_string();
+        let ctx_line = serde_json::json!({"type": "turn_context", "payload": {"model": "gpt-x"}}).to_string();
+        // CRLF line ends, a line that is not UTF-8, and a last line still being written
+        let mut bytes = format!("{meta}\r\n{ctx_line}\n").into_bytes();
+        bytes.extend_from_slice(b"\xff\xfe not text\n");
+        bytes.extend_from_slice(format!("{}\n{}", reply("r1"), &reply("r2")[..40]).as_bytes());
+        std::fs::write(&f, &bytes).unwrap();
+        assert_eq!(Codex.import_usage(&ctx, &p).unwrap(), 1, "the half-written line waits");
+        assert_eq!(Codex.import_usage(&ctx, &p).unwrap(), 0, "nothing new");
+        bytes.truncate(bytes.len() - 40);
+        bytes.extend_from_slice(format!("{}\n", reply("r2")).as_bytes());
+        std::fs::write(&f, &bytes).unwrap();
+        assert_eq!(Codex.import_usage(&ctx, &p).unwrap(), 1);
+        let rows: Vec<(String, String, String)> = ctx.db.with(|c| Ok(c.prepare("select session_id, project, model from usage order by request_id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)).unwrap();
+        let row = ("s1".to_string(), "C:/work".to_string(), "gpt-x".to_string());
+        assert_eq!(rows, vec![row.clone(), row], "the new reply has the session, folder and model of the lines read before");
+    }
 }
 
 #[cfg(test)]
