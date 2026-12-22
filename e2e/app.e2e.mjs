@@ -4240,6 +4240,11 @@ description: Bulk skill ${i}
     await hasText('[data-testid=session-laptop-s1] .a-when', 'Running on LAPTOP');
     await click('[data-testid=read-laptop-s1]');
     await hasText('[data-testid=pane-primary]', 'Follow');
+    // its log is on the other computer: ⋯ offers no folder to open here
+    await click('[data-testid=pane-menu]');
+    await hasText('.menu', 'Tags…');
+    assert.ok(!(await text('.menu')).includes('Open the log file folder'), 'a path of another computer is not opened here');
+    await page.keyboard.press('Escape');
     // Projects: the repository both computers have carries two dots; the counts sum both
     await nav('#sessions?list=projects&days=all');
     const card = () => exec("return [...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops'))?.querySelector('[data-testid=pcard-pcs]')?.outerHTML || ''");
