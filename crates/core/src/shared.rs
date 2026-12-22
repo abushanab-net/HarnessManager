@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::util::write_atomic;
+use crate::util::{write_atomic, write_atomic_config, write_atomic_private};
 
 /// Folders linked to the main profile. `projects/` is deliberately not linked, so usage stays per account.
 pub const LINKED: &[&str] = &["skills", "commands", "agents", "plugins", "rules", "output-styles"];
@@ -99,7 +99,8 @@ pub fn sync_claude(main_home: &Path, main_json: &Path, prof: &Path) -> Result<()
     // CLAUDE.md: one import line, unless the profile wrote its own
     let main_md = main_home.join("CLAUDE.md");
     let own_md = prof.join("CLAUDE.md");
-    if main_md.exists() {
+    // (a link to the main file follows it already, and writing the import through it would replace the main text)
+    if main_md.exists() && !(cfg!(unix) && is_link(&own_md)) {
         let import = format!("@{}\n", main_md.display());
         let own = std::fs::read_to_string(&own_md);
         let main_text = std::fs::read_to_string(&main_md).unwrap_or_default();
@@ -118,6 +119,9 @@ pub fn sync_claude(main_home: &Path, main_json: &Path, prof: &Path) -> Result<()
     // settings.json: per-key three-way merge; keys the profile changed itself win
     let main_settings = read_obj(&main_home.join("settings.json"))?.map(|m| strip(&m)).unwrap_or_default();
     let own_path = prof.join("settings.json");
+    // the account's settings are a link to the main ones: they follow by themselves, and what is taken out for an
+    // account must not be taken out of the main file through it
+    let own_linked = cfg!(unix) && is_link(&own_path) && std::fs::canonicalize(&own_path).ok() == std::fs::canonicalize(main_home.join("settings.json")).ok();
     let own_sig = crate::util::file_sig(&own_path);
     let mut own = read_obj(&own_path)?.unwrap_or_default();
     let mut keys: Vec<String> = main_settings.keys().cloned().collect();
@@ -135,14 +139,14 @@ pub fn sync_claude(main_home: &Path, main_json: &Path, prof: &Path) -> Result<()
             None => { if own.remove(&k).is_some() { changed = true; } }
         }
     }
-    let unchanged_since_read = crate::util::file_sig(&own_path) == own_sig;
+    let unchanged_since_read = !own_linked && crate::util::file_sig(&own_path) == own_sig;
     if (changed || !own_path.exists() && !own.is_empty()) && unchanged_since_read {
-        write_atomic(&own_path, serde_json::to_string_pretty(&Value::Object(own))?.as_bytes())?;
+        write_atomic_config(&own_path, serde_json::to_string_pretty(&Value::Object(own))?.as_bytes())?;
     }
     if unchanged_since_read {
         state.settings = main_settings;
         // #100: saved now, so a failure in the MCP part below cannot leave these keys unsynced for good
-        write_atomic(&state_path, serde_json::to_string_pretty(&state)?.as_bytes())?;
+        write_atomic_private(&state_path, serde_json::to_string_pretty(&state)?.as_bytes())?;
     }
 
     // MCP servers: mirror the main list; remove only names this mirror wrote before
@@ -180,11 +184,11 @@ pub fn sync_claude(main_home: &Path, main_json: &Path, prof: &Path) -> Result<()
     if crate::util::file_sig(&pj_path) != pj_sig { return Ok(()); } // Claude Code wrote it meanwhile: next time
     if servers != before || !pj_path.exists() {
         pj.insert("mcpServers".into(), Value::Object(servers));
-        write_atomic(&pj_path, serde_json::to_string_pretty(&Value::Object(pj))?.as_bytes())?;
+        write_atomic_config(&pj_path, serde_json::to_string_pretty(&Value::Object(pj))?.as_bytes())?;
     }
     state.mcp = written;
     state.mcp_cfg = written_cfg;
-    write_atomic(&state_path, serde_json::to_string_pretty(&state)?.as_bytes())?;
+    write_atomic_private(&state_path, serde_json::to_string_pretty(&state)?.as_bytes())?;
     Ok(())
 }
 
@@ -207,7 +211,7 @@ pub fn approve_claude_key(pj_path: &Path, key: &str) -> Result<()> {
     approved.push(tail);
     pj.insert("customApiKeyResponses".into(), serde_json::json!({"approved": approved, "rejected": rejected}));
     if crate::util::file_sig(pj_path) != sig { return Ok(()); } // Claude Code wrote it meanwhile: next launch
-    write_atomic(pj_path, serde_json::to_string_pretty(&Value::Object(pj))?.as_bytes())
+    write_atomic_config(pj_path, serde_json::to_string_pretty(&Value::Object(pj))?.as_bytes())
 }
 
 /// Replace folders the old PowerShell launcher copied into a profile with links to the main profile.

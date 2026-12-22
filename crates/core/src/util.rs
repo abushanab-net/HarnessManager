@@ -2,15 +2,47 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-/// Write via a temp file in the same folder and rename, so readers never see half a file.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> { write_file(path, bytes, 0o666) }
+/// Write via a temp file in the same folder and rename, so readers never see half a file. On unix a file that is
+/// there keeps its mode, and one that is a symbolic link stays one: the file it leads to is written.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> { write_file(&link_target(path)?, bytes, 0o666, true) }
+
+/// `write_atomic` for a config that can hold a login or an MCP server's secret values: a new one is made for its
+/// owner alone (mode 0600). One that is there keeps the mode its tool or its owner gave it.
+pub fn write_atomic_config(path: &Path, bytes: &[u8]) -> Result<()> { write_file(&link_target(path)?, bytes, 0o600, true) }
 
 /// `write_atomic` for a key or a token kept as a file: on unix the file is its owner's alone (mode 0600) from the
 /// moment it exists. On Windows it is a plain file, under the user's own profile.
-pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> { write_file(path, bytes, 0o600) }
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> { write_file(&link_target(path)?, bytes, 0o600, false) }
 
+// replaces a link: what it led to may be another program's file
 #[cfg(target_os = "linux")]
-pub(crate) fn write_atomic_executable(path: &Path, bytes: &[u8]) -> Result<()> { write_file(path, bytes, 0o755) }
+pub(crate) fn write_atomic_executable(path: &Path, bytes: &[u8]) -> Result<()> { write_file(path, bytes, 0o755, false) }
+
+/// Where a write to `path` belongs: the end of its symbolic links (a dotfiles setup), also when nothing is there yet.
+#[cfg(unix)]
+fn link_target(path: &Path) -> Result<PathBuf> {
+    let mut p = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&p) else { return Ok(p) };
+        p = p.parent().unwrap_or(Path::new("")).join(to); // an absolute target takes the place of the whole path
+    }
+    bail!("{} is a symbolic link that leads back to itself", path.display())
+}
+#[cfg(not(unix))]
+fn link_target(path: &Path) -> Result<PathBuf> { Ok(path.to_path_buf()) }
+
+/// A folder for its owner alone, made when it is not there: on unix its mode is 0700, also when an earlier version
+/// made it for every user to enter. On Windows it is a plain folder, under the user's own profile.
+pub fn private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // a file system without modes, or a folder of another user: it stays as it is
+        if std::fs::metadata(dir).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) { let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)); }
+    }
+    Ok(())
+}
 
 /// A key file an earlier version wrote for every user to read, made its owner's alone; nothing to do on Windows.
 pub fn make_private(path: &Path) {
@@ -20,7 +52,8 @@ pub fn make_private(path: &Path) {
     let _ = path;
 }
 
-fn write_file(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+/// `mode` is a new file's, on unix; with `keep`, a file that is there keeps its own.
+fn write_file(path: &Path, bytes: &[u8], mode: u32, keep: bool) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -32,10 +65,15 @@ fn write_file(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
-    { std::os::unix::fs::OpenOptionsExt::mode(&mut o, mode); }
+    let kept = { use std::os::unix::fs::PermissionsExt; std::fs::metadata(path).ok().filter(|_| keep).map(|m| m.permissions().mode() & 0o777) };
+    #[cfg(unix)]
+    { std::os::unix::fs::OpenOptionsExt::mode(&mut o, kept.unwrap_or(mode)); }
     #[cfg(not(unix))]
-    let _ = mode;
+    let _ = (mode, keep);
     let mut f = o.open(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+    // the umask took bits off the kept mode: put back (where that is refused, the file is only narrower)
+    #[cfg(unix)]
+    if let Some(m) = kept { use std::os::unix::fs::PermissionsExt; let _ = f.set_permissions(std::fs::Permissions::from_mode(m)); }
     let written = f.write_all(bytes).and_then(|_| f.sync_all());
     drop(f);
     if let Err(e) = written.with_context(|| format!("write {}", tmp.display())).and_then(|_| {
@@ -406,6 +444,50 @@ mod tests {
             make_private(&f);
             assert_eq!(mode(), 0o600);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_a_config_keeps_its_mode_and_a_new_one_is_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let f = t.path().join("config.toml");
+        std::fs::write(&f, "old").unwrap();
+        for m in [0o600, 0o664] {
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap();
+            write_atomic(&f, b"new").unwrap();
+            assert_eq!(mode(&f), m);
+            write_atomic_config(&f, b"newer").unwrap();
+            assert_eq!(mode(&f), m);
+        }
+        write_atomic_config(&t.path().join("mcp.json"), b"{}").unwrap();
+        assert_eq!(mode(&t.path().join("mcp.json")), 0o600);
+        let d = t.path().join("data");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_a_config_that_is_a_link_stays_one_and_its_target_is_written() {
+        let t = tempfile::tempdir().unwrap();
+        let (dots, home) = (t.path().join("dotfiles"), t.path().join("home"));
+        for d in [&dots, &home] { std::fs::create_dir(d).unwrap(); }
+        std::fs::write(dots.join("AGENTS.md"), "old").unwrap();
+        // a relative link, one through another link, and one whose target is not there yet
+        std::os::unix::fs::symlink("../dotfiles/AGENTS.md", home.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink(home.join("AGENTS.md"), home.join("CLAUDE.md")).unwrap();
+        std::os::unix::fs::symlink(dots.join("new.toml"), home.join("config.toml")).unwrap();
+        for (link, target) in [("AGENTS.md", "AGENTS.md"), ("CLAUDE.md", "AGENTS.md"), ("config.toml", "new.toml")] {
+            write_atomic(&home.join(link), link.as_bytes()).unwrap();
+            assert!(std::fs::symlink_metadata(home.join(link)).unwrap().file_type().is_symlink(), "{link}");
+            assert_eq!(std::fs::read_to_string(dots.join(target)).unwrap(), link);
+        }
+        std::os::unix::fs::symlink("loop", home.join("loop")).unwrap();
+        assert!(write_atomic(&home.join("loop"), b"x").is_err());
     }
 
     #[test]

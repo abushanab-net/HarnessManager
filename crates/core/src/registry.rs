@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::secrets;
-use crate::util::{now_ms, valid_name, write_atomic};
+use crate::util::{now_ms, valid_name};
 
 /// How a profile pays for its harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,7 +380,7 @@ impl Registry {
             if !v.is_empty() && secrets::get_key(&t).as_deref() == Some(v.as_str()) { v.clear(); }
         }
         let text = file.file_text()?;
-        if old != text { write_atomic(path, text.as_bytes())?; }
+        if old != text { crate::util::write_atomic_config(path, text.as_bytes())?; }
         // a server or key this save removed: its credentials go (a renamed server's are under its new name by now)
         // shortcut: another computer that shares the list keeps its own credentials of a server removed here; list and delete them there if that matters
         if let (true, Ok(mut was)) = (forget, Self::from_text(&old)) {
