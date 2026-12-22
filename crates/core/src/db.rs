@@ -698,7 +698,7 @@ impl Db {
             tx.execute("delete from tags where kind=? and key=?", [kind, key])?;
             for t in tags { tx.execute("insert or ignore into tags values(?,?,?)", [kind, key, t.as_str()])?; }
             // later than the change it replaces even when this computer's clock is behind: every computer must take it
-            let at: i64 = tx.query_row("select max(?1, coalesce((select ts + 1 from tag_times where kind=?2 and key=?3), 0))", params![crate::util::now_ms(), kind, key], |r| r.get(0))?;
+            let at: i64 = tx.query_row("select max(?1, coalesce((select min(ts, ?4) + 1 from tag_times where kind=?2 and key=?3), 0))", params![crate::util::now_ms(), kind, key, crate::journal::LATEST], |r| r.get(0))?;
             tx.execute("insert or replace into tag_times values(?,?,?,?)", params![kind, key, at, self.device])?;
             if self.journal { crate::journal::record_at(&tx, at, "tag", &format!("{kind}/{key}"), &serde_json::json!({"tags": tags}))?; }
             tx.commit()?;
