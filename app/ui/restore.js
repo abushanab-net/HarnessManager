@@ -8,12 +8,16 @@ import { esc, fmt } from './lib.js';
 const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 const stamp = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
+/** What a source or a restore passed over because it did not read: a line of text each. */
+const passedOver = (r) => [...(r.unreadable || []), ...(r.skipped ? [`${r.skipped.toLocaleString()} ${r.skipped === 1 ? 'line that is not a row' : 'lines that are not rows'}`] : [])];
+
 /** The dialog for a source ({zip} or {folder}); `welcome` is the form shown when a folder is chosen or at first launch. */
 async function restoreDialog(src, { welcome = false, preview = null } = {}) {
   const p = preview || await attempt(() => call('restore_preview', src));
   if (!p) return false;
+  const bad = passedOver(p);
   const done = () => { if (welcome) call('restore_welcome', { done: true }).catch(() => {}); };
-  if (p.empty) { toast(welcome ? 'The folder holds no history yet' : 'Nothing to restore in it'); done(); return false; }
+  if (p.empty) { toast(bad.length ? `Nothing in it could be read: ${bad.join('; ')}` : welcome ? 'The folder holds no history yet' : 'Nothing to restore in it'); if (!bad.length) done(); return false; }
   const name = p.this && p.this.name, comps = p.computers.filter((c) => c.name || c.id);
   // a backup or folder that already knows this computer by its id: restored as what it is, not as a new computer
   const mine = !name && p.computers.some((c) => c.id === ((S.state && S.state.settings) || {}).device_id);
@@ -28,6 +32,7 @@ async function restoreDialog(src, { welcome = false, preview = null } = {}) {
         <li>Nothing is counted twice: what this computer already has stays as it is.</li></ul>
       ${name && !p.this.can_adopt ? `<span class="a-hint" data-testid="restore-no-key">This computer does not hold the signing key of ${esc(name)} (keys are never in a backup), so the others would not accept it as ${esc(name)}. Restore it as a new computer: its history stays, and this computer syncs under its own identity.</span>` : ''}
       ${comps.length ? `<span class="a-hint" data-testid="restore-computers">${comps.map((c) => `${esc(c.name || c.id)} · ${c.requests.toLocaleString()} requests · ${c.sessions} sessions`).join('<br>')}</span>` : ''}
+      ${bad.length ? `<span class="a-hint" data-testid="restore-passed-over">Damaged, and left out: ${bad.map(esc).join('<br>')}</span>` : ''}
       <span class="a-hint mono a-path">${esc(p.path)}</span>
     </div>
     <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close" data-testid="welcome-fresh">${welcome ? 'Start fresh' : 'Cancel'}</button>
@@ -39,7 +44,8 @@ async function restoreDialog(src, { welcome = false, preview = null } = {}) {
     const r = await attempt(() => call('restore_run', { ...src, adopt }));
     if (!r) { btns.forEach((b) => { b.disabled = false; }); return; }
     closeDialog();
-    toast(`Restored: ${r.usage.toLocaleString()} requests, ${r.sessions} sessions and ${r.archived} archived transcripts added${r.adopted ? `; this computer continues as ${r.device.name}` : ''}`);
+    const left = passedOver(r);
+    toast(`Restored: ${r.usage.toLocaleString()} requests, ${r.sessions} sessions and ${r.archived} archived transcripts added${r.adopted ? `; this computer continues as ${r.device.name}` : ''}${left.length ? `. Damaged, and left out: ${left.join('; ')}` : ''}`);
     changed();
   };
   document.getElementById('rs-new').onclick = () => run(false);

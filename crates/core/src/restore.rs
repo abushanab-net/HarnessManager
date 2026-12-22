@@ -4,7 +4,7 @@
 //! on with a new incarnation; without it, the restored computer stays a separate past computer.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -57,6 +57,10 @@ struct History {
     cursors: Vec<(String, String, i64)>,
     /// (zip, entry, device) of every `transcripts/<harness>/<profile>/<id>.jsonl.zst` a backup holds; read when merged
     transcripts: Vec<(PathBuf, String, String)>,
+    /// Lines of the backups that are not a row, passed over.
+    skipped: usize,
+    /// What did not read and was passed over (a backup in a sync folder, a transcript), each with why.
+    unreadable: Vec<String>,
 }
 
 impl History {
@@ -79,48 +83,78 @@ impl History {
             _ => { self.archived.insert(k.to_string(), row); }
         }
     }
+    /// All of a source read on its own, so one that fails half way leaves nothing here.
+    fn add(&mut self, o: History) {
+        for row in o.usage.into_values() { self.usage(row); }
+        for (key, (m, device)) in o.sessions { self.session(&key, m, &device); }
+        for (key, tags) in o.tags { self.tags.entry(key).or_default().extend(tags); }
+        for row in o.archived.into_values() { self.archived(row); }
+        for (id, name) in &o.devices { self.device(id, name); }
+        self.quotas.extend(o.quotas);
+        self.peers.extend(o.peers);
+        self.profiles.extend(o.profiles);
+        self.cursors.extend(o.cursors);
+        self.transcripts.extend(o.transcripts);
+        self.unreadable.extend(o.unreadable);
+        self.skipped += o.skipped;
+    }
     fn device(&mut self, id: &str, name: &str) {
         if !id.is_empty() && !self.devices.iter().any(|(i, _)| i == id) { self.devices.push((id.to_string(), name.to_string())); }
     }
 }
 
-fn lines(text: &str) -> impl Iterator<Item = Value> + '_ { text.lines().filter_map(|l| serde_json::from_str(l).ok()) }
+type Zip = zip::ZipArchive<std::fs::File>;
+
+/// The rows of one of a zip's `.jsonl` entries, a line at a time; returns how many lines are not a row. No such entry:
+/// no rows. One that is there and does not read to its end (its checksum is compared there) fails: with nothing
+/// said, a damaged backup passed for an empty one.
+fn rows(z: &mut Zip, name: &str, mut f: impl FnMut(Value)) -> Result<usize> {
+    let Some(e) = crate::backup::entry(z, name)? else { return Ok(0) };
+    let (mut e, mut line, mut skipped) = (std::io::BufReader::new(e), vec![], 0);
+    loop {
+        line.clear();
+        if e.read_until(b'\n', &mut line).with_context(|| crate::backup::damaged(name))? == 0 { return Ok(skipped); }
+        match serde_json::from_slice(&line) {
+            Ok(v) => f(v),
+            Err(_) if line.trim_ascii().is_empty() => {}
+            Err(_) => skipped += 1,
+        }
+    }
+}
 
 /// A backup zip's `history/*` and its account list.
 fn read_zip(path: &Path, h: &mut History) -> Result<()> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?).context("not a Harness Manager backup (not a zip)")?;
-    let mut text = |name: &str| -> Option<String> {
-        let mut f = z.by_name(name).ok()?;
-        let mut s = String::new();
-        f.read_to_string(&mut s).ok()?;
-        Some(s)
+    let json = |z: &mut Zip, name: &str| -> Result<Value> {
+        match crate::backup::entry_text(z, name)?.filter(|s| !s.trim().is_empty()) { Some(s) => serde_json::from_str(&s).with_context(|| crate::backup::damaged(name)), None => Ok(Value::Null) }
     };
-    let dev = text("history/device.json").and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
-    if dev.is_null() && text("history/usage.jsonl").is_none() { bail!("{} holds no history (a backup from before 1.6 only carries settings and the account list)", path.display()); }
+    let dev = json(&mut z, "history/device.json")?;
+    if dev.is_null() && crate::backup::entry(&mut z, "history/usage.jsonl")?.is_none() { bail!("{} holds no history (a backup from before 1.6 only carries settings and the account list)", path.display()); }
     h.device(dev["id"].as_str().unwrap_or(""), dev["name"].as_str().unwrap_or(""));
     let me = dev["id"].as_str().unwrap_or("").to_string();
-    for row in lines(&text("history/usage.jsonl").unwrap_or_default()) { h.usage(row); }
-    for row in lines(&text("history/sessions.jsonl").unwrap_or_default()) {
+    let mut skipped = rows(&mut z, "history/usage.jsonl", |row| h.usage(row))?;
+    let mut no_session = 0;
+    skipped += rows(&mut z, "history/sessions.jsonl", |row| {
         // the scan's cache rows (key with '|') name the file on that computer; restored under their journal key, as sessions of it
-        let Ok(m) = serde_json::from_str::<SessionMeta>(row["json"].as_str().unwrap_or("")) else { continue };
-        if m.id.is_empty() { continue; }
+        let Ok(m) = serde_json::from_str::<SessionMeta>(row["json"].as_str().unwrap_or("")) else { no_session += 1; return };
+        if m.id.is_empty() { return; }
         let device = row["device"].as_str().filter(|d| !d.is_empty()).unwrap_or(&me).to_string();
         let key = crate::db::session_key(&m);
         h.session(&key, m, &device);
-    }
-    for row in lines(&text("history/quota_hist.jsonl").unwrap_or_default()) {
+    })?;
+    skipped += rows(&mut z, "history/quota_hist.jsonl", |row| {
         h.quotas.push((row["profile"].as_str().unwrap_or("").into(), row["tier"].as_str().unwrap_or("").into(), row["used"].as_f64().unwrap_or(0.0), row["resets_at"].as_i64(), row["ts"].as_i64().unwrap_or(0)));
-    }
-    for row in lines(&text("history/tags.jsonl").unwrap_or_default()) {
+    })?;
+    skipped += rows(&mut z, "history/tags.jsonl", |row| {
         h.tags.entry(format!("{}/{}", row["kind"].as_str().unwrap_or(""), row["key"].as_str().unwrap_or(""))).or_default().push(row["tag"].as_str().unwrap_or("").into());
-    }
-    for row in lines(&text("history/archived.jsonl").unwrap_or_default()) { h.archived(row); }
-    if let Some(p) = text("history/peers.json").and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok()) {
+    })?;
+    skipped += rows(&mut z, "history/archived.jsonl", |row| h.archived(row))?;
+    h.skipped += skipped + no_session;
+    if h.skipped > 0 { crate::log::warn(&format!("restore: {}: {} lines are not rows and were passed over", path.display(), h.skipped)); }
+    if let Value::Array(p) = json(&mut z, "history/peers.json")? {
         for peer in p { if let Some(n) = peer["name"].as_str() { h.device(peer["device_id"].as_str().unwrap_or(""), n); } h.peers.push(peer); }
     }
-    if let Some(reg) = text("profiles.json").and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
-        h.profiles.extend(reg["profiles"].as_array().cloned().unwrap_or_default());
-    }
+    h.profiles.extend(json(&mut z, "profiles.json")?["profiles"].as_array().cloned().unwrap_or_default());
     let names: Vec<String> = z.file_names().flatten().map(|n| n.to_string()).filter(|n| n.starts_with("transcripts/") && n.ends_with(".jsonl.zst")).collect();
     for name in names { h.transcripts.push((path.to_path_buf(), name, me.clone())); }
     Ok(())
@@ -128,9 +162,12 @@ fn read_zip(path: &Path, h: &mut History) -> Result<()> {
 
 /// A backup's transcripts of sessions the tool no longer has come back as archived sessions: kept compressed in
 /// `<data>/transcripts/from-backup/<device>/...` with a sidecar like the archive's, listed, readable, and put back in
-/// the tool by `archive::restore`. A session whose file is still where the tool keeps it is left alone. Returns how many.
-fn restore_transcripts(ctx: &Ctx, h: &History) -> Result<usize> {
-    let mut n = 0;
+/// the tool by `archive::restore`. A session whose file is still where the tool keeps it is left alone. Returns how
+/// many, and what did not read: a damaged one does not hold the others back.
+fn restore_transcripts(ctx: &Ctx, h: &History) -> Result<(usize, Vec<String>)> {
+    let (mut n, mut unreadable) = (0, vec![]);
+    // a zip's transcripts follow each other: it is opened once, since each opening reads its whole directory
+    let mut open: Option<(&PathBuf, Zip)> = None;
     for (zip, entry, device) in &h.transcripts {
         let parts: Vec<&str> = entry.trim_end_matches(".jsonl.zst").split('/').collect();
         let [_, harness_id, profile, id] = parts[..] else { continue };
@@ -140,13 +177,16 @@ fn restore_transcripts(ctx: &Ctx, h: &History) -> Result<usize> {
         if Path::new(&m.source_path).is_file() { continue; }
         let known = ctx.db.with(|c| { crate::archive::tables(c)?; Ok(c.prepare("select 1 from archived where key=?")?.exists([&key])?) })?;
         if known { continue; }
-        let packed = {
-            let mut z = zip::ZipArchive::new(std::fs::File::open(zip)?)?;
-            let mut f = z.by_name(entry)?;
-            let mut b = vec![];
-            f.read_to_end(&mut b)?;
-            b
+        let z = match &mut open {
+            Some((of, z)) if *of == zip => z,
+            o => &mut o.insert((zip, zip::ZipArchive::new(std::fs::File::open(zip)?)?)).1,
         };
+        let mut packed = vec![];
+        if let Err(e) = crate::backup::entry(z, entry).and_then(|f| f.context("it is not there")?.read_to_end(&mut packed).with_context(|| crate::backup::damaged(entry))) {
+            crate::log::warn(&format!("restore: {}: {e:#}", zip.display()));
+            unreadable.push(format!("{e:#}"));
+            continue;
+        }
         // a sealed one opens with the ring key and is kept open here: the data folder is this computer's own
         let packed = match crate::archive::unseal_copy(ctx, packed) { Ok(p) => p, Err(e) => { crate::log::warn(&format!("restore: {entry}: {e:#}")); continue } };
         let Ok(plain) = zstd::decode_all(&packed[..]) else { crate::log::warn(&format!("restore: {entry} does not open")); continue };
@@ -171,7 +211,7 @@ fn restore_transcripts(ctx: &Ctx, h: &History) -> Result<usize> {
         })?;
         n += 1;
     }
-    Ok(n)
+    Ok((n, unreadable))
 }
 
 /// A sync folder: every computer's journal in manifest order, the newest backup of each, and the archive's metas.
@@ -214,7 +254,17 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
         // the newest backup of each computer: what it had before sync, its limit history and its archive table
         let mut zips: Vec<PathBuf> = std::fs::read_dir(e.path()).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.extension().map(|x| x == "zip").unwrap_or(false)).collect();
         zips.sort();
-        if let Some(z) = zips.last() { if let Err(err) = read_zip(z, h) { crate::log::warn(&format!("restore: {}: {err:#}", z.display())); } }
+        // one that does not read gives way to the one made before it
+        for z in zips.iter().rev() {
+            let mut one = History::default();
+            match read_zip(z, &mut one) {
+                Ok(()) => { h.add(one); break; }
+                Err(err) => {
+                    crate::log::warn(&format!("restore: {}: {err:#}", z.display()));
+                    h.unreadable.push(format!("{}: {err:#}", z.file_name().unwrap_or_default().to_string_lossy()));
+                }
+            }
+        }
     }
     let mut metas = vec![];
     walk_files(&root.join("archive"), &|f| f.extension().map(|e| e == "json").unwrap_or(false), &mut metas);
@@ -263,6 +313,7 @@ fn counts(ctx: &Ctx, h: &History, src: &Source) -> Value {
     let (kind, path) = match src { Source::Zip(p) => ("zip", p), Source::Folder(p) => ("folder", p) };
     json!({"source": kind, "path": path, "computers": computers, "requests": h.usage.len(), "tokens": tokens, "sessions": h.sessions.len(), "accounts": accounts.len(),
         "archived": h.archived.len(), "transcripts": h.transcripts.len(), "newest": newest, "this": this_computer(ctx, h).map(|(id, name)| json!({"id": id, "name": name, "can_adopt": crate::sync::peer::identity::has_key(&id)})),
+        "skipped": h.skipped, "unreadable": h.unreadable,
         "empty": h.usage.is_empty() && h.sessions.is_empty() && h.archived.is_empty() && h.quotas.is_empty()})
 }
 
@@ -354,9 +405,13 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         Ok(json!({"usage": n[0], "sessions": n[1], "quota": n[2], "tags": n[3], "peers": n[4], "archived": n[5]}))
     })?;
     // a backup's transcripts of sessions the tool lost: listed as archived, so they can be read and restored
-    let from_zip = restore_transcripts(ctx, &h)?;
+    let (from_zip, damaged) = restore_transcripts(ctx, &h)?;
+    h.unreadable.extend(damaged);
     added["archived"] = json!(added["archived"].as_u64().unwrap_or(0) + from_zip as u64);
     added["transcripts"] = json!(from_zip);
+    // said only when something was passed over
+    if h.skipped > 0 { added["skipped"] = json!(h.skipped); }
+    if !h.unreadable.is_empty() { added["unreadable"] = json!(h.unreadable); }
     // the account list: accounts not here by name come back (no keys or logins: each asks to log in when first used)
     let mut profiles = 0;
     if !h.profiles.is_empty() {
@@ -392,6 +447,9 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
     }
     crate::log::info(&format!("restore: {added}"));
     let _ = ctx.db.event("ok", "restore", &format!("Restored: {} requests, {} sessions and {} archived transcripts added.", added["usage"], added["sessions"], added["archived"]));
+    if h.skipped > 0 || !h.unreadable.is_empty() {
+        let _ = ctx.db.event("warn", "restore", &format!("The restore passed over what did not read: {} damaged {} and {} lines. The log names them; an earlier backup may hold them.", h.unreadable.len(), if h.unreadable.len() == 1 { "file" } else { "files" }, h.skipped));
+    }
     // a restore answers what Welcome back asks at the first launch, from the window or from `hrm restore`
     welcome_done(ctx)?;
     Ok(added)
@@ -524,6 +582,76 @@ mod tests {
         assert!(writes > 5 && longest < start.elapsed() / 2, "{writes} writes beside the restore, the longest waited {longest:?} of {:?}", start.elapsed());
         assert_eq!(count(&b, "select sum(requests) from usage_day"), n);
         assert_eq!(run(&b, &Source::Zip(zip), false).unwrap()["usage"], 0, "again: nothing");
+    }
+
+    /// One byte of the file changed, inside `text` (once in it, and not compressed): a bad sector.
+    fn damage(path: &Path, text: &str) {
+        let mut b = std::fs::read(path).unwrap();
+        let at: Vec<usize> = b.windows(text.len()).enumerate().filter(|(_, w)| *w == text.as_bytes()).map(|(i, _)| i).collect();
+        assert_eq!(at.len(), 1, "{text}");
+        b[at[0] + text.len() - 1] ^= 1;
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_backup_is_refused_by_name_and_changes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let b = Ctx::open_at(&t.path().join("B"), &t.path().join("home-b")).unwrap();
+        let usage = |id: &str| { let mut v = serde_json::to_value(row(id, 1_000)).unwrap(); v["device"] = json!("dev-a"); format!("{v}\n") };
+        let zip = t.path().join("a.zip");
+        let dev = r#"{"id": "dev-a", "name": "A"}"#;
+        for (name, text, mark) in [("history/usage.jsonl", usage("claude:mark"), "claude:mark"), ("history/sessions.jsonl", "{\"key\": \"mark\"}\n".into(), "mark"), ("history/tags.jsonl", "{\"kind\": \"mark\"}\n".into(), "mark")] {
+            zip_of(&zip, &[("history/device.json", dev), (name, &text)]);
+            assert!(preview(&b, &Source::Zip(zip.clone())).is_ok(), "whole, it reads");
+            damage(&zip, mark);
+            for r in [preview(&b, &Source::Zip(zip.clone())), run(&b, &Source::Zip(zip.clone()), false)] {
+                let e = format!("{:#}", r.unwrap_err());
+                assert!(e.contains(name) && e.contains("damaged"), "{e}");
+            }
+        }
+        assert_eq!((count(&b, "select count(*) from usage"), b.db.kv_get("welcome:done").unwrap()), (0, None), "nothing came in, and the question is still open");
+        // a line that is not a row does not hold the rest back, and is counted
+        zip_of(&zip, &[("history/device.json", dev), ("history/usage.jsonl", &format!("{}{{half a li\n{}", usage("claude:1"), usage("claude:2")))]);
+        let p = preview(&b, &Source::Zip(zip.clone())).unwrap();
+        assert_eq!((p["requests"].as_i64(), p["skipped"].as_i64()), (Some(2), Some(1)), "{p}");
+        let r = run(&b, &Source::Zip(zip), false).unwrap();
+        assert_eq!((r["usage"].as_i64(), r["skipped"].as_i64()), (Some(2), Some(1)), "{r}");
+    }
+
+    #[test]
+    fn a_damaged_backup_in_a_sync_folder_gives_way_to_the_one_before_it_and_a_damaged_transcript_to_the_others() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        let dir = shared.join("backups").join("dev-a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = |id: &str| { let m = SessionMeta { harness: "claude".into(), profile: "work".into(), id: id.into(), last_active_at: 5, source_path: format!("C:\\gone\\{id}.jsonl"), ..Default::default() };
+            format!("{}\n", json!({"key": crate::db::session_key(&m), "device": "dev-a", "json": serde_json::to_string(&m).unwrap()})) };
+        let packed = |text: &str| zstd::encode_all(text.as_bytes(), 3).unwrap();
+        let make = |path: &Path, sessions: &str| {
+            use std::io::Write;
+            let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for (name, bytes) in [("history/device.json", br#"{"id": "dev-a", "name": "A"}"#.to_vec()), ("history/sessions.jsonl", sessions.as_bytes().to_vec()),
+                ("transcripts/claude/work/s1.jsonl.zst", packed("one")), ("transcripts/claude/work/s2.jsonl.zst", packed("two"))] {
+                z.start_file(name, opts).unwrap();
+                z.write_all(&bytes).unwrap();
+            }
+            z.finish().unwrap();
+        };
+        let (old, new) = (dir.join("2026-12-01 10.00.00 Automatic.zip"), dir.join("2026-12-02 10.00.00 Automatic.zip"));
+        make(&old, &(session("s1") + &session("s2")));
+        make(&new, &(session("s1") + &session("s3")));
+        damage(&new, "C:\\\\\\\\gone\\\\\\\\s3");
+        let b = Ctx::open_at(&t.path().join("B"), &t.path().join("home-b")).unwrap();
+        // the transcript of s2 is damaged in the older one
+        damage(&old, "two");
+        let src = Source::Folder(shared.clone());
+        let p = preview(&b, &src).unwrap();
+        assert_eq!((p["sessions"].as_i64(), p["unreadable"].as_array().map(|u| u.len())), (Some(2), Some(1)), "the backup before it, whole, and nothing of the damaged one: {p}");
+        assert!(p["unreadable"][0].as_str().unwrap().contains("2026-12-02 10.00.00 Automatic.zip"), "{p}");
+        let r = run(&b, &src, false).unwrap();
+        assert_eq!((r["sessions"].as_i64(), r["transcripts"].as_i64(), r["unreadable"].as_array().map(|u| u.len())), (Some(2), Some(1), Some(2)), "{r}");
+        assert!(crate::archive::is_archived(&b, "work", "s1") && !crate::archive::is_archived(&b, "work", "s2"));
     }
 
     #[test]

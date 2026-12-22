@@ -1207,6 +1207,8 @@ fn real_main(cli: Cli) -> Result<i32> {
                 println!("Restored: {} requests, {} sessions, {} limit readings, {} tags, {} computers, {} archived transcripts, {} accounts added{}", v["usage"], v["sessions"], v["quota"], v["tags"], v["peers"], v["archived"], v["profiles"],
                     if v["adopted"] == true { format!("; this computer continues as {}", v["device"]["name"].as_str().unwrap_or("")) } else { String::new() });
             }
+            for u in v["unreadable"].as_array().into_iter().flatten() { println!("  Passed over: {}", u.as_str().unwrap_or("")); }
+            if v["skipped"].as_u64().unwrap_or(0) > 0 { println!("  Passed over: {} lines that are not rows", v["skipped"]); }
         }
         Cmd::Index { cmd } => match cmd {
             IndexCmd::Status { j } => {
