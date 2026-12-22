@@ -66,7 +66,7 @@ const clean = (p) => Object.fromEntries(Object.entries(p).filter(([, v]) => v !=
 const sq = (patchParams) => go('sessions', clean({ ...S.route.params, ...patchParams }));
 export const href = (view, p) => '#' + view + (Object.keys(clean(p)).length ? '?' + new URLSearchParams(clean(p)) : '');
 export const money = (c, d = 2) => (c == null ? '—' : '$' + c.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }));
-const sMore = new Set(), sFold = new Set();
+const sMore = new Map(), sFold = new Set(); // sMore: the groups opened past the page's rows, with how many rows each shows
 // what the Project and Tag pickers list: the data of the last draw, and whether every project was asked for
 let pick = null, pickMore = false;
 // the page reads the index in pages of 50 rows; the search, the computer and every filter are the backend's
@@ -192,6 +192,7 @@ view('sessions', async (sheet, params) => {
     draw(sheet);
     if (only) return;
   }
+  if (last && last.key !== listKey(params)) sMore.clear(); // another list: its groups start at the page's rows
   if (!S.state) await loadState();
   const scope = pc === 'here' ? 'here' : 'all';
   const filter = { harness: params.harness || null, profile: params.profile || null, days: days === 'all' || live ? null : +days, query: q || null, text: (q && text) || null, open: live || null, project: project || null, tag: tag || null, device: pc && pc !== 'here' ? pc : null, per: PER, page, subagents: sub || null };
@@ -203,8 +204,8 @@ view('sessions', async (sheet, params) => {
   // (a pinned project with no session in the range stays on the shelf, as it was last read)
   drawPins([...plist, ...(S.pins || []).filter((p) => !plist.some((x) => x.key === p.key))]);
   const groups = ans.groups;
-  // a group opened in full fetches its own rows: the page carries at most 50 rows across every group
-  const gfilter = (k) => ({ ...filter, per: 1000, page: 0, ...{ project: { project: k }, account: { profile: k }, tool: { harness: k }, tag: { tag: k }, date: { day: k } }[group] });
+  // a group opened further fetches its own rows, as many as were asked for: the page carries at most 50 rows across every group
+  const gfilter = (k) => ({ ...filter, per: sMore.get(group + ':' + k), page: 0, ...{ project: { project: k }, account: { profile: k }, tool: { harness: k }, tag: { tag: k }, date: { day: k } }[group] });
   await Promise.all(groups.filter((g) => sMore.has(group + ':' + g.key) && g.sessions.length < g.total).map(async (g) => {
     const r = await call('sessions', { filter: gfilter(g.key), group, scope }).catch(() => null);
     const full = r && r.groups.find((x) => x.key === g.key);
@@ -284,7 +285,7 @@ function draw(sheet) {
       <span class="a-tot">${plural(n, 'session')} · ${fmt(g.tokens)} tokens${p && p.cost != null ? ' · ' + money(p.cost) + ' ≈' : ''}</span><span class="grow"></span>
       ${byProject && g.key ? `<span class="a-gacts">${pinOf(g.root || g.remote ? g.key : '', g.name, pinned.has(g.key), false, 'group-pin')}${newHere(g.root, g.name, g.sessions[0] ? g.sessions[0].profile : '')}${pmenu(p || g, g.name)}</span>` : ''}</div>`;
     return `<div class="a-sec ${shown ? '' : 'shut'}" data-key="grp:${esc(k)}" data-testid="group">${band}
-      ${shown || !band ? familyRows(g.sessions).map((s) => sessionRow(s, pcs, false, sel, paned)).join('') + (g.sessions.length < n ? `<div class="a-more-row"><button class="btn sm quiet" data-act="s-more" data-k="${esc(k)}" data-testid="s-more-${esc(g.key)}">Show all ${plural(n, 'session')}</button></div>` : '') : ''}</div>`;
+      ${shown || !band ? familyRows(g.sessions).map((s) => sessionRow(s, pcs, false, sel, paned)).join('') + (g.sessions.length < n && g.sessions.length >= (sMore.get(k) || 0) ? `<div class="a-more-row"><button class="btn sm quiet" data-act="s-more" data-k="${esc(k)}" data-testid="s-more-${esc(g.key)}">${n - (sMore.get(k) || 0) > MORE ? `Show ${MORE.toLocaleString()} more of ${n.toLocaleString()} sessions` : `Show all ${plural(n, 'session')}`}</button></div>` : '') : ''}</div>`;
   };
   // A project's own view (Projects folded into Sessions): its name, renamed in place, with Pinned, its tags and where
   // it lives; Pin project, New session here and its ⋯; its numbers; and, when it spans several folders or accounts, what
@@ -354,7 +355,9 @@ action('s-pick-project', (el) => {
 });
 action('s-pick-tag', (el) => openMenu(el, pick.tlist.map((t) => ({ html: pk('', `<span class="a-tag ${tagColor(t.tag)}">${esc(t.tag)}</span>`, cnt(t.sessions + t.projects)), on: pick.tag === t.tag, testid: 'pick-tag-' + t.tag, run: () => go('sessions', { ...pick.keep, tag: t.tag }) }))));
 action('s-clear', () => { document.getElementById('find').value = ''; sq({ live: '', tag: '', pc: '', profile: '', harness: '', q: '', page: '' }); });
-action('s-more', (el) => { sMore.add(el.dataset.k); render(); });
+/** How many rows more a press shows: a group can hold ten thousand sessions, too many to draw at once. */
+const MORE = 1000;
+action('s-more', (el) => { sMore.set(el.dataset.k, (sMore.get(el.dataset.k) || 0) + MORE); render(); });
 action('s-fold', (el) => { const k = el.dataset.k; if (sFold.has(k)) sFold.delete(k); else sFold.add(k); show(); });
 paneOf('sessions', show);
 action('go-live', () => go('sessions', { live: '1' }));

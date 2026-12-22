@@ -5,7 +5,7 @@
 // their names are still exported here.
 
 import { S, call, view, go, toast, attempt, mutate, changed, acctName, refreshText, shownTools, listedTools, openDialog, closeDialog, dlgHead, openMenu, action, loadState, render, pickFolder, saveFile, patch, keyStore, rectOf, windowSize, confirmDialog } from './core.js';
-import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells } from './lib.js';
+import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells, kb } from './lib.js';
 import { routeText, TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft, weekWin, resetLane, resetAt, laneAxis } from './limits.js';
 import { sessionHash, openAttrs } from './sessions.js';
 import { syncOn, nameOf, isRemote, scopeOf, scopeName, scopeItems } from './computers.js';
@@ -682,7 +682,14 @@ action('resume', (el) => attempt(() => call('resume', { profile: el.dataset.prof
 action('sync-now', () => mutate(() => call('sync', {}), 'Accounts are in step'));
 action('set-remote-control', (el) => { const on = !!el.dataset.on; mutate(() => call('set_remote_control', { name: el.dataset.name, on }), on ? 'Remote Control is on from the next start.' : 'Remote Control is off from the next start.'); });
 action('set-chrome', (el) => { const on = !!el.dataset.on; mutate(() => call('set_chrome', { name: el.dataset.name, on }), on ? 'Claude in Chrome is on from the next start.' : 'Claude in Chrome is off from the next start.'); });
-action('save-cap', (el) => { const v = document.getElementById('pf-cap').value.trim(); mutate(() => call('set_cap', { name: el.dataset.name, cap: v === '' ? null : +v }), 'Saved'); });
+/** Save the daily cap typed in `input`; empty takes it off. What a number field cannot read ("1e") it gives as empty
+ * too, so the field is asked first: a slip must not take off the limit on paid use. */
+const saveCap = async (name, input) => {
+  if (input.validity.badInput || input.validity.rangeUnderflow) throw new Error('That is not an amount. Type a number such as 5 or 2.5, or leave the field empty for no cap.');
+  const v = input.value.trim();
+  return { said: v === '' ? 'Cap removed' : 'Saved', r: await call('set_cap', { name, cap: v === '' ? null : +v }) };
+};
+action('save-cap', async (el) => { const r = await attempt(() => saveCap(el.dataset.name, document.getElementById('pf-cap'))); if (r) { toast(r.said); await changed(); } });
 action('save-email', (el) => mutate(() => call('update', { name: el.dataset.name, email: document.getElementById('pf-email').value }), 'Saved'));
 action('save-label', (el) => mutate(() => call('set_label', { name: el.dataset.name, label: document.getElementById('pf-label').value }), 'Renamed'));
 action('save-key', (el) => {
@@ -708,12 +715,12 @@ function removeAccount(name, main) {
 }
 action('remove-account', (el) => removeAccount(el.dataset.name, el.dataset.main === '1'));
 /** A one-field dialog of the ⋯ menu (Rename, Daily spend cap…): `field` is the label and the input #fd-in, `save`
- * gets what was typed; Enter saves too, and a failure is said in the dialog, which stays open. */
+ * gets what was typed (and the input), and may answer with what to say (`said`); Enter saves too, and a failure is said in the dialog, which stays open. */
 function fieldDialog(title, field, note, save) {
   openDialog(`${dlgHead(title)}<div class="form-field">${field}</div><span class="muted">${note}</span>
     <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="fd-ok" data-testid="fd-ok">Save</button></span></div>`, { size: 'sm', label: title });
   const input = document.getElementById('fd-in');
-  const ok = async () => { if ((await attempt(() => save(input.value.trim()), 'Saved')) !== undefined) { closeDialog(); changed(); } };
+  const ok = async () => { const r = await attempt(() => save(input.value.trim(), input)); if (r !== undefined) { toast((r && r.said) || 'Saved'); closeDialog(); changed(); } };
   document.getElementById('fd-ok').onclick = ok;
   input.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
   input.select();
@@ -746,7 +753,7 @@ action('account-menu', (el) => {
     { html: mi('folder', 'Open folder'), testid: 'am-open', run: () => call('open_folder', { path: el.dataset.home }) },
     ...(sub && !needsLogin ? [{ html: mi('key', 'Log in again'), testid: 'am-login', run: () => signIn(name) }] : []),
     ...(p.kind === 'routed' ? [{ html: mi('coin', 'Daily spend cap…'), testid: 'am-cap', run: () => fieldDialog('Daily spend cap of ' + (p.label || name), `<label for="fd-in">Cap in USD</label><input id="fd-in" type="number" min="0" step="0.5" value="${esc(p.daily_cap_usd ?? '')}" placeholder="no cap" data-testid="fd-in">`,
-      'The most the router spends for this account in a day, at API list prices. At the cap it stops answering for it until midnight. Empty: no cap.', (v) => call('set_cap', { name, cap: v === '' ? null : +v })) }] : []),
+      'The most the router spends for this account in a day, at API list prices. At the cap it stops answering for it until midnight. Empty: no cap.', (v, input) => saveCap(name, input)) }] : []),
     ...(p.harness === 'claude' && !p.main ? [{ html: mi('undo', 'Sync from the main profile'), testid: 'am-sync', run: () => mutate(() => call('sync', {}), 'Accounts are in step') }] : []),
     ...((p.running || []).length ? [{ html: mi('terminal', 'Show console window'), testid: 'am-window', run: () => call('show_window', { pid: p.running[0].pid }) }] : []),
     { html: mi('x', p.main ? 'Hide main profile…' : 'Remove…'), danger: true, testid: 'am-remove', run: () => removeAccount(name, el.dataset.main === '1') },
@@ -816,11 +823,21 @@ export async function bringDialog() {
   openDialog(`${dlgHead('Bring your accounts')}<p class="small">These accounts are shared by your other computers and are not here yet. Each one you bring starts not logged in; log in to each here afterwards. Logins and keys never travel.</p>
     ${by.map((c) => `<div class="a-bring-pc"><div class="label">${icon('monitor', true)} From ${esc(c)}</div>${list.filter((a) => a.from.name === c).map(row).join('')}</div>`).join('')}
     ${lib.map(([k, t, l]) => `<div class="a-bring-pc"><div class="label">${icon('library', true)} ${esc(t)}</div>${l.map((x) => { const v = k === 'prompts' ? x.id : x.name, ok = k !== 'skills' || x.installable !== false;
-      return `<div class="a-bring" data-lib="${k}" data-testid="bring-${k}-${esc(v)}"><label class="chk"><input type="checkbox" class="lib-in" data-kind="${k}" value="${esc(v)}" ${x.state === 'new' && ok ? 'checked' : ''} ${ok ? '' : 'disabled'}> <b>${esc(x.title || x.name)}</b><span class="muted"> from ${esc(x.from.name)}${k === 'mcp' ? ` · ${esc(x.transport || '')}${(x.secret_keys || []).length ? (x.values_via_vault ? ' · its keys come through key sync' : ' · its keys stay empty here: key sync is off') : ''}` : k === 'skills' ? ` · ${x.files} files${ok ? '' : ' · too big to travel and no source to install from'}` : ' · arrives turned off'}${x.state === 'differs' ? ' · changed there' : ''}</span></label></div>`; }).join('')}</div>`).join('')}
-    <div class="modal-foot"><button class="btn quiet" id="bring-dismiss" data-testid="bring-dismiss">Not these</button><span class="acts"><button class="btn" data-act="dialog-close">Later</button><button class="btn primary" id="bring-ok" data-testid="bring-ok">Bring the ticked ones</button></span></div>`, { label: 'Bring your accounts' });
+      return `<div class="a-bring" data-lib="${k}" data-testid="bring-${k}-${esc(v)}"><label class="chk"><input type="checkbox" class="lib-in" data-kind="${k}" value="${esc(v)}" ${x.state === 'new' && ok ? 'checked' : ''} ${ok ? '' : 'disabled'}> <b>${esc(x.title || x.name)}</b><span class="muted"> from ${esc(x.from.name)}${k === 'mcp' ? ` · ${esc(x.transport || '')}${(x.secret_keys || []).length ? (x.values_via_vault ? ' · its keys come through key sync' : ' · its keys stay empty here: key sync is off') : ''}` : k === 'skills' ? ` · ${x.files ? kb(x.size || 0) : 'installed from its source'}${ok ? '' : ' · too big to travel and no source to install from'}` : ' · arrives turned off'}${x.state === 'differs' ? ' · changed there' : ''}</span></label></div>`; }).join('')}</div>`).join('')}
+    <div class="modal-foot"><button class="btn quiet" id="bring-dismiss" title="Stop offering everything listed here until it changes on the other computer" data-testid="bring-dismiss">None of these</button><span class="acts"><button class="btn" data-act="dialog-close">Later</button><button class="btn primary" id="bring-ok" data-testid="bring-ok">Bring the ticked ones</button></span></div>`, { label: 'Bring your accounts' });
   const picked = () => [...document.querySelectorAll('.a-bring:not([data-lib]) input[type=checkbox]:checked')].map((x) => x.value);
   const libPicked = (k) => [...document.querySelectorAll(`.a-bring[data-lib="${k}"] input:checked`)].map((x) => x.value);
-  document.getElementById('bring-dismiss').onclick = async () => { const names = [...document.querySelectorAll('.a-bring input[type=checkbox]:not(:checked)')].map((x) => x.value); if (await mutate(() => call('accounts_dismiss', { names }), 'Not offered again until they change')) closeDialog(); };
+  // everything the dialog lists, whatever is ticked (the ticks say what to bring): accounts by name, and each kind of the Library
+  document.getElementById('bring-dismiss').onclick = async () => {
+    const n = await mutate(async () => {
+      let sum = list.length ? (await call('accounts_dismiss', { names: list.map((a) => a.name) })).dismissed : 0;
+      for (const [k, , l] of lib) sum += (await call('library_dismiss', { kind: { mcp: 'mcp', prompts: 'prompt', skills: 'skill' }[k], names: l.map((x) => (k === 'prompts' ? x.id : x.name)) })).dismissed;
+      return Math.min(sum, list.length + lib.reduce((c, [, , l]) => c + l.length, 0)); // (two computers can offer the same one)
+    });
+    if (n === undefined) return;
+    toast(`${plural(n, 'item')} not offered again until ${n === 1 ? 'it changes' : 'they change'}`);
+    closeDialog();
+  };
   document.getElementById('bring-ok').onclick = async () => {
     const names = picked(), more = { mcp: libPicked('mcp'), prompts: libPicked('prompts'), skills: libPicked('skills') };
     if (!names.length && !more.mcp.length && !more.prompts.length && !more.skills.length) return toast('Tick what to bring.', true);
