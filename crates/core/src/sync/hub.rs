@@ -139,14 +139,17 @@ pub(crate) fn seal(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> 
 /// open only an unbound one, and stop at the first chunk of this version until they are updated.
 pub fn encrypt(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> { seal(key, plain, aad) }
 
-/// A blob bound to `aad`, or one sealed without a name, as every version up to 1.27 wrote them.
-/// shortcut: the second form is what lets a hub hand one computer's blob out as another's; drop it once no computer
-/// runs 1.27 or earlier and the blobs those left on the hub are gone
+/// A blob bound to `aad`, and no other: one sealed for another computer, kind or name, or for none, does not open.
 pub fn decrypt(key: &[u8; 32], bytes: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() < 12 { bail!("short blob"); }
-    let (nonce, cipher) = (Nonce::from(<[u8; 12]>::try_from(&bytes[..12])?), ChaCha20Poly1305::new_from_slice(key)?);
-    cipher.decrypt(&nonce, Payload { msg: &bytes[12..], aad }).or_else(|_| cipher.decrypt(&nonce, &bytes[12..])).map_err(|_| anyhow!("the blob does not open with this ring key"))
+    ChaCha20Poly1305::new_from_slice(key)?.decrypt(&Nonce::from(<[u8; 12]>::try_from(&bytes[..12])?), Payload { msg: &bytes[12..], aad })
+        .map_err(|_| anyhow!("the blob does not open with this ring key"))
 }
+
+/// `decrypt` for a journal chunk or a transcript, which may also be one sealed without a name: versions up to 1.27
+/// wrote those, they are never written again, and the hub keeps them until it needs the room. Only for what the
+/// caller checks once it is open: a chunk against its computer's signature, a transcript against the journal's hash.
+fn decrypt_checked_after(key: &[u8; 32], bytes: &[u8], aad: &[u8]) -> Result<Vec<u8>> { decrypt(key, bytes, aad).or_else(|e| decrypt(key, bytes, b"").map_err(|_| e)) }
 
 // ---------- the client ----------
 
@@ -373,7 +376,7 @@ struct Sealed<'a> {
 impl journal::Source for Sealed<'_> {
     fn manifest(&self, origin: &str, incarnation: &str, since: i64) -> Result<Option<Value>> { self.hub.get_json(&format!("/v1/chunks/{origin}?since={since}&incarnation={incarnation}")) }
 
-    fn read(&self, origin: &str, file: &str) -> Result<Vec<u8>> { decrypt(self.key, &self.hub.get_bytes(&format!("/v1/chunk/{origin}/{file}"), journal::MAX_CHUNK_READ)?, &bound(origin, "chunk", file)) }
+    fn read(&self, origin: &str, file: &str) -> Result<Vec<u8>> { decrypt_checked_after(self.key, &self.hub.get_bytes(&format!("/v1/chunk/{origin}/{file}"), journal::MAX_CHUNK_READ)?, &bound(origin, "chunk", file)) }
 
     fn refills(&self, _: &str) -> Option<&'static str> { Some("hub") }
 
@@ -543,9 +546,9 @@ fn accounts_round(ctx: &Ctx, hub: &Hub, key: &[u8; 32]) -> Result<()> {
     let me = &ctx.settings.device_id;
     let mine = crate::sync::accounts::offer_bytes(ctx)?;
     let sha = crate::util::sha256_hex(&mine);
-    if ctx.db.kv_get("hub:accounts_sent")?.as_deref() != Some(&sha) || all.get(me).is_none() {
+    if ctx.db.kv_get(ACCOUNTS_SENT)?.as_deref() != Some(&sha) || all.get(me).is_none() {
         hub.put("/v1/accounts", encrypt(key, &mine, &bound(me, "accounts", ""))?, &[])?;
-        ctx.db.kv_set("hub:accounts_sent", &sha)?;
+        ctx.db.kv_set(ACCOUNTS_SENT, &sha)?;
     }
     for (id, v) in all.as_object().into_iter().flatten().filter(|(id, _)| *id != me) {
         let Some(blob) = v["blob"].as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()) else { continue };
@@ -558,13 +561,17 @@ fn accounts_round(ctx: &Ctx, hub: &Hub, key: &[u8; 32]) -> Result<()> {
 /// own transcript space (`/v1/transcripts/<id>/hrm-mail`, which every hub version keeps), sealed with the ring key.
 /// Written when it changed; every other computer's read.
 const MAIL_KEY: &str = "hrm-mail";
+/// What the hub was last sent of each. Not the names up to 1.28 (`hub:accounts_sent`, `hub:mail_sent`): what those
+/// say is there may be sealed without a name, which no computer opens now, so each is sent once more.
+const ACCOUNTS_SENT: &str = "hub:accounts_sent_bound";
+const MAIL_SENT: &str = "hub:mail_sent_bound";
 fn mail_round(ctx: &Ctx, hub: &Hub, key: &[u8; 32]) -> Result<()> {
     let me = &ctx.settings.device_id;
     let post = crate::mail::post(ctx)?.to_string().into_bytes();
     let sha = crate::util::sha256_hex(&post);
-    if ctx.db.kv_get("hub:mail_sent")?.as_deref() != Some(&sha) {
+    if ctx.db.kv_get(MAIL_SENT)?.as_deref() != Some(&sha) {
         hub.put(&transcript_path(me, MAIL_KEY), encrypt(key, &post, &bound(me, "mail", ""))?, &[("X-Sha256", sha.clone()), ("X-Bytes", post.len().to_string())])?;
-        ctx.db.kv_set("hub:mail_sent", &sha)?;
+        ctx.db.kv_set(MAIL_SENT, &sha)?;
     }
     for id in journal::device_names(ctx).into_keys().filter(|id| id != me && !id.contains(['/', '\\'])) {
         let Some(blob) = hub.get_opt_bytes(&transcript_path(&id, MAIL_KEY), journal::MAX_JSON_BYTES)? else { continue };
@@ -600,7 +607,7 @@ pub fn carry(ctx: &Ctx) -> Result<()> {
 
 /// A transcript of another computer from the hub, opened with the ring key (still compressed).
 pub fn fetch_transcript(ctx: &Ctx, origin: &str, key: &str) -> Result<Vec<u8>> {
-    decrypt(&ring_key(ctx)?, &Hub::open(ctx)?.get_bytes(&transcript_path(origin, key), crate::transcripts::MAX_FETCH_BYTES)?, &bound(origin, "transcript", key))
+    decrypt_checked_after(&ring_key(ctx)?, &Hub::open(ctx)?.get_bytes(&transcript_path(origin, key), crate::transcripts::MAX_FETCH_BYTES)?, &bound(origin, "transcript", key))
 }
 
 // ---------- status ----------
