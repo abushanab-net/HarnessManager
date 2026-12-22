@@ -320,7 +320,7 @@ export async function signIn(name, isNew = false) {
   /** Cancelled or failed: a new account is kept for later or removed. Its folder stays: it may have been there before. */
   const unfinished = (why) => {
     stop();
-    put('Sign-in not finished', msg('warn', `<b>${esc(acctName(name))} is not signed in, so it can't start yet.</b><br>${esc(why)}`, 'login-status'), `<span>${isNew ? '<button type="button" class="btn quiet" id="lg-remove" data-testid="login-remove">Remove it</button>' : ''}</span><span class="acts"><button type="button" class="btn" data-act="login-done" data-testid="login-done">Finish later</button><button type="button" class="btn primary" id="lg-again" data-testid="login-again">Try again</button></span>`);
+    put('Sign-in not finished', msg('warn', `<b>${p().identity.logged_in ? 'The new sign-in did not finish.' : `${esc(acctName(name))} is not signed in, so it can't start yet.`}</b><br>${esc(why)}`, 'login-status'), `<span>${isNew ? '<button type="button" class="btn quiet" id="lg-remove" data-testid="login-remove">Remove it</button>' : ''}</span><span class="acts"><button type="button" class="btn" data-act="login-done" data-testid="login-done">Finish later</button><button type="button" class="btn primary" id="lg-again" data-testid="login-again">Try again</button></span>`);
     on('lg-again', again);
     on('lg-remove', async () => { closeDialog(); await mutate(() => call('remove', { name, delete_home: false }), `${name} was removed`); });
   };
@@ -332,7 +332,7 @@ export async function signIn(name, isNew = false) {
     if (!(await attempt(() => call('login_terminal', { name })))) return isNew ? (open(), unfinished('The sign-in could not be opened.')) : undefined;
     const before = JSON.stringify(p().identity || null);
     open();
-    put('Sign in ' + acctName(name), msg('busy', '<b>Waiting for you to finish signing in.</b><br>A terminal window opened with the sign-in. This dialog follows along.', 'login-status'), `<button type="button" class="btn" id="lg-reopen">Open it again</button><span class="acts"><button type="button" class="btn quiet" id="lg-cancel" data-testid="login-cancel">Cancel</button></span>`);
+    put('Sign in ' + acctName(name), msg('busy', '<b>Waiting for you to finish signing in.</b><br>A terminal window opened with the sign-in. This dialog follows along.', 'login-status'), `<button type="button" class="btn" id="lg-reopen">Open it again</button><span class="acts">${isNew ? '<button type="button" class="btn quiet" id="lg-cancel" data-testid="login-cancel">Cancel</button>' : '<button type="button" class="btn quiet" data-act="login-done" data-testid="login-done">Close</button>'}</span>`);
     on('lg-reopen', () => attempt(() => call('login_terminal', { name })));
     on('lg-cancel', () => unfinished('You can close the terminal window. Nothing else on this computer changed.'));
     // the account's login is looked at every 2 s
@@ -362,7 +362,7 @@ export async function signIn(name, isNew = false) {
         <div class="form-field"><label for="lg-code">Code or callback URL</label><div class="field-row"><input id="lg-code" placeholder="Paste the code or callback URL" data-testid="login-code"><button type="button" class="btn" id="lg-send" data-testid="login-send">Send</button></div></div>` : ''}`, `<span class="acts"><button type="button" class="btn quiet" id="lg-cancel" data-testid="login-cancel">Cancel sign-in</button></span>`);
     on('lg-open', () => call('open_url', { url: st.url }));
     on('lg-send', () => attempt(() => call('login_submit', { id, code: document.getElementById('lg-code').value }), 'Code sent'));
-    on('lg-cancel', () => unfinished('Nothing else on this computer changed.'));
+    on('lg-cancel', () => (isNew ? unfinished('Nothing else on this computer changed.') : closeDialog()));
   };
   const id = flow.id;
   // closed in any way (Cancel, X, Escape, outside click): the sign-in process is stopped and the flow forgotten
