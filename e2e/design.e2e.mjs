@@ -64,7 +64,7 @@ const PARTS = {
   '#settings': [['.set', 'gridTemplateColumns', '218px 934px'], ['.set', 'columnGap', '16px'], ['.set-find', 'height', '36px'], ['.set-nav a', 'height', '36px'], ['.set-nav a .n', 'fontSize', '12.5px'], ['.set-pane', 'padding', '6px 8px 10px'], ['.pane-head h2', 'fontSize', '18px'], ['.pane-head h2', 'fontWeight', '800'],
     ['.srow', 'minHeight', '58px'], ['.srow .what b', 'fontWeight', '700'], ['.srow .what p', 'fontSize', '12.5px'], ['.sw > i', 'width', '44px']],
   // Computers: a breadcrumb over the name; the computers as one table (a head line, a row a computer); the two ways to sync a row each, over the switches
-  '#computers': [['.crumb', 'fontSize', '13px'], ['.pctab', 'padding', '6px 8px 10px'], ['.pctab .thead', 'display', 'grid'], ['.pc', 'display', 'grid'], ['.pc', 'minHeight', '54px'], ['.pc-n', 'fontWeight', '700'], ['.ways', 'display', 'grid'], ['.way', 'minHeight', '68px'], ['.way', 'display', 'grid'], ['.way > svg', 'width', '18px'], ['.pane-head h2', 'fontSize', '18px'], ['.srow', 'minHeight', '58px'], ['.sw > i', 'width', '44px']],
+  '#computers': [['.crumb', 'fontSize', '13px'], ['.pctab', 'padding', '6px 8px 10px'], ['.pctab .thead', 'display', 'grid'], ['.pc', 'display', 'grid'], ['.pc', 'minHeight', '54px'], ['.pc-n', 'fontWeight', '700'], ['.ways', 'display', 'grid'], ['.way', 'minHeight', '68px'], ['.way', 'display', 'grid'], ['.way > svg', 'width', '18px'], ['.pane-head h2', 'fontSize', '18px']], // (its switches are measured in app.e2e.mjs, with a way to sync in use)
 };
 
 export async function designTests({ test, exec, nav, $, click, waitFor, assert, page, shot }) {
