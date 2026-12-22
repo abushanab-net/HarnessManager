@@ -167,7 +167,7 @@ impl Ctx {
     }
 
     pub fn open_at(data: &Path, home: &Path) -> Result<Ctx> {
-        std::fs::create_dir_all(data).with_context(|| format!("create {}", data.display()))?;
+        crate::util::private_dir(data)?; // the database in it holds the router's token
         let settings_path = data.join("settings.json");
         // defaults only when there is no file: a broken one would otherwise be saved over with defaults later
         let text = crate::util::read_or_empty(&settings_path)?;
@@ -218,6 +218,19 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_the_data_folder_is_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        // one an earlier version made for every user to enter
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Ctx::open_at(&data, &t.path().join("home")).unwrap();
+        assert_eq!(std::fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 
     #[test]
     fn a_settings_file_with_keys_no_longer_known_still_loads() {
