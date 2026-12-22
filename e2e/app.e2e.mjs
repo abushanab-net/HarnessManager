@@ -1726,8 +1726,8 @@ try {
       assert.equal(says, `${rows} settings`, `${id}: the head counts its rows`);
       counts.push(rows);
     }
-    assert.deepEqual(counts, [5, 7, 5, 3, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches, Skip permission prompts and Switch account at a limit, how long a request waits, the own terminal and hrm on the PATH, Updates has Install updates automatically, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
-    assert.equal(counts.reduce((a, b) => a + b, 0), 41, 'as many settings as before the archive became a section of its own, the five of Sessions, and Install updates automatically');
+    assert.deepEqual(counts, [5, 7, 5, 3, 2, 3, 3, 3, 3, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches, Skip permission prompts and Switch account at a limit, how long a request waits, the own terminal and hrm on the PATH, Updates has Install updates automatically, Connections has the phone push relay; Backups keeps the data folder, the automatic backups and their transcripts (their copy in the sync folder comes with a folder in use); Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
+    assert.equal(counts.reduce((a, b) => a + b, 0), 40, 'as many settings as before the archive became a section of its own, the five of Sessions, and Install updates automatically');
     assert.deepEqual(listed, counts, 'the list of sections says how many settings each holds');
   });
 
@@ -3802,6 +3802,11 @@ description: Bulk skill ${i}
     await waitFor(() => JSON.parse(hrm('computers', 'keys', 'status', '--json')).on === false, 'key sync off in the backend')
       .catch(async (e) => { throw new Error(`${e.message}; the notice: ${await notice()}`); });
     await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === false, 'the switch is off');
+    // with a folder in use, Backups has the row for its copy there
+    await nav('#settings?tab=backups');
+    await $('[data-testid=st-bk-folder]');
+    await nav('#computers');
+    await $('[data-testid=st-keys]');
     // the vault key is kept here: on again asks for nothing
     await click('[data-testid=st-keys]');
     await waitFor(() => JSON.parse(hrm('computers', 'keys', 'status', '--json')).on === true, 'key sync on again');
