@@ -74,8 +74,18 @@ pub fn read_or_empty(path: &Path) -> Result<String> {
 
 /// A system-wide named mutex shared by every Harness Manager process (and thread); released on drop.
 /// Re-taking it on a thread that already holds it does not block. Off Windows it is a locked file. The second
-/// field: whether this thread holds it, which it does not after the 10 s wait ran out.
-pub struct NamedLock(#[cfg(windows)] windows_sys::Win32::Foundation::HANDLE, #[cfg(not(windows))] Option<(std::fs::File, String)>, bool);
+/// field: whether this thread holds it, which it does not after the 10 s wait ran out; the third marks that wait.
+pub struct NamedLock(#[cfg(windows)] windows_sys::Win32::Foundation::HANDLE, #[cfg(not(windows))] Option<(std::fs::File, String)>, bool, #[allow(dead_code)] Option<Missed>);
+
+// the names this thread waited for in vain and goes on without
+thread_local! { static MISSED: std::cell::RefCell<Vec<String>> = Default::default(); }
+struct Missed(String);
+impl Missed {
+    fn mark(name: &str) -> Missed { MISSED.with(|m| m.borrow_mut().push(name.into())); Missed(name.into()) }
+}
+impl Drop for Missed {
+    fn drop(&mut self) { let _ = MISSED.try_with(|m| { let mut m = m.borrow_mut(); if let Some(i) = m.iter().rposition(|n| *n == self.0) { m.remove(i); } }); }
+}
 
 // the names this thread holds: a file lock taken twice through two handles would wait for itself
 #[cfg(not(windows))]
@@ -90,30 +100,30 @@ impl NamedLock {
             let h = unsafe { CreateMutexW(std::ptr::null(), 0, w.as_ptr()) };
             // shortcut: after 10 s we go on without the lock rather than hang; a holder that slow is stuck
             // held when the wait ended with the mutex (0), also one its last holder left without releasing (0x80)
-            let held = !h.is_null() && matches!(unsafe { WaitForSingleObject(h, 10_000) }, 0 | 0x80);
-            NamedLock(h, held)
+            let got = if h.is_null() { u32::MAX } else { unsafe { WaitForSingleObject(h, 10_000) } };
+            NamedLock(h, matches!(got, 0 | 0x80), (got == 0x102).then(|| Missed::mark(name)))
         }
         // an advisory lock on a file in the temp folder, which every process of this user shares; closing the file
         // (the drop) releases it, and so does the end of a process that held it
         #[cfg(not(windows))]
         {
-            if !HELD.with(|h| h.borrow_mut().insert(name.to_string())) { return NamedLock(None, true); }
+            if !HELD.with(|h| h.borrow_mut().insert(name.to_string())) { return NamedLock(None, true, None); }
             let path = std::env::temp_dir().join(format!("HarnessManager-{name}.lock"));
             // shortcut: on a shared /tmp every user locks the same file (another user's opens for reading, which is
             // enough), so two users wait for each other, 10 s at most; a folder per user if that ever shows
             let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).or_else(|_| std::fs::File::open(&path)).ok();
-            let mut held = false;
+            let (mut held, mut busy) = (false, false);
             if let Some(f) = &file {
                 // the same 10 s as on Windows, then on without the lock
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
                     match f.try_lock() {
                         Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
-                        r => { held = r.is_ok(); break; }
+                        r => { (held, busy) = (r.is_ok(), matches!(r, Err(std::fs::TryLockError::WouldBlock))); break; }
                     }
                 }
             }
-            NamedLock(file.map(|f| (f, name.to_string())).or_else(|| { HELD.with(|h| h.borrow_mut().remove(name)); None }), held)
+            NamedLock(file.map(|f| (f, name.to_string())).or_else(|| { HELD.with(|h| h.borrow_mut().remove(name)); None }), held, busy.then(|| Missed::mark(name)))
         }
     }
 }
@@ -121,6 +131,10 @@ impl NamedLock {
 impl NamedLock {
     /// Whether the lock was taken: what must not run beside another holder asks, the rest goes on as before.
     pub fn held(&self) -> bool { self.1 }
+
+    /// This thread goes on without the lock `name`, because another holder kept it past the wait: what it read since
+    /// may be old by now, so it must not write that back. (A lock that cannot be made at all is not counted.)
+    pub fn missed(name: &str) -> bool { MISSED.with(|m| m.borrow().iter().any(|n| n == name)) }
 }
 
 #[cfg(not(windows))]
@@ -351,6 +365,24 @@ mod tests {
         drop(held);
         assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "and gets it once it is released");
         other.join().unwrap();
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("HarnessManager-{name}.lock")));
+    }
+
+    #[test]
+    fn a_thread_that_waited_for_a_lock_in_vain_knows_it_until_it_lets_go() {
+        let name = format!("test-missed-{}", std::process::id());
+        let held = NamedLock::take(&name);
+        assert!(!NamedLock::missed(&name));
+        let other = { let name = name.clone(); std::thread::spawn(move || {
+            let l = NamedLock::take(&name); // waits its 10 s
+            let during = (l.held(), NamedLock::missed(&name));
+            drop(l);
+            (during, NamedLock::missed(&name))
+        }) };
+        assert_eq!(other.join().unwrap(), ((false, true), false));
+        assert!(!NamedLock::missed(&name), "the holder is not the one that missed it");
+        drop(held);
         #[cfg(not(windows))]
         let _ = std::fs::remove_file(std::env::temp_dir().join(format!("HarnessManager-{name}.lock")));
     }

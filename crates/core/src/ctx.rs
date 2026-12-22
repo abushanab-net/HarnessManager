@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
@@ -147,6 +147,8 @@ pub fn data_dir() -> PathBuf {
     std::env::var_os("HRM_HOME").map(PathBuf::from).unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("HarnessManager"))
 }
 
+const LIST_BUSY: &str = "another operation is changing the account list; nothing was saved. Try again in a moment";
+
 /// Everything a command needs: where data lives, the user's home, settings, registry and database.
 pub struct Ctx {
     pub data: PathBuf,
@@ -190,10 +192,23 @@ impl Ctx {
 
     pub fn registry(&self) -> Result<Registry> { Registry::load(&self.registry_path()) }
 
-    pub fn save_registry(&self, reg: &Registry) -> Result<()> { reg.save(&self.registry_path()) }
+    /// Refused on a thread that waited for the list's lock in vain: the list it read may be older than the one
+    /// another writer has saved since, and saving it would undo that change.
+    pub fn save_registry(&self, reg: &Registry) -> Result<()> {
+        if crate::util::NamedLock::missed("registry") { bail!("{LIST_BUSY}"); }
+        reg.save(&self.registry_path())
+    }
 
-    /// Hold this across load, change and save of the registry, so two writers never lose each other's change.
+    /// Hold this across load, change and save of the registry, so two writers never lose each other's change. Never
+    /// across a download or anything else that waits: after 10 s the others give up.
     pub fn lock_registry(&self) -> crate::util::NamedLock { crate::util::NamedLock::take("registry") }
+
+    /// `lock_registry` for an operation that changes more than the list: refused before it starts, not at its save.
+    pub fn lock_registry_to_change(&self) -> Result<crate::util::NamedLock> {
+        let l = self.lock_registry();
+        if crate::util::NamedLock::missed("registry") { bail!("{LIST_BUSY}"); }
+        Ok(l)
+    }
 
     pub fn save_settings(&self) -> Result<()> {
         write_atomic(&self.data.join("settings.json"), serde_json::to_string_pretty(&self.settings)?.as_bytes())

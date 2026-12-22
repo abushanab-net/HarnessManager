@@ -233,9 +233,20 @@ fn write_skill(dir: &Path, files: &[Value]) -> Result<()> {
     Ok(())
 }
 
+/// The picked skills that come from GitHub, downloaded (or why not), by name: before the caller takes the list's lock.
+pub fn stage(ctx: &Ctx, reg: &Registry, docs: &[(String, String, i64, Value)], want: &[(&str, Vec<String>)]) -> Staged {
+    let all = items_of(docs);
+    want.iter().filter(|(k, _)| *k == "skill").flat_map(|(_, names)| names).filter_map(|name| {
+        let it = all.iter().find(|i| i.kind == "skill" && &i.name == name && state(ctx, reg, i).is_some())?;
+        let source = it.entry["source"].as_str().filter(|s| !it.entry["files"].is_array() && s.starts_with("https://github.com/"))?;
+        Some((name.clone(), items::stage_skill(ctx, source, Some(name))))
+    }).collect()
+}
+pub type Staged = std::collections::HashMap<String, Result<items::StagedSkill>>;
+
 /// The picked items into `reg` (saved by the caller): `new` ones added, `differs` ones updated to that computer's.
 /// Each brought item is shared here too. Returns `(brought by kind, skipped [{kind, name, why}])`.
-pub fn bring(ctx: &Ctx, reg: &mut Registry, docs: &[(String, String, i64, Value)], want: &[(&str, Vec<String>)]) -> (Value, Vec<Value>) {
+pub fn bring(ctx: &Ctx, reg: &mut Registry, docs: &[(String, String, i64, Value)], want: &[(&str, Vec<String>)], mut staged: Staged) -> (Value, Vec<Value>) {
     let all = items_of(docs);
     let mut brought = json!({"mcp": [], "prompts": [], "skills": []});
     let mut skipped = vec![];
@@ -248,7 +259,7 @@ pub fn bring(ctx: &Ctx, reg: &mut Registry, docs: &[(String, String, i64, Value)
             let r = match *kind {
                 "mcp" => bring_mcp(reg, it),
                 "prompt" => bring_prompt(ctx, reg, it),
-                _ => bring_skill(ctx, reg, it),
+                _ => bring_skill(ctx, reg, it, staged.remove(name)),
             };
             match r {
                 Ok(()) => {
@@ -288,7 +299,7 @@ fn bring_prompt(ctx: &Ctx, reg: &mut Registry, it: &Item) -> Result<()> {
     Ok(())
 }
 
-fn bring_skill(ctx: &Ctx, reg: &mut Registry, it: &Item) -> Result<()> {
+fn bring_skill(ctx: &Ctx, reg: &mut Registry, it: &Item, staged: Option<Result<items::StagedSkill>>) -> Result<()> {
     let e = &it.entry;
     let source = e["source"].as_str().unwrap_or("").to_string();
     if !crate::util::valid_name(&it.name) { bail!("'{}' is not a valid skill name", it.name); }
@@ -299,7 +310,7 @@ fn bring_skill(ctx: &Ctx, reg: &mut Registry, it: &Item) -> Result<()> {
             let _ = std::fs::remove_dir_all(ctx.data.join("skill-arriving"));
             r?;
         }
-        None if source.starts_with("https://github.com/") => { items::install_skill(ctx, reg, &source, Some(&it.name))?; }
+        None if source.starts_with("https://github.com/") => { items::install_staged(ctx, reg, staged.context("it was offered while the others were being brought; try again")??)?; }
         None => bail!("too_large: its files are over {} KB and its source ({source}) is not on GitHub", SKILL_MAX / 1024),
     }
     // the source it has there, not the folder it was written to here
