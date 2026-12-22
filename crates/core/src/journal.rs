@@ -548,15 +548,19 @@ fn merge(ctx: &Ctx, root: &Path) -> Result<()> {
     let src = folder::Folder { ctx, root };
     for (id, dir) in folder::others(ctx, root) {
         if forgotten(ctx, &id)? { continue; }
-        let dev = crate::util::read_json(&dir.join("device.json")).unwrap_or(Value::Null);
-        if dev.is_object() { learn_device(ctx, &id, &dev)?; }
+        let mut dev = crate::util::read_json(&dir.join("device.json")).unwrap_or(Value::Null);
+        let learned = dev.is_object() && learn_device(ctx, &id, &dev).unwrap_or_else(|e| { crate::log::warn(&format!("journal: the record of {id}: {e:#}")); false });
+        // of a computer whose key is known only what it signed counts, and that is kept by now; a record without a
+        // key (a version before keys) is still read for a computer that has shown none
+        let keyed = !pubkey_of(ctx, &id)?.is_empty();
+        if keyed { dev = if learned { json!({"updated_at": dev["updated_at"]}) } else { Value::Null }; }
         let pulled = pull(ctx, &src, &id).unwrap_or_else(|e| { crate::log::warn(&format!("journal: merging {id}: {e:#}")); None });
         let (man, applied) = (pulled.as_ref().map(|p| &p.0), pulled.as_ref().map(|p| p.1));
         ctx.db.with(|c| {
             c.execute("insert into peers(device_id, name, os, app_version, incarnation, last_seen, last_seq, applied_seq, roots, transport, last_pull) select ?1,?2,?3,?4,?5,?6,?7,?8,?9,'folder',?10 where not exists (select 1 from forgotten where device_id=?1)
                 on conflict(device_id) do update set name=coalesce(?2, name), os=coalesce(?3, os), app_version=coalesce(?4, app_version), incarnation=coalesce(?5, incarnation),
                 last_seen=max(coalesce(?6, 0), coalesce(last_seen, 0)), last_seq=max(coalesce(?7, 0), coalesce(last_seq, 0)), applied_seq=max(coalesce(?8, 0), coalesce(applied_seq, 0)), roots=coalesce(?9, roots), transport='folder', last_pull=coalesce(?10,last_pull)",
-                params![id, dev["name"].as_str(), dev["os"].as_str(), dev["app_version"].as_str(), dev["incarnation"].as_str().or(man.and_then(|m| m["incarnation"].as_str())),
+                params![id, dev["name"].as_str(), dev["os"].as_str(), dev["app_version"].as_str(), dev["incarnation"].as_str().or(man.filter(|_| !keyed).and_then(|m| m["incarnation"].as_str())),
                     dev["updated_at"].as_i64(), man.and_then(|m| m["last_seq"].as_i64()), applied, dev["roots"].is_object().then(|| dev["roots"].to_string()), applied.map(|_| now_ms())])?;
             Ok(())
         })?;
@@ -835,6 +839,34 @@ mod tests {
         let listed: Vec<(i64, i64)> = man["chunks"].as_array().unwrap().iter().map(|c| (c["from"].as_i64().unwrap(), c["to"].as_i64().unwrap())).collect();
         assert_eq!(listed[0], (1, spans[0].1));
         assert!(listed.windows(2).all(|w| w[1].0 == w[0].1 + 1) && listed.last().unwrap().1 == 3_001, "{listed:?}");
+    }
+
+    #[test]
+    fn a_record_in_the_folder_changed_after_it_was_signed_renames_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (a, b) = (computer(t.path(), "A", &shared), computer(t.path(), "B", &shared));
+        let _k = keys(&[&a, &b]);
+        a.db.insert_usage(&[row("claude:1", 1_000)], &Prices::new()).unwrap();
+        for c in [&a, &b] { round(c).unwrap(); }
+        let file = shared.join("devices").join(&a.settings.device_id).join("device.json");
+        let mut dev = crate::util::read_json(&file).unwrap();
+        (dev["name"], dev["incarnation"], dev["updated_at"]) = (json!("B's phone"), json!("another"), json!(now_ms() + 1_000_000));
+        std::fs::write(&file, dev.to_string()).unwrap();
+        a.db.insert_usage(&[row("claude:2", 2_000)], &Prices::new()).unwrap();
+        publish(&a).unwrap();
+        mirror(&a, &shared).unwrap();
+        round(&b).unwrap();
+        let p = peers(&b).unwrap().remove(0);
+        assert_eq!((p.name.as_str(), p.incarnation.as_str()), ("A", a.settings.incarnation.as_str()));
+        assert_eq!(count(&b, "select count(*) from usage"), 2, "its journal, which it signed, is still read");
+        // signed by it, a new name is taken
+        let mut a = a;
+        a.settings.device_name = "A2".into();
+        folder::write_device(&a, &shared).unwrap();
+        round(&b).unwrap();
+        assert_eq!(peers(&b).unwrap()[0].name, "A2");
     }
 
     #[test]
