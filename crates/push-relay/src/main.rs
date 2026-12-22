@@ -28,6 +28,8 @@ const WINDOW_MS: u64 = 60_000;
 const CLOCK_SKEW_MS: u64 = 5_000;
 const WAKES_PER_MINUTE: i64 = 10;
 const MAX_REGISTRATIONS: i64 = 10_000;
+/// When the table is full, a registration this old that no push ever reached gives its place to a new phone.
+const UNUSED_KEPT_MS: u64 = 7 * 24 * 3_600_000;
 const AUTH_FAILURES_PER_MINUTE: u32 = 30;
 type HttpResult<T> = Result<T, StatusCode>;
 
@@ -82,6 +84,15 @@ impl<P: Provider> Relay<P> {
                 delete from registrations where rowid not in (select max(rowid) from registrations group by token);
                 create unique index registration_token on registrations(token);",
             )?;
+        }
+        if !tx.prepare("select 1 from pragma_table_info('registrations') where name='created'")?.exists([])? {
+            // Which of the ones already here are used is not known: each counts as made now.
+            tx.execute_batch(&format!(
+                "alter table registrations add column created integer not null default 0;
+                alter table registrations add column woken integer;
+                update registrations set created={};",
+                now_ms()
+            ))?;
         }
         tx.commit()?;
         let has_handles: bool = db.query_row("select exists(select 1 from registrations)", [], |r| r.get(0))?;
@@ -191,12 +202,20 @@ async fn register<P: Provider>(
     };
     relay
         .access(move |db| {
+            let now = now_ms();
+            // Only when it is full, and only what no push ever reached: a phone in use is never dropped.
+            db.execute(
+                "delete from registrations where woken is null and created < ?1
+                and (select count(*) from registrations) >= ?2 and not exists(select 1 from registrations where token=?3)",
+                params![now.saturating_sub(UNUSED_KEPT_MS) as i64, MAX_REGISTRATIONS, r.token],
+            )
+            .map_err(internal)?;
             let n = db
                 .execute(
-                    "insert into registrations(handle,platform,token) select ?1,?2,?3
+                    "insert into registrations(handle,platform,token,created) select ?1,?2,?3,?5
                 where exists(select 1 from registrations where token=?3) or (select count(*) from registrations) < ?4
                 on conflict(token) do update set handle=excluded.handle, platform=excluded.platform",
-                    params![handle, platform, r.token, MAX_REGISTRATIONS],
+                    params![handle, platform, r.token, MAX_REGISTRATIONS, now as i64],
                 )
                 .map_err(internal)?;
             if n == 0 {
@@ -273,7 +292,17 @@ async fn wake<P: Provider>(
         _ => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
     match relay.provider.send(platform, &token, w.kind, &w.collapse_id).await {
-        Ok(Delivery::Sent) => Ok(StatusCode::NO_CONTENT),
+        Ok(Delivery::Sent) => {
+            // The provider knows this device, so the registration is a real phone's.
+            let handle = w.relay_handle;
+            relay
+                .access(move |db| {
+                    db.execute("update registrations set woken=? where handle=?", params![now_ms() as i64, handle])
+                        .map_err(internal)
+                })
+                .await?;
+            Ok(StatusCode::NO_CONTENT)
+        }
         Ok(Delivery::InvalidToken) => {
             remove(&relay, w.relay_handle).await?;
             Err(StatusCode::GONE)
