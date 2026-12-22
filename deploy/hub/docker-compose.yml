@@ -12,6 +12,7 @@ services:
   hrm-hub:
     image: ghcr.io/abushanab-net/hrm-hub:${HUB_TAG:-latest}
     restart: unless-stopped
+    mem_limit: ${HUB_MEMORY:-1g}   # what runs beside it on the server keeps its memory whatever is sent to the hub
     environment:
       HUB_ADMIN_TOKEN: "${HUB_ADMIN_TOKEN}"
       HUB_MAX_BLOB_MB: "${HUB_MAX_BLOB_MB:-64}"

@@ -14,15 +14,20 @@
 // a handler's Err is the HTTP answer itself, the same size as its Ok
 #![allow(clippy::result_large_err)]
 
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use axum::body::Bytes;
+use axum::body::{Bytes, HttpBody};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -32,13 +37,29 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Semaphore};
 
 const MB: u64 = 1024 * 1024;
 const INVITE_MS: i64 = 10 * 60 * 1000;
-/// Wrong join attempts a minute, from anyone: at this pace a six-digit code holds for its ten minutes (at most 100
-/// tries of a million). Past it every join waits for the minute's end; a flood can delay a join, not guess one.
+/// Wrong join attempts a minute from one address, and from everyone together: at this pace a six-digit code holds for
+/// its ten minutes (at most 600 tries of a million). Past it a code waits for the minute's end; a flood can delay a
+/// join by code, not guess one, and never delays a join with a strong admin token.
 const JOIN_FAILS_A_MINUTE: u32 = 10;
+const JOIN_FAILS_A_MINUTE_ALL: u32 = 60;
+/// An admin token this long cannot be guessed (`openssl rand -hex 32` gives 64). A shorter one still works, so a hub
+/// already set up with one keeps running, but every guess at it is limited: on a join with the codes' budget, as a
+/// bearer token to this many unknown tokens a minute.
+const STRONG_TOKEN: usize = 32;
+const WEAK_TOKEN_GUESSES_A_MINUTE: u32 = 30;
+/// The joins are the only requests read before anyone is known: a small body (a computer's record lists its project
+/// folders, a phone sends a code), that arrives in time, and only so many of them at once.
+const JOIN_BODY_MAX: usize = 256 * 1024;
+const PHONE_JOIN_BODY_MAX: usize = 4 * 1024;
+const JOIN_BODY_TIME: Duration = Duration::from_secs(15);
+const JOINS_AT_ONCE: usize = 256;
+/// "Last seen" is written at most this often per token, so not every request writes the database.
+const SEEN_EVERY_MS: i64 = 20_000;
+
 /// A mailbox message is kept a week; one is 1 byte to 1 MiB (refused while it is read, past that), and one direction
 /// of a mailbox holds at most 16 MiB and 1000 messages (the oldest go first, the newest always stays). A listing
 /// gives at most 100 at a time. Message numbers run from 1 to 2^53, which every JSON reader holds exactly.
@@ -57,15 +78,23 @@ pub struct Config {
     pub retain_mb: u64,
 }
 
-/// What the hub keeps. One lock around the database and the blob writes: a few computers, never a crowd.
+/// Wrong attempts in the current minute: when it began, how many, and which minute that is (numbered, so two minutes
+/// starting at the same millisecond are still two), and of them how many came from each address.
+#[derive(Default)]
+struct Attempts { began: i64, all: u32, minute: u64, by: HashMap<String, u32> }
+
+/// What the hub keeps. One lock around the database; the bytes of a chunk or a transcript are written before it is
+/// taken, and only moved into place under it.
 struct Hub {
     cfg: Config,
     admin_hash: String,
     db: Mutex<Connection>,
     events: broadcast::Sender<String>,
-    /// Join attempts that did not succeed (or are under way): when the count began, the count, and which minute
-    /// that is (numbered, so two minutes starting at the same millisecond are still two).
-    join_fails: Mutex<(i64, u32, u64)>,
+    /// Join attempts that did not succeed (or are under way).
+    join_fails: Mutex<Attempts>,
+    /// Unknown bearer tokens this minute (when it began, how many): counted only against a short admin token.
+    guesses: Mutex<(i64, u32)>,
+    joins: Semaphore,
 }
 
 type St = State<Arc<Hub>>;
@@ -120,7 +149,10 @@ pub async fn serve(cfg: Config) -> Result<(SocketAddr, axum_server::Handle<Socke
     std::fs::create_dir_all(cfg.data_dir.join("blobs"))?;
     // a write the hub did not finish (it stopped between the write and the rename) left its temporary file
     sweep_tmp(&cfg.data_dir.join("blobs"), 3);
+    if cfg.admin_token.len() < STRONG_TOKEN { eprintln!("hrm-hub: HUB_ADMIN_TOKEN is shorter than {STRONG_TOKEN} characters; make a longer one with `openssl rand -hex 32`"); }
     let db = Connection::open(cfg.data_dir.join("hub.db"))?;
+    // a commit appends to one file instead of rewriting two; where the disk cannot do it SQLite keeps its old way
+    let _ = db.query_row("pragma journal_mode = wal", [], |_| Ok(()));
     db.execute_batch(SCHEMA)?;
     // a database the first mailbox version made has no `bytes`: it is added and filled from the bodies, at once
     if !db.prepare("select 1 from pragma_table_info('mail') where name = 'bytes'")?.exists([])? {
@@ -132,10 +164,12 @@ pub async fn serve(cfg: Config) -> Result<(SocketAddr, axum_server::Handle<Socke
     let handle = axum_server::Handle::new();
     let server = axum_server::from_tcp(l)?.handle(handle.clone());
     let limit = (cfg.max_blob_mb * MB) as usize;
-    let hub = Arc::new(Hub { admin_hash: sha_hex(cfg.admin_token.as_bytes()), cfg, db: Mutex::new(db), events: broadcast::channel(64).0, join_fails: Mutex::new((0, 0, 0)) });
+    let hub = Arc::new(Hub { admin_hash: sha_hex(cfg.admin_token.as_bytes()), cfg, db: Mutex::new(db), events: broadcast::channel(64).0, join_fails: Mutex::default(), guesses: Mutex::default(), joins: Semaphore::new(JOINS_AT_ONCE) });
+    let open = Router::new()
+        .route("/v1/join", post(join).layer(DefaultBodyLimit::max(JOIN_BODY_MAX)))
+        .route("/v1/phones/join", post(phone_join).layer(DefaultBodyLimit::max(PHONE_JOIN_BODY_MAX)))
+        .route_layer(from_fn_with_state(hub.clone(), join_gate));
     let app = Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .route("/v1/join", post(join))
         .route("/v1/invite", post(invite))
         .route("/v1/devices", get(devices))
         .route("/v1/devices/{id}", put(put_device).delete(delete_device))
@@ -149,18 +183,59 @@ pub async fn serve(cfg: Config) -> Result<(SocketAddr, axum_server::Handle<Socke
         .route("/v1/accounts", get(accounts).put(put_accounts))
         .route("/v1/events", get(events))
         .route("/v1/phones/invite", post(phone_invite))
-        .route("/v1/phones/join", post(phone_join))
         .route("/v1/phones/{id}", delete(delete_phone))
         .route("/v1/mail/{id}/{dir}", get(mail_list))
         // a message's own limit while its body is read, not after the server-wide one buffered it
         .route("/v1/mail/{id}/{dir}/{seq}", put(put_mail).get(mail).layer(DefaultBodyLimit::max(MAIL_MAX)))
+        .route_layer(from_fn_with_state(hub.clone(), gate))
+        .merge(open)
+        .route("/health", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(hub);
     tokio::spawn(async move {
-        if let Err(e) = server.serve(app.into_make_service()).await { eprintln!("hrm-hub: the server stopped: {e}"); }
+        if let Err(e) = server.serve(app.into_make_service_with_connect_info::<SocketAddr>()).await { eprintln!("hrm-hub: the server stopped: {e}"); }
     });
     Ok((addr, handle))
 }
+
+/// Every route but the joins and `/health`: a token the hub knows, before any of the body is read. What that token may
+/// do stays the handler's question. A refused sender's body is read on for a moment and thrown away, so a removed
+/// computer in the middle of an upload reads its 401 instead of a dropped connection.
+async fn gate(State(hub): St, req: Request, next: Next) -> Response {
+    // a mailbox is a phone's too, whose token no other route knows
+    let phones = req.uri().path().starts_with("/v1/mail/");
+    let refused = match hub.knows(req.headers(), phones) { Ok(()) => return next.run(req).await, Err(r) => r };
+    let mut body = req.into_body();
+    if !body.is_end_stream() {
+        tokio::spawn(tokio::time::timeout(Duration::from_secs(10), async move {
+            while let Some(Ok(_)) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {}
+        }));
+    }
+    refused
+}
+
+/// The joins, which anyone may call: only so many at once, and none that takes its time. The handlers wait for
+/// nothing after the body, so time running out never cuts one half way.
+async fn join_gate(State(hub): St, req: Request, next: Next) -> Response {
+    let Ok(_place) = hub.joins.try_acquire() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "too many computers and phones are joining; try again in a moment") };
+    tokio::time::timeout(JOIN_BODY_TIME, next.run(req)).await.unwrap_or_else(|_| fail(StatusCode::REQUEST_TIMEOUT, "the request took too long to arrive"))
+}
+
+/// Who a join counts against: the address the proxy in front of the hub saw (the last it added to X-Forwarded-For),
+/// believed only from a private address, where that proxy is; else the connection's own. An IPv6 host has a whole /64.
+fn client(peer: SocketAddr, headers: &HeaderMap) -> String {
+    let near = match peer.ip().to_canonical() {
+        IpAddr::V4(a) => a.is_loopback() || a.is_private(),
+        IpAddr::V6(a) => a.is_loopback() || (a.segments()[0] & 0xfe00) == 0xfc00,
+    };
+    let told = headers.get_all("x-forwarded-for").iter().next_back().and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).and_then(|v| v.trim().parse::<IpAddr>().ok());
+    match told.filter(|_| near).unwrap_or(peer.ip()).to_canonical() {
+        IpAddr::V4(a) => a.to_string(),
+        IpAddr::V6(a) => hex::encode(&a.octets()[..8]),
+    }
+}
+
+fn blob_dir(data: &FsPath, origin: &str) -> PathBuf { data.join("blobs").join(origin) }
 
 fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) }
 fn sha_hex(b: &[u8]) -> String { hex::encode(Sha256::digest(b)) }
@@ -190,6 +265,42 @@ fn checked_record(v: &Value) -> Result<(String, Value), Response> {
     Ok((id, v.clone()))
 }
 
+/// Bytes on the disk under a name of their own, not yet where they belong; dropped without `keep`, they are removed.
+struct Staged { tmp: PathBuf, path: PathBuf }
+
+impl Staged {
+    fn write(path: PathBuf, bytes: &[u8]) -> std::io::Result<Staged> {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let name = format!("{}.{}.hub-tmp", path.file_name().unwrap_or_default().to_string_lossy(), N.fetch_add(1, Ordering::Relaxed));
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let s = Staged { tmp: path.with_file_name(name), path };
+        std::fs::write(&s.tmp, bytes)?;
+        Ok(s)
+    }
+    fn keep(self) -> Result<(), Response> { std::fs::rename(&self.tmp, &self.path).map_err(internal) }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.tmp); }
+}
+
+/// Write `bytes` beside `path`, off the async threads and without the database lock.
+async fn stage(path: PathBuf, bytes: Bytes) -> Result<Staged, Response> {
+    tokio::task::spawn_blocking(move || Staged::write(path, &bytes)).await.map_err(internal)?.map_err(internal)
+}
+
+/// Read an open file to its end, off the async threads.
+async fn read_all(mut f: std::fs::File) -> Result<Vec<u8>, Response> {
+    tokio::task::spawn_blocking(move || { let mut b = vec![]; std::io::Read::read_to_end(&mut f, &mut b).map(|_| b) }).await.map_err(internal)?.map_err(internal)
+}
+
+/// Whether computer `id` is still on the hub under the token a request showed: asked under the lock by a write that
+/// waited since it authenticated.
+fn still(db: &Connection, id: &str, token_hash: &str) -> Result<(), Response> {
+    let there = db.query_row("select 1 from devices where id = ? and token_hash = ?", [id, token_hash], |_| Ok(())).optional().map_err(internal)?;
+    there.ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "unknown token"))
+}
+
 enum Who { Admin, Device(String) }
 
 #[derive(PartialEq)]
@@ -202,12 +313,30 @@ impl Hub {
         let token = headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::trim).unwrap_or("");
         if token.is_empty() { return Err(fail(StatusCode::UNAUTHORIZED, "a bearer token is needed")); }
         let h = sha_hex(token.as_bytes());
-        if h == self.admin_hash { return Ok(Who::Admin); }
+        if h == self.admin_hash && self.guess_allowed(false) { return Ok(Who::Admin); }
         let db = self.lock();
-        let id: Option<String> = db.query_row("select id from devices where token_hash = ?", [&h], |r| r.get(0)).optional().map_err(internal)?;
-        let Some(id) = id else { return Err(fail(StatusCode::UNAUTHORIZED, "unknown token")) };
-        db.execute("update devices set last_seen = ? where id = ?", params![now_ms(), id]).map_err(internal)?;
+        let row: Option<(String, i64)> = db.query_row("select id, last_seen from devices where token_hash = ?", [&h], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(internal)?;
+        // the right admin token past the budget reads as unknown too: a guess must not be told apart
+        let Some((id, seen)) = row else { self.guess_allowed(true); return Err(fail(StatusCode::UNAUTHORIZED, "unknown token")) };
+        if (now_ms() - seen).abs() >= SEEN_EVERY_MS { db.execute("update devices set last_seen = ? where id = ?", params![now_ms(), id]).map_err(internal)?; }
         Ok(Who::Device(id))
+    }
+
+    fn strong_admin(&self) -> bool { self.cfg.admin_token.len() >= STRONG_TOKEN }
+
+    /// Whether a short admin token may still be shown this minute; `wrong` counts one unknown token. A strong one always may.
+    fn guess_allowed(&self, wrong: bool) -> bool {
+        if self.strong_admin() { return true; }
+        let mut g = self.guesses.lock().unwrap_or_else(|e| e.into_inner());
+        if now_ms() - g.0 >= 60_000 { *g = (now_ms(), 0); }
+        if wrong { g.1 = g.1.saturating_add(1); }
+        g.1 < WEAK_TOKEN_GUESSES_A_MINUTE
+    }
+
+    /// A token of the admin, a computer or, with `phones`, a phone. Else the answer the handlers give an unknown one.
+    fn knows(&self, headers: &HeaderMap, phones: bool) -> Result<(), Response> {
+        if phones && self.lock().query_row("select 1 from phones where token_hash = ?", [Self::token_hash(headers)], |_| Ok(())).optional().map_err(internal)?.is_some() { return Ok(()); }
+        self.who(headers).map(|_| ())
     }
 
     /// The hash of the bearer token a request shows: a write names it, so a computer deleted, or joined again under the
@@ -237,10 +366,10 @@ impl Hub {
         let h = sha_hex(token.as_bytes());
         let db = self.lock();
         // a phone whose computer is gone is gone too
-        let row: Option<(String, Option<String>)> = db.query_row("select p.device, p.token_hash from phones p join devices d on d.id = p.device where p.id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(internal)?;
-        if let Some((device, Some(th))) = &row {
+        let row: Option<(String, Option<String>, i64)> = db.query_row("select p.device, p.token_hash, p.last_seen from phones p join devices d on d.id = p.device where p.id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(internal)?;
+        if let Some((device, Some(th), seen)) = &row {
             if *th == h {
-                db.execute("update phones set last_seen = ? where id = ?", params![now_ms(), id]).map_err(internal)?;
+                if (now_ms() - seen).abs() >= SEEN_EVERY_MS { db.execute("update phones set last_seen = ? where id = ?", params![now_ms(), id]).map_err(internal)?; }
                 return Ok((Side::Phone, device.clone()));
             }
         }
@@ -249,25 +378,31 @@ impl Hub {
         let Some(dev) = dev else { return Err(fail(StatusCode::UNAUTHORIZED, "unknown token")) };
         match row {
             None => Err(fail(StatusCode::NOT_FOUND, "no such phone")),
-            Some((device, _)) if device != dev => Err(fail(StatusCode::FORBIDDEN, "only the computer that invited this phone")),
-            Some((device, _)) => Ok((Side::Computer, device)),
+            Some((device, ..)) if device != dev => Err(fail(StatusCode::FORBIDDEN, "only the computer that invited this phone")),
+            Some((device, ..)) => Ok((Side::Computer, device)),
         }
     }
 
     /// A join attempt is let in only while the minute's budget lasts, and counted as it is let in, so attempts at
     /// once cannot all pass before any is counted; one that succeeds gives its place back to the minute it was let in
     /// (`join_ok` with what this returned), never to a later one.
-    fn join_admit(&self) -> Result<u64, Response> {
+    fn join_admit(&self, from: &str) -> Result<u64, Response> {
         let mut f = self.join_fails.lock().unwrap_or_else(|e| e.into_inner());
-        if now_ms() - f.0 >= 60_000 { *f = (now_ms(), 0, f.2 + 1); }
-        if f.1 >= JOIN_FAILS_A_MINUTE { return Err(fail(StatusCode::TOO_MANY_REQUESTS, "too many wrong attempts; try again in a minute")); }
-        f.1 += 1;
-        Ok(f.2)
+        if now_ms() - f.began >= 60_000 { *f = Attempts { began: now_ms(), minute: f.minute + 1, ..Default::default() }; }
+        // only an attempt let in is remembered, so the addresses held are at most as many as those
+        if f.all >= JOIN_FAILS_A_MINUTE_ALL || f.by.get(from).is_some_and(|n| *n >= JOIN_FAILS_A_MINUTE) {
+            return Err(fail(StatusCode::TOO_MANY_REQUESTS, "too many wrong attempts; try again in a minute"));
+        }
+        f.all += 1;
+        *f.by.entry(from.into()).or_default() += 1;
+        Ok(f.minute)
     }
 
-    fn join_ok(&self, minute: u64) {
+    fn join_ok(&self, minute: u64, from: &str) {
         let mut f = self.join_fails.lock().unwrap_or_else(|e| e.into_inner());
-        if f.2 == minute { f.1 = f.1.saturating_sub(1); }
+        if f.minute != minute { return; }
+        f.all = f.all.saturating_sub(1);
+        if let Some(n) = f.by.get_mut(from) { *n = n.saturating_sub(1); }
     }
 
     fn device_list(&self, db: &Connection) -> rusqlite::Result<Vec<Value>> {
@@ -282,16 +417,7 @@ impl Hub {
         rows.collect()
     }
 
-    fn blobs(&self, origin: &str) -> PathBuf { self.cfg.data_dir.join("blobs").join(origin) }
-
-    fn write_blob(&self, path: &FsPath, bytes: &[u8]) -> Result<(), Response> {
-        (|| -> std::io::Result<()> {
-            std::fs::create_dir_all(path.parent().unwrap())?;
-            let tmp = path.with_extension("hub-tmp");
-            std::fs::write(&tmp, bytes)?;
-            std::fs::rename(&tmp, path)
-        })().map_err(internal)
-    }
+    fn blobs(&self, origin: &str) -> PathBuf { blob_dir(&self.cfg.data_dir, origin) }
 
     /// Drop an origin's oldest chunks until it holds at most `retain_mb`; the newest one always stays.
     fn retain(&self, db: &Connection, origin: &str) -> rusqlite::Result<()> {
@@ -322,13 +448,16 @@ struct JoinBody {
 
 /// With the admin token or a live invite code: mint a token for the record's id and answer with every device known.
 /// A second join by the same computer replaces its token; with a code it must prove it is that computer (see `known_ok`).
-async fn join(State(hub): St, Json(body): Json<JoinBody>) -> Reply {
+async fn join(State(hub): St, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(body): Json<JoinBody>) -> Reply {
     let (id, record) = checked_record(&body.device)?;
-    let minute = hub.join_admit()?;
+    let from = client(peer, &headers);
+    // the right admin token, when it cannot be guessed, waits for nobody's wrong attempts
+    let admin = body.admin_token.as_deref().is_some_and(|t| sha_hex(t.as_bytes()) == hub.admin_hash);
+    let counted = if admin && hub.strong_admin() { None } else { Some(hub.join_admit(&from)?) };
     let db = hub.lock();
     match (body.admin_token.as_deref(), body.code.as_deref()) {
         (Some(t), _) if !t.is_empty() => {
-            if sha_hex(t.as_bytes()) != hub.admin_hash { return Err(fail(StatusCode::UNAUTHORIZED, "wrong admin token")); }
+            if !admin { return Err(fail(StatusCode::UNAUTHORIZED, "wrong admin token")); }
         }
         (_, Some(code)) if !code.is_empty() => {
             let n = db.execute("update invites set used = 1 where code = ? and used = 0 and expires_at > ?", params![code, now_ms()]).map_err(internal)?;
@@ -345,7 +474,7 @@ async fn join(State(hub): St, Json(body): Json<JoinBody>) -> Reply {
         params![id, record.to_string(), sha_hex(token.as_bytes()), now_ms(), now_ms()]).map_err(internal)?;
     let devices = hub.device_list(&db).map_err(internal)?;
     drop(db);
-    hub.join_ok(minute);
+    if let Some(minute) = counted { hub.join_ok(minute, &from); }
     hub.emit("device", &id);
     Ok(Json(json!({"token": token, "devices": devices})).into_response())
 }
@@ -451,11 +580,15 @@ async fn put_chunk(State(hub): St, headers: HeaderMap, Path((origin, file)): Pat
     let to: i64 = header(&headers, "x-to")?.parse().map_err(|_| fail(StatusCode::BAD_REQUEST, "X-To is not a number"))?;
     let sha = header(&headers, "x-sha256")?.to_string();
     let sig = header(&headers, "x-sig")?.to_string();
+    let n = body.len() as i64;
+    let blob = stage(hub.blobs(&origin).join(&file), body).await?;
+    after_auth(&hub).await;
     let db = hub.lock();
+    still(&db, &origin, &Hub::token_hash(&headers))?;
     let inc = incarnation_of(&file, &db, &origin);
-    hub.write_blob(&hub.blobs(&origin).join(&file), &body)?;
+    blob.keep()?;
     db.execute("insert or replace into chunks(origin, file, incarnation, from_seq, to_seq, sha256, sig, bytes, at) values(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        params![origin, file, inc, from, to, sha, sig, body.len() as i64, now_ms()]).map_err(internal)?;
+        params![origin, file, inc, from, to, sha, sig, n, now_ms()]).map_err(internal)?;
     hub.retain(&db, &origin).map_err(internal)?;
     drop(db);
     hub.emit("chunks", &origin);
@@ -465,8 +598,8 @@ async fn put_chunk(State(hub): St, headers: HeaderMap, Path((origin, file)): Pat
 async fn chunk(State(hub): St, headers: HeaderMap, Path((origin, file)): Path<(String, String)>) -> Reply {
     hub.who(&headers)?;
     if !safe_name(&origin) || !safe_name(&file) { return Err(fail(StatusCode::BAD_REQUEST, "bad name")); }
-    match std::fs::read(hub.blobs(&origin).join(&file)) {
-        Ok(b) => Ok(b.into_response()),
+    match std::fs::File::open(hub.blobs(&origin).join(&file)) {
+        Ok(f) => Ok(read_all(f).await?.into_response()),
         Err(_) => Err(fail(StatusCode::NOT_FOUND, "no such chunk")),
     }
 }
@@ -527,18 +660,25 @@ async fn put_transcript(State(hub): St, headers: HeaderMap, Path((origin, key)):
     hub.own(&headers, &origin)?;
     let sha = header(&headers, "x-sha256")?.to_string();
     let bytes: i64 = header(&headers, "x-bytes")?.parse().map_err(|_| fail(StatusCode::BAD_REQUEST, "X-Bytes is not a number"))?;
+    let blob = stage(transcript_path(&hub, &origin, &key), body).await?;
+    after_auth(&hub).await;
     let db = hub.lock();
-    hub.write_blob(&transcript_path(&hub, &origin, &key), &body)?;
+    still(&db, &origin, &Hub::token_hash(&headers))?;
+    blob.keep()?;
     db.execute("insert or replace into transcripts(origin, key, sha256, bytes, at) values(?, ?, ?, ?, ?)", params![origin, key, sha, bytes, now_ms()]).map_err(internal)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn transcript(State(hub): St, headers: HeaderMap, Path((origin, key)): Path<(String, String)>) -> Reply {
     hub.who(&headers)?;
-    let db = hub.lock();
-    let meta: Option<(String, i64)> = db.query_row("select sha256, bytes from transcripts where origin = ? and key = ?", params![origin, key], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(internal)?;
-    let Some((sha, bytes)) = meta else { return Err(fail(StatusCode::NOT_FOUND, "no such transcript")) };
-    let body = std::fs::read(transcript_path(&hub, &origin, &key)).map_err(|_| fail(StatusCode::NOT_FOUND, "no such transcript"))?;
+    // the file is opened under the lock, so it is the one its row describes, and read after it
+    let found = {
+        let db = hub.lock();
+        let meta: Option<(String, i64)> = db.query_row("select sha256, bytes from transcripts where origin = ? and key = ?", params![origin, key], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(internal)?;
+        meta.and_then(|m| std::fs::File::open(transcript_path(&hub, &origin, &key)).ok().map(|f| (m, f)))
+    };
+    let Some(((sha, bytes), file)) = found else { return Err(fail(StatusCode::NOT_FOUND, "no such transcript")) };
+    let body = read_all(file).await?;
     Ok(([("x-sha256", sha), ("x-bytes", bytes.to_string())], body).into_response())
 }
 
@@ -620,8 +760,9 @@ struct PhoneJoin { code: String }
 
 /// A phone redeems its code, once: a token for its own mailbox, and the computer that invited it. Wrong codes count
 /// with the computers' wrong joins.
-async fn phone_join(State(hub): St, Json(body): Json<PhoneJoin>) -> Reply {
-    let minute = hub.join_admit()?;
+async fn phone_join(State(hub): St, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(body): Json<PhoneJoin>) -> Reply {
+    let from = client(peer, &headers);
+    let minute = hub.join_admit(&from)?;
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).map_err(internal)?;
     let token = hex::encode(raw);
@@ -629,7 +770,7 @@ async fn phone_join(State(hub): St, Json(body): Json<PhoneJoin>) -> Reply {
     let row: Option<(String, String, i64)> = db.query_row("update phones set token_hash = ?1, joined_at = ?2, last_seen = ?2 where code = ?3 and token_hash is null and expires_at > ?2 returning id, device, expires_at",
         params![sha_hex(token.as_bytes()), now_ms(), body.code.trim()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(internal)?;
     let Some((id, device, expires_at)) = row else { return Err(fail(StatusCode::UNAUTHORIZED, "the code is wrong, used or expired")) };
-    hub.join_ok(minute);
+    hub.join_ok(minute, &from);
     let name = db.query_row("select record from devices where id = ?", [&device], |r| r.get::<_, String>(0)).ok()
         .and_then(|r| serde_json::from_str::<Value>(&r).ok()).and_then(|v| v["name"].as_str().map(String::from)).unwrap_or_default();
     drop(db);
