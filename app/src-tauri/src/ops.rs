@@ -160,6 +160,7 @@ pub static OPS: &[Op] = &[
     op("routing", setup::routing, NO_LOCK | NO_CHANGE),
     op("provider_add", setup::provider_add, 0),
     op("provider_test", setup::provider_test, NO_LOCK | NO_CHANGE),
+    op("provider_models", setup::provider_models, NO_LOCK | NO_CHANGE),
     op("provider_remove", setup::provider_remove, 0),
     op("route_add", setup::route_add, 0),
     op("route_remove", setup::route_remove, 0),

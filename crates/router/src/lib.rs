@@ -183,25 +183,29 @@ fn tokens_of(u: &Value) -> (i64, i64, i64, i64) {
 fn registry_for(st: &AppState, profile: &str) -> Result<hrm_core::Registry> {
     let mut reg = st.ctx.registry()?;
     if let Some(p) = reg.profiles.iter().find(|p| p.name == profile && p.own_route()).map(|p| p.own_provider()) {
-        reg.routes.push(Route { id: OWN_ROUTE.into(), mode: "failover".into(), providers: vec![p.id.clone()], default_provider: None });
+        reg.routes.push(Route { id: OWN_ROUTE.into(), mode: "failover".into(), providers: vec![p.id.clone()], default_provider: None, auto: false });
         reg.providers.push(p);
     }
     Ok(reg)
 }
 
-/// A provider's key; an account's own endpoint (`~<account>`) has the account's.
+/// A provider's key, "" when it takes none; an account's own endpoint (`~<account>`) has the account's.
 fn key_of(p: &Provider) -> Option<String> {
-    hrm_core::secrets::get_key(&match p.id.strip_prefix(OWN_ROUTE) { Some(account) => hrm_core::secrets::key_target(account), None => hrm_core::secrets::provider_target(&p.id) })
+    match p.id.strip_prefix(OWN_ROUTE) { Some(account) => hrm_core::secrets::get_key(&hrm_core::secrets::key_target(account)), None => hrm_core::service::provider_key(p) }
 }
+
+/// `key` as a bearer token; nothing for a server that takes no key.
+fn bearer(b: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder { if key.is_empty() { b } else { b.bearer_auth(key) } }
 
 /// A call to an Anthropic-format provider, with its key and the tool's version and beta headers. `plain`: the
 /// account's intro is changed, so the beta that only says "Claude Code" is not passed on either.
 fn anthropic_call(st: &AppState, p: &Provider, key: &str, path: &str, headers: &HeaderMap, plain: bool) -> reqwest::RequestBuilder {
     let base = p.base_url.trim_end_matches('/');
-    let mut b = st.client.post(format!("{base}{path}")).header("x-api-key", key).header("anthropic-version",
+    let mut b = st.client.post(format!("{base}{path}")).header("anthropic-version",
         headers.get("anthropic-version").and_then(|v| v.to_str().ok()).unwrap_or("2023-06-01"));
     // a gateway may read the key as a bearer token only (MirbadLLM does); Anthropic takes a bearer for a login, never for a key
-    if !base.contains("anthropic.com") { b = b.bearer_auth(key); }
+    if !base.contains("anthropic.com") { b = bearer(b, key); }
+    if !key.is_empty() { b = b.header("x-api-key", key); }
     let beta = headers.get("anthropic-beta").and_then(|v| v.to_str().ok()).unwrap_or("");
     let beta: Vec<&str> = beta.split(',').map(str::trim).filter(|t| !t.is_empty() && !(plain && t.starts_with("claude-code"))).collect();
     if !beta.is_empty() { b = b.header("anthropic-beta", beta.join(",")); }
@@ -254,7 +258,7 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
         let started = Instant::now();
         // the registry syncs between computers, the keys do not
         let Some(key) = key_of(&p) else {
-            last_error = format!("no key for {} is saved on this computer; add it under API keys & routing", p.id);
+            last_error = format!("no key for {} is saved on this computer; add it in Library › Connections", p.id);
             continue;
         };
         let base = p.base_url.trim_end_matches('/');
@@ -279,9 +283,9 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
                 last_error = format!("{} takes the Anthropic format; Codex needs an OpenAI-format provider that serves /responses", p.id);
                 continue;
             }
-            st.client.post(format!("{base}/responses")).bearer_auth(&key).json(&own_shape())
+            bearer(st.client.post(format!("{base}/responses")), &key).json(&own_shape())
         } else if p.format == "openai" {
-            st.client.post(format!("{base}/chat/completions")).bearer_auth(&key).json(&convert::anthropic_to_openai(&req, &model))
+            bearer(st.client.post(format!("{base}/chat/completions")), &key).json(&convert::anthropic_to_openai(&req, &model))
         } else {
             anthropic_call(&st, &p, &key, "/v1/messages", &headers, intro.is_some()).json(&own_shape())
         };
