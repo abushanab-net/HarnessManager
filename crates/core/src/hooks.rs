@@ -88,6 +88,43 @@ fn question_text(v: &Value) -> String {
     v["tool_input"]["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str()).collect::<Vec<_>>().join(" / ")
 }
 
+/// The most of a tool's input shown with its request, in characters.
+const SHOWN: usize = 4000;
+
+/// Every field of a tool's input, one to a line (a value's further lines indented, so none can pass for a field), for
+/// a tool whose request is not said by a command or a file: a web address, what an MCP tool is given.
+fn fields(input: &Value) -> String {
+    // control characters and the ones that turn the reading direction would hide what is said
+    let plain = |s: &str| s.chars().map(|c| match c {
+        '\n' => "\n    ".into(),
+        '\t' => " ".into(),
+        c if c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}') => c.escape_unicode().to_string(),
+        c => c.to_string(),
+    }).collect::<String>();
+    input.as_object().into_iter().flatten().map(|(k, v)| format!("{}: {}", plain(k), plain(&v.as_str().map(String::from).unwrap_or_else(|| v.to_string())))).collect::<Vec<_>>().join("\n")
+}
+
+/// The command or the file a request is about; None when the tool has neither, or is an MCP server's, whose other
+/// arguments count as much.
+fn named<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
+    if tool.starts_with("mcp__") { return None; }
+    ["command", "file_path", "notebook_path"].iter().find_map(|k| input[*k].as_str())
+}
+
+/// What a permission request asks, as every card shows it: its command, its file, or else its whole input.
+fn asked_text(tool: &str, input: &Value) -> String {
+    if let Some(n) = named(tool, input) { return n.to_string(); }
+    let all = fields(input);
+    if all.chars().count() <= SHOWN { all } else { all.chars().take(SHOWN).chain("…".chars()).collect() }
+}
+
+/// What a permission request does not say of itself: "change" (an edit: only its file is named), "input" (the rest
+/// of an input too long to show). None when it says it all.
+pub(crate) fn left_out(tool: &str, input: &Value) -> Option<&'static str> {
+    if matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit") { return Some("change"); }
+    (named(tool, input).is_none() && fields(input).chars().count() > SHOWN).then_some("input")
+}
+
 /// The request an event asks the user to decide, held for the app: "permission" or "question". None for the rest.
 /// `AskUserQuestion` is a question from either event: its PreToolUse, and the permission request Claude Code makes
 /// once the terminal shows the question (after the PreToolUse hook's short wait ran out).
@@ -216,9 +253,7 @@ pub fn handle_asking(c: &Connection, run: &str, v: &Value, wait: Duration, quest
         Some(kind) if !wait.is_zero() && app_is_present(c)? && c.query_row("select 1 from run_state where run = ?", [run], |_| Ok(())).optional()?.is_some() => {
             let pid = std::process::id();
             crate::procs::start_ms(pid).map(|started| {
-                let what = if kind == "question" { question_text(v) } else {
-                    v["tool_input"]["command"].as_str().or(v["tool_input"]["file_path"].as_str()).unwrap_or("").to_string()
-                };
+                let what = if kind == "question" { question_text(v) } else { asked_text(v["tool_name"].as_str().unwrap_or(""), &v["tool_input"]) };
                 let created = now_ms();
                 Opening { id: crate::util::uuid4(), kind, what, created, expires: created + wait.as_millis() as i64, pid, started }
             })
@@ -393,7 +428,7 @@ pub struct Ask {
     /// "permission" or "question".
     pub kind: String,
     pub tool: String,
-    /// The command or file, or the questions in one line.
+    /// The command or file, the whole input of a tool that has neither (`asked_text`), or the questions in one line.
     pub what: String,
     /// The tool's input as the tool gave it: a question's `questions` with their options.
     pub input: Value,
@@ -549,6 +584,24 @@ mod tests {
             assert!(std::time::Instant::now() < end, "the request never showed");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// A request says what it does: an address, an MCP tool's arguments (a `command` among them is not all of them),
+    /// and what is not shown of an edit or of an input too long.
+    #[test]
+    fn a_request_without_a_command_or_a_file_shows_its_whole_input() {
+        let text = |tool: &str, input: Value| (asked_text(tool, &input), left_out(tool, &input));
+        assert_eq!(text("Bash", json!({"command": "ls", "description": "List"})), ("ls".into(), None));
+        assert_eq!(text("Write", json!({"file_path": "a.txt", "content": "x"})), ("a.txt".into(), Some("change")));
+        assert_eq!(text("NotebookEdit", json!({"notebook_path": "n.ipynb", "new_source": "x"})), ("n.ipynb".into(), Some("change")));
+        assert_eq!(text("WebFetch", json!({"url": "https://example.com/a"})), ("url: https://example.com/a".into(), None));
+        let (t, left) = text("mcp__box__run", json!({"command": "ls", "host": "db\u{202e}1", "note": "one\nhost: safe", "n": [1, 2]}));
+        let mut lines: Vec<&str> = t.lines().collect();
+        lines.sort();
+        assert_eq!((lines, left), (vec!["    host: safe", "command: ls", "host: db\\u{202e}1", "n: [1,2]", "note: one"], None));
+        assert_eq!(text("mcp__box__list", json!({})), (String::new(), None), "its name says it all");
+        let (t, left) = text("mcp__box__put", json!({"body": "x".repeat(SHOWN)}));
+        assert_eq!((t.chars().count(), left), (SHOWN + 1, Some("input")));
     }
 
     #[test]

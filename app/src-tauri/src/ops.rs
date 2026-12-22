@@ -111,6 +111,7 @@ pub static OPS: &[Op] = &[
     op("computers_pair_cancel", computers::computers_pair_cancel, NO_LOCK),
     op("computers_pair_join", computers::computers_pair_join, NO_LOCK),
     op("computers_forget", computers::computers_forget, NO_LOCK),
+    op("computers_remember", computers::computers_remember, NO_LOCK),
     op("computers_set_peer", computers::computers_set_peer, NO_LOCK),
     op("phones_list", computers::phones_list, NO_LOCK | NO_CHANGE),
     op("phones_set_grants", computers::phones_set_grants, NO_LOCK),

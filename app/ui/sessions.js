@@ -781,7 +781,8 @@ action('session-menu', (el) => { const d = el.dataset, win = !S.state || !S.stat
   { label: 'Move under a session…', testid: 'menu-move-under', run: () => moveUnder(d) },
   ...(d.linked ? [{ label: 'Detach from its parent', testid: 'menu-detach', run: () => mutate(() => call('session_link_clear', { child: d.skey }), 'Detached. It stands on its own.') }] : []),
   ...((d.resume || d.terms) && win ? terminals() : []),
-  { label: 'Open the log file folder', run: () => call('open_folder', { path: d.path.replace(/[\\/][^\\/]*$/, '') }) },
+  // the log of another computer's session is there, and a path from there is not opened here
+  ...(d.device && d.terms ? [] : [{ label: 'Open the log file folder', run: () => call('open_folder', { path: d.path.replace(/[\\/][^\\/]*$/, '') }) }]),
 ]); });
 /** Rename a session in its tool's own record, so the tool's resume list shows the name too. Enter saves. */
 function renameSession(d) {

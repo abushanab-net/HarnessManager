@@ -44,6 +44,8 @@ use crate::Ctx;
 const MAIL_MAX: u64 = 1024 * 1024;
 /// A snapshot is sent again when nothing changed for this long: the phone sees the computer is still there.
 const REPUBLISH_MS: i64 = 5 * 60_000;
+/// How often a snapshot goes out when only usage or limits moved: a session at work writes usage every second.
+const USAGE_MS: i64 = 60_000;
 /// How long a decided pairing waits for the phone to read the decision after the invite's time is up.
 const RESULT_KEPT_MS: i64 = 30_000;
 /// The longest an invite is shown, whatever the hub says (it gives ten minutes).
@@ -191,8 +193,11 @@ fn reload(ctx: &Ctx, p: &Paired) -> Result<Option<Paired>> {
     Ok(ctx.db.read(|c| Ok(enrolled(c, Some(&p.phone.id), &ctx.settings.hub_url)?))?.into_iter().next().filter(|n| n.same(p)))
 }
 
-/// What each mailbox was last sent: the change stamp and when.
-static SENT: LazyLock<Mutex<HashMap<String, (String, i64)>>> = LazyLock::new(Default::default);
+/// What a snapshot sent showed: the requests, runs and grants; the usage and limits; and when it went.
+type Sent = (String, (i64, i64, i64), i64);
+
+/// What each mailbox was last sent.
+static SENT: LazyLock<Mutex<HashMap<String, Sent>>> = LazyLock::new(Default::default);
 /// One pass lists the whole mailbox (at most `PAGES` pages of 100: the hub keeps at most 1000 a direction) within
 /// `LIST_TIME`; a handled slot is kept at most `HANDLED_KEPT_MS`, longer than the hub keeps a message.
 const PAGES: usize = 12;
@@ -464,14 +469,20 @@ fn snapshot(ctx: &Ctx, p: &Phone) -> Result<Value> {
     Ok(v)
 }
 
-/// The snapshot, when what it shows changed since the last one sent (the requests, the runs, usage and limits, the
-/// grants), or that one is five minutes old. Built under the enrollment as it stands after the messages were
+/// Tests: the last snapshot of `mailbox` went `ms` earlier than it did.
+#[cfg(test)]
+pub(crate) fn age_sent(mailbox: &str, ms: i64) { if let Some(s) = SENT.lock().unwrap_or_else(|e| e.into_inner()).get_mut(mailbox) { s.2 -= ms; } }
+
+/// The snapshot, when what it shows changed since the last one sent: at once for the requests, the runs and the grants,
+/// once a minute for usage and limits; or when that one is five minutes old. Built under the enrollment as it stands after the messages were
 /// answered, and not sent when it changed (grants, revocation, a new pairing) before the very PUT that would carry it.
 fn publish(ctx: &Ctx, hub: &Hub, me: &Keys, at_pass: &Paired) -> Result<()> {
     let Some(p) = reload(ctx, at_pass)? else { return Ok(()) };
-    let stamp = format!("{:?}|{:?}|{}", super::events::look(ctx, &p.phone), p.phone.grants, p.phone.generation);
+    let look = super::events::look(ctx, &p.phone);
+    let usage = look.as_ref().map(|l| l.changed).unwrap_or_default();
+    let stamp = format!("{:?}|{:?}|{}", look.map(|l| (l.needs, l.runs)), p.phone.grants, p.phone.generation);
     let now = now_ms();
-    if SENT.lock().unwrap_or_else(|e| e.into_inner()).get(&p.mailbox).is_some_and(|(s, at)| *s == stamp && now - at < REPUBLISH_MS) { return Ok(()); }
+    if SENT.lock().unwrap_or_else(|e| e.into_inner()).get(&p.mailbox).is_some_and(|(s, u, at)| *s == stamp && now - at < if *u == usage { REPUBLISH_MS } else { USAGE_MS }) { return Ok(()); }
     // a snapshot that cannot be built (a panic in what it shows) is skipped and said; the pass and the next ones go on
     let snap = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| snapshot(ctx, &p.phone))) {
         Ok(snap) => snap?,
@@ -480,7 +491,7 @@ fn publish(ctx: &Ctx, hub: &Hub, me: &Keys, at_pass: &Paired) -> Result<()> {
     #[cfg(test)]
     seam(&BEFORE_PUBLISH);
     let still = || Ok(reload(ctx, &p)?.is_some_and(|again| again.phone.grants == p.phone.grants));
-    if send(hub, me, &p, &snap, Some(&still))? { SENT.lock().unwrap_or_else(|e| e.into_inner()).insert(p.mailbox.clone(), (stamp, now)); }
+    if send(hub, me, &p, &snap, Some(&still))? { SENT.lock().unwrap_or_else(|e| e.into_inner()).insert(p.mailbox.clone(), (stamp, usage, now)); }
     Ok(())
 }
 

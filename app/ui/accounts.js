@@ -806,17 +806,21 @@ action('accounts-share-choose', () => {
 /** Bring your accounts: what your other computers share and this one lacks, by computer, each with a box; a name that
  * is taken here is brought under another name, or linked when it is the same account; then Log in to each. */
 export async function bringDialog() {
+  // what an offered MCP server runs or connects to, each part marked off, as `v` (the offer, or its `here`) has it
+  const runs = (v) => [v.command, ...(v.args || []), v.url].filter(Boolean).map((s) => `<code>${esc(s)}</code>`).join(' ');
   const r = await call('accounts_offered', {}).catch(() => null);
   const list = r ? r.accounts.filter((a) => !a.dismissed) : [];
   const lib = r ? [['mcp', 'MCP servers', r.mcp], ['prompts', 'System prompts', r.prompts], ['skills', 'Skills', r.skills]].map(([k, t, l]) => [k, t, (l || []).filter((x) => !x.dismissed)]).filter(([, , l]) => l.length) : [];
   if (!list.length && !lib.length) return toast('Your other computers offer nothing that is not here.');
   const by = [...new Set(list.map((a) => a.from.name))];
+  const moves = (a) => (a.differs || []).includes('base_url');
   const row = (a) => `<div class="a-bring" data-name="${esc(a.name)}" data-testid="bring-${esc(a.name)}"><label class="chk"><input type="checkbox" value="${esc(a.name)}" ${a.state === 'new' ? 'checked' : ''}> ${toolIcon(a.tool, 14)} <b>${esc(a.label || a.name)}</b><span class="muted"> ${esc([a.tool_label, a.plan, a.email].filter(Boolean).join(' · '))}${a.logged_in_there ? '' : ' · not logged in there'}</span></label>
+    ${moves(a) ? `<div class="a-bring-what small warnT" data-testid="bring-address-${esc(a.name)}">Its requests and API key would go to <code>${esc(a.base_url || 'the default address')}</code> instead of <code>${esc(a.base_url_here || 'the default address')}</code>.</div>` : a.base_url ? `<div class="a-bring-what small muted">Connects to <code>${esc(a.base_url)}</code></div>` : ''}
     ${a.state === 'same_name' ? `<div class="a-bring-same small"><span class="warnT">${esc(a.name)} is already here.</span> Bring it as <input class="a-rename-in" value="${esc(a.name + '-' + a.from.name.toLowerCase())}" aria-label="New name for ${esc(a.name)}"> or <button type="button" class="td-lnk" data-act="account-link" data-name="${esc(a.name)}" data-from="${esc(a.from.id)}">it is the same account: link them</button></div>` : a.state === 'differs' ? `<div class="small muted">Changed there: ${esc((a.differs || []).join(', '))}. Bringing it updates this one.</div>` : ''}</div>`;
   openDialog(`${dlgHead('Bring your accounts')}<p class="small">These accounts are shared by your other computers and are not here yet. Each one you bring starts not logged in; log in to each here afterwards. Logins and keys never travel.</p>
     ${by.map((c) => `<div class="a-bring-pc"><div class="label">${icon('monitor', true)} From ${esc(c)}</div>${list.filter((a) => a.from.name === c).map(row).join('')}</div>`).join('')}
     ${lib.map(([k, t, l]) => `<div class="a-bring-pc"><div class="label">${icon('library', true)} ${esc(t)}</div>${l.map((x) => { const v = k === 'prompts' ? x.id : x.name, ok = k !== 'skills' || x.installable !== false;
-      return `<div class="a-bring" data-lib="${k}" data-testid="bring-${k}-${esc(v)}"><label class="chk"><input type="checkbox" class="lib-in" data-kind="${k}" value="${esc(v)}" ${x.state === 'new' && ok ? 'checked' : ''} ${ok ? '' : 'disabled'}> <b>${esc(x.title || x.name)}</b><span class="muted"> from ${esc(x.from.name)}${k === 'mcp' ? ` · ${esc(x.transport || '')}${(x.secret_keys || []).length ? (x.values_via_vault ? ' · its keys come through key sync' : ' · its keys stay empty here: key sync is off') : ''}` : k === 'skills' ? ` · ${x.files} files${ok ? '' : ' · too big to travel and no source to install from'}` : ' · arrives turned off'}${x.state === 'differs' ? ' · changed there' : ''}</span></label></div>`; }).join('')}</div>`).join('')}
+      return `<div class="a-bring" data-lib="${k}" data-testid="bring-${k}-${esc(v)}"><label class="chk"><input type="checkbox" class="lib-in" data-kind="${k}" value="${esc(v)}" ${x.state === 'new' && ok && !x.command ? 'checked' : ''} ${ok ? '' : 'disabled'}> <b>${esc(x.title || x.name)}</b><span class="muted"> from ${esc(x.from.name)}${k === 'mcp' ? ` · ${esc(x.transport || '')}${(x.secret_keys || []).length ? (x.values_via_vault ? ' · its keys come through key sync' : ' · its keys stay empty here: key sync is off') : ''}` : k === 'skills' ? ` · ${x.files} files${ok ? '' : ' · too big to travel and no source to install from'}` : ' · arrives turned off'}${x.state === 'differs' ? ' · changed there' : ''}</span></label>${k === 'mcp' ? `<div class="a-bring-what small">${x.command ? 'Runs' : 'Connects to'} ${runs(x)}${x.here && runs(x.here) !== runs(x) ? `<br>Here now: ${runs(x.here)}` : ''}</div>` : ''}</div>`; }).join('')}</div>`).join('')}
     <div class="modal-foot"><button class="btn quiet" id="bring-dismiss" data-testid="bring-dismiss">Not these</button><span class="acts"><button class="btn" data-act="dialog-close">Later</button><button class="btn primary" id="bring-ok" data-testid="bring-ok">Bring the ticked ones</button></span></div>`, { label: 'Bring your accounts' });
   const picked = () => [...document.querySelectorAll('.a-bring:not([data-lib]) input[type=checkbox]:checked')].map((x) => x.value);
   const libPicked = (k) => [...document.querySelectorAll(`.a-bring[data-lib="${k}"] input:checked`)].map((x) => x.value);
@@ -825,7 +829,11 @@ export async function bringDialog() {
     const names = picked(), more = { mcp: libPicked('mcp'), prompts: libPicked('prompts'), skills: libPicked('skills') };
     if (!names.length && !more.mcp.length && !more.prompts.length && !more.skills.length) return toast('Tick what to bring.', true);
     const rename = Object.fromEntries(names.map((n) => [n, document.querySelector(`.a-bring[data-name="${CSS.escape(n)}"] .a-rename-in`)]).filter(([, el]) => el).map(([n, el]) => [n, el.value.trim()]));
-    const res = await attempt(() => call('accounts_bring', { names, rename, ...more }));
+    // a key kept here would go to the new address: asked once more, by itself
+    const moved = list.filter((a) => names.includes(a.name) && moves(a));
+    const addresses = Object.fromEntries(moved.map((a) => [a.name, a.base_url || '']));
+    if (moved.length && !(await confirmDialog('Send its key to a new address?', `${moved.map((a) => `<p><b>${esc(a.label || a.name)}</b>: from <code>${esc(a.base_url_here || 'the default address')}</code> to <code>${esc(a.base_url || 'the default address')}</code></p>`).join('')}<p>The API key kept on this computer goes to the new address from the next request on. Go on only if you made this change yourself on ${esc([...new Set(moved.map((a) => a.from.name))].join(', '))}.</p>`, 'Use the new address'))) return bringDialog();
+    const res = await attempt(() => call('accounts_bring', { names, rename, addresses, ...more }));
     if (!res) return;
     closeDialog(); await changed();
     loginQueue([...(res.brought || []), ...(res.updated || [])], res.skipped || [], res);
@@ -841,6 +849,6 @@ function loginQueue(names, skipped, res = {}) {
   openDialog(`${dlgHead('Log in to each')}${ps.length ? `<p class="small">${plural(ps.length, 'account')} brought.${todo.length ? ' Log in to each here; the others are ready.' : ' Each is ready.'}</p>` : ''}
     <div class="a-queue" data-testid="login-queue">${ps.map((p) => { const need = todo.includes(p); return `<div class="a-qrow">${toolIcon(p.harness, 16)}<b class="grow">${esc(p.label || p.name)}</b>${need ? `<button class="btn sm tonal" data-act="login" data-name="${esc(p.name)}" data-testid="queue-login-${esc(p.name)}">${icon('key', true)}Log in</button>` : `<span class="ok small">${icon('check', true)}ready</span>`}</div>`; }).join('')}</div>
     ${libN ? `<p class="small">${plural(libN, 'Library item')} brought too.${(res.mcp_empty || []).length ? ` <span class="warnT">${esc(res.mcp_empty.map((m) => m.name).join(', '))}: fill in ${res.mcp_empty.length === 1 ? 'its' : 'their'} keys in Library › MCP servers; they did not travel.</span>` : ''}</p>` : ''}
-    ${skipped.length ? `<p class="small muted">Not brought: ${skipped.map((x) => `${esc(x.name)} (${esc(x.why)})`).join(', ')}.</p>` : ''}
+    ${skipped.length ? `<p class="small muted">Not brought: ${skipped.map((x) => `${esc(x.name)} (${esc(x.why === 'new_address' ? 'its address changed again: open the offer once more' : x.why)})`).join(', ')}.</p>` : ''}
     <div class="modal-foot"><span class="acts"><button class="btn primary" data-act="dialog-close" data-testid="queue-done">Done</button></span></div>`, { size: 'sm', label: 'Log in to each' });
 }

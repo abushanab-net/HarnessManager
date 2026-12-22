@@ -343,12 +343,33 @@ fn peer_id(ctx: &Ctx, id_or_name: &str) -> Result<String> {
 }
 
 /// Forget a paired computer: its row and certificate go, what was merged from it stays; its next `hello` here
-/// is refused.
+/// is refused, and nothing of it is taken from anywhere else until the owner lets it back (`journal::forgotten`).
 pub fn forget(ctx: &Ctx, id_or_name: &str) -> Result<Value> {
     let id = peer_id(ctx, id_or_name)?;
-    ctx.db.with(|c| { c.execute("delete from peers where device_id=?", [&id])?; Ok(()) })?;
+    ctx.db.with(|c| {
+        let tx = c.transaction()?;
+        // kept by its id: the folder, the hub and the computers that relay it go on naming it (`journal::forgotten`)
+        tx.execute("insert or replace into forgotten(device_id, name, at) select device_id, coalesce(name, ''), ?2 from peers where device_id=?1", rusqlite::params![id, crate::util::now_ms()])?;
+        tx.execute("delete from peers where device_id=?", [&id])?;
+        // let back, its journal is read from the start: what was passed or missed meanwhile comes too
+        tx.execute("delete from cursors2 where device_id=?", [&id])?;
+        tx.commit()?;
+        Ok(())
+    })?;
+    crate::mail::not_known(ctx, &id)?;
     let _ = std::fs::remove_dir_all(store::dir(ctx, &id));
     crate::log::info(&format!("computers: {id} forgotten"));
+    journal::status(ctx)
+}
+
+/// A forgotten computer, by its id or name, let back without pairing: for one that is only in the folder or on the hub.
+pub fn remember(ctx: &Ctx, id_or_name: &str) -> Result<Value> {
+    let hit: Vec<String> = ctx.db.with(|c| { let v = c.prepare("select device_id from forgotten where device_id = ?1 or name = ?1 collate nocase")?.query_map([id_or_name], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
+    match hit.as_slice() {
+        [id] => journal::remember(ctx, id)?,
+        [] => bail!("no forgotten computer is called {id_or_name}"),
+        _ => bail!("{id_or_name} names more than one forgotten computer; give its id"),
+    }
     journal::status(ctx)
 }
 
