@@ -1,0 +1,9 @@
+[Unit]
+Description=Bring the Harness Manager hub and push relay to the newest release
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/root/bin/hrm-update.sh
+TimeoutStartSec=20min
