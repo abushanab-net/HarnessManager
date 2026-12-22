@@ -192,8 +192,8 @@ fn write_dsh_patch(ctx: &Ctx, path: &Path, wanted: &[&McpServer], rep: &mut Sync
     let out = serde_json::to_string_pretty(&rows)?;
     if std::fs::read_to_string(path).ok().as_deref() != Some(out.as_str()) {
         if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
-        write_atomic(path, out.as_bytes())?;
-    }
+        crate::util::write_atomic_private(path, out.as_bytes())?;
+    } else { crate::util::make_private(path); }
     let written: BTreeSet<String> = wanted.iter().map(|s| s.name.clone()).filter(|n| !skipped.contains(n)).collect();
     for n in &written { ctx.db.ledger_set(&target, "mcp", n, true)?; rep.written.push(format!("{}: {n}", path.display())); }
     for n in owned.difference(&written) { ctx.db.ledger_set(&target, "mcp", n, false)?; rep.removed.push(format!("{}: {n}", path.display())); }
@@ -296,7 +296,7 @@ fn write_mcp_file(ctx: &Ctx, path: &Path, format: &str, wanted: &[&McpServer], r
             crate::log::info(&format!("{} changed while its MCP servers were being written; left for the next sync", path.display()));
             return Ok(());
         }
-        write_atomic(path, out.as_bytes())?;
+        crate::util::write_atomic_config(path, out.as_bytes())?;
     }
     commit(ledger)
 }
@@ -899,12 +899,14 @@ pub fn apply_hint(ctx: &Ctx, reg: &Registry) -> Result<Vec<String>> {
     let (mut changed, mut seen) = (vec![], BTreeSet::new());
     for h in reg.profiles.iter().map(|p| p.harness.as_str()).collect::<BTreeSet<_>>() {
         for f in prompt_files(ctx, reg, h) {
-            if !seen.insert(f.clone()) || !f.parent().map(|d| d.is_dir()).unwrap_or(false) { continue; }
+            // two tools whose files are links to one (a dotfiles setup) share it: it takes the first one's block
+            let file = if cfg!(unix) { std::fs::canonicalize(&f).unwrap_or_else(|_| f.clone()) } else { f.clone() };
+            if !seen.insert(file) || !f.parent().map(|d| d.is_dir()).unwrap_or(false) { continue; }
             let live = match crate::util::read_or_empty(&f) { Ok(t) => t, Err(e) => { crate::log::info(&format!("the hrm block: {e:#}")); continue; } };
             let base = strip_hint(&live);
             let want = if ctx.settings.agent_hint { with_hint(&base, h) } else { base };
             if want == live { continue; }
-            if want.is_empty() { std::fs::remove_file(&f).with_context(|| format!("could not remove {}", f.display()))?; } else { write_atomic(&f, want.as_bytes())?; }
+            if want.is_empty() && !crate::shared::is_link(&f) { std::fs::remove_file(&f).with_context(|| format!("could not remove {}", f.display()))?; } else { write_atomic(&f, want.as_bytes())?; }
             changed.push(f.display().to_string());
         }
     }
