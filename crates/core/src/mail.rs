@@ -247,8 +247,24 @@ pub fn keep(ctx: &Ctx, to: &Address, text: &str, from: &Sender) -> Result<Mail> 
     get(ctx, &id)?.context("the message is gone")
 }
 
+/// A kept message carried without holding the caller up, and as it stands now: at once where its tool answers at once
+/// (Claude Code: one write here, and its note says whether the session runs), else behind the caller, since the other
+/// ways can take half a minute.
+pub(crate) fn carry_soon(ctx: &Ctx, m: Mail) -> Result<Mail> {
+    if m.device.is_empty() && tool(m.to.split('/').next().unwrap_or("")).is_some_and(|t| t.quick()) { carry(ctx, &m)?; return Ok(get(ctx, &m.id)?.unwrap_or(m)); }
+    let carried = m.clone();
+    mcp::later(ctx, move |c| carry(c, &carried));
+    Ok(Mail { note: "Harness Manager carries it now.".into(), ..m })
+}
+
+/// Tests: a tool that takes this long to answer, for the data folder named.
+#[cfg(test)]
+pub(crate) static SLOW: std::sync::Mutex<Option<(std::path::PathBuf, std::time::Duration)>> = std::sync::Mutex::new(None);
+
 /// A kept message carried: to its session on this computer, or offered to the computer it goes to.
 pub fn carry(ctx: &Ctx, m: &Mail) -> Result<()> {
+    #[cfg(test)]
+    { let slow = SLOW.lock().unwrap().clone(); if let Some((_, d)) = slow.filter(|(p, _)| *p == ctx.data) { std::thread::sleep(d); } }
     if m.device.is_empty() { deliver(ctx, &m.id) } else { push(ctx, &m.id); Ok(()) }
 }
 

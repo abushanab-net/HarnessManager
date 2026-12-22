@@ -221,12 +221,13 @@ fn dispatch(ctx: &Ctx, p: &Phone, a: &Action) -> (Status, String) {
 }
 
 /// A reply, sent as `hrm tell` sends a message, from the owner through this phone. The message's id is kept with the
-/// receipt, which follows it from then on (`stored`).
+/// receipt, which follows it from then on (`stored`). A tool that takes long to answer (`codex queue`: half a minute)
+/// is not waited for: the actions of every phone go one at a time, and an approval must not wait behind a reply.
 fn reply(ctx: &Ctx, p: &Phone, a: &Action) -> (Status, String) {
     let from = crate::mail::Sender { key: String::new(), label: format!("you, from your phone {}", p.name) };
     let sent = crate::mail::resolve(ctx, a.target.session.as_deref().unwrap_or(""))
-        .and_then(|to| crate::mail::send(ctx, &to, a.payload["text"].as_str().unwrap_or(""), &from))
-        .and_then(|m| { ctx.db.with(|c| Ok(c.execute("update phone_actions set mail_id = ?2 where action_id = ?1", params![a.action_id, m.id])?))?; Ok(m) });
+        .and_then(|to| crate::mail::keep(ctx, &to, a.payload["text"].as_str().unwrap_or(""), &from))
+        .and_then(|m| { ctx.db.with(|c| Ok(c.execute("update phone_actions set mail_id = ?2 where action_id = ?1", params![a.action_id, m.id])?))?; crate::mail::carry_soon(ctx, m) });
     match sent {
         Ok(m) => delivery(&m),
         Err(e) => (Status::Unavailable, format!("{e:#}")),

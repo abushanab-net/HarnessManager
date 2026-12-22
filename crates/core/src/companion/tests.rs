@@ -1306,6 +1306,33 @@ fn a_phones_stop_after_an_interrupt_at_the_terminal_reaches_nothing() {
     assert_eq!(super::session_actions(&p, &crate::model::SessionMeta::default(), Some(&r)).stop.reason.as_deref(), Some(super::actions::CODEX));
 }
 
+/// A reply to a tool that is slow to answer is under way behind its receipt: an approval sent meanwhile goes at once.
+#[test]
+fn a_reply_to_a_slow_tool_holds_no_other_action_up() {
+    let t = tempfile::tempdir().unwrap();
+    let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(crate::registry::Profile { name: "cx".into(), label: None, harness: "codex".into(), kind: crate::registry::Kind::Subscription, email: None, main: true,
+        base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
+    ctx.save_registry(&reg).unwrap();
+    let dir = ctx.home.join(".codex").join("sessions").join("2026").join("12").join("01");
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |kind: &str, payload: Value| format!("{}\n", json!({"timestamp": "2026-12-01T10:00:00.000Z", "type": kind, "payload": payload}));
+    std::fs::write(dir.join("rollout-2026-12-01T10-00-00-c1.jsonl"), line("session_meta", json!({"id": "c1", "cwd": "/app"})) + &line("event_msg", json!({"type": "user_message", "message": "hello"}))).unwrap();
+    crate::index::refresh(&ctx, crate::index::Scope::All).unwrap();
+    let p = enrolled(&ctx, true);
+    let (run, ask, v) = waiting(&ctx, 60_000);
+    *crate::mail::SLOW.lock().unwrap() = Some((ctx.data.clone(), Duration::from_secs(4)));
+    let start = std::time::Instant::now();
+    let r = super::actions::act(&ctx, &p, &reply_to("codex/cx/c1", "sl-1", "go on")).unwrap();
+    assert_eq!((r.status, r.delivery.as_deref()), (Status::Accepted, Some("queued")), "{r:?}");
+    let r = super::actions::act(&ctx, &p, &answer(&run, &ask, v, "sl-2")).unwrap();
+    assert_eq!(r.status, Status::Accepted, "{r:?}");
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    crate::mail::mcp::settle();
+    *crate::mail::SLOW.lock().unwrap() = None;
+}
+
 /// A phone's reply is a message to its session, sent as `hrm tell` sends one and marked as the owner's, through the
 /// phone. Its receipt follows the message. A session Harness Manager cannot hand a message to refuses it.
 #[test]
