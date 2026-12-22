@@ -33,6 +33,14 @@ async fn denied() -> Response { (StatusCode::UNAUTHORIZED, "the key is not valid
 /// A failure the way some OpenAI-format providers send it: status 200, an `error` and no `choices`.
 async fn oai_err() -> Response { Json(json!({"error": {"message": "the model is overloaded", "code": 503}})).into_response() }
 
+/// The same in a stream: the first event is the error, given as a string.
+async fn sse_err() -> Response { ([("content-type", "text/event-stream")], ": waiting\n\ndata: {\"error\":\"overloaded\"}\n\n").into_response() }
+
+/// An Anthropic-format stream that starts well and then reports an error.
+async fn anth_broken() -> Response {
+    ([("content-type", "text/event-stream")], "event: message_start\ndata: {\"type\":\"message_start\"}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n").into_response()
+}
+
 async fn anth(State(h): State<Arc<Hits>>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
     h.anth.fetch_add(1, Ordering::SeqCst);
     assert_eq!(headers.get("x-api-key").unwrap(), "key-anth", "the provider key is injected");
@@ -104,6 +112,8 @@ async fn setup() -> Setup {
         .route("/limited/v1/messages", post(limited))
         .route("/denied/v1/messages", post(denied))
         .route("/oaierr/chat/completions", post(oai_err))
+        .route("/sseerr/chat/completions", post(sse_err))
+        .route("/broken/v1/messages", post(anth_broken))
         .route("/anth/v1/messages", post(anth))
         .route("/oai/chat/completions", post(oai))
         .route("/own/v1/messages", post(echo))
@@ -236,6 +246,42 @@ async fn router_end_to_end() {
 
 }
 
+/// F09: a streamed request whose provider refuses with status 200 goes to the next one, and three refusals, or three
+/// answers broken off, pause the provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_begins_with_an_error_fails_over_and_counts() {
+    let s = setup().await;
+    let mut reg = s.ctx.registry().unwrap();
+    let up = reg.providers.iter().find(|p| p.id == "p-oai").unwrap().base_url.trim_end_matches("/oai").to_string();
+    for (id, path, format) in [("p-sseerr", "sseerr", "openai"), ("p-broken", "broken", "anthropic")] {
+        reg.providers.push(Provider { id: id.into(), name: id.into(), base_url: format!("{up}/{path}"), format: format.into(), models: vec![], no_key: true });
+    }
+    for id in ["p-oaierr", "p-sseerr", "p-broken"] {
+        reg.routes.push(Route { id: id.into(), mode: "failover".into(), providers: vec![id.into(), "p-oai".into()], default_provider: None, auto: false });
+    }
+    s.ctx.save_registry(&reg).unwrap();
+    let paused = |id: &str| s.ctx.db.kv_get(&format!("breaker:{id}")).unwrap().is_some_and(|b| b.contains("\"open\""));
+    for id in ["p-oaierr", "p-sseerr"] {
+        for n in 0..3 {
+            assert!(!paused(id), "{id} after {n}");
+            let r = post_msg(&s, id, &body("m", true), Some(&s.token)).await;
+            assert_eq!(r.status(), 200);
+            let text = r.text().await.unwrap();
+            assert!(text.contains("\"text\":\"Hel\"") && text.contains("message_stop") && !text.contains("event: error"), "{id}: {text}");
+        }
+        assert!(paused(id), "{id}");
+    }
+    // one that begins cannot be taken over by another provider: its error is passed on, and counted
+    for _ in 0..3 {
+        let text = post_msg(&s, "p-broken", &body("m", true), Some(&s.token)).await.text().await.unwrap();
+        assert!(text.contains("message_start") && text.contains("overloaded_error"), "{text}");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(paused("p-broken"));
+    let text = post_msg(&s, "p-broken", &body("m", true), Some(&s.token)).await.text().await.unwrap();
+    assert!(text.contains("\"text\":\"Hel\""), "{text}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn failures_through_an_aggregate_route_do_not_pause_the_provider_for_failover_routes() {
     let s = setup().await;
@@ -273,9 +319,11 @@ async fn a_providers_error_keeps_its_status_its_type_and_its_retry_after() {
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["error"]["type"], "api_error");
     assert!(v["error"]["message"].as_str().unwrap().contains("the model is overloaded"), "{v}");
-    let text = post_msg(&s, "oaierr1", &body("m", true), Some(&s.token)).await.text().await.unwrap();
-    assert!(text.contains("event: error") && text.contains("the model is overloaded"), "{text}");
-    assert!(!text.contains("message_stop"), "{text}");
+    // streamed too: nothing went back yet, so it is a status the tool can act on
+    let r = post_msg(&s, "oaierr1", &body("m", true), Some(&s.token)).await;
+    assert_eq!(r.status(), 502);
+    let text = r.text().await.unwrap();
+    assert!(text.contains("the model is overloaded") && !text.contains("message_stop"), "{text}");
 
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let log = s.ctx.db.route_log(100).unwrap();
@@ -334,9 +382,10 @@ data: [DONE]
                 } else if path.starts_with("/usage") {
                     (vec![b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_t".to_vec(), b"okens\":42}}\n\n".to_vec()], true)
                 } else {
+                    // `/drop` vanishes, `/cut` ends cleanly: neither finished its answer
                     (vec![br#"data: {"id":"c","choices":[{"delta":{"content":"half"}}]}
 
-"#.to_vec()], false)
+"#.to_vec()], path.starts_with("/cut"))
                 };
                 s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n").await.unwrap();
                 for p in parts {
@@ -359,7 +408,7 @@ async fn streams_survive_split_chunks_and_report_a_dropped_provider() {
     let s = setup().await;
     let raw = raw_provider().await;
     let mut reg = s.ctx.registry().unwrap();
-    for (id, path, format) in [("p-split", "split", "openai"), ("p-drop", "drop", "openai"), ("p-usage", "usage", "anthropic")] {
+    for (id, path, format) in [("p-split", "split", "openai"), ("p-drop", "drop", "openai"), ("p-cut", "cut", "openai"), ("p-usage", "usage", "anthropic")] {
         reg.providers.push(Provider { id: id.into(), name: id.into(), base_url: format!("{raw}/{path}"), format: format.into(), models: vec![], no_key: false });
         reg.routes.push(Route { id: path.into(), mode: "failover".into(), providers: vec![id.into()], default_provider: None, auto: false });
         hrm_core::secrets::set_key(&hrm_core::secrets::provider_target(id), "k").unwrap();
@@ -374,10 +423,12 @@ async fn streams_survive_split_chunks_and_report_a_dropped_provider() {
     // a usage line split across two chunks is still counted
     post_msg(&s, "usage", &body("m", true), Some(&s.token)).await.text().await.unwrap();
 
-    // a provider that drops mid-answer ends in an error event, not a normal finish
-    let text = post_msg(&s, "drop", &body("m", true), Some(&s.token)).await.text().await.unwrap();
-    assert!(text.contains("event: error") && text.contains("stopped mid-answer"), "{text}");
-    assert!(!text.contains("message_stop"), "{text}");
+    // a provider that drops mid-answer, or ends without saying it finished, ends in an error event, not a normal finish
+    for route in ["drop", "cut"] {
+        let text = post_msg(&s, route, &body("m", true), Some(&s.token)).await.text().await.unwrap();
+        assert!(text.contains("event: error") && text.contains("stopped mid-answer"), "{route}: {text}");
+        assert!(!text.contains("message_stop"), "{route}: {text}");
+    }
 
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let log = s.ctx.db.route_log(100).unwrap();

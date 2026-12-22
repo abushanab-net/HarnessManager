@@ -71,9 +71,18 @@ impl AppState {
         let _ = self.ctx.db.kv_set(&format!("breaker:{provider}"), &json!({"state": if open { "open" } else { "closed" }, "failures": b.failures, "retry_at": retry_at}).to_string());
     }
 
-    /// The provider answered: it counts as working, and a failover that got here is told.
+    /// A streamed answer began: the provider is no longer skipped, but its failures are forgotten only when an answer
+    /// also ends well (`report`), so one that always breaks off half way is paused in the end.
+    fn begun(&self, provider: &str) {
+        let mut map = self.breakers.lock().unwrap();
+        let Some(b) = map.get_mut(provider).filter(|b| b.open_until.is_some()) else { return };
+        b.open_until = None;
+        let _ = self.ctx.db.event("ok", "router", &format!("{provider} answers again; the router uses it once more."));
+        let _ = self.ctx.db.kv_set(&format!("breaker:{provider}"), &json!({"state": "closed", "failures": b.failures, "retry_at": null}).to_string());
+    }
+
+    /// The provider answered: a failover that got here is told.
     fn served(&self, provider: &str, profile: &str, tried: &[String]) {
-        self.report(provider, true);
         if !tried.is_empty() {
             let _ = self.ctx.db.event("warn", "router", &format!("{profile} failed over from {} to {provider}. No request lost.", tried.join(" and ")));
         }
@@ -317,8 +326,24 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
             if failover { continue } else { break }
         }
         if stream {
-            st.served(&p.id, &profile, &tried);
-            return stream_back(st.clone(), resp, p, model, route_id.clone(), profile.clone(), started, !responses);
+            // nothing goes back before the first event: until then the next provider can still answer
+            let mut upstream = resp.bytes_stream().boxed();
+            match first_event(&mut upstream, p.format == "openai" && !responses).await {
+                Ok(head) => {
+                    st.begun(&p.id);
+                    st.served(&p.id, &profile, &tried);
+                    let first = started.elapsed().as_millis() as i64;
+                    let upstream = futures_util::stream::iter(head.into_iter().map(Ok)).chain(upstream).boxed();
+                    return stream_back(st.clone(), upstream, p, model, route_id.clone(), profile.clone(), started, first, !responses, failover);
+                }
+                Err(why) => {
+                    if failover { st.report(&p.id, false); }
+                    tried.push(p.id.clone());
+                    log(&st, &route_id, &profile, &p.id, &model, 502, started, None, NO_TOKENS);
+                    last_error = format!("{} answered with an error: {}", p.id, hrm_core::util::truncate(&why, 200));
+                    if failover { continue } else { break }
+                }
+            }
         }
         // a 200 whose body is no answer (not JSON, or an OpenAI-format error) is a failure like any other
         let answer = match resp.json::<Value>().await {
@@ -336,6 +361,7 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
                 if failover { continue } else { break }
             }
         };
+        st.report(&p.id, true);
         st.served(&p.id, &profile, &tried);
         // not streamed: the first chunk is the whole answer
         let ms = started.elapsed().as_millis() as i64;
@@ -345,12 +371,41 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
     refused.unwrap_or_else(|| err(StatusCode::BAD_GATEWAY, "api_error", last_error))
 }
 
+type Upstream = futures_util::stream::BoxStream<'static, reqwest::Result<Bytes>>;
+
+/// Read a stream up to its first event: the bytes read, or why this is no answer. A provider can refuse with status
+/// 200 too: with an error as the first event, with plain JSON in place of a stream, or with nothing. `chat`: the
+/// OpenAI chunks, whose [DONE] with nothing before it is an empty answer.
+async fn first_event(upstream: &mut Upstream, chat: bool) -> Result<Vec<Bytes>, String> {
+    let (mut head, mut text) = (vec![], Vec::<u8>::new());
+    loop {
+        let chunk = match upstream.next().await { Some(Ok(c)) => Some(c), Some(Err(e)) => return Err(e.to_string()), None => None };
+        let ended = chunk.is_none();
+        if let Some(c) = chunk { text.extend_from_slice(&c); head.push(c); }
+        // whole lines only, until the end
+        let whole = if ended { text.len() } else { text.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1) };
+        let lines = String::from_utf8_lossy(&text[..whole]);
+        if let Some(data) = lines.lines().filter_map(|l| l.trim().strip_prefix("data:")).map(str::trim).find(|d| !d.is_empty()) {
+            if chat && data == "[DONE]" { return Err("the reply is empty".into()); }
+            let v = serde_json::from_str::<Value>(data).unwrap_or(Value::Null);
+            // the Responses API puts the message beside the type
+            let why = convert::stream_error(&v).or_else(|| (v["type"] == "error").then(|| v["message"].as_str().unwrap_or("the provider reported an error").to_string()));
+            return why.map_or(Ok(head), Err);
+        }
+        if ended {
+            let v = serde_json::from_slice::<Value>(&text).unwrap_or(Value::Null);
+            return Err(convert::stream_error(&v).unwrap_or_else(|| if text.is_empty() { "the reply is empty".into() } else { "the reply is not a stream".into() }));
+        }
+        // comments only, for this long: whatever it is, the tool may judge it
+        if text.len() > 256 * 1024 { return Ok(head); }
+    }
+}
+
 /// Relay a streaming answer, converting OpenAI chunks to Anthropic events on the fly. `messages`: the tool asked
 /// in the Messages shape; an answer to a Responses request goes back as it comes.
 #[allow(clippy::too_many_arguments)]
-fn stream_back(st: Arc<AppState>, resp: reqwest::Response, p: Provider, model: String, route: String, profile: String, started: Instant, messages: bool) -> Response {
+fn stream_back(st: Arc<AppState>, mut upstream: Upstream, p: Provider, model: String, route: String, profile: String, started: Instant, first: i64, messages: bool, failover: bool) -> Response {
     let openai = messages && p.format == "openai";
-    let mut upstream = resp.bytes_stream();
     let s = async_stream_like(move |tx| async move {
         // bytes, cut at line ends only: a line, or a multi-byte character, split across chunks waits for its rest
         let mut buf: Vec<u8> = Vec::new();
@@ -358,15 +413,15 @@ fn stream_back(st: Arc<AppState>, resp: reqwest::Response, p: Provider, model: S
         // Anthropic format: the input and cache numbers come with message_start, the output grows with message_delta
         let mut tokens = NO_TOKENS;
         let mut broken = None;
-        let mut first: Option<i64> = None;
-        // the start of the body: an OpenAI-format failure can come as plain JSON with status 200, and it says why
-        let mut head: Vec<u8> = Vec::new();
-        while let Some(chunk) = upstream.next().await {
-            let chunk = match chunk { Ok(c) => c, Err(e) => { broken = Some(e.to_string()); break } };
-            if first.is_none() { first = Some(started.elapsed().as_millis() as i64); }
-            if openai && head.len() < 4096 { head.extend_from_slice(&chunk); }
+        let first = Some(first);
+        // an error event passed on in the provider's own words
+        let mut told = false;
+        let mut ended = false;
+        while !ended {
+            // the last line may come without its line end
+            let chunk = match upstream.next().await { Some(Ok(c)) => c, Some(Err(e)) => { broken = Some(e.to_string()); break } None => { ended = true; if buf.is_empty() { break } Bytes::from_static(b"\n") } };
             // Anthropic format: passed through unchanged, read on the way for the usage numbers
-            if !openai && tx.send(Ok(chunk.clone())).await.is_err() { log(&st, &route, &profile, &p.id, &model, 499, started, first, tokens); return; }
+            if !openai && !ended && tx.send(Ok(chunk.clone())).await.is_err() { log(&st, &route, &profile, &p.id, &model, 499, started, first, tokens); return; }
             buf.extend_from_slice(&chunk);
             while let Some(i) = buf.iter().position(|b| *b == b'\n') {
                 let raw: Vec<u8> = buf.drain(..=i).collect();
@@ -374,6 +429,7 @@ fn stream_back(st: Arc<AppState>, resp: reqwest::Response, p: Provider, model: S
                 let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue };
                 if !openai {
                     if let Ok(v) = serde_json::from_str::<Value>(data) {
+                        told |= v["type"] == "error";
                         if v["message"]["usage"].is_object() { tokens = tokens_of(&v["message"]["usage"]); }
                         if let Some(o) = v["usage"]["output_tokens"].as_i64() { tokens.1 = o; }
                         // Responses: the numbers come once, with the last event
@@ -392,21 +448,23 @@ fn stream_back(st: Arc<AppState>, resp: reqwest::Response, p: Provider, model: S
             }
         }
         if openai { tokens = (conv.input_tokens - conv.cache_read, conv.output_tokens, conv.cache_read, 0); }
-        // no event at all is a failure too, where it once ended as an empty answer marked complete
-        if openai && broken.is_none() && conv.error.is_none() && !conv.started {
-            broken = convert::failure(&serde_json::from_slice(&head).unwrap_or(Value::Null));
+        // an end with neither a reason nor [DONE] is a cut-off (a proxy between closed it), not a finished answer
+        if openai && broken.is_none() && conv.error.is_none() && !conv.stopped {
+            broken = Some("the stream ended before the answer did".to_string());
         }
         if let Some(e) = broken.or_else(|| conv.error.take()) {
             // never end a cut-off answer as if it were complete
             let ev = json!({"type": "error", "error": {"type": "api_error", "message": format!("{} stopped mid-answer: {e}", p.id)}});
             let _ = tx.send(Ok(Bytes::from(format!("event: error\ndata: {ev}\n\n")))).await;
+            if failover { st.report(&p.id, false); }
             log(&st, &route, &profile, &p.id, &model, 502, started, first, tokens);
             return;
         }
         if openai {
             for e in conv.finish() { let _ = tx.send(Ok(Bytes::from(e))).await; }
         }
-        log(&st, &route, &profile, &p.id, &model, 200, started, first, tokens);
+        if !told || failover { st.report(&p.id, !told); }
+        log(&st, &route, &profile, &p.id, &model, if told { 502 } else { 200 }, started, first, tokens);
     });
     Response::builder().header("content-type", "text/event-stream").header("cache-control", "no-cache").body(Body::from_stream(s)).unwrap()
 }
