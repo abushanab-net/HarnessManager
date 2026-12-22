@@ -129,7 +129,7 @@ impl Agy {
         if !self.owns(ctx, p) { bail!("Antigravity reads the limits of the account signed in now; start '{}' to read its limits", p.name); }
         if !self.signed_in() { bail!("Antigravity is not signed in"); }
         let mut c = self.launch(ctx, p, &["-p".into(), "/usage".into(), "--output-format".into(), "json".into()])?.command();
-        c.current_dir(std::env::temp_dir()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        c.current_dir(ctx.quiet_dir()?).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // no console window
         let mut child = c.spawn()?;

@@ -149,7 +149,7 @@ impl Claude {
         let mut spec = self.launch(ctx, p, &args)?;
         spec.args = args;
         let mut c = spec.command();
-        c.current_dir(std::env::temp_dir()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        c.current_dir(ctx.quiet_dir()?).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // no console window
         let mut child = c.spawn()?;

@@ -1051,7 +1051,10 @@ fn live_claude_limits_use_the_saved_login_while_valid() {
     e.extra.push(("HRM_ANTHROPIC_USAGE_URL".into(), url));
     assert_eq!(e.json(&["quota", "live1", "--live"])["tiers"][0]["used"], 20.0);
     h.join().unwrap();
-    assert!(e.runs().iter().any(|r| r["args"] == json!(["-p", "/usage", "--no-session-persistence"])), "Claude Code was asked to renew");
+    let runs = e.runs();
+    let renew = runs.iter().find(|r| r["args"] == json!(["-p", "/usage", "--no-session-persistence"])).expect("Claude Code was asked to renew");
+    // in a folder of Harness Manager's own, never the temp folder, where another user of a Linux computer can leave project settings
+    assert_eq!(std::fs::canonicalize(renew["cwd"].as_str().unwrap()).unwrap(), std::fs::canonicalize(e.data.join("tool-reports")).unwrap());
     // without a refresh token Claude Code cannot renew it, and Harness Manager never does
     c["claudeAiOauth"].as_object_mut().unwrap().remove("refreshToken");
     std::fs::write(&creds, c.to_string()).unwrap();
