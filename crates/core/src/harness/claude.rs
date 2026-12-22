@@ -19,8 +19,9 @@ use crate::Ctx;
 
 pub struct Claude;
 
-/// Variables that would point Claude Code at another login or endpoint than the profile's.
-const CONFLICTING: &[&str] = &[
+/// Variables that would point Claude Code at another login or endpoint than the profile's: cleared at a launch, and
+/// never mirrored from the main account's settings (`shared::sync_claude`).
+pub(crate) const CONFLICTING: &[&str] = &[
     "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_OAUTH_TOKEN",
 ];
