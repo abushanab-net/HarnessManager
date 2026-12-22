@@ -349,7 +349,8 @@ before it is turned on by default is WP-M5b below.
   null and `refused` saying why. A snapshot is built under the enrollment read after the messages were answered, and
   not sent if its grants changed (or it was revoked or paired again) before the very PUT that would carry it, its
   retries included; it is sent when what it
-  shows changes (the requests, runs, usage, limits, grants) and at least every 5 minutes. Sessions and transcripts stay
+  shows changes (the requests, runs and grants at once, usage and limits at most once a minute) and at least every 5
+  minutes. Sessions and transcripts stay
   on the direct connection.
 - The phone (`companion_proto::mailbox`): `join_hub_qr` / `join_hub` → `HubJoining` (`words`, `result`, `wait`,
   `mailbox`; the invite's deadline is held to 15 minutes whatever the hub says), and `Mailbox` with the direct
