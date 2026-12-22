@@ -170,7 +170,8 @@ direct connection at once when the two computers can connect. Otherwise they go 
 each computer posts its waiting messages there once a minute (sealed with the ring key on a hub) and reads the
 others', so a message and its receipt each take up to a minute, and only while the Harness Manager app runs on both
 computers (or `hrm computers now` is run). Either way the receiving computer takes it only when **Take messages from
-your other computers** is on there.
+your other computers** is on there. Through the sync folder, a computer on 1.27 or earlier does not sign what it posts,
+so its messages are held here until it is updated.
 
 **Why.** The hub needed no new route: each computer's post rides in its own space on the hub, which every hub
 version keeps, and the hub only answers when asked, so the computers look once a minute.
