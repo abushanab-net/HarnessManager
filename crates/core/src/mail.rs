@@ -308,6 +308,8 @@ fn has_run(ctx: &Ctx, harness: &str, profile: &str, session: &str) -> bool {
 pub fn deliver(ctx: &Ctx, id: &str) -> Result<()> {
     let Some(m) = get(ctx, id)? else { return Ok(()) };
     if m.state != "queued" || !m.device.is_empty() || !claim(ctx, id)? { return Ok(()); }
+    // its day passed while it waited here: a tool that is handed its messages has no `takeable` to look at the time
+    if m.expires <= now_ms() { set(ctx, id, "expired", &m.route, &m.note)?; return Ok(()); }
     let mut it = m.to.splitn(3, '/');
     let (harness, profile, session) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
     let d = match tool(harness) {
@@ -582,11 +584,14 @@ pub fn receive(ctx: &Ctx, env: &Value) -> Result<Value> {
     let (id, to, text) = (s("id"), s("to"), s("text"));
     if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { bail!("the message has no valid id"); }
     if text.is_empty() || text.chars().count() > MAX_CHARS { bail!("the message is empty or too long"); }
+    let now = now_ms();
+    let expires = env["expires"].as_i64().unwrap_or(now + KEPT_MS).min(now + KEPT_MS);
+    // a post is read again for as long as its computer is away: one past its day is not taken, also when the row it
+    // once had here is gone (`PURGE_MS`)
+    if expires <= now && get(ctx, &id)?.is_none() { return Ok(json!({"state": "expired", "route": "", "note": "it arrived after its day had passed"})); }
     let addr = { let mut it = to.splitn(3, '/'); (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or("")) };
     let a = resolve(ctx, &format!("{}/{}/{}", addr.0, addr.1, addr.2))?;
     let label = format!("{} on {}", crate::util::truncate(&s("from_label"), 200), crate::util::truncate(&s("from_name"), 80));
-    let now = now_ms();
-    let expires = env["expires"].as_i64().unwrap_or(now + KEPT_MS).clamp(now, now + KEPT_MS);
     ctx.db.with(|c| {
         c.execute_batch(TABLE)?;
         c.execute(&format!("insert or ignore into mail({COLS}) values(?,?,'',?,?,?,?,?,'queued','','',?,?)"),
@@ -940,6 +945,27 @@ mod tests {
             assert!(receive(&ctx, &env).is_err(), "{env}");
         }
         assert!(receipt(&ctx, "m1").unwrap().is_none());
+    }
+
+    /// A computer that was away for days finds an old post still there: its day has passed, so nothing is taken from
+    /// it, also when the row the message once had here is gone; and one that expires while it waits is not handed over.
+    #[test]
+    fn a_message_past_its_day_is_neither_taken_from_a_post_nor_delivered() {
+        let (_d, mut ctx) = ctx();
+        ctx.settings.messages_from_computers = true;
+        family_of_three(&ctx);
+        let env = |id: &str, expires: i64| json!({"id": id, "to": "claude/work/top", "to_device": ctx.db.device, "text": "deploy it", "from_device": "dev-b", "from_name": "B", "from_label": "you", "expires": expires});
+        take_post(&ctx, "dev-b", &json!({"mail": [env("m-old", now_ms() - KEPT_MS)]}));
+        assert!(get(&ctx, "m-old").unwrap().is_none(), "nothing kept, so nothing carried");
+        assert_eq!(receive(&ctx, &env("m-old", now_ms() - 1)).unwrap()["state"], "expired", "and its sender is told");
+        // still in its day: taken, and once here its state is its own
+        take_post(&ctx, "dev-b", &json!({"mail": [env("m-new", now_ms() + KEPT_MS)]}));
+        let state = get(&ctx, "m-new").unwrap().expect("kept").state;
+        assert_eq!(receive(&ctx, &env("m-new", 1)).unwrap()["state"], state.as_str());
+        let late = queue(&ctx, "codex/nobody/t-1", "its day passed here");
+        ctx.db.with(|c| Ok(c.execute("update mail set expires = ?2 where id = ?1", params![late, now_ms() - 1])?)).unwrap();
+        deliver(&ctx, &late).unwrap();
+        assert_eq!(get(&ctx, &late).unwrap().unwrap().state, "expired", "`codex queue` was not run");
     }
 
     /// A message of this computer for a session on computer `dev-b`, as far as `state`.
