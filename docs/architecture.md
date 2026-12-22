@@ -360,7 +360,7 @@ three wrong tries or two minutes end it.
 **The hub** (`sync/hub.rs` on the client, `crates/hub` for the service): every computer pushes its chunks to
 the hub and pulls the others', with presence, transcripts and rendezvous addresses for the direct connection.
 Chunks, presence and transcripts are sealed with the ring key (each bound to its computer, kind and name since
-1.28; blobs sealed without are still read), a 32-byte secret shared by the owner's computers
+the version after 1.27; blobs sealed without are still read), a 32-byte secret shared by the owner's computers
 (carried in the pairing payload, or typed as the recovery key), so the hub stores what it cannot read; the
 signed device records are plain. Each request carries a bearer token: the admin token for the first join, a
 per-computer token minted at join and stored hashed after that. While the app runs, `hub::watch` keeps the
