@@ -8,10 +8,11 @@ use std::time::Duration;
 use hrm_core::registry::ProjectAlias;
 use hrm_core::{service, Ctx};
 
-/// `slow` says it was asked and answers once the test lets it go; `linked` has a symbolic link beside its skill.
+/// `slow` says it was asked and answers once the test lets it go; `linked` has symbolic links beside its skill, one of
+/// them out of the repository: it is refused on every computer, as any link is for a Windows user without the right to make one.
 struct Server { asked: Mutex<mpsc::Receiver<()>>, go: Mutex<mpsc::Sender<()>> }
 
-fn zip_of(link: Option<(&str, &str)>) -> Vec<u8> {
+fn zip_of(links: &[(&str, &str)]) -> Vec<u8> {
     let mut buf = std::io::Cursor::new(Vec::new());
     let mut z = zip::ZipWriter::new(&mut buf);
     let o = zip::write::SimpleFileOptions::default();
@@ -19,7 +20,7 @@ fn zip_of(link: Option<(&str, &str)>) -> Vec<u8> {
         z.start_file(f, o).unwrap();
         z.write_all(body.as_bytes()).unwrap();
     }
-    if let Some((from, to)) = link { z.add_symlink(from, to, o).unwrap(); }
+    for (from, to) in links { z.add_symlink(*from, *to, o).unwrap(); }
     z.finish().unwrap();
     buf.into_inner()
 }
@@ -41,7 +42,7 @@ fn server() -> &'static Server {
                 let n = s.read(&mut b).unwrap_or(0);
                 let slow = String::from_utf8_lossy(&b[..n]).starts_with("GET /o/slow/");
                 if slow { asked_tx.send(()).unwrap(); let _ = go_rx.lock().unwrap().recv(); }
-                let body = zip_of((!slow).then_some(("repo-main/CLAUDE.md", "AGENTS.md")));
+                let body = zip_of(if slow { &[] } else { &[("repo-main/CLAUDE.md", "AGENTS.md"), ("repo-main/notes.md", "../../notes.md")] });
                 let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/zip\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
                 let _ = s.write_all(&body);
             });
@@ -87,6 +88,6 @@ fn a_change_to_the_list_during_a_skills_download_is_kept() {
 fn a_repository_with_a_symbolic_link_installs() {
     server();
     let (_d, ctx) = ctx();
-    service::skill_install(&ctx, "https://github.com/o/linked/tree/main/skills/pdf", None, &[]).unwrap();
+    service::skill_install(&ctx, "https://github.com/o/linked/tree/main/skills/pdf", None, &[]).unwrap().1.unwrap();
     assert!(hrm_core::items::skill_store(&ctx).join("pdf").join("SKILL.md").is_file());
 }
