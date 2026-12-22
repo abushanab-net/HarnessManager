@@ -41,6 +41,13 @@ async fn anth_broken() -> Response {
     ([("content-type", "text/event-stream")], "event: message_start\ndata: {\"type\":\"message_start\"}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n").into_response()
 }
 
+/// Sends the caller on: to the same host, or to the same server under another host's name.
+async fn moved(axum::extract::Path(to): axum::extract::Path<String>, headers: HeaderMap) -> Response {
+    let port = headers.get("host").unwrap().to_str().unwrap().rsplit(':').next().unwrap().to_string();
+    let host = if to == "same" { "127.0.0.1" } else { "localhost" };
+    (StatusCode::TEMPORARY_REDIRECT, [("location", format!("http://{host}:{port}/anth/v1/messages"))]).into_response()
+}
+
 async fn anth(State(h): State<Arc<Hits>>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
     h.anth.fetch_add(1, Ordering::SeqCst);
     assert_eq!(headers.get("x-api-key").unwrap(), "key-anth", "the provider key is injected");
@@ -112,6 +119,7 @@ async fn setup() -> Setup {
         .route("/limited/v1/messages", post(limited))
         .route("/denied/v1/messages", post(denied))
         .route("/oaierr/chat/completions", post(oai_err))
+        .route("/moved/{to}/v1/messages", post(moved))
         .route("/sseerr/chat/completions", post(sse_err))
         .route("/broken/v1/messages", post(anth_broken))
         .route("/anth/v1/messages", post(anth))
@@ -244,6 +252,26 @@ async fn router_end_to_end() {
     assert!(log.iter().any(|r| r["provider"] == "p-oai" && r["output"] == 2), "stream usage recorded");
     assert!(log.iter().all(|r| r["profile"] == "acct"));
 
+}
+
+/// F43: a provider's key follows a redirect within its own host only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_to_another_host_does_not_get_the_key() {
+    let s = setup().await;
+    let mut reg = s.ctx.registry().unwrap();
+    let up = reg.providers.iter().find(|p| p.id == "p-oai").unwrap().base_url.trim_end_matches("/oai").to_string();
+    for to in ["same", "other"] {
+        reg.providers.push(Provider { id: to.into(), name: to.into(), base_url: format!("{up}/moved/{to}"), format: "anthropic".into(), models: vec![], no_key: false });
+        reg.routes.push(Route { id: to.into(), mode: "failover".into(), providers: vec![to.into()], default_provider: None, auto: false });
+        hrm_core::secrets::set_key(&hrm_core::secrets::provider_target(to), "key-anth").unwrap();
+    }
+    s.ctx.save_registry(&reg).unwrap();
+    assert_eq!(post_msg(&s, "same", &body("m", false), Some(&s.token)).await.status(), 200);
+    assert_eq!(s.hits.anth.load(Ordering::SeqCst), 1);
+    let r = post_msg(&s, "other", &body("m", false), Some(&s.token)).await;
+    assert_eq!(r.status(), 502);
+    assert!(r.text().await.unwrap().contains("other answered 307"));
+    assert_eq!(s.hits.anth.load(Ordering::SeqCst), 1, "the other host was asked");
 }
 
 /// F09: a streamed request whose provider refuses with status 200 goes to the next one, and three refusals, or three
