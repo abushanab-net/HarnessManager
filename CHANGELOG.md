@@ -16,6 +16,10 @@ How it is kept:
 
 ## Unreleased
 
+### Fixes
+
+- What the hub holds about a computer (what it is running, the accounts it offers, its messages) is taken only when it was sealed for that computer. Every computer on the hub needs 1.28.0 or later.
+
 ## 1.28.0 - 2026-12-22
 
 ### Changes
