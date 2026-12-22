@@ -460,6 +460,14 @@ fn a_transcript_comes_from_a_connected_peer_before_the_folder() {
     assert!(live.meta.open_elsewhere);
     assert!(live.turns.iter().any(|t| t.prompt == "check the installer"));
     assert_eq!(std::fs::read_to_string(&fetched.path).unwrap(), original);
+    // read again with nothing new: the other computer says so and sends nothing; a new line is sent
+    let ask = |have: &str| super::client::transcript_now(&b.ctx, origin, "claude", "claude-main", "s1", have).unwrap();
+    let sent = ask("none").expect("another one than the asker has");
+    assert_eq!(ask(&crate::util::sha256_hex(&sent)), None);
+    assert_eq!(read().turns.len(), live.turns.len());
+    let more = json!({"type": "user", "sessionId": "s1", "cwd": cwd, "timestamp": "2026-11-05T10:02:00.000Z", "message": {"role": "user", "content": "and the signature"}});
+    std::fs::write(&f, format!("{original}{next}\n{more}\n")).unwrap();
+    assert_eq!(read().turns.last().unwrap().prompt, "and the signature");
 
     std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_len(crate::transcripts::MAX_FETCH_BYTES + 1).unwrap();
     assert!(crate::sync::transcripts::own_zst(&a.ctx, "claude", "claude-main", "s1").is_err());

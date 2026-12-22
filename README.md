@@ -59,7 +59,7 @@ Silent install on Windows:
 
 The app updates itself: it checks for a new version at launch and every hour, and installs only updates
 signed by the release key. The notice of a new version opens Settings › Updates, where **Update and restart**
-installs it. The first start after an update shows **What's new** once: the changes of every version since the
+installs it, after naming what it would cut short. The first start after an update shows **What's new** once: the changes of every version since the
 one you had, read from the [CHANGELOG.md](CHANGELOG.md) the app carries, so it needs no network.
 
 **Install updates automatically** (Settings › Updates, off by default; `hrm settings auto_update true`) downloads

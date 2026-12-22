@@ -5,10 +5,10 @@
 // their names are still exported here.
 
 import { S, call, view, go, toast, attempt, mutate, changed, acctName, refreshText, shownTools, listedTools, openDialog, closeDialog, dlgHead, openMenu, action, loadState, render, pickFolder, saveFile, patch, keyStore, rectOf, windowSize, confirmDialog } from './core.js';
-import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells } from './lib.js';
+import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells, kb } from './lib.js';
 import { routeText, TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft, weekWin, resetLane, resetAt, laneAxis } from './limits.js';
-import './sessions.js'; // nothing of it is used here: kept so the window's modules still load in the order they did
-import { syncOn, nameOf, scopeOf, scopeName, scopeItems } from './computers.js';
+import { sessionHash, openAttrs } from './sessions.js';
+import { syncOn, nameOf, isRemote, scopeOf, scopeName, scopeItems } from './computers.js';
 import { pageHead, detailHead, seg, plural } from './parts.js';
 import { signIn, introFields, introOf, INTRO_NOTE, INTRO_TOOLS } from './add-account.js';
 import { paneOf, selected, paneOpen, rowAttrs, paneHtml, patchPane, drawWithPane } from './pane.js';
@@ -159,11 +159,12 @@ const LEGEND = () => `<div class="a-legend" data-testid="legend"><span>${blockCe
 
 /** Read the state, the range's usage (into `au`: the Accounts groups, the pane and the Usage page draw from it) and the
  * limits' extras. Beside them, today's list price per account, asked only when an account pays per use. */
-async function readUsage() {
+async function readUsage(sheet) {
   const stp = loadState();
   const [st, u, x, t] = await Promise.all([stp, call('usage', { days: au.days, scope: au.scope }).catch(() => null), call('limits_extra').catch(() => ({})),
     stp.then((s) => (s.profiles.some((p) => p.kind !== 'subscription') ? call('usage', { days: 1 }).catch(() => null) : null))]);
   S.cache.extra = x;
+  if (!sheet.isConnected) return [st, x]; // the reader is on another page, which reads its own range and computers
   if (u) {
     au.by = Object.fromEntries(u.accounts.map((b) => [b.key, b]));
     au.all = u.summary.all_by_profile || {};
@@ -247,7 +248,7 @@ view('usage', async (sheet) => {
   // the projects come from the Sessions index (the same list the projects page draws), with every token of their requests per day
   // the computer chosen was forgotten since: every computer again
   if (S.cache.computers) au.scope = scopeOf(S.cache.computers, au.scope);
-  const [[st], projects] = await Promise.all([readUsage(), call('projects', { days: au.days || null, scope: au.scope }).catch(() => [])]);
+  const [[st], projects] = await Promise.all([readUsage(sheet), call('projects', { days: au.days || null, scope: au.scope }).catch(() => [])]);
   const pcs = S.cache.computers, rows = au.accounts || [], days = au.days_list || [], listed = new Map(accountViews(st, {}, st.now, pcs).map((a) => [a.id, a]));
   const tok = rows.reduce((s, b) => s + b.tokens, 0), cst = rows.some((b) => b.cost != null) ? rows.reduce((s, b) => s + (b.cost || 0), 0) : null;
   // the share read from cache, of everything sent as a prompt: input, cache reads and cache writes (a breakdown's tokens are those and the output)
@@ -287,7 +288,8 @@ view('accounts', async (sheet, params) => {
   // the list on screen, and only the selection moved: it is drawn from what was last read
   if (last && last.sel !== (params.sel || '') && sheet.querySelector('[data-testid=accounts-table]')) { last.sel = params.sel || ''; return draw(sheet); }
   au.scope = 'all'; // the groups' totals are of every computer, whatever Usage last showed
-  const [st, x] = await readUsage();
+  const [st, x] = await readUsage(sheet);
+  if (!sheet.isConnected) return; // the reader is on another page
   last = { st, x, sel: params.sel || '' };
   pa.stale = true; // the pane's own read follows the list's
   draw(sheet);
@@ -416,7 +418,7 @@ function acctPane(a, c) {
       : a.needsLogin ? ['5-hour', 'Week'].map((l) => win(blockMeter({ label: l, left: null }), 'Log in to read it')).join('')
       : win(blockMeter({ label: 'Limits', state: a.kind !== 'subscription' ? 'paid' : a.noPlan ? 'none' : 'unread' }), noLimits(a)[1]);
     const latest = d && d.sessions[0], recent = d ? d.sessions.slice(0, 3) : [];
-    const mini = (s) => `<a class="pane-mini" href="#session?profile=${encodeURIComponent(s.profile)}&id=${encodeURIComponent(s.id)}" data-key="ps-${esc(s.id)}"><i class="dot ${s.open ? 'live' : s.failed ? 'bad' : ''}"></i><div><b class="trunc">${esc(s.title || 'Untitled session')}</b><div class="small muted trunc">${esc([s.project_name || (s.cwd || '').split(/[\\/]/).pop(), syncOn(pcs) && s.device ? s.device_name || nameOf(pcs, s.device) : '', fmt(s.tokens) + ' tokens', s.failed ? s.failed + ' failed' : ''].filter(Boolean).join(' · '))}</div></div><span class="small ${s.open ? 'acT strong' : 'muted'}">${s.open ? 'live · ' + esc(dur(now - s.started_at)) : esc(when(s.last_active_at))}</span></a>`;
+    const mini = (s) => `<a class="pane-mini" href="${esc(sessionHash(s, pcs))}" data-key="ps-${esc(s.id)}"><i class="dot ${runs(s, pcs) ? 'live' : s.failed ? 'bad' : ''}"></i><div><b class="trunc">${esc(s.title || 'Untitled session')}</b><div class="small muted trunc">${esc([s.project_name || (s.cwd || '').split(/[\\/]/).pop(), syncOn(pcs) && s.device ? s.device_name || nameOf(pcs, s.device) : '', fmt(s.tokens) + ' tokens', s.failed ? s.failed + ' failed' : ''].filter(Boolean).join(' · '))}</div></div><span class="small ${runs(s, pcs) ? 'acT strong' : 'muted'}">${runs(s, pcs) ? 'live · ' + esc(dur(now - s.started_at)) : esc(when(s.last_active_at))}</span></a>`;
     body = `<div class="pane-sec"><div class="pane-sub"><span>Limits, % ${used ? 'used' : 'left'}</span><span title="${a.readAt ? esc(new Date(a.readAt).toLocaleString()) : ''}">read ${agoText(a.readAt, now)}</span></div><div class="pn-limits" data-testid="pane-limits">${wins}</div></div>
       ${runway(a, now)}${sharingSec(a)}
       <div class="pane-sec"><div class="pane-sub"><span>${au.days ? `Last ${au.days} days` : 'All time'}</span>${latest && !latest.open ? `<span>last session ${esc(when(latest.last_active_at))}</span>` : ''}</div>
@@ -501,8 +503,10 @@ action('quota-handoff', async (el) => {
   }
 });
 
-const sessionLine = (s, pcs) => `<div class="account-session" data-key="s-${esc(s.id)}" data-testid="session-${esc(s.id)}"><div><b><i class="session-dot ${s.open ? 'live' : s.failed ? 'bad' : ''}" ${s.failed ? `title="${s.failed} failed ${s.failed === 1 ? 'command' : 'commands'}"` : ''}></i>${esc(s.title || 'Untitled session')}</b><div class="session-meta"><span>${esc(s.project_name || (s.cwd || '').split(/[\\/]/).pop() || '')}</span>${syncOn(pcs) && s.device ? `<span>${esc(s.device_name || nameOf(pcs, s.device))}</span>` : ''}<span class="when ${s.open ? 'live' : ''}">${s.open ? 'live' : esc(when(s.last_active_at))}</span>${s.archived ? '<span class="plan-pill">archived</span>' : ''}</div></div>
-  ${s.open ? `<button class="btn-follow" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}">Follow</button>` : `<button class="filter-chip" data-act="open-session" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}">Open</button>`}</div>`;
+/** A session runs now: here, or on the other computer its row is of. */
+const runs = (s, pcs) => s.open || (isRemote(s, pcs) && s.open_elsewhere);
+const sessionLine = (s, pcs) => `<div class="account-session" data-key="s-${esc(s.id)}" data-testid="session-${esc(s.id)}"><div><b><i class="session-dot ${runs(s, pcs) ? 'live' : s.failed ? 'bad' : ''}" ${s.failed ? `title="${s.failed} failed ${s.failed === 1 ? 'command' : 'commands'}"` : ''}></i>${esc(s.title || 'Untitled session')}</b><div class="session-meta"><span>${esc(s.project_name || (s.cwd || '').split(/[\\/]/).pop() || '')}</span>${syncOn(pcs) && s.device ? `<span>${esc(s.device_name || nameOf(pcs, s.device))}</span>` : ''}<span class="when ${runs(s, pcs) ? 'live' : ''}">${runs(s, pcs) ? 'live' : esc(when(s.last_active_at))}</span>${s.archived ? '<span class="plan-pill">archived</span>' : ''}</div></div>
+  ${runs(s, pcs) ? `<button class="btn-follow" ${openAttrs(s, pcs)}>Follow</button>` : `<button class="filter-chip" ${openAttrs(s, pcs)}>Open</button>`}</div>`;
 
 /** The Sessions and Projects tabs of an account, from its `detail`: the account's page and the Accounts pane draw the same. */
 const tabSessions = (d, pcs) => `<section class="panel-card"><h2 class="panel-title">Sessions · ${d.sessions.length}</h2>${d.sessions.map((s) => sessionLine(s, pcs)).join('') || '<span class="muted">No sessions in the last 30 days.</span>'}</section>`;
@@ -610,7 +614,7 @@ async function startDialog(name) {
   const d = await attempt(() => call('detail', { name }));
   if (!d) return;
   const p = d.view, label = p.label;
-  const recent = [...new Set(d.sessions.map((s) => s.cwd).filter(Boolean))].slice(0, 6);
+  const recent = [...new Set(d.sessions.filter((s) => !isRemote(s)).map((s) => s.cwd).filter(Boolean))].slice(0, 6); // (another computer's folders are not here)
   let dir = recent[0] || '';
   const others = startable().filter((x) => x.name !== name);
   openDialog(`${dlgHead('Start ' + label + ' in a folder…')}
@@ -682,7 +686,14 @@ action('resume', (el) => attempt(() => call('resume', { profile: el.dataset.prof
 action('sync-now', () => mutate(() => call('sync', {}), 'Accounts are in step'));
 action('set-remote-control', (el) => { const on = !!el.dataset.on; mutate(() => call('set_remote_control', { name: el.dataset.name, on }), on ? 'Remote Control is on from the next start.' : 'Remote Control is off from the next start.'); });
 action('set-chrome', (el) => { const on = !!el.dataset.on; mutate(() => call('set_chrome', { name: el.dataset.name, on }), on ? 'Claude in Chrome is on from the next start.' : 'Claude in Chrome is off from the next start.'); });
-action('save-cap', (el) => { const v = document.getElementById('pf-cap').value.trim(); mutate(() => call('set_cap', { name: el.dataset.name, cap: v === '' ? null : +v }), 'Saved'); });
+/** Save the daily cap typed in `input`; empty takes it off. What a number field cannot read ("1e") it gives as empty
+ * too, so the field is asked first: a slip must not take off the limit on paid use. */
+const saveCap = async (name, input) => {
+  if (input.validity.badInput || input.validity.rangeUnderflow) throw new Error('That is not an amount. Type a number such as 5 or 2.5, or leave the field empty for no cap.');
+  const v = input.value.trim();
+  return { said: v === '' ? 'Cap removed' : 'Saved', r: await call('set_cap', { name, cap: v === '' ? null : +v }) };
+};
+action('save-cap', async (el) => { const r = await attempt(() => saveCap(el.dataset.name, document.getElementById('pf-cap'))); if (r) { toast(r.said); await changed(); } });
 action('save-email', (el) => mutate(() => call('update', { name: el.dataset.name, email: document.getElementById('pf-email').value }), 'Saved'));
 action('save-label', (el) => mutate(() => call('set_label', { name: el.dataset.name, label: document.getElementById('pf-label').value }), 'Renamed'));
 action('save-key', (el) => {
@@ -708,12 +719,12 @@ function removeAccount(name, main) {
 }
 action('remove-account', (el) => removeAccount(el.dataset.name, el.dataset.main === '1'));
 /** A one-field dialog of the ⋯ menu (Rename, Daily spend cap…): `field` is the label and the input #fd-in, `save`
- * gets what was typed; Enter saves too, and a failure is said in the dialog, which stays open. */
+ * gets what was typed (and the input), and may answer with what to say (`said`); Enter saves too, and a failure is said in the dialog, which stays open. */
 function fieldDialog(title, field, note, save) {
   openDialog(`${dlgHead(title)}<div class="form-field">${field}</div><span class="muted">${note}</span>
     <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="fd-ok" data-testid="fd-ok">Save</button></span></div>`, { size: 'sm', label: title });
   const input = document.getElementById('fd-in');
-  const ok = async () => { if ((await attempt(() => save(input.value.trim()), 'Saved')) !== undefined) { closeDialog(); changed(); } };
+  const ok = async () => { const r = await attempt(() => save(input.value.trim(), input)); if (r !== undefined) { toast((r && r.said) || 'Saved'); closeDialog(); changed(); } };
   document.getElementById('fd-ok').onclick = ok;
   input.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
   input.select();
@@ -746,7 +757,7 @@ action('account-menu', (el) => {
     { html: mi('folder', 'Open folder'), testid: 'am-open', run: () => call('open_folder', { path: el.dataset.home }) },
     ...(sub && !needsLogin ? [{ html: mi('key', 'Log in again'), testid: 'am-login', run: () => signIn(name) }] : []),
     ...(p.kind === 'routed' ? [{ html: mi('coin', 'Daily spend cap…'), testid: 'am-cap', run: () => fieldDialog('Daily spend cap of ' + (p.label || name), `<label for="fd-in">Cap in USD</label><input id="fd-in" type="number" min="0" step="0.5" value="${esc(p.daily_cap_usd ?? '')}" placeholder="no cap" data-testid="fd-in">`,
-      'The most the router spends for this account in a day, at API list prices. At the cap it stops answering for it until midnight. Empty: no cap.', (v) => call('set_cap', { name, cap: v === '' ? null : +v })) }] : []),
+      'The most the router spends for this account in a day, at API list prices. At the cap it stops answering for it until midnight. Empty: no cap.', (v, input) => saveCap(name, input)) }] : []),
     ...(p.harness === 'claude' && !p.main ? [{ html: mi('undo', 'Sync from the main profile'), testid: 'am-sync', run: () => mutate(() => call('sync', {}), 'Accounts are in step') }] : []),
     ...((p.running || []).length ? [{ html: mi('terminal', 'Show console window'), testid: 'am-window', run: () => call('show_window', { pid: p.running[0].pid }) }] : []),
     { html: mi('x', p.main ? 'Hide main profile…' : 'Remove…'), danger: true, testid: 'am-remove', run: () => removeAccount(name, el.dataset.main === '1') },
@@ -820,11 +831,21 @@ export async function bringDialog() {
   openDialog(`${dlgHead('Bring your accounts')}<p class="small">These accounts are shared by your other computers and are not here yet. Each one you bring starts not logged in; log in to each here afterwards. Logins and keys never travel.</p>
     ${by.map((c) => `<div class="a-bring-pc"><div class="label">${icon('monitor', true)} From ${esc(c)}</div>${list.filter((a) => a.from.name === c).map(row).join('')}</div>`).join('')}
     ${lib.map(([k, t, l]) => `<div class="a-bring-pc"><div class="label">${icon('library', true)} ${esc(t)}</div>${l.map((x) => { const v = k === 'prompts' ? x.id : x.name, ok = k !== 'skills' || x.installable !== false;
-      return `<div class="a-bring" data-lib="${k}" data-testid="bring-${k}-${esc(v)}"><label class="chk"><input type="checkbox" class="lib-in" data-kind="${k}" value="${esc(v)}" ${x.state === 'new' && ok && !x.command ? 'checked' : ''} ${ok ? '' : 'disabled'}> <b>${esc(x.title || x.name)}</b><span class="muted"> from ${esc(x.from.name)}${k === 'mcp' ? ` · ${esc(x.transport || '')}${(x.secret_keys || []).length ? (x.values_via_vault ? ' · its keys come through key sync' : ' · its keys stay empty here: key sync is off') : ''}` : k === 'skills' ? ` · ${x.files} files${ok ? '' : ' · too big to travel and no source to install from'}` : ' · arrives turned off'}${x.state === 'differs' ? ' · changed there' : ''}</span></label>${k === 'mcp' ? `<div class="a-bring-what small">${x.command ? 'Runs' : 'Connects to'} ${runs(x)}${x.here && runs(x.here) !== runs(x) ? `<br>Here now: ${runs(x.here)}` : ''}</div>` : ''}</div>`; }).join('')}</div>`).join('')}
-    <div class="modal-foot"><button class="btn quiet" id="bring-dismiss" data-testid="bring-dismiss">Not these</button><span class="acts"><button class="btn" data-act="dialog-close">Later</button><button class="btn primary" id="bring-ok" data-testid="bring-ok">Bring the ticked ones</button></span></div>`, { label: 'Bring your accounts' });
+      return `<div class="a-bring" data-lib="${k}" data-testid="bring-${k}-${esc(v)}"><label class="chk"><input type="checkbox" class="lib-in" data-kind="${k}" value="${esc(v)}" ${x.state === 'new' && ok && !x.command ? 'checked' : ''} ${ok ? '' : 'disabled'}> <b>${esc(x.title || x.name)}</b><span class="muted"> from ${esc(x.from.name)}${k === 'mcp' ? ` · ${esc(x.transport || '')}${(x.secret_keys || []).length ? (x.values_via_vault ? ' · its keys come through key sync' : ' · its keys stay empty here: key sync is off') : ''}` : k === 'skills' ? ` · ${x.files ? kb(x.size || 0) : 'installed from its source'}${ok ? '' : ' · too big to travel and no source to install from'}` : ' · arrives turned off'}${x.state === 'differs' ? ' · changed there' : ''}</span></label>${k === 'mcp' ? `<div class="a-bring-what small">${x.command ? 'Runs' : 'Connects to'} ${runs(x)}${x.here && runs(x.here) !== runs(x) ? `<br>Here now: ${runs(x.here)}` : ''}</div>` : ''}</div>`; }).join('')}</div>`).join('')}
+    <div class="modal-foot"><button class="btn quiet" id="bring-dismiss" title="Stop offering everything listed here until it changes on the other computer" data-testid="bring-dismiss">None of these</button><span class="acts"><button class="btn" data-act="dialog-close">Later</button><button class="btn primary" id="bring-ok" data-testid="bring-ok">Bring the ticked ones</button></span></div>`, { label: 'Bring your accounts' });
   const picked = () => [...document.querySelectorAll('.a-bring:not([data-lib]) input[type=checkbox]:checked')].map((x) => x.value);
   const libPicked = (k) => [...document.querySelectorAll(`.a-bring[data-lib="${k}"] input:checked`)].map((x) => x.value);
-  document.getElementById('bring-dismiss').onclick = async () => { const names = [...document.querySelectorAll('.a-bring input[type=checkbox]:not(:checked)')].map((x) => x.value); if (await mutate(() => call('accounts_dismiss', { names }), 'Not offered again until they change')) closeDialog(); };
+  // everything the dialog lists, whatever is ticked (the ticks say what to bring): accounts by name, and each kind of the Library
+  document.getElementById('bring-dismiss').onclick = async () => {
+    const n = await mutate(async () => {
+      let sum = list.length ? (await call('accounts_dismiss', { names: list.map((a) => a.name) })).dismissed : 0;
+      for (const [k, , l] of lib) sum += (await call('library_dismiss', { kind: { mcp: 'mcp', prompts: 'prompt', skills: 'skill' }[k], names: l.map((x) => (k === 'prompts' ? x.id : x.name)) })).dismissed;
+      return Math.min(sum, list.length + lib.reduce((c, [, , l]) => c + l.length, 0)); // (two computers can offer the same one)
+    });
+    if (n === undefined) return;
+    toast(`${plural(n, 'item')} not offered again until ${n === 1 ? 'it changes' : 'they change'}`);
+    closeDialog();
+  };
   document.getElementById('bring-ok').onclick = async () => {
     const names = picked(), more = { mcp: libPicked('mcp'), prompts: libPicked('prompts'), skills: libPicked('skills') };
     if (!names.length && !more.mcp.length && !more.prompts.length && !more.skills.length) return toast('Tick what to bring.', true);

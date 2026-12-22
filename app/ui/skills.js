@@ -71,6 +71,7 @@ view('skills', async (sheet) => {
   sheet.className = 'sheet';
   const d = await call('items');
   const hs = shownTools(S.state || (await call('state'))).filter((h) => h.caps.skills);
+  if (!sheet.isConnected) return; // the reader moved on: draw() finds the sheet by its id, and it is another page's now
   cache = { d, hs };
   S.pageFind = () => { sk.page = 0; draw(); };
   draw();

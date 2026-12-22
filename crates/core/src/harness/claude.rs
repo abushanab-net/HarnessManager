@@ -510,8 +510,7 @@ impl Harness for Claude {
 
     fn transcript(&self, _ctx: &Ctx, p: &Profile, s: &SessionMeta) -> Result<Transcript> {
         let path = PathBuf::from(&s.source_path);
-        let text = crate::harness::parse::read_text(&path)?;
-        Ok(parse_session(&text, &p.name, &path, true))
+        read_session(&path, &p.name)
     }
 
     fn resume_args(&self, id: &str) -> Vec<String> { vec!["--resume".into(), id.into()] }
@@ -574,29 +573,60 @@ pub fn sub_agent(path: &Path) -> Option<(String, String)> {
 /// A sub-agent's log is a session of its own: `<parent id>.agent-<agentId>` (a plain name, as the journal's keys
 /// need), every line of it (all are its sidechain), tied to its parent with the type and task its `.meta.json` gives.
 pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Transcript {
-    let sub = sub_agent(path);
-    let mut meta = SessionMeta {
-        harness: "claude".into(),
-        profile: profile.into(),
-        id: match &sub { Some((parent, agent)) => format!("{parent}.{agent}"), None => path.file_stem().and_then(|s| s.to_str()).unwrap_or("").into() },
-        source_path: path.display().to_string(),
-        ..Default::default()
-    };
-    if let Some((parent, _)) = &sub {
-        let m = read_json(&path.with_extension("meta.json")).unwrap_or(Value::Null);
-        let s = |k: &str| m[k].as_str().filter(|s| !s.is_empty()).map(String::from);
-        meta.link = Some(Link { label: s("agentType"), task: s("description"), depth: m["spawnDepth"].as_u64().unwrap_or(1) as u32, tool_use_id: s("toolUseId"), ..Link::new("subagent", "tool", format!("claude/{profile}/{parent}")) });
+    let mut p = Parser::new(profile, path, full);
+    for line in text.lines() { p.line(line); }
+    p.done()
+}
+
+/// The logs of the sessions that are open, read on from where they were left (`Followed`).
+static FOLLOWED: crate::harness::parse::Followed<Parser> = crate::harness::parse::Followed::new();
+
+/// A session's log with its turns; one read before that only grew is read on from there.
+pub fn read_session(path: &Path, profile: &str) -> Result<Transcript> {
+    if crate::harness::parse::is_zst(path) { return Ok(parse_session(&crate::harness::parse::read_text(path)?, profile, path, true)); }
+    FOLLOWED.read(path, profile, || Ok(Parser::new(profile, path, true))).map(|(t, _)| t)
+}
+
+/// A session's log as far as it was read.
+#[derive(Clone)]
+struct Parser {
+    meta: SessionMeta,
+    side: bool,
+    full: bool,
+    turns: Vec<Turn>,
+    tool_index: HashMap<String, (usize, usize, i64)>,
+    seen_usage: HashSet<String>,
+    title: String,
+    /// The name given with /rename (or Harness Manager's Rename), over the title Claude Code made up.
+    custom: String,
+    first_prompt: String,
+}
+
+impl Parser {
+    fn new(profile: &str, path: &Path, full: bool) -> Parser {
+        let sub = sub_agent(path);
+        let mut meta = SessionMeta {
+            harness: "claude".into(),
+            profile: profile.into(),
+            id: match &sub { Some((parent, agent)) => format!("{parent}.{agent}"), None => path.file_stem().and_then(|s| s.to_str()).unwrap_or("").into() },
+            source_path: path.display().to_string(),
+            ..Default::default()
+        };
+        if let Some((parent, _)) = &sub {
+            let m = read_json(&path.with_extension("meta.json")).unwrap_or(Value::Null);
+            let s = |k: &str| m[k].as_str().filter(|s| !s.is_empty()).map(String::from);
+            meta.link = Some(Link { label: s("agentType"), task: s("description"), depth: m["spawnDepth"].as_u64().unwrap_or(1) as u32, tool_use_id: s("toolUseId"), ..Link::new("subagent", "tool", format!("claude/{profile}/{parent}")) });
+        }
+        let side = sub.is_some();
+        Parser { meta, side, full, turns: vec![], tool_index: HashMap::new(), seen_usage: HashSet::new(), title: String::new(), custom: String::new(), first_prompt: String::new() }
     }
-    let side = sub.is_some();
-    let mut turns: Vec<Turn> = vec![];
-    let mut tool_index: HashMap<String, (usize, usize, i64)> = HashMap::new();
-    let mut seen_usage: HashSet<String> = HashSet::new();
-    let mut title = String::new();
-    // the name given with /rename (or Harness Manager's Rename), over the title Claude Code made up
-    let mut custom = String::new();
-    let mut first_prompt = String::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+}
+
+impl crate::harness::parse::LogParser for Parser {
+    fn line(&mut self, line: &str) -> bool {
+        let Parser { meta, side, full, turns, tool_index, seen_usage, title, custom, first_prompt } = self;
+        let (side, full) = (*side, *full);
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return true };
         let ts = v["timestamp"].as_str().map(ts_ms).unwrap_or(0);
         if ts > 0 {
             if meta.started_at == 0 { meta.started_at = ts; }
@@ -606,16 +636,16 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
             if let Some(c) = v["cwd"].as_str() { meta.cwd = c.into(); }
         }
         match v["type"].as_str().unwrap_or("") {
-            "custom-title" => if let Some(t) = v["customTitle"].as_str().filter(|t| !t.trim().is_empty()) { custom = t.into() },
-            "ai-title" => if let Some(t) = v["aiTitle"].as_str() { title = t.into() },
-            "summary" => if title.is_empty() { if let Some(t) = v["summary"].as_str() { title = t.into() } },
+            "custom-title" => if let Some(t) = v["customTitle"].as_str().filter(|t| !t.trim().is_empty()) { *custom = t.into() },
+            "ai-title" => if let Some(t) = v["aiTitle"].as_str() { *title = t.into() },
+            "summary" => if title.is_empty() { if let Some(t) = v["summary"].as_str() { *title = t.into() } },
             "user" if side || v["isSidechain"] != true => {
                 meta.messages += 1;
                 let content = &v["message"]["content"];
                 let results: Vec<&Value> = content.as_array().map(|a| a.iter().filter(|b| b["type"] == "tool_result").collect()).unwrap_or_default();
                 if !results.is_empty() {
                     meta.failed += results.iter().filter(|r| r["is_error"] == true).count() as u32;
-                    if !full { continue; }
+                    if !full { return true; }
                     for r in results {
                         let id = r["tool_use_id"].as_str().unwrap_or("");
                         let Some(&(ti, si, started)) = tool_index.get(id) else { continue };
@@ -645,13 +675,13 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
                         }
                         if let Some(c) = &step.change { step.result = format!("+{} −{}", c.added, c.removed); }
                     }
-                    continue;
+                    return true;
                 }
-                if v["isMeta"] == true { continue; }
+                if v["isMeta"] == true { return true; }
                 let raw = content_text(content);
-                let Some(prompt) = clean_prompt(&raw) else { continue };
+                let Some(prompt) = clean_prompt(&raw) else { return true };
                 meta.prompts += 1;
-                if first_prompt.is_empty() { first_prompt = prompt.clone(); }
+                if first_prompt.is_empty() { *first_prompt = prompt.clone(); }
                 if full { turns.push(Turn { prompt, prompt_at: ts, ..Default::default() }); }
             }
             "assistant" if side || v["isSidechain"] != true => {
@@ -700,10 +730,15 @@ pub fn parse_session(text: &str, profile: &str, path: &Path, full: bool) -> Tran
             }
             _ => {}
         }
+        true
     }
-    let task = meta.link.as_ref().and_then(|l| l.task.clone());
-    meta.title = if !custom.is_empty() { custom } else if !title.is_empty() { title } else { task.unwrap_or_else(|| truncate(&first_prompt, 80)) };
-    Transcript { meta, turns }
+
+    fn done(self) -> Transcript {
+        let Parser { mut meta, turns, title, custom, first_prompt, .. } = self;
+        let task = meta.link.as_ref().and_then(|l| l.task.clone());
+        meta.title = if !custom.is_empty() { custom } else if !title.is_empty() { title } else { task.unwrap_or_else(|| truncate(&first_prompt, 80)) };
+        Transcript { meta, turns }
+    }
 }
 
 /// The prompt as the user typed it: slash commands shown as `/name args`, harness-injected text skipped.
@@ -739,6 +774,44 @@ mod account_tests {
         assert_eq!(title(&format!("{ai}{named}")), "Mine");
         assert_eq!(title(&format!("{ai}{named}{}", line(json!({"type": "custom-title", "customTitle": "Renamed", "sessionId": "s"})))), "Renamed", "the last name holds");
         assert_eq!(title(&ai), "Made up");
+    }
+
+    #[test]
+    fn a_log_that_grew_is_read_on_from_where_it_was_left_and_reads_as_the_whole_would() {
+        use std::io::Write;
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("s1.jsonl");
+        let line = |v: Value| v.to_string() + "\n";
+        let ask = |n: usize| line(json!({"type": "user", "timestamp": "2026-11-05T10:00:00.000Z", "message": {"role": "user", "content": format!("prompt {n}")}}));
+        let call = |n: usize| line(json!({"type": "assistant", "timestamp": "2026-11-05T10:00:01.000Z", "message": {"id": format!("m{n}"), "model": "claude-opus-5-5", "usage": {"input_tokens": 10, "output_tokens": 5}, "content": [{"type": "tool_use", "id": format!("t{n}"), "name": "Bash", "input": {"command": "ls"}}]}}));
+        let result = |n: usize| line(json!({"type": "user", "timestamp": "2026-11-05T10:00:02.000Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": format!("t{n}"), "content": "café"}]}}));
+        let logs = crate::harness::parse::Followed::<Parser>::new();
+        let read = || logs.read(&f, "p", || Ok(Parser::new("p", &f, true))).unwrap();
+        let same = |got: &Transcript| assert_eq!(serde_json::to_value(got).unwrap(), serde_json::to_value(parse_session(&crate::harness::parse::read_text(&f).unwrap(), "p", &f, true)).unwrap());
+        let add = |s: &str| std::fs::OpenOptions::new().append(true).open(&f).unwrap().write_all(s.as_bytes()).unwrap();
+        let first: String = (0..50).map(|n| ask(n) + &call(n) + &result(n)).collect::<String>() + &ask(50) + &call(50);
+        std::fs::write(&f, &first).unwrap();
+        let (got, n) = read();
+        same(&got);
+        assert_eq!(n, first.len() as u64);
+        // the result of a step read before, then a line still being written: the new bytes alone are read
+        let half = ask(51);
+        add(&result(50)); add(&half[..20]);
+        let (got, n) = read();
+        same(&got);
+        assert_eq!((n, got.turns[50].steps[0].status.as_str(), got.turns.len()), ((result(50).len() + 20) as u64, "ok", 51));
+        add(&half[20..]);
+        let (got, n) = read();
+        same(&got);
+        assert_eq!((n, got.turns.len()), (half.len() as u64, 52), "the half line is read again, whole");
+        assert_eq!(read().1, 0, "nothing new, nothing read");
+        // written anew, shorter or longer: read from its start
+        for s in [ask(7), (100..300).map(ask).collect::<String>()] {
+            std::fs::write(&f, &s).unwrap();
+            let (got, n) = read();
+            same(&got);
+            assert_eq!(n, s.len() as u64);
+        }
     }
 
     #[test]

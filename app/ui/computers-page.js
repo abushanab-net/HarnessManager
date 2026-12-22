@@ -5,7 +5,7 @@
 // the two ways, a row each, over four switches. The chip, the helpers and the dialogs (pairing a
 // computer or a phone, the hub, the recovery key, the first-run choice) are in computers.js.
 
-import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, loadState, patch, dialogOpen, keyStore, openMenu } from './core.js';
+import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, loadState, patch, dialogOpen, keyStore, openMenu, asSaved } from './core.js';
 import { esc, dur, icon } from './lib.js';
 import { computersStatus, syncOn, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, hubLeave, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
 import { info, row, toggle } from './settings.js';
@@ -152,7 +152,7 @@ function phonesCard(list) {
 // a grant switch: the phone's three grants saved together; put back when the save fails
 action('phone-grant', async (el) => {
   const box = el.closest('.ctl'), grants = Object.fromEntries([...box.querySelectorAll('[data-act=phone-grant]')].map((i) => [i.dataset.key, i.checked]));
-  if (await mutate(() => call('phones_set_grants', { id: box.dataset.id, grants }), 'Saved') === undefined) el.checked = !el.checked;
+  if (await mutate(() => call('phones_set_grants', { id: box.dataset.id, grants }), 'Saved') === undefined) asSaved(el);
 });
 /** What came back from a revoke: true confirmed, false not confirmed, null not used by this phone (yet). */
 const ACK = [['connection', 'Its open connections cut', 'connection'], ['hub', 'Its hub token and mailbox deleted', 'hub'], ['push', 'Its push handle removed from the relay', 'push']];
@@ -226,7 +226,7 @@ action('way-menu', (el) => {
 });
 // a switch: saved through computers_set, which answers with the new status
 action('computers-set', async (el) => {
-  if (await mutate(() => call('computers_set', { [el.dataset.key]: el.checked }), 'Saved') === undefined) el.checked = !el.checked;
+  if (await mutate(() => call('computers_set', { [el.dataset.key]: el.checked }), 'Saved') === undefined) asSaved(el);
 });
 // joined before and switched to the folder: the hub's token is still here, so going back needs no new code
 action('hub-use', () => mutate(() => call('computers_set', { sync_mode: 'hub' }), 'Syncing through your hub'));

@@ -3,9 +3,8 @@
 // computer, or to leave it. Nothing is counted twice, so restoring again adds nothing.
 
 import { S, call, action, attempt, changed, toast, openDialog, closeDialog, dlgHead, pickFolder, pickFile } from './core.js';
-import { esc, fmt } from './lib.js';
+import { esc, fmt, kb } from './lib.js';
 
-const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 const stamp = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 /** What a source or a restore passed over because it did not read: a line of text each. */
