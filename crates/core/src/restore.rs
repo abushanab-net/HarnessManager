@@ -436,7 +436,6 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
     added["adopted"] = json!(adopted.is_some());
     added["device"] = this.map(|(id, name)| json!({"id": id, "name": name})).unwrap_or(Value::Null);
     if let Some((id, name)) = adopted {
-        let mut s = ctx.settings.clone();
         // this computer's own usage in short steps, as above; the last transaction takes what was added meanwhile
         while ctx.db.with(|c| Ok(c.execute("update usage set device=?1 where rowid in (select rowid from usage where device=?2 limit 500)", [&id, &me])?))? > 0 { std::thread::sleep(PAUSE); }
         ctx.db.with(|c| {
@@ -447,10 +446,10 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
             c.execute("insert or replace into kv values('journal:backfilled', '0')", [])?;
             Ok(())
         })?;
-        s.device_id = id.clone();
-        s.device_name = name.clone();
-        s.incarnation = crate::util::uuid4();
-        write_atomic(&ctx.data.join("settings.json"), serde_json::to_string_pretty(&s)?.as_bytes())?;
+        let s = crate::ctx::change_settings(&ctx.data, |s| {
+            (s.device_id, s.device_name, s.incarnation) = (id.clone(), name.clone(), crate::util::uuid4());
+            Ok(())
+        })?;
         crate::log::info(&format!("restore: this computer continues as {name} ({id}), incarnation {}", s.incarnation));
     }
     crate::log::info(&format!("restore: {added}"));
