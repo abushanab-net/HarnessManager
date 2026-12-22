@@ -16,6 +16,8 @@ How it is kept:
 
 ## Unreleased
 
+## 1.27.0 - 2026-12-22
+
 ### Changes
 
 - Add account now goes in three steps: pick the tool, choose how it connects (sign in, an API key, or your own server), then sign in or test it. The name is filled in for you.
