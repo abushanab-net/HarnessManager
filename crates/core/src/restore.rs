@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use rusqlite::params;
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 use crate::db::{quota_point_in, upsert_session, upsert_usage};
@@ -275,9 +275,33 @@ fn live_peer(ctx: &Ctx, id: &str) -> Result<bool> {
     Ok(seen.map(|t| now_ms() - t < 300_000).unwrap_or(false))
 }
 
+/// How long one batch of a restore holds the database's write lock, and the pause after it, in which whoever waits
+/// for the lock gets it: a hook waits 2 seconds for it at most, any other process 10.
+const BATCH: std::time::Duration = std::time::Duration::from_millis(100);
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// `f` on every item, in as many short transactions as it takes: hundreds of thousands of rows in one held the lock
+/// for minutes. A restore that stops half way is run again: what is there already is not added twice.
+fn in_batches<T>(ctx: &Ctx, items: impl IntoIterator<Item = T>, mut f: impl FnMut(&Connection, T) -> Result<()>) -> Result<()> {
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        ctx.db.with(|c| {
+            let tx = c.transaction()?;
+            let at = std::time::Instant::now();
+            for x in items.by_ref() {
+                f(&tx, x)?;
+                if at.elapsed() >= BATCH { break; }
+            }
+            Ok(tx.commit()?)
+        })?;
+        if items.peek().is_some() { std::thread::sleep(PAUSE); }
+    }
+    Ok(())
+}
+
 /// The merge. Returns what was added: `{usage, sessions, quota, tags, peers, archived, profiles, adopted, device}`.
 pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
-    let h = read(ctx, src)?;
+    let mut h = read(ctx, src)?;
     let me = ctx.settings.device_id.clone();
     let this = this_computer(ctx, &h);
     let adopted = if adopt {
@@ -287,25 +311,31 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         if !crate::sync::peer::identity::has_key(&id) { bail!("this computer does not hold the signing key of {name}, so the other computers would not accept it as {name}: restore as a new computer instead"); }
         Some((id, name))
     } else { None };
-    let mut quotas = h.quotas.clone();
-    quotas.sort_by_key(|q| q.4);
+    h.quotas.sort_by_key(|q| q.4);
+    let mut n = [0usize; 6];
+    // every row is read before the first is written: one that does not fit fails the restore with nothing changed
+    let usage = std::mem::take(&mut h.usage).into_values().map(|r| {
+        let (device, cost, rev) = (r["device"].as_str().unwrap_or("").to_string(), r["cost_usd"].as_f64(), r["price_rev"].as_str().map(String::from));
+        Ok((serde_json::from_value::<UsageRow>(r).context("usage row")?, device, cost, rev))
+    }).collect::<Result<Vec<_>>>()?;
+    in_batches(ctx, usage, |tx, (row, device, cost, rev)| { n[0] += upsert_usage(tx, &row, &device, cost, rev.as_deref())?; Ok(()) })?;
+    in_batches(ctx, &h.sessions, |tx, (key, (m, device))| { n[1] += upsert_session(tx, key, m, device)?; Ok(()) })?;
+    in_batches(ctx, &h.quotas, |tx, (p, t, used, resets, at)| { if quota_point_in(tx, p, t, *used, *resets, *at, None, None)? { n[2] += 1; } Ok(()) })?;
+    in_batches(ctx, &h.tags, |tx, (kk, tags)| {
+        let Some((kind, key)) = kk.split_once('/') else { return Ok(()) };
+        if tx.prepare("select 1 from tags where kind=? and key=?")?.exists([kind, key])? { return Ok(()); }
+        for t in tags { n[3] += tx.execute("insert or ignore into tags values(?,?,?)", [kind, key, t.as_str()])?; }
+        Ok(())
+    })?;
+    ctx.db.with(|c| Ok(crate::archive::tables(c)?))?;
+    in_batches(ctx, h.archived.values(), |tx, r| {
+        n[5] += tx.execute("insert or ignore into archived(key, harness, profile, id, device, json, path, bytes, at) values(?,?,?,?,?,?,?,?,?)",
+            params![r["key"].as_str(), r["harness"].as_str(), r["profile"].as_str(), r["id"].as_str(), r["device"].as_str().unwrap_or(""), r["json"].as_str(), r["path"].as_str(), r["bytes"].as_i64().unwrap_or(0), r["at"].as_i64().unwrap_or(0)])?;
+        Ok(())
+    })?;
+    // the few rows left, the cursors with them: they say the history before them is here, so they come last
     let mut added = ctx.db.with(|c| {
-        crate::archive::tables(c)?;
         let tx = c.transaction()?;
-        let mut n = [0usize; 6];
-        for r in h.usage.values() {
-            let row: UsageRow = serde_json::from_value(r.clone()).context("usage row")?;
-            n[0] += upsert_usage(&tx, &row, r["device"].as_str().unwrap_or(""), r["cost_usd"].as_f64(), r["price_rev"].as_str())?;
-        }
-        for (key, (m, device)) in &h.sessions { n[1] += upsert_session(&tx, key, m, device)?; }
-        for (p, t, used, resets, at) in &quotas {
-            if quota_point_in(&tx, p, t, *used, *resets, *at, None, None)? { n[2] += 1; }
-        }
-        for (kk, tags) in &h.tags {
-            let Some((kind, key)) = kk.split_once('/') else { continue };
-            if tx.prepare("select 1 from tags where kind=? and key=?")?.exists([kind, key])? { continue; }
-            for t in tags { n[3] += tx.execute("insert or ignore into tags values(?,?,?)", [kind, key, t.as_str()])?; }
-        }
         for p in &h.peers {
             let id = p["device_id"].as_str().unwrap_or("");
             if id.is_empty() || id == me || adopted.as_ref().map(|(a, _)| a == id).unwrap_or(false) { continue; }
@@ -315,10 +345,6 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         for (id, name) in &h.devices {
             if id == &me || adopted.as_ref().map(|(a, _)| a == id).unwrap_or(false) { continue; }
             n[4] += tx.execute("insert or ignore into peers(device_id, name, transport) values(?,?,'folder')", params![id, name])?;
-        }
-        for r in h.archived.values() {
-            n[5] += tx.execute("insert or ignore into archived(key, harness, profile, id, device, json, path, bytes, at) values(?,?,?,?,?,?,?,?,?)",
-                params![r["key"].as_str(), r["harness"].as_str(), r["profile"].as_str(), r["id"].as_str(), r["device"].as_str().unwrap_or(""), r["json"].as_str(), r["path"].as_str(), r["bytes"].as_i64().unwrap_or(0), r["at"].as_i64().unwrap_or(0)])?;
         }
         // the sync merge need not apply again what came in here
         for (dev, inc, seq) in &h.cursors {
@@ -348,6 +374,8 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
     added["device"] = this.map(|(id, name)| json!({"id": id, "name": name})).unwrap_or(Value::Null);
     if let Some((id, name)) = adopted {
         let mut s = ctx.settings.clone();
+        // this computer's own usage in short steps, as above; the last transaction takes what was added meanwhile
+        while ctx.db.with(|c| Ok(c.execute("update usage set device=?1 where rowid in (select rowid from usage where device=?2 limit 500)", [&id, &me])?))? > 0 { std::thread::sleep(PAUSE); }
         ctx.db.with(|c| {
             for t in ["usage", "sessions", "archived"] { c.execute(&format!("update {t} set device=?1 where device=?2"), [&id, &me])?; }
             c.execute("delete from peers where device_id=?", [&id])?;
@@ -446,6 +474,56 @@ mod tests {
         let r = run(&b, &src, false).unwrap();
         assert_eq!(r, json!({"usage": 0, "sessions": 0, "quota": 0, "tags": 0, "peers": 0, "archived": 0, "transcripts": 0, "profiles": 0, "adopted": false, "device": null}), "{r}");
         assert_eq!((count(&b, "select count(*) from usage"), count(&b, "select count(*) from sessions"), count(&b, "select count(*) from quota_hist"), count(&b, "select count(*) from archived")), (2, 1, 2, 1));
+    }
+
+    /// A zip with these entries: a backup as another version, or a bad disk, left it.
+    fn zip_of(path: &Path, entries: &[(&str, &str)]) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, text) in entries {
+            z.start_file(*name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_large_restore_lets_the_other_processes_write_and_open() {
+        let t = tempfile::tempdir().unwrap();
+        let n = 10_000;
+        let rows: String = (0..n).map(|i| { let mut v = serde_json::to_value(row(&format!("claude:{i}"), 1_790_000_000_000 + i * 60_000)).unwrap(); v["device"] = json!("dev-a"); format!("{v}\n") }).collect();
+        let zip = t.path().join("big.zip");
+        zip_of(&zip, &[("history/device.json", r#"{"id": "dev-a", "name": "A"}"#), ("history/usage.jsonl", &rows)]);
+        let (data, home) = (t.path().join("B"), t.path().join("home-b"));
+        let b = Ctx::open_at(&data, &home).unwrap();
+        // what a hook or the router is: another connection to the same file. The longest one of its writes waited is
+        // the longest the restore kept the lock from it
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let start = std::time::Instant::now();
+        let (writes, longest) = std::thread::scope(|s| {
+            let other = s.spawn(|| {
+                let other = rusqlite::Connection::open(data.join("hm.db")).unwrap();
+                other.busy_timeout(std::time::Duration::from_secs(60)).unwrap();
+                let (mut writes, mut longest) = (0, std::time::Duration::ZERO);
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let at = std::time::Instant::now();
+                    other.execute("insert or replace into kv values('other', '1')", []).unwrap();
+                    longest = longest.max(at.elapsed());
+                    writes += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                (writes, longest)
+            });
+            let r = run(&b, &Source::Zip(zip.clone()), false);
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            let other = other.join().unwrap();
+            assert_eq!(r.unwrap()["usage"], n);
+            other
+        });
+        // by the restore's own time, as the computer that runs this may be busy: in one transaction it is nearly all of it
+        assert!(writes > 5 && longest < start.elapsed() / 2, "{writes} writes beside the restore, the longest waited {longest:?} of {:?}", start.elapsed());
+        assert_eq!(count(&b, "select sum(requests) from usage_day"), n);
+        assert_eq!(run(&b, &Source::Zip(zip), false).unwrap()["usage"], 0, "again: nothing");
     }
 
     #[test]
