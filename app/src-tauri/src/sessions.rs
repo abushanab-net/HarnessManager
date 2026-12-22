@@ -77,8 +77,11 @@ pub fn focus_console(hwnd: i64, pid: u32) -> bool {
         }
     }
     let _ = hwnd;
-    std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("(New-Object -ComObject WScript.Shell).AppActivate({pid})")])
-        .output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "True").unwrap_or(false)
+    let mut c = std::process::Command::new("powershell");
+    c.args(["-NoProfile", "-Command", &format!("(New-Object -ComObject WScript.Shell).AppActivate({pid})")]);
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+    c.output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "True").unwrap_or(false)
 }
 
 /// The sessions hrm run started, as their hooks last reported (see `hrm_core::hooks`).
