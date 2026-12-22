@@ -16,6 +16,10 @@ How it is kept:
 
 ## Unreleased
 
+### Fixes
+
+- On Windows, a key or token you remove is checked to be gone from Credential Manager, and removed again if Windows kept it.
+
 ## 1.28.0 - 2026-12-22
 
 ### Changes
