@@ -217,6 +217,11 @@ const type = async (css, t) => {
 };
 const text = async (css) => { await $(css); return page.innerText(css); };
 const hasText = (css, t) => waitFor(async () => (await text(css)).includes(t), `"${t}" in ${css}`);
+/** How this computer syncs, set as the page's own actions set it: 'off', or a folder (made when it is missing). */
+const syncBy = async (folder) => {
+  if (folder !== 'off') fs.mkdirSync(folder, { recursive: true });
+  await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_set', args: arguments[0] })", [folder === 'off' ? { sync_mode: 'off' } : { sync_mode: 'folder', sync_folder: folder }]);
+};
 const nav = async (hash) => { await exec(`location.hash = arguments[0]`, [hash]); await sleep(400); };
 /** The page at the address is the one drawn (its data read, its markup in place). */
 const drawn = (what = 'the page') => waitFor(() => exec("return import('./core.js').then((c) => c.S.drawn === location.hash)"), what + ' drawn');
@@ -1686,7 +1691,7 @@ try {
       '#sessions?list=projects': ['Projects', 'Where the tokens and the cost went'],
       '#sessions': ['Sessions', 'platform-gitops'],
       '#session?profile=claude-main&id=s-main-1': ['Longhorn backup target for staging', 'Conversation'],
-      '#computers': ['Computers', 'How your computers sync'],
+      '#computers': ['Computers', 'Choose how your computers sync'],
       '#usage': ['Usage', 'Tokens per day', 'By project', 'By account', 'By model'],
       '#library?tab=routes': ['Library', 'Local router', 'Routes', 'Connections', 'Recent requests through the router'],
       '#library?tab=mcp': ['Library', 'Write to each tool'], '#library?tab=skills': ['Library', 'Installed'], '#library?tab=prompts': ['Library', 'The file now'],
@@ -1721,8 +1726,8 @@ try {
       assert.equal(says, `${rows} settings`, `${id}: the head counts its rows`);
       counts.push(rows);
     }
-    assert.deepEqual(counts, [5, 7, 5, 3, 2, 3, 3, 3, 4, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches, Skip permission prompts and Switch account at a limit, how long a request waits, the own terminal and hrm on the PATH, Updates has Install updates automatically, Connections has the phone push relay; Backups keeps the data folder, the automatic backups, their copy in the sync folder and their transcripts; Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
-    assert.equal(counts.reduce((a, b) => a + b, 0), 41, 'as many settings as before the archive became a section of its own, the five of Sessions, and Install updates automatically');
+    assert.deepEqual(counts, [5, 7, 5, 3, 2, 3, 3, 3, 3, 6], 'settings per section: Appearance has Text size too, Window and terminal has Session states, Sessions has the three family switches, Skip permission prompts and Switch account at a limit, how long a request waits, the own terminal and hrm on the PATH, Updates has Install updates automatically, Connections has the phone push relay; Backups keeps the data folder, the automatic backups and their transcripts (their copy in the sync folder comes with a folder in use); Session archive has the age, Leave out accounts, big sessions, keep, encrypt and the location');
+    assert.equal(counts.reduce((a, b) => a + b, 0), 40, 'as many settings as before the archive became a section of its own, the five of Sessions, and Install updates automatically');
     assert.deepEqual(listed, counts, 'the list of sections says how many settings each holds');
   });
 
@@ -3712,10 +3717,8 @@ description: Bulk skill ${i}
     await $('[data-testid=computers] [data-testid=sync-folder]');
     const d = await exec(`return {
       name: arguments[0],
-      folderOn: document.querySelector('[data-testid=sync-folder]').classList.contains('on'), folderText: document.querySelector('[data-testid=sync-folder-path]').textContent,
-      hub: document.querySelector('[data-testid=sync-hub]').innerText, hubLive: !document.querySelector('[data-testid=sync-hub] [data-testid=hub-join]').disabled && !document.querySelector('[data-testid=sync-hub]').classList.contains('on'),
-      direct: document.querySelector('[data-testid=st-direct]').disabled, pair: document.querySelector('[data-testid=pair-head]').disabled,
-      transcripts: document.querySelector('[data-testid=st-transcripts]').checked, presence: document.querySelector('[data-testid=st-presence]').checked,
+      ways: [...document.querySelectorAll('[data-testid=ways] .way')].map((w) => [w.dataset.testid, w.querySelector('b').textContent, w.querySelector('button').textContent, w.classList.contains('on')].join(' | ')),
+      head: [...document.querySelectorAll('[data-testid=pair-head], [data-testid=add-head], [data-testid=way-change]')].length,
       pills: [...document.querySelectorAll('#sheet .pill')].map((p) => p.textContent.trim()),
       cards: [...document.querySelectorAll('[data-testid=computer-cards] .pc .pc-n')].map((b) => b.textContent.trim()),
       facts: [...document.querySelectorAll('[data-testid=computer-cards] .thead span')].map((b) => b.textContent.trim()).filter(Boolean), count: document.querySelector('[data-testid=computer-cards] .pc .pc-run').textContent.replace(/\\s+/g, ' ').trim(),
@@ -3724,17 +3727,14 @@ description: Bulk skill ${i}
       switches: [...document.querySelectorAll('[data-testid=computers] .srow .what .row > b')].map((b) => b.textContent) }`,
     [await exec("return import('./core.js').then((c) => c.S.cache.computers.this.name)")]);
     assert.ok(d.name, 'this computer has a name');
-    assert.equal(d.folderOn, false, 'sync is off: the folder is not the way in use');
-    assert.ok(d.folderText.includes('No folder'), 'no folder yet');
-    assert.ok(d.hub.includes('A hub you host') && d.hub.includes('Not joined') && d.hubLive, 'the hub is offered, not in use');
-    assert.ok(!d.direct && !d.pair, 'the direct connection and pairing are live');
-    assert.deepEqual(d.pills, ['This computer'], 'one pill: this computer, and no way in use');
-    assert.ok(d.transcripts && d.presence, 'transcripts and presence default to on');
+    assert.deepEqual(d.ways, ['sync-hub | A hub you host | Join with a code… | false', 'sync-folder | A shared folder | Choose a folder… | false', 'sync-direct | Directly | Pair a computer… | false'], 'three ways to choose from, none in use');
+    assert.equal(d.head, 0, 'the head adds a computer only once a way is chosen');
+    assert.deepEqual(d.pills, ['This computer', 'Recommended'], 'this computer, and the way recommended');
     assert.deepEqual(d.cards, [d.name], 'only this computer');
     assert.deepEqual(d.facts, ['Computer', 'System', 'App version', 'Last seen', 'Connection', 'Running'], 'the columns of the table of computers');
     assert.match(d.count, /^\d+ sessions? running$/, 'and the sessions running there, with its unit for a screen reader');
     assert.deepEqual(d.crumb, ['Settings #settings', 'Computers and sync'], 'the breadcrumb says where the page is reached from');
-    assert.deepEqual(d.switches, ['Carry transcripts', 'Share what runs here', 'Connect directly', 'Take messages from your other computers', 'Sync API keys'], 'five rows of switches');
+    assert.deepEqual(d.switches, [], 'what travels is asked once a way is chosen');
     assert.equal(d.syncNow, false, 'no Sync now and no last round while sync is off');
     assert.equal(d.chip, true, 'no computers chip while sync is off');
     assert.equal(d.status, 'Sync is off: only this computer.', 'the status says the plain fact');
@@ -3745,10 +3745,6 @@ description: Bulk skill ${i}
     await click('.menu [data-testid=pc-details]');
     await hasText('[data-testid=pc-details-body]', 'entries published');
     await page.keyboard.press('Escape');
-    // a row's ⓘ says what its line of help leaves out, like every row of Settings
-    await page.hover('[data-testid=tip-transcripts]');
-    await waitFor(async () => (await exec(`return getComputedStyle(document.getElementById('tip-transcripts')).display`)) === 'block', 'tooltip shown');
-    await page.mouse.move(640, 700);
     // with sync off the other pages are as before: no scope switch, no Computer column, no dots
     await nav('#home');
     await $('[data-testid=activity]');
@@ -3762,7 +3758,16 @@ description: Bulk skill ${i}
   });
 
   await test('computers: key sync turns on with a new vault key, shown once, and its menu lists the vault', async () => {
+    await syncBy(path.join(sb, 'sync-keys'));
     await nav('#computers');
+    await $('[data-testid=st-keys]');
+    assert.deepEqual(await exec(`return [[...document.querySelectorAll('[data-testid=ways] .way')].map((w) => w.dataset.testid), [...document.querySelectorAll('[data-testid=computers] .srow .what .row > b')].map((b) => b.textContent), document.querySelectorAll('[data-testid=pair-head], [data-testid=add-head]').length]`),
+      [['sync-folder'], ['Carry transcripts', 'Share what runs here', 'Take messages from your other computers', 'Sync API keys'], 0], 'only the way in use, its four switches, and nothing to pair or invite on a folder');
+    assert.deepEqual(await exec("return ['st-transcripts', 'st-presence'].map((id) => document.querySelector(`[data-testid=${id}]`).checked)"), [true, true], 'transcripts and presence default to on');
+    // a row's ⓘ says what its line of help leaves out, like every row of Settings
+    await page.hover('[data-testid=tip-transcripts]');
+    await waitFor(async () => (await exec(`return getComputedStyle(document.getElementById('tip-transcripts')).display`)) === 'block', 'tooltip shown');
+    await page.mouse.move(640, 700);
     // the page draws its cards as their answers come: the switch is read once it is there
     await $('[data-testid=st-keys]');
     assert.equal(await exec("return document.querySelector('[data-testid=st-keys]').checked"), false, 'off by default');
@@ -3797,6 +3802,17 @@ description: Bulk skill ${i}
     await waitFor(() => JSON.parse(hrm('computers', 'keys', 'status', '--json')).on === false, 'key sync off in the backend')
       .catch(async (e) => { throw new Error(`${e.message}; the notice: ${await notice()}`); });
     await waitFor(async () => (await exec("return document.querySelector('[data-testid=st-keys]').checked")) === false, 'the switch is off');
+    // with a folder in use, Backups has the row for its copy there
+    await nav('#settings?tab=backups');
+    await $('[data-testid=st-bk-folder]');
+    await nav('#computers');
+    await $('[data-testid=st-keys]');
+    // the vault key is kept here: on again asks for nothing
+    await click('[data-testid=st-keys]');
+    await waitFor(() => JSON.parse(hrm('computers', 'keys', 'status', '--json')).on === true, 'key sync on again');
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=keys-in], [data-testid=vault-key]')")), 'no key asked for or shown');
+    hrm('computers', 'keys', 'off');
+    await syncBy('off');
   });
 
   await test("computers: a card says when part of another computer's history is missing here", async () => {
@@ -3869,24 +3885,31 @@ description: Bulk skill ${i}
       await waitFor(async () => !(await exec("return document.getElementById('dialog-root').innerHTML")), 'the dialog closed');
       await hasText('[data-testid=computer-cards] .pc .pc-n', n);
     }
-    // a switch saves at once, and again
+    // a switch saves at once, and again (with a way in use: without one there is nothing to switch)
+    await syncBy(path.join(sb, 'sync-keys'));
+    await nav('#home');
+    await nav('#computers');
+    await $('[data-testid=st-presence]');
     for (const on of [false, true]) {
       await exec("document.querySelector('[data-testid=st-presence]').dataset.old = '1'");
       await click('[data-testid=st-presence]');
       await waitFor(() => saved().sync_presence === on, 'presence ' + on);
       await waitFor(() => exec("const e = document.querySelector('[data-testid=st-presence]'); return !!e && !e.dataset.old"), 'redrawn');
     }
-    // the head's one primary button opens the pairing dialog; First-run choices… offers both ways to sync
-    assert.deepEqual(await exec("return [document.querySelectorAll('#sheet .btn.primary').length, document.querySelectorAll('#sheet .page-head .btn.tonal').length]"), [0, 1]);
-    await click('[data-testid=pair-head]');
+    // Change how you sync… says what stops, and offers the other two ways; Connect directly… stops the folder, then pairs
+    assert.deepEqual(await exec("return [document.querySelectorAll('#sheet .btn.primary').length, document.querySelectorAll('#sheet .page-head .btn.tonal').length]"), [0, 0]);
+    await click('[data-testid=way-change]');
+    await hasText('[data-testid=change-body]', 'stops the folder on this computer');
+    await click('[data-testid=change-hub]');
+    await hasText('[data-testid=join-folder]', 'turns off the shared folder');
+    await click('.dlg .dh [data-act=dialog-close]');
+    await click('[data-testid=way-change]');
+    await click('[data-testid=change-direct]');
     await $('[data-testid=pair-tabs]');
+    assert.equal(saved().sync_mode, 'off', 'the folder is off before two computers pair');
     await click('.dlg .dh [data-act=dialog-close]');
     await waitFor(async () => !(await exec("return document.getElementById('dialog-root').innerHTML")), 'the pairing dialog closed');
-    await click('#sheet [data-act=firstrun-open]');
-    await $('.modal-card [data-testid=firstrun-folder]');
-    await $('.modal-card [data-testid=firstrun-hub]');
-    await click('.modal-card [data-testid=firstrun-later]');
-    await waitFor(async () => !(await exec("return document.getElementById('dialog-root').innerHTML")), 'the first-run dialog closed');
+    await $('[data-testid=pair-way]');
     // Settings carries no Computers section and no jump to one; the old address opens the page
     await nav('#settings');
     await $('[data-testid=sec-appearance]');
@@ -4064,7 +4087,7 @@ description: Bulk skill ${i}
       await dialogGone();
       // Pair a computer… › Show a code has the same exposure and the same notice
       await exec("window.__ph.fw = { blocked: true, profile: 'Private', reason: 'block_rule', fixable: true };");
-      await click('[data-testid=pair-head]');
+      await click('[data-testid=pair-way]');
       await hasText('[data-testid=pair-show-body] [data-testid=fw-notice]', 'Windows Firewall blocks Harness Manager');
       await $('[data-testid=pair-show-body] [data-testid=fw-allow]');
       await click('[data-testid=pair-cancel]');
@@ -4091,7 +4114,7 @@ description: Bulk skill ${i}
       assert.deepEqual(d.pixelGrants, [true, false, false]);
       assert.ok(d.after, 'between the computer cards and How your computers sync');
       assert.match(d.note, /never a full peer/);
-      assert.equal(d.primary, 1, 'still one main action in the head, tonal (no primary on the page)');
+      assert.equal(d.primary, 0, 'no main action in the head until a way to sync is chosen');
       assert.deepEqual(d.small, [], 'nothing under 12 px');
       await shot('19u-phones-list-light');
       await exec("document.documentElement.dataset.theme = 'dark'");
@@ -4218,7 +4241,7 @@ description: Bulk skill ${i}
     await click('[data-testid=pc-menu-' + dev + ']');
     assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent + (b.classList.contains('danger') ? ' (danger)' : ''))"), ['Sync now', 'Details…', 'Forget… (danger)']);
     await click('.menu [data-testid=pc-details]');
-    assert.match((await text('[data-testid=pc-details-body]')).replace(/\s+/g, ' '), /Reached folder · .*Not paired.*Last pull.*Journal 3 of 3 entries applied here/, 'Details…: how it is reached, that it is not paired, and how much of its journal is applied');
+    assert.match((await text('[data-testid=pc-details-body]')).replace(/\s+/g, ' '), /Reached folder · .*Last pull.*Journal 3 of 3 entries applied here/, 'Details…: how it is reached and how much of its journal is applied');
     await page.keyboard.press('Escape');
     await hasText('[data-testid=last-round]', 'Last round');
     await page.mouse.move(640, 700);
@@ -4340,21 +4363,12 @@ description: Bulk skill ${i}
   // computers_status and the computers-pairing event) are built in parallel; without them the dialog shows their
   // "unknown operation" answer as its error text, which the first test checks. HRM_E2E_PEERS=1 pairs with a second
   // data folder through hrm computers pair, as the contract's Window test describes.
-  await test('direct connection: the switch without its pill, the dialog with both tabs, the code input, and an unknown operation shown as the error text', async () => {
+  await test('direct connection: the dialog with both tabs, the code input, and an unknown operation shown as the error text', async () => {
+    await syncBy('off'); // two computers pair only while neither a folder nor a hub is in use
+    await nav('#home');
     await nav('#computers');
-    await $('[data-testid=computers] [data-testid=st-direct]');
-    const d = await exec(`return { direct: document.querySelector('[data-testid=st-direct]').disabled, pair: document.querySelector('[data-testid=pair-head]').disabled,
-      port: document.querySelector('[data-testid=listen-port]').textContent, change: document.querySelector('[data-testid=listen-port-change]').textContent, beside: document.querySelector('[data-testid=listen-port-change]').parentElement.contains(document.querySelector('[data-testid=st-direct]')) }`);
-    assert.ok(!d.direct && !d.pair, 'the switch and Pair are live');
-    assert.ok(d.port && d.change.startsWith('Listen port') && d.beside, 'the listen port sits beside the switch: ' + JSON.stringify(d));
-    // the port: its button opens a small dialog; 0 means a free port
-    await click('[data-testid=listen-port-change]');
-    await $('[data-testid=lp-v]');
-    await page.fill('[data-testid=lp-v]', '0');
-    await click('[data-testid=lp-ok]');
-    await waitFor(async () => !(await exec("return document.getElementById('dialog-root').innerHTML")), 'the port dialog closed');
-    await $('[data-testid=computers] [data-testid=st-direct]');
-    await click('[data-testid=pair-head]');
+    await $('[data-testid=computers] [data-testid=pair-way]');
+    await click('[data-testid=pair-way]');
     await $('[data-testid=pair-tabs]');
     assert.deepEqual(await exec("return [...document.querySelectorAll('[data-testid=pair-tabs] button')].map((a) => a.textContent)"), ['Show a code', 'Enter a code']);
     // Show a code asks computers_pair_start: six digits, three and three
@@ -4406,14 +4420,9 @@ description: Bulk skill ${i}
     assert.ok(host, 'the host hint on stdout: ' + out);
     let serve;
     try {
-      // this computer: the switch on, then Enter a code with the code and the host
+      // this computer: Enter a code with the code and the host
       await nav('#computers');
-      await $('[data-testid=st-direct]');
-      if (!(await exec("return document.querySelector('[data-testid=st-direct]').checked"))) {
-        await click('[data-testid=st-direct]');
-        await waitFor(() => exec("return document.querySelector('[data-testid=st-direct]')?.checked"), 'the direct connection on');
-      }
-      await click('[data-testid=pair-head]');
+      await click('[data-testid=pair-way]');
       await click('[data-testid=pair-enter]');
       await page.type('[data-testid=pair-code-in]', code);
       await page.fill('[data-testid=pair-host]', host);
@@ -4431,7 +4440,14 @@ description: Bulk skill ${i}
       await click('.menu [data-testid=pc-details]');
       assert.match((await text('[data-testid=pc-details-body]')).replace(/\s+/g, ' '), /Reached direct · .* · connected Paired /, 'Details… says how it is reached and when it was paired');
       await page.keyboard.press('Escape');
-      await hasText('[data-testid=page-status]', 'LAPTOP is connected directly');
+      await hasText('[data-testid=page-status]', 'share their sessions directly');
+      // the direct connection is the way in use: Pair a computer… in the head, its port behind the ⋯
+      assert.deepEqual(await exec("return [[...document.querySelectorAll('[data-testid=ways] .way')].map((w) => w.dataset.testid + (w.classList.contains('on') ? ' on' : '')), !!document.querySelector('[data-testid=pair-head]')]"), [['sync-direct on'], true]);
+      await click('[data-testid=sync-direct-menu]');
+      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent)"), ['Listen port…', 'Stop syncing…']);
+      await click('.menu [data-testid=listen-port]');
+      await $('[data-testid=lp-v]');
+      await page.keyboard.press('Escape');
       await page.mouse.move(640, 700);
       await shot('42-paired-connected');
       await exec("document.documentElement.dataset.theme = 'dark'");
@@ -4699,18 +4715,19 @@ description: Bulk skill ${i}
   // cards, and an unreachable hub shown as the operation's own error. HRM_E2E_HUB=1 starts hrm-hub (target/debug) as a
   // child process and joins it from the card, sees the recovery key once, invites a second data folder that joins with
   // hrm hub join, and sees its session after Sync now.
-  await test('hub: the card is live, the Join dialog takes a code or the admin token, an unreachable hub is the error text, the first-run choice offers both cards', async () => {
+  await test('hub: the card is live, the Join dialog takes a code and leads to the setup of a first computer, an unreachable hub is the error text, the first-run choice offers both cards', async () => {
+    await nav('#computers');
+    await syncBy('off');
+    await nav('#home');
     await nav('#computers');
     await $('[data-testid=computers] [data-testid=hub-join]');
-    const d = await exec(`return { on: document.querySelector('[data-testid=sync-hub]').classList.contains('on'), url: document.querySelector('[data-testid=hub-url]').textContent,
-      pills: [...document.querySelectorAll('[data-testid=sync-hub] .pill')].map((p) => p.textContent.trim()), ring: !!document.querySelector('[data-testid=ring-enter], [data-testid=sync-hub-menu]') }`);
-    assert.ok(!d.on && d.url.includes('Not joined') && !d.pills.length && !d.ring, JSON.stringify(d));
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=sync-hub].on, [data-testid=ring-enter], [data-testid=sync-hub-menu]')")), 'offered, not in use');
     await click('[data-testid=hub-join]');
     await $('[data-testid=hub-url-in]');
-    // the dialog checks the address and asks for a code or the token before any call
-    await page.fill('[data-testid=hub-url-in]', 'hub.example.com');
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=hub-admin]')")), 'no setup key beside the code');
+    // the dialog asks for the address and the code before any call
     await click('[data-testid=hub-ok]');
-    await hasText('[data-testid=hub-error]', 'https://');
+    await hasText('[data-testid=hub-error]', 'hub address');
     // a port nothing listens on: taken and released now (a fixed low port can hang on a filtered machine)
     const net = await import('node:net');
     const closed = await new Promise((r) => { const srv = net.createServer(); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)); }); });
@@ -4724,6 +4741,9 @@ description: Bulk skill ${i}
     await waitFor(async () => { const t = (await exec("return document.querySelector('[data-testid=hub-error]')?.textContent || ''")).trim(); return t.length > 0 && !t.includes('six digits'); }, "the operation's error (nothing listens at 127.0.0.1:9)", 30000);
     assert.equal(await exec("return document.getElementById('hub-ok').disabled"), false, 'Join can be tried again');
     await shot('51-hub-join-dialog');
+    await click('[data-testid=hub-setup]');
+    await $('[data-testid=hub-admin]');
+    assert.ok(!(await exec("return !!document.querySelector('[data-testid=hub-code]')")), 'no code beside the setup key');
     await page.keyboard.press('Escape');
     await waitFor(async () => !(await exec("return document.getElementById('dialog-root').innerHTML")), 'the dialog closed');
     // the first-run choice: both cards, Not now closes it, the hub card opens the Join dialog
@@ -4737,7 +4757,7 @@ description: Bulk skill ${i}
     await waitFor(async () => !(await exec("return document.getElementById('dialog-root').innerHTML")), 'the dialog closed');
   });
 
-  if (process.env.HRM_E2E_HUB) await test('hub: joining from the card with the admin token, the recovery key once, Invite a computer, a second data folder joining with the code, its session after Sync now', async () => {
+  if (process.env.HRM_E2E_HUB) await test('hub: joining from the card with the admin token, the recovery key once, Add a computer, a second data folder joining with the code, its session after Sync now', async () => {
     const hubExe = path.join(appDir, 'hrm-hub.exe');
     assert.ok(fs.existsSync(hubExe), 'target/debug/hrm-hub.exe (cargo build --workspace with the hub crate)');
     const hubPort = 19000 + (process.pid % 500), hubUrl = `http://127.0.0.1:${hubPort}`, hubData = path.join(sb, 'hub');
@@ -4748,7 +4768,8 @@ description: Bulk skill ${i}
       // this computer joins with the admin token: the card turns on, and the recovery key is shown once
       await nav('#computers');
       await click('[data-testid=computers] [data-testid=hub-join]');
-      await $('[data-testid=hub-url-in]');
+      await click('[data-testid=hub-setup]');
+      await $('[data-testid=hub-admin]');
       await page.fill('[data-testid=hub-url-in]', hubUrl);
       await page.fill('[data-testid=hub-admin]', 'e2e-admin');
       await click('[data-testid=hub-ok]');
@@ -4763,10 +4784,10 @@ description: Bulk skill ${i}
       assert.match(await text('[data-testid=hub-line]'), /1 computer · (live|polling)/, 'its line counts the computers and says live or polling');
       assert.equal((await text('[data-testid=hub-url]')).trim(), hubUrl);
       await hasText('[data-testid=page-status]', 'through a hub');
-      // the hub's ⋯: the recovery key, and Leave… in the danger colour; Invite a computer… is the button beside it
+      // the hub's ⋯: the recovery key, and Leave… in the danger colour; Add a computer… is the button beside it
       await $('[data-testid=sync-hub] [data-testid=hub-invite]');
       await click('[data-testid=sync-hub-menu]');
-      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent + (b.classList.contains('danger') ? ' (danger)' : ''))"), ['Show the recovery key…', 'Enter the recovery key…', 'Leave the hub… (danger)']);
+      assert.deepEqual(await exec("return [...document.querySelectorAll('.menu button')].map((b) => b.textContent + (b.classList.contains('danger') ? ' (danger)' : ''))"), ['Show the recovery key…', 'Enter the recovery key…', 'Start the hub over… (danger)', 'Leave the hub… (danger)']);
       // Enter the recovery key… opens its dialog (this computer already holds the key, so it is closed again)
       await click('.menu [data-testid=ring-enter]');
       await $('[data-testid=ring-in]');
@@ -4777,13 +4798,12 @@ description: Bulk skill ${i}
       await click('#confirm-ok');
       await hasText('[data-testid=ring-key]', key);
       await click('[data-testid=ring-saved]');
-      // Invite a computer…: a six-digit code
+      // Add a computer…: a six-digit code
       await click('[data-testid=hub-invite]');
       await waitFor(async () => /\d{3} \d{3}/.test(await text('[data-testid=invite-body]')), 'a code in the dialog', 15000);
       const code = (await text('[data-testid=invite-code]')).replace(/\D/g, '');
       await shot('54-invite-code');
-      await page.keyboard.press('Escape');
-      // the second computer: its own data folder, a Claude session indexed there, joins with the code and the recovery key, pushes
+      // the second computer: its own data folder, a Claude session indexed there, joins with the code and this one's approval, pushes
       const data3 = path.join(sb, 'data3'), home3 = path.join(sb, 'home3');
       fs.mkdirSync(home3, { recursive: true });
       write(path.join(data3, 'settings.json'), JSON.stringify({ theme: 'light', device_name: 'HUBPC' }));
@@ -4797,10 +4817,22 @@ description: Bulk skill ${i}
       ]));
       hrm3('init');
       hrm3('index', 'refresh');
-      const joined = hrm3('hub', 'join', hubUrl, '--code', code);
+      const joining = spawn(path.join(appDir, 'hrm.exe'), ['hub', 'join', hubUrl, '--code', code], { env: env3 });
+      let joined = ''; for (const o of [joining.stdout, joining.stderr]) o.on('data', (d) => { joined += d; });
+      const over = new Promise((r) => joining.on('close', r));
+      await hasText('[data-testid=invite-who]', 'HUBPC wants to join', 30000);
+      const words = await exec("return [...document.querySelectorAll('[data-testid=invite-words] span')].map((x) => x.textContent).join(' ')");
+      await waitFor(() => joined.includes(words), 'the same three words on both', 15000);
+      await shot('54b-approve-computer');
+      await click('[data-testid=invite-approve]');
+      await hasText('[data-testid=invite-result]', 'is on your hub');
+      assert.equal(await over, 0, joined);
       assert.ok(joined.includes('joined ' + hubUrl), joined);
-      assert.ok(hrm3('hub', 'status').includes('missing'), 'no ring key on the second computer yet');
-      hrm3('ring', 'enter', key);
+      assert.ok(hrm3('hub', 'status').includes('on this computer'), 'the ring key came with the approval');
+      assert.equal(hrm3('ring', 'show').trim(), key);
+      assert.ok(!hrm3('computers', 'keys', 'on').includes('new vault key'), 'and the vault key: nothing to type');
+      hrm3('computers', 'keys', 'off');
+      await page.keyboard.press('Escape');
       hrm3('index', 'refresh'); // refreshed with sync on, the sessions are journaled (indexed before the join, they were not)
       hrm3('computers', 'now');
       const id3 = JSON.parse(fs.readFileSync(path.join(data3, 'settings.json'), 'utf8')).device_id;
@@ -4816,7 +4848,7 @@ description: Bulk skill ${i}
       await hasText('[data-testid=session-hub-s5] .a-pc', 'HUBPC');
       await shot('55b-sessions-from-hub');
       // a used code is refused; Stop syncing leaves the hub
-      assert.throws(() => hrm3('hub', 'join', hubUrl, '--code', code), /did not accept/);
+      assert.throws(() => hrm3('hub', 'join', hubUrl, '--code', code), /showing a code|over/);
       await nav('#computers');
       await click('[data-testid=sync-hub-menu]');
       await click('.menu [data-testid=hub-leave]');
@@ -4834,18 +4866,18 @@ description: Bulk skill ${i}
     await nav('#settings?tab=backups');
     await $('[data-testid=sec-backups] [data-testid=restore-open]');
     const bk = await exec(`return { title: document.querySelector('[data-testid=sec-backups] .pane-head h2').textContent.trim(), restore: document.querySelector('[data-testid=restore-open]').textContent,
-      folder: document.querySelector('[data-testid=st-bk-folder]').checked, transcripts: document.querySelector('[data-testid=st-bk-transcripts]').checked, archive: !!document.querySelector('[data-testid=archive-now], [data-testid=st-archive-days]') }`);
+      folder: !!document.querySelector('[data-testid=st-bk-folder], [data-key=list-folder-backups]'), transcripts: document.querySelector('[data-testid=st-bk-transcripts]').checked, archive: !!document.querySelector('[data-testid=archive-now], [data-testid=st-archive-days]') }`);
     assert.deepEqual([bk.title, bk.restore, bk.archive], ['Backups', 'Restore from…', false], 'Backups ends with Restore from…, and holds nothing of the archive');
     // the archive is a section of its own
     await click('[data-testid=set-tab-archive]');
     await $('[data-testid=sec-archive] [data-testid=archive-now]');
     const d = await exec(`return { title: document.querySelector('[data-testid=sec-archive] .pane-head h2').textContent.trim(), folder: arguments[0], transcripts: arguments[1],
-      days: document.querySelector('[data-testid=st-archive-days] button.on')?.textContent, sync: document.querySelector('[data-testid=st-archive-sync]').checked,
+      days: document.querySelector('[data-testid=st-archive-days] button.on')?.textContent, sync: !!document.querySelector('[data-testid=st-archive-sync]'),
       dir: document.querySelector('[data-testid=st-archive-dir]').textContent, restore: true }`, [bk.folder, bk.transcripts]);
     assert.equal(d.title, 'Session archive');
-    assert.ok(d.folder && !d.transcripts, 'backups go to the sync folder; transcripts stay out by default');
+    assert.ok(!d.folder && !d.transcripts, 'nothing about a sync folder while none is in use; transcripts stay out by default');
     assert.equal(d.days, 'Never', "the archive deletes the tools' files, so it waits for an age to be chosen");
-    assert.ok(d.sync && d.dir.includes('No folder') && d.restore, JSON.stringify(d));
+    assert.ok(!d.sync && d.dir.includes('No folder') && d.restore, JSON.stringify(d));
     // Preview with the archive off: what an age would move, nothing moved, and how to start it
     await click('[data-testid=archive-preview]');
     await hasText('#toast', 'The archive is off');
@@ -5136,9 +5168,9 @@ description: Bulk skill ${i}
     assert.deepEqual([await exec("return document.getElementById('set-find').value"), await found()], ['', ['Log: Keep a log, Level, Log file']]);
   });
 
-  await test('computers: the page as drawn, and every action opens its dialog: Pair, Rename, Details, Forget, Change, Stop syncing, Join, the recovery key, Listen port, First-run choices', async () => {
+  await test('computers: the page as drawn, and every action opens its dialog: Pair, Rename, Details, Forget, Change, Stop syncing, Change how you sync, Join', async () => {
     // (the folder chosen by the Welcome back test is in use, with the computers found in it; Edit address… is in the
-    // pairing test, Invite a computer… and Leave the hub… in the hub test)
+    // pairing test, Add a computer… and Leave the hub… in the hub test)
     const dialog = async (title) => {
       await waitFor(async () => (await exec("return document.querySelector('#dialog-root .modal-card')?.getAttribute('aria-label') || ''")).startsWith(title), 'the dialog ' + title);
       await page.keyboard.press('Escape');
@@ -5156,7 +5188,7 @@ description: Bulk skill ${i}
       return { n: c.length, row: c.slice(0, 3).every((x) => x.top === c[0].top), widths: [...new Set(c.map((x) => Math.round(x.width)))], first: [document.querySelector('.pc .pc-n').textContent === arguments[0], document.querySelector('.pc .pill')?.textContent],
         heads: [...document.querySelectorAll('.pc')].every((e) => e.querySelector('.pc-dot') && e.querySelector('[data-act=pc-menu]') && e.querySelector('[data-testid=transport]') && e.querySelector('.pc-run b') && [...e.children].filter((x) => !x.classList.contains('pc-note')).length === 7 && e.querySelector('[data-testid=transport]').parentElement.parentElement === e),
         cols: [...document.querySelectorAll('.pctab .thead, .pc')].map((e) => getComputedStyle(e).gridTemplateColumns), lefts: [...new Set([...document.querySelectorAll('.pc')].map((e) => Math.round(e.getBoundingClientRect().left)))].length,
-        ways: [r('[data-testid=sync-folder]').bottom <= r('[data-testid=sync-hub]').top + 1, Math.round(r('[data-testid=sync-folder]').width) === Math.round(r('[data-testid=sync-hub]').width), !!document.querySelector('[data-testid=sync-folder] > svg') && !!document.querySelector('[data-testid=sync-hub] > svg'), !!document.querySelector('[data-testid=sync-folder].on .pill.ok svg')],
+        ways: [...document.querySelectorAll('[data-testid=ways] .way')].map((w) => [w.dataset.testid, w.classList.contains('on'), !!w.querySelector(':scope > svg'), !!w.querySelector('.pill.ok svg')].join()),
         order: r('[data-testid=computer-cards]').bottom <= r('[data-testid=computers]').top && r('.ways').bottom <= r('[data-key=setting-transcripts]').top,
         ctl: [...document.querySelectorAll('[data-testid=computers] .srow .ctl .sw')].map((e) => Math.round(e.getBoundingClientRect().right)), primary: [...document.querySelectorAll('#sheet .btn.primary')].map((b) => b.textContent), tonal: [...document.querySelectorAll('#sheet .page-head .btn.tonal')].map((b) => b.textContent.trim()),
         low: [...document.querySelectorAll('#sheet button, #sheet .sw')].filter((e) => !e.closest('.b-tip') && e.getBoundingClientRect().height < 28).map((e) => e.textContent + ' ' + e.getBoundingClientRect().height),
@@ -5166,20 +5198,19 @@ description: Bulk skill ${i}
     assert.deepEqual(lay.first, [true, 'This computer'], 'this computer first, marked');
     assert.ok(lay.n >= 2 && !lay.row && lay.widths.length === 1 && lay.lefts === 1 && lay.heads, 'a row per computer in one table, equally wide, each with its dot, its facts, the sessions running and its ⋯: ' + JSON.stringify(lay));
     assert.equal(new Set(lay.cols).size, 1, 'the head line and every row share the same columns: ' + lay.cols);
-    assert.deepEqual(lay.ways, [true, true, true, true], 'the two ways a row each, the folder over the hub, each with its mark; the one in use says so with a tick');
+    assert.deepEqual(lay.ways, ['sync-folder,true,true,true'], 'only the way in use, with its mark and a tick');
     assert.ok(lay.order, 'the computers, then how they sync: the ways over the switches');
-    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 5, 'five switches in one column, at the right: ' + lay.ctl);
-    assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Connect directly,switch,true', 'Take messages from your other computers,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
-    assert.deepEqual([lay.primary, lay.tonal], [[], ['Pair a computer…']], 'the page\'s main action is tonal: New session is the window\'s one primary');
+    assert.deepEqual(await exec("const g = (s) => getComputedStyle(document.querySelector('[data-testid=computers] ' + s)); return [g('.srow').minHeight, g('.sw > i').width]"), ['58px', '44px'], 'the switch rows measure as drawn');
+    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 4, 'four switches in one column, at the right: ' + lay.ctl);
+    assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Take messages from your other computers,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
+    assert.deepEqual([lay.primary, lay.tonal], [[], []], 'on a folder the other computer chooses it too: nothing to add here');
     assert.deepEqual(lay.low, [], 'every control at least 28 px tall');
     assert.ok(lay.wide, 'nothing wider than the page');
     await shot('60-light-computers');
     await exec("document.documentElement.dataset.theme = 'dark'");
     await shot('60-dark-computers');
     await exec("document.documentElement.dataset.theme = 'light'");
-    // the head, and the ⋯ of this computer and of another
-    await click('[data-testid=pair-head]');
-    await dialog('Pair a computer');
+    // the ⋯ of this computer and of another
     assert.deepEqual(await menu('[data-testid=computer-cards] .pc [data-act=pc-menu]'), ['Rename…', 'Sync now', 'Details…']);
     await click('.menu [data-testid=pc-rename]');
     await dialog('Rename this computer');
@@ -5199,21 +5230,11 @@ description: Bulk skill ${i}
       await click('[data-testid=sync-folder-pick]');
       await waitFor(() => exec('return window.__picked === 1'), 'Change… asks for a folder');
     } finally { await exec('window.__TAURI__.dialog.open = window.__open'); }
-    await click('[data-testid=sync-hub] [data-testid=hub-join]');
+    await click('[data-testid=way-change]');
+    await dialog('Change how you sync');
+    await click('[data-testid=way-change]');
+    await click('[data-testid=change-hub]');
     await dialog('Join a hub');
-    // (a computer that was on a hub keeps its recovery key: the hub's ⋯ shows it, behind a confirm, and takes another)
-    if (await exec("return !!document.querySelector('[data-testid=sync-hub-menu]')")) {
-      assert.deepEqual(await menu('[data-testid=sync-hub-menu]'), ['Show the recovery key…', 'Enter the recovery key…']);
-      await click('.menu [data-testid=ring-show]');
-      await dialog('Show the recovery key');
-      await click('[data-testid=sync-hub-menu]');
-      await click('.menu [data-testid=ring-enter]');
-      await dialog('Enter the recovery key');
-    }
-    await click('[data-testid=listen-port-change]');
-    await dialog('Listen port');
-    await click('[data-testid=firstrun-open]');
-    await dialog('Add this computer to your others');
   });
 
   await test('Enter on a button inside a keyboard row presses the button, not the row', async () => {

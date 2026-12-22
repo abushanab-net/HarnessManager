@@ -5,7 +5,7 @@
 // core; until it is there, an "unknown operation" answer reads as "sync off, no peers", so every page draws as today.
 // The direct connection: the pairing dialog (computers_pair_start | cancel | join and the computers-pairing event),
 // the transport line of a computer card, and a 10 s tick while a peer is connected. The hub: Join with a code…,
-// Invite a computer…, the recovery key dialogs (hub_join | hub_invite | ring_key_show | ring_key_enter), and the
+// Add a computer…, the recovery key dialogs (hub_join | hub_guest_* | hub_invite* | hub_start_over | ring_key_show | ring_key_enter), and the
 // first-run choice "Add this computer to your others". The dialogs are drawn as the reference draws them. Phones:
 // Pair a phone… (a QR code, then the phone's three words and its grants to approve), as the S24 frames draw it.
 
@@ -26,8 +26,12 @@ export async function computersStatus() {
   drawChip(c); // every fresh read redraws the chip, so a page's own read never leaves it behind a stale one
   return c;
 }
-// sync is on with a folder or a hub, and also with the direct connection alone (paired computers, no folder)
-export const syncOn = (c) => !!c && (c.mode !== 'off' || (c.peers || []).length > 0 || !!(S.state && S.state.settings && S.state.settings.direct_connection));
+/** Computers paired directly are the way in use: no folder and no hub. The setting alone is not enough, as phones need it too. */
+export const directOn = (c) => !!c && c.mode === 'off' && !!c.direct_connection && (c.peers || []).some((p) => p.direct);
+// sync is on, or was: the other computers' history is here
+export const syncOn = (c) => !!c && (c.mode !== 'off' || (c.peers || []).length > 0);
+/** What adds a computer to the way in use: `{label, act}`; nothing for a folder (the other computer picks it) or a hub this one cannot read. */
+export const addWay = (c) => (!c || c.mode === 'off' ? { label: 'Pair a computer…', act: 'pair' } : c.mode === 'hub' && c.hub && c.hub.joined && c.hub.ring && !c.hub.rejoin ? { label: 'Add a computer…', act: 'hub-invite' } : null);
 /** Every computer, this one first. */
 export const computers = (c) => (c ? [c.this, ...c.peers] : []);
 export const nameOf = (c, id) => (computers(c).find((d) => d.id === id) || {}).name || id || '';
@@ -36,13 +40,11 @@ export const nameOf = (c, id) => (computers(c).find((d) => d.id === id) || {}).n
 export const isRemote = (s, c = S.cache.computers) => { const me = (c && c.this && c.this.id) || ((S.state && S.state.settings) || {}).device_id; return !!(me && s.device && s.device !== me); };
 /** Connected directly, or heard from (through any transport) within three minutes. */
 export const heardOn = (d, now) => !!(d.connected || (d.last_seen && now - d.last_seen < 180000));
-/** How a peer is reached now: "direct · mDNS · connected", "direct · rendezvous · connected", "relayed through <name>",
+/** How a peer is reached now: "direct · mDNS · connected", "relayed through <name>",
  *  "hub · connected", "folder · heard 40 s ago"… */
 export function transportLine(c, d) {
-  if (d.connected) return `direct · ${d.path === 'rendezvous' ? 'rendezvous' : d.path === 'address' && d.address ? d.address : 'mDNS'} · connected`;
-  if (d.path === 'relay' && d.relayed_by) return `relayed through ${nameOf(c, d.relayed_by)}`;
+  if (c.mode === 'off') return d.connected ? `direct · ${d.path === 'address' && d.address ? d.address : 'mDNS'} · connected` : d.path === 'relay' && d.relayed_by ? `relayed through ${nameOf(c, d.relayed_by)}` : 'not reachable';
   const via = d.transport === 'hub' ? 'hub' : 'folder';
-  if (d.direct && !heardOn(d, Date.now())) return `not reachable · ${via} only`;
   return `${via} · ${d.last_seen ? (via === 'hub' && heardOn(d, Date.now()) ? 'connected' : 'heard ' + ago(d.last_seen)) : 'not heard from yet'}`;
 }
 /** A computer's colour follows its place in the list: this one teal, then sand, iris, amber. */
@@ -78,17 +80,17 @@ function drawChip(c) {
     + `<span title="${c.last_run ? 'synced ' + ago(c.last_run) : 'not synced yet'}">${n} ${n === 1 ? 'computer' : 'computers'}</span>`;
 }
 /** The switcher's menu: your computers with whether each is online and what runs there, then Sync now (with sync on),
- *  Pair a computer… and the Computers page. A computer's row opens that page, where its card is. */
+ *  Add or Pair a computer… and the Computers page. A computer's row opens that page, where its card is. */
 const press = (act) => { const b = Object.assign(document.createElement('button'), { hidden: true }); b.dataset.act = act; document.body.append(b); b.click(); b.remove(); };
 action('computer-menu', async (el) => {
   const c = S.cache.computers || await computersStatus().catch(() => null) || { ...OFF, this: { id: '', name: (S.state && S.state.computer) || 'this computer' } };
   const now = Date.now(), n = (d) => (d.running || []).length, runs = (d) => (n(d) ? `, ${n(d)} running` : '');
-  const mine = (S.state ? S.state.profiles.reduce((s, p) => s + p.running.length, 0) : 0);
+  const add = addWay(c), mine = (S.state ? S.state.profiles.reduce((s, p) => s + p.running.length, 0) : 0);
   const row = (d, here) => ({ html: `${icon(here ? 'monitor' : 'laptop')}<span class="trunc">${esc(d.name)}</span>`, testid: here ? 'pcm-this' : 'pcm-' + d.id,
     hint: here ? `this computer${mine ? `, ${mine} running` : ''}` : heardOn(d, now) ? 'online' + runs(d) : d.last_seen ? 'last heard ' + ago(d.last_seen) : 'not heard from yet', run: () => go('computers') });
   openMenu(el, [{ head: 'Your computers' }, row(c.this, true), ...c.peers.map((d) => row(d, false)), { sep: true },
     ...(syncOn(c) ? [{ html: icon('refresh') + 'Sync now', hint: c.last_run ? 'synced ' + ago(c.last_run) : 'not synced yet', testid: 'pcm-sync', run: () => press('computers-now') }] : []),
-    { html: icon('plus') + 'Pair a computer…', testid: 'pcm-pair', run: () => pairDialog('show') },
+    ...(add ? [{ html: icon('plus') + add.label, testid: 'pcm-pair', run: () => press(add.act) }] : []),
     { html: icon('settings') + 'Computers and sync…', testid: 'pcm-page', run: () => go('computers') }]);
 });
 
@@ -118,7 +120,7 @@ const fmtCode = (v) => String(v).replace(/\D/g, '').slice(0, 6).replace(/^(\d{3}
 const mmss = (ms) => `${Math.max(0, Math.floor(ms / 60000))}:${String(Math.max(0, Math.floor((ms % 60000) / 1000))).padStart(2, '0')}`;
 let pairing = null; // { code, timer } while a code is shown here
 /** The dialog, on the Show a code or the Enter a code tab. */
-function pairDialog(tab = 'show') {
+export function pairDialog(tab = 'show') {
   const body = tab === 'show'
     ? `<div class="b-dialog-content" id="pair-show-body" data-testid="pair-show-body"><p class="muted">Asking for a code…</p></div>${foot(`<button class="btn-secondary" data-act="dialog-close" data-testid="pair-cancel">Cancel</button>`)}`
     : `${field('pair-code-in', 'Code', 'class="mono" inputmode="numeric" autocomplete="off" placeholder="482 915" maxlength="7" aria-label="The six-digit code" data-testid="pair-code-in"', 'The six digits shown on the other computer, under Pair a computer… › Show a code.')}
@@ -307,41 +309,133 @@ function afterJoin(st) {
   if (h.ring && !h.ring_shown) ringShowDialog(true);
   else if (h.joined && !h.ring) ringEnterDialog();
 }
-/** Join with a code…: the hub's address, and the code from another computer's Invite or the admin token for the first. */
-function hubJoinDialog() {
-  const h = hubOf();
-  openDialog(`${dlgHead('Join a hub')}
-    ${field('hub-url', 'Address', `class="mono" type="url" value="${esc(h.url || '')}" placeholder="https://hub.example.com" autocomplete="off" aria-label="Hub address" data-testid="hub-url-in"`, 'The address of the hub you host (deploy/hub in the repository sets one up in ten lines).')}
-    ${field('hub-code', 'Code', 'class="mono" inputmode="numeric" autocomplete="off" placeholder="482 915" maxlength="7" aria-label="The six-digit code" data-testid="hub-code"', 'Six digits from another computer\'s Computers › Invite a computer….')}
-    ${field('hub-admin', 'Admin token (first computer)', 'class="mono" type="password" autocomplete="off" aria-label="The hub\'s admin token" data-testid="hub-admin"', 'For the first computer only: the HUB_ADMIN_TOKEN of your hub. It makes the ring key, shown once as the recovery key.')}
-    ${errLine('hub-error')}${foot(`${cancel}<button class="btn-primary" id="hub-ok" data-testid="hub-ok">Join</button>`)}`, { size: 'sm', label: 'Join a hub' });
-  const code = document.getElementById('hub-code');
-  code.addEventListener('input', () => { code.value = fmtCode(code.value); });
-  onEnter(['hub-url', 'hub-code', 'hub-admin'], 'hub-ok');
+const hubUrlField = () => field('hub-url', 'Hub address', `class="mono" type="text" inputmode="url" value="${esc(hubOf().url || '')}" placeholder="hub.example.com" autocomplete="off" spellcheck="false" aria-label="Hub address" data-testid="hub-url-in"`);
+const wordsRow = (words, testid) => `<div class="ph-words" data-testid="${testid}">${(words || []).map((w) => `<span>${esc(w)}</span>`).join('')}</div>`;
+/** The first computer: the hub's address and its setup key (HUB_ADMIN_TOKEN on the server); the recovery key is shown after. */
+function hubSetupDialog() {
+  openDialog(`${dlgHead('Set up your hub')}${hubUrlField()}
+    ${field('hub-admin', 'Setup key', 'class="mono" type="password" autocomplete="off" aria-label="The hub\'s setup key" data-testid="hub-admin"', 'The HUB_ADMIN_TOKEN on the server where you installed the hub. Only the first computer needs it.')}${leavesFolder()}
+    ${errLine('hub-error')}${foot(`${cancel}<button class="btn-primary" id="hub-ok" data-testid="hub-ok">Set up</button>`)}`, { size: 'sm', label: 'Set up your hub' });
+  onEnter(['hub-url', 'hub-admin'], 'hub-ok');
   document.getElementById('hub-ok').onclick = async () => {
-    const url = document.getElementById('hub-url').value.trim(), c = code.value.replace(/\D/g, ''), admin = document.getElementById('hub-admin').value.trim();
-    if (!/^https?:\/\//.test(url)) return fail('hub-error', 'hub-ok', 'The address starts with https:// (or http:// on a private network).');
-    if (!admin && c.length !== 6) return fail('hub-error', 'hub-ok', 'Enter the six digits from Invite a computer…, or the admin token for the first computer.');
+    const url = document.getElementById('hub-url').value.trim(), admin = document.getElementById('hub-admin').value.trim();
+    if (!url || !admin) return fail('hub-error', 'hub-ok', 'Enter the hub address and its setup key.');
     document.getElementById('hub-ok').disabled = true; document.getElementById('hub-error').hidden = true;
     try {
-      const st = await call('hub_join', { url, ...(admin ? { admin_token: admin } : { code: c }) });
+      const st = await call('hub_join', { url, admin_token: admin });
       closeDialog();
-      toast(`Joined ${url}`);
+      toast(`Joined ${((st || {}).hub || {}).url || url}`);
       await changed();
       afterJoin(st);
     } catch (e) { fail('hub-error', 'hub-ok', errText(e)); }
   };
 }
-/** Invite a computer…: a one-time six-digit code, good for ten minutes, with the address to enter it at. */
+/** On a computer that syncs through a folder: what joining a hub ends. */
+const leavesFolder = () => ((S.cache.computers || OFF).mode === 'folder' ? '<p class="b-warn" data-testid="join-folder">Joining turns off the shared folder on this computer, with the copies of backups and archived sessions in it. Move your other computers to the hub too. Files already in the folder stay there and can be read.</p>' : '');
+/** Join with a code…: the address and the six digits, then the three words until the other computer approves. */
+function hubJoinDialog() {
+  let waiting = false, open = true;
+  openDialog(`${dlgHead('Join a hub')}<div class="b-dialog-content" id="hub-join-body">${hubUrlField()}
+    ${field('hub-code', 'Code', 'class="mono" inputmode="numeric" autocomplete="off" placeholder="482 915" maxlength="7" aria-label="The six-digit code" data-testid="hub-code"', 'On a computer already on the hub: Computers › Add a computer…')}${leavesFolder()}</div>
+    ${errLine('hub-error')}${foot(`<button class="btn-secondary" data-act="hub-setup" data-testid="hub-setup">This is my first computer…</button>${cancel}<button class="btn-primary" id="hub-ok" data-testid="hub-ok">Join</button>`)}`,
+  { size: 'sm', label: 'Join a hub', onClose: () => { open = false; if (waiting) call('hub_guest_cancel').catch(() => {}); } });
+  const code = document.getElementById('hub-code'), ok = document.getElementById('hub-ok');
+  code.addEventListener('input', () => { code.value = fmtCode(code.value); });
+  onEnter(['hub-url', 'hub-code'], 'hub-ok');
+  ok.onclick = async () => {
+    const url = document.getElementById('hub-url').value.trim(), c = code.value.replace(/\D/g, '');
+    if (!url) return fail('hub-error', 'hub-ok', 'Enter the hub address.');
+    if (c.length !== 6) return fail('hub-error', 'hub-ok', 'Enter the six digits the other computer shows.');
+    ok.disabled = true; document.getElementById('hub-error').hidden = true;
+    let st;
+    try { st = await call('hub_guest_start', { url, code: c }); } catch (e) { if (open) fail('hub-error', 'hub-ok', errText(e)); return; }
+    if (!open) { call('hub_guest_cancel').catch(() => {}); return; }
+    waiting = true;
+    const body = document.getElementById('hub-join-body');
+    ok.remove(); document.querySelector('[data-testid=hub-setup]')?.remove();
+    body.innerHTML = '<p data-testid="hub-waiting">Waiting for the other computer…</p>';
+    for (let said = false; open;) {
+      if (st.words && !said) { said = true; body.innerHTML = `<p data-testid="hub-waiting">Approve this computer on the other one. It should show the same words:</p>${wordsRow(st.words, 'hub-words')}`; }
+      await new Promise((r) => setTimeout(r, 1000));
+      if (!open) return;
+      try { st = await call('hub_guest_step'); } catch (e) {
+        if (!open) return;
+        waiting = false; open = false;
+        call('hub_guest_cancel').catch(() => {});
+        body.innerHTML = `<p class="b-danger" role="alert" data-testid="hub-ended">${esc(errText(e))}</p><div class="page-actions"><button class="btn-secondary" data-act="hub-join" data-testid="hub-again">Try again</button></div>`;
+        return;
+      }
+      if (st.state === 'joined') {
+        waiting = false;
+        if (open) closeDialog();
+        toast(`Joined ${((st.status || {}).hub || {}).url || url}`);
+        await changed();
+        return;
+      }
+    }
+  };
+}
+/** Add a computer…: the code and the address, then who wants to join with the three words, to approve or reject. */
 export async function inviteDialog() {
-  openDialog(`${dlgHead('Invite a computer')}<div class="b-dialog-content" id="invite-body" data-testid="invite-body"><p class="muted">Asking the hub for a code…</p></div>${foot('<button class="btn-secondary" data-act="dialog-close">Close</button>')}`, { size: 'sm', label: 'Invite a computer' });
-  const el = document.getElementById('invite-body');
+  let st = null, open = true;
+  openDialog(`${dlgHead('Add a computer')}<div class="b-dialog-content" id="invite-body" data-testid="invite-body"><p class="muted">Asking the hub for a code…</p></div>${errLine('invite-error')}${foot('<button class="btn-secondary" data-act="dialog-close" data-testid="invite-close">Cancel</button>')}`,
+    { size: 'sm', label: 'Add a computer', onClose: () => { open = false; if (st && ['waiting', 'confirm'].includes(st.state)) call('hub_invite_cancel', { attempt: st.attempt }).catch(() => {}); } });
+  const el = document.getElementById('invite-body'), acts = document.querySelector('.modal-card .modal-foot .acts') || document.querySelector('.modal-card .modal-foot');
+  const ended = (cls, text, again) => { el.innerHTML = `<p class="${cls}" data-testid="invite-result" ${cls === 'b-danger' ? 'role="alert"' : ''}>${text}</p>`; acts.innerHTML = `${again ? '<button class="btn-secondary" data-act="hub-invite" data-testid="invite-again">Show a new code</button>' : ''}<button class="btn-primary" data-act="dialog-close" data-testid="invite-close">${again ? 'Close' : 'Done'}</button>`; };
+  let shown = '';
+  const show = () => {
+    if (st.state === shown) return;
+    shown = st.state;
+    const c = st.computer || {}, who = esc(c.name || 'A computer');
+    if (st.state === 'waiting') {
+      el.innerHTML = `<span>On the new computer, open Computers › Join with a code…, and enter:</span>
+        <span class="mono" data-testid="invite-url">${esc((hubOf().url || '').replace(/^https:\/\//, ''))}</span><strong class="b-pair-code" data-testid="invite-code">${esc(fmtCode(st.code))}</strong>
+        <span class="muted">Works once, for ten minutes. Keep this open: it asks you to approve the new computer.</span>`;
+    } else if (st.state === 'confirm') {
+      el.innerHTML = `<h3 data-testid="invite-who">${who} wants to join</h3><p>Check that it shows the same three words:</p>${wordsRow(st.words, 'invite-words')}<p class="muted">If you approve, it can read your synced history, and your API keys if you sync them.</p>`;
+      acts.innerHTML = '<button class="btn-secondary negT" id="invite-refuse" data-testid="invite-refuse">Reject</button><button class="btn-primary" id="invite-approve" data-testid="invite-approve">Approve</button>';
+      const go = (ask) => async () => {
+        for (const b of acts.querySelectorAll('button')) b.disabled = true;
+        document.getElementById('invite-error').hidden = true;
+        try { st = await ask(); if (open) show(); changed(); }
+        catch (e) { if (!open) return; fail('invite-error', null, errText(e)); for (const b of acts.querySelectorAll('button')) b.disabled = false; }
+      };
+      document.getElementById('invite-approve').onclick = go(() => call('hub_invite_approve', { attempt: st.attempt }));
+      document.getElementById('invite-refuse').onclick = go(() => call('hub_invite_refuse', { attempt: st.attempt }));
+    } else if (st.state === 'approved') ended('b-good', `${who} is on your hub. Its history arrives as it syncs.`);
+    else if (st.state === 'refused') ended('muted', `${who} was rejected. It gets nothing.`, true);
+    else ended('b-danger', esc(st.error || 'The invitation is over.'), true);
+  };
   try {
-    const r = await call('hub_invite');
-    if (!el.isConnected) return;
-    el.innerHTML = `<strong class="b-pair-code" data-testid="invite-code">${esc(fmtCode(r.code))}</strong><span>Good for ten minutes, for one computer: on it, Computers › A hub you host › Join with a code…, with this address.</span>
-      <span class="mono" data-testid="invite-url">${esc(hubOf().url || '')}</span><span class="muted">A computer not paired with this one also asks for your recovery key.</span>`;
-  } catch (e) { if (el.isConnected) el.innerHTML = `<p class="b-danger" data-testid="hub-error">${esc(errText(e))}</p>`; }
+    st = await call('hub_invite');
+    if (!open) { call('hub_invite_cancel', { attempt: st.attempt }).catch(() => {}); return; }
+    show();
+  } catch (e) { if (open) ended('b-danger', esc(errText(e)), true); return; }
+  // a step a second; one that fails (the network) is tried again, and the code's ten minutes end it
+  while (open && ['waiting', 'confirm'].includes(st.state)) {
+    await new Promise((r) => setTimeout(r, 1000));
+    if (!open || !['waiting', 'confirm'].includes(st.state)) return;
+    try { const next = await call('hub_invite_step', { attempt: st.attempt }); if (['waiting', 'confirm'].includes(st.state)) st = next; if (open) show(); } catch { /* tried again */ }
+  }
+}
+/** Start the hub over…: everything on the hub goes, and this computer sets it up again with a new recovery key. */
+export function hubStartOverDialog() {
+  openDialog(`${dlgHead('Start the hub over')}<div class="b-dialog-content"><p>This removes every computer and everything stored on the hub. History already on each computer stays there, and is sent again after it joins.</p>
+    <p>Afterwards, choose Add a computer… for each other computer to add it again. Phones that connect through the hub must be paired again.</p>
+    ${field('hub-admin', 'Setup key', 'class="mono" type="password" autocomplete="off" aria-label="The hub\'s setup key" data-testid="hub-admin"', 'The HUB_ADMIN_TOKEN on the server where you installed the hub.')}</div>
+    ${errLine('hub-error')}${foot(`${cancel}<button class="btn-secondary negT" id="hub-ok" data-testid="hub-ok">Empty the hub</button>`)}`, { size: 'sm', label: 'Start the hub over' });
+  document.getElementById('hub-ok').onclick = async () => {
+    const admin = document.getElementById('hub-admin').value.trim();
+    if (!admin) return fail('hub-error', 'hub-ok', 'Enter the setup key.');
+    document.getElementById('hub-ok').disabled = true; document.getElementById('hub-error').hidden = true;
+    try {
+      const st = await call('hub_start_over', { admin_token: admin });
+      closeDialog();
+      toast('The hub was started over');
+      await changed();
+      afterJoin(st);
+    } catch (e) { fail('hub-error', 'hub-ok', errText(e)); }
+  };
 }
 /** The recovery key, shown once at the first hub use (and again from the Computers page behind a confirm). */
 export async function ringShowDialog(first = false) {
@@ -350,8 +444,8 @@ export async function ringShowDialog(first = false) {
   try {
     const r = await call('ring_key_show');
     if (!el.isConnected) return;
-    el.innerHTML = `<span>${first ? 'This computer made the ring key that seals everything it sends to the hub. ' : ''}Anyone who reads this key can read your hub. Keep it in your password manager: a computer not paired with this one needs it, and so does a fresh install.</span>
-      <strong class="b-ring-key mono" data-testid="ring-key">${esc(r.key)}</strong><span class="muted">Paired computers get the key with the pairing, without typing. The hub never sees it.</span>`;
+    el.innerHTML = `<span>${first ? 'This computer made the key that seals everything on your hub. ' : ''}Anyone who reads this key can read your hub. You need it only if you lose all your computers: keep it in your password manager.</span>
+      <strong class="b-ring-key mono" data-testid="ring-key">${esc(r.key)}</strong><span class="muted">Your other computers get it when you approve them. The hub never sees it.</span>`;
   } catch (e) { if (el.isConnected) el.innerHTML = `<p class="b-danger" data-testid="hub-error">${esc(errText(e))}</p>`; }
 }
 /** Enter recovery key: the 8 groups of 4, typed or pasted; spaces, dashes and case do not matter. */
@@ -374,7 +468,7 @@ export function ringEnterDialog() {
 export function keysOnDialog(hasKey = false, sw = null) {
   let done = false;
   openDialog(`${dlgHead('Sync API keys')}<span>Account API keys and router provider keys go to your other computers that turn this on, sealed with a vault key that the hub and the folder cannot read. Logins stay on each computer.</span>
-    ${field('keys-in', 'Vault key from another computer', 'class="mono" autocomplete="off" placeholder="8 groups of 4" aria-label="The vault key" data-testid="keys-in"', hasKey ? 'Leave it empty to keep the vault key this computer has.' : 'Leave it empty on the first computer: a new vault key is made and shown once.')}
+    ${field('keys-in', 'Vault key from another computer', 'class="mono" autocomplete="off" placeholder="8 groups of 4" aria-label="The vault key" data-testid="keys-in"', hasKey ? 'Leave it empty to keep the vault key this computer has.' : 'Leave it empty on the first computer: a new vault key is made and shown once. A computer approved on your hub gets it by itself.')}
     ${errLine('keys-error')}${foot(`${cancel}<button class="btn-primary" id="keys-ok" data-testid="keys-ok">Turn on</button>`)}`, { size: 'sm', label: 'Sync API keys', onClose: () => { if (!done && sw) sw.checked = false; } });
   const inp = document.getElementById('keys-in');
   inp.addEventListener('input', () => { inp.value = fmtRing(inp.value); });
@@ -392,7 +486,7 @@ export function keysOnDialog(hasKey = false, sw = null) {
   };
 }
 function vaultKeyDialog(key, first = false) {
-  openDialog(`${dlgHead('Your vault key')}<div class="b-dialog-content" data-testid="vault-body"><span>${first ? 'This computer made the vault key. ' : ''}Type it on each of your other computers that should get your API keys (Computers › Sync API keys). With it and a copy of your vault anyone can read your keys: keep it in your password manager.</span>
+  openDialog(`${dlgHead('Your vault key')}<div class="b-dialog-content" data-testid="vault-body"><span>${first ? 'This computer made the vault key. ' : ''}A computer you approve on your hub gets it by itself; on any other that should get your API keys, type it once (Computers › Sync API keys). With it and a copy of your vault anyone can read your keys: keep it in your password manager.</span>
     <strong class="b-ring-key mono" data-testid="vault-key">${esc(key)}</strong></div>${foot('<button class="btn-primary" data-act="dialog-close" data-testid="vault-saved">I saved it in my password manager</button>')}`, { size: 'sm', label: 'Your vault key' });
 }
 export async function vaultShowAgain() {
@@ -413,6 +507,7 @@ export function vaultListDialog(k) {
 }
 
 action('hub-join', hubJoinDialog);
+action('hub-setup', hubSetupDialog);
 action('hub-invite', inviteDialog);
 action('ring-enter', ringEnterDialog);
 /** Show the recovery key again, and leave the hub: each behind a confirm. (The ⋯ of the hub on the Computers page runs these.) */
@@ -446,10 +541,9 @@ function syncChoices(c) {
 // ---------- first run: "Add this computer to your others", with both cards ----------
 const FIRSTRUN_KEY = 'hm.firstrun';
 export function firstRunDialog() {
-  openDialog(`${dlgHead('Add this computer to your others')}<span>How should your computers sync? You can change this later on the Computers page.</span>${syncChoices(S.cache.computers || OFF)}
+  openDialog(`${dlgHead('Add this computer to your others')}<span>How should your computers sync? One way at a time; every computer uses the same one. You can change this later on the Computers page.</span>${syncChoices(S.cache.computers || OFF)}
     ${foot('<button class="btn-secondary" data-act="dialog-close" data-testid="firstrun-later">Not now</button>')}`, { label: 'Add this computer to your others' });
 }
-action('firstrun-open', firstRunDialog);
 action('firstrun-folder', async () => { closeDialog(); const p = await pickFolder(); if (p) mutate(() => call('computers_set', { sync_mode: 'folder', sync_folder: p }), 'Syncing through ' + p); });
 action('firstrun-hub', () => { closeDialog(); hubJoinDialog(); });
 // on the first start (no accounts yet), once, after the page is drawn and when no tour is in front of it

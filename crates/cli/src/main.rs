@@ -210,12 +210,15 @@ enum IndexCmd {
 
 #[derive(Subcommand)]
 enum HubCmd {
-    /// Join the hub at <url>: --code from a computer already on it, or --admin for the first computer
-    Join { url: String, #[arg(long)] code: Option<String>,
-        #[arg(long, value_name = "TOKEN", num_args = 0..=1, default_missing_value = "", help = "The hub's admin token. Give --admin alone to be asked for it (or to pipe it in): safer, since a token typed as an argument stays in the shell history")]
+    /// Join the hub at <url>: --code from a computer already on it, which then approves this one, or --admin for the first computer
+    Join { url: String, #[arg(long, required_unless_present = "admin", conflicts_with = "admin")] code: Option<String>,
+        #[arg(long, value_name = "TOKEN", num_args = 0..=1, default_missing_value = "", help = "The hub's admin token (its setup key). Give --admin alone to be asked for it (or to pipe it in): safer, since a token typed as an argument stays in the shell history")]
         admin: Option<String> },
-    /// A one-time six-digit code for another computer, good for ten minutes
+    /// Show a six-digit code for another computer, wait for it, and approve or reject it
     Invite,
+    /// Empty the hub of every computer and all it holds, and set it up again from here with a new recovery key.
+    /// Asks for the hub's admin token (its setup key), or takes it as one line of piped input
+    StartOver,
     /// Joined, computers, the last push and pull, the events socket
     Status { #[command(flatten)] j: Json },
     /// Leave the hub (what was merged from the others stays)
@@ -656,7 +659,7 @@ This computer does not sync yet: keys travel once it does (`hrm computers set --
 
     {k}
 
-Type it on each other computer with `hrm computers keys enter`, and keep it in your password manager.{}", travels(&fresh)),
+A computer you approve onto your hub gets it by itself. Type it on any other with `hrm computers keys enter`, and keep it in your password manager.{}", travels(&fresh)),
                 None => println!("key sync is on{}", travels(&fresh)),
             }
             if hrm_core::journal::on(&fresh) { hrm_core::journal::round(&fresh)?; }
@@ -1077,6 +1080,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                     return Ok(0);
                 }
                 ComputersCmd::Pair { host } => {
+                    hrm_core::sync::peer::may_pair(&ctx)?;
                     let (rt, ctx) = peers_runtime(ctx)?;
                     let v = rt.pair_start(&ctx, host.as_deref().filter(|h| !h.is_empty()))?;
                     println!("code     {}", v["code"].as_str().unwrap_or(""));
@@ -1100,6 +1104,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                     return Ok(code);
                 }
                 ComputersCmd::Join { code, host } => {
+                    hrm_core::sync::peer::may_pair(&ctx)?;
                     let (rt, ctx) = peers_runtime(ctx)?;
                     let st = rt.pair_join(&ctx, &code, host.as_deref())?;
                     let name = st["peers"].as_array().into_iter().flatten().filter(|p| p["paired_at"].is_i64()).max_by_key(|p| p["paired_at"].as_i64()).and_then(|p| p["name"].as_str()).unwrap_or("");
@@ -1158,19 +1163,47 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Cmd::Hub { cmd } => match cmd {
             HubCmd::Join { url, code, admin } => {
-                let admin = match admin { Some(a) if a.is_empty() => Some(secret_line("admin token: ")?), a => a };
-                let fresh = hrm_core::sync::hub::join(&ctx, &url, code.as_deref(), admin.as_deref())?;
-                let st = hrm_core::journal::round(&fresh)?;
-                let n = st["hub"]["devices"].as_i64().unwrap_or(1);
-                println!("joined {} ({n} {})", fresh.settings.hub_url, if n == 1 { "computer" } else { "computers" });
-                if let Some(e) = st["error"].as_str() { println!("  {e}"); }
-                if st["hub"]["ring"] == true && st["hub"]["ring_shown"] == false {
-                    println!("recovery key   {}\nKeep it in your password manager: a computer that is not paired with this one needs it to read the hub.", hrm_core::sync::hub::ring_show(&fresh)?);
-                }
+                let fresh = if let Some(code) = code {
+                    let mut guest = hrm_core::sync::door::Guest::start(&ctx, &url, &code)?;
+                    println!("waiting for the other computer");
+                    let mut told = false;
+                    loop {
+                        match guest.step(&ctx)? {
+                            hrm_core::sync::door::Step::Joined(fresh) => break *fresh,
+                            hrm_core::sync::door::Step::Waiting(v) if !told && v["words"].is_array() => { told = true; println!("approve this computer there if it shows   {}", words(&v)); }
+                            _ => {}
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                } else {
+                    let admin = match admin { Some(a) if !a.is_empty() => a, _ => secret_line("admin token: ")? };
+                    hrm_core::sync::hub::join(&ctx, &url, &admin)?
+                };
+                hub_joined(&fresh)?;
+            }
+            HubCmd::StartOver => {
+                eprintln!("This removes every computer, phone and everything stored on {}. What each computer already has stays on it.", ctx.settings.hub_url);
+                hub_joined(&hrm_core::sync::hub::start_over(&ctx, &secret_line("admin token: ")?)?)?;
+                println!("join each other computer again: hrm hub invite");
             }
             HubCmd::Invite => {
-                let v = hrm_core::sync::hub::invite(&ctx)?;
-                println!("code     {}\ngood for ten minutes, for one computer: hrm hub join <url> --code {}", v["code"].as_str().unwrap_or(""), v["code"].as_str().unwrap_or(""));
+                let mut host = hrm_core::sync::door::Host::start(&ctx)?;
+                let v = host.status();
+                println!("code     {}\non the other computer: hrm hub join {} --code {}", v["code"].as_str().unwrap_or(""), ctx.settings.hub_url, v["code"].as_str().unwrap_or(""));
+                loop {
+                    let v = host.step(&ctx)?;
+                    match v["state"].as_str() {
+                        Some("waiting") => std::thread::sleep(std::time::Duration::from_secs(1)),
+                        Some("confirm") => {
+                            println!("{} ({}) wants to join. It should show   {}", v["computer"]["name"].as_str().unwrap_or(""), v["computer"]["os"].as_str().unwrap_or(""), words(&v));
+                            if ask_yes("Approve it?", false)? { host.approve(&ctx)?; println!("approved"); return Ok(0); }
+                            host.refuse(&ctx)?;
+                            println!("rejected; it gets nothing");
+                            return Ok(1);
+                        }
+                        _ => bail!("{}", v["error"].as_str().unwrap_or("the invitation is over")),
+                    }
+                }
             }
             HubCmd::Status { j } => {
                 let st = hrm_core::sync::hub::status(&ctx);
@@ -1311,6 +1344,21 @@ fn phone_of(ctx: &Ctx, id_or_name: &str) -> Result<serde_json::Value> {
         [] => bail!("no paired phone is called {id_or_name}"),
         _ => bail!("{id_or_name} names more than one phone; give its id"),
     }
+}
+
+/// The three words both computers show.
+fn words(v: &serde_json::Value) -> String { v["words"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect::<Vec<_>>().join(" ") }
+
+/// The first round on the hub this computer just joined, and the recovery key when it was made here.
+fn hub_joined(fresh: &hrm_core::Ctx) -> Result<()> {
+    let st = hrm_core::journal::round(fresh)?;
+    let n = st["hub"]["devices"].as_i64().unwrap_or(1);
+    println!("joined {} ({n} {})", fresh.settings.hub_url, if n == 1 { "computer" } else { "computers" });
+    if let Some(e) = st["error"].as_str() { println!("  {e}"); }
+    if st["hub"]["ring"] == true && st["hub"]["ring_shown"] == false {
+        println!("recovery key   {}\nKeep it in your password manager: you need it if you lose all your computers.", hrm_core::sync::hub::ring_show(fresh)?);
+    }
+    Ok(())
 }
 
 /// A yes or no typed at the console; Enter (or no console) takes the default.

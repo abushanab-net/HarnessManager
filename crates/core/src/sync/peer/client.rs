@@ -165,11 +165,11 @@ pub fn address_of(p: &Peer) -> Option<(String, u16)> {
     split.or_else(|| (p.port > 0).then(|| (a.trim_matches(['[', ']']).to_string(), p.port)))
 }
 
-/// Where a paired computer may answer, in the order tried: the hub's rendezvous addresses, mDNS, then the address
+/// Where a paired computer may answer, in the order tried: mDNS, then the address
 /// the owner or the pairing gave; each as `(host, port, path)`. The one it last answered at comes first: each that
 /// does not answer costs the connect timeout, in every tick.
-pub(super) fn candidates(ctx: &Ctx, p: &Peer) -> Vec<(String, u16, &'static str)> {
-    let mut v: Vec<(String, u16, &'static str)> = crate::sync::hub::rendezvous_pairs(ctx, &p.id).into_iter().map(|(h, port)| (h, port, "rendezvous")).collect();
+pub(super) fn candidates(p: &Peer) -> Vec<(String, u16, &'static str)> {
+    let mut v: Vec<(String, u16, &'static str)> = vec![];
     if let Some((ip, port)) = mdns::lookup(&p.id) { v.push((ip.to_string(), port, "mdns")); }
     if let Some((h, port)) = address_of(p) { v.push((h, port, "address")); }
     v.sort_by_key(|(h, port, _)| format!("{h}:{port}") != p.last_good);
@@ -179,7 +179,7 @@ pub(super) fn candidates(ctx: &Ctx, p: &Peer) -> Vec<(String, u16, &'static str)
 /// A paired computer greeted at the first place that answers: the client, its `hello` and how it was reached.
 fn reach(ctx: &Ctx, id: &identity::Identity, p: &Peer) -> Option<(Client, Value, &'static str)> {
     let mut why = String::new();
-    for (host, port, path) in candidates(ctx, p) {
+    for (host, port, path) in candidates(p) {
         match Client::connect(id, &p.cert_pem, &host, port).and_then(|c| c.json("/v1/hello")?.context("no answer").map(|h| (c, h))) {
             Ok((c, h)) => {
                 let at = format!("{host}:{port}");
@@ -198,6 +198,7 @@ fn reach(ctx: &Ctx, id: &identity::Identity, p: &Peer) -> Option<(Client, Value,
 /// that fetched it): the compressed bytes when their sha256 is the journal entry's. Without an entry (`sha`
 /// None) only the origin is asked, for its current copy.
 pub fn transcript_from_peers(ctx: &Ctx, origin: &str, harness: &str, profile: &str, session: &str, sha: Option<&str>) -> Option<Vec<u8>> {
+    if !super::direct(ctx) { return None; }
     let id = identity::load(ctx).ok()?;
     let peers = journal::peers(ctx).ok()?;
     // the origin first, then the rest
@@ -222,6 +223,7 @@ pub fn transcript_now(ctx: &Ctx, origin: &str, harness: &str, profile: &str, ses
 
 /// A paired computer, greeted.
 fn reach_device(ctx: &Ctx, device: &str) -> Result<Client> {
+    if !super::direct(ctx) { bail!("this computer does not use the direct connection"); }
     let id = identity::load(ctx)?;
     let p = journal::peers(ctx)?.into_iter().find(|p| p.id == device && !p.cert_pem.is_empty()).context("that computer is not paired over the direct connection")?;
     reach(ctx, &id, &p).map(|(c, _, _)| c).with_context(|| format!("{} does not answer", p.name))
@@ -252,6 +254,7 @@ impl journal::Source for Via<'_> {
 /// messages between the two settled, then whatever it holds of computers this one cannot reach (relay). Nothing here
 /// fails the caller: each is logged.
 pub fn pull_all(ctx: &Ctx) {
+    if !super::direct(ctx) { return; }
     let id = match identity::load(ctx) { Ok(i) => i, Err(e) => { crate::log::warn(&format!("computers: no identity: {e:#}")); return } };
     let peers = journal::peers(ctx).unwrap_or_default();
     let me = ctx.settings.device_id.as_str();

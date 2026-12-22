@@ -64,7 +64,7 @@ const PARTS = {
   '#settings': [['.set', 'gridTemplateColumns', '218px 934px'], ['.set', 'columnGap', '16px'], ['.set-find', 'height', '36px'], ['.set-nav a', 'height', '36px'], ['.set-nav a .n', 'fontSize', '12.5px'], ['.set-pane', 'padding', '6px 8px 10px'], ['.pane-head h2', 'fontSize', '18px'], ['.pane-head h2', 'fontWeight', '800'],
     ['.srow', 'minHeight', '58px'], ['.srow .what b', 'fontWeight', '700'], ['.srow .what p', 'fontSize', '12.5px'], ['.sw > i', 'width', '44px']],
   // Computers: a breadcrumb over the name; the computers as one table (a head line, a row a computer); the two ways to sync a row each, over the switches
-  '#computers': [['.crumb', 'fontSize', '13px'], ['.pctab', 'padding', '6px 8px 10px'], ['.pctab .thead', 'display', 'grid'], ['.pc', 'display', 'grid'], ['.pc', 'minHeight', '54px'], ['.pc-n', 'fontWeight', '700'], ['.ways', 'display', 'grid'], ['.way', 'minHeight', '68px'], ['.way', 'display', 'grid'], ['.way > svg', 'width', '18px'], ['.pane-head h2', 'fontSize', '18px'], ['.srow', 'minHeight', '58px'], ['.sw > i', 'width', '44px']],
+  '#computers': [['.crumb', 'fontSize', '13px'], ['.pctab', 'padding', '6px 8px 10px'], ['.pctab .thead', 'display', 'grid'], ['.pc', 'display', 'grid'], ['.pc', 'minHeight', '54px'], ['.pc-n', 'fontWeight', '700'], ['.ways', 'display', 'grid'], ['.way', 'minHeight', '68px'], ['.way', 'display', 'grid'], ['.way > svg', 'width', '18px'], ['.pane-head h2', 'fontSize', '18px']], // (its switches are measured in app.e2e.mjs, with a way to sync in use)
 };
 
 export async function designTests({ test, exec, nav, $, click, waitFor, assert, page, shot }) {
@@ -371,7 +371,7 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
       sessions: ['[data-act=tag-edit]', '[data-testid=pane]', '[data-testid=group]', '[data-testid=tool-seg]'], session: ['[data-testid=session-ask]', '[data-tour=modes]'], mcp: ['[data-testid=mcp-line]'],
       accounts: ['[data-testid=accounts-table] .lims', '[data-testid=accounts-table] .state', '[data-testid=accounts-table] .acts .btn', '[data-testid=accounts-table] [data-act=account-menu]', '[data-testid=legend]', '[data-testid=tool-filter]'],
       usage: ['[data-testid=by-project]', '[data-testid=by-account]', '[data-testid=models-panel]', '[data-testid=usage-ledger]'], projects: ['[data-testid=project-tiles]', '[data-testid=project-cards]'],
-      computers: ['[data-testid=phones]', '[data-key=setting-direct]', '[data-testid=pair-head]'], prompts: ['[data-testid=prompt-tabs]', '[data-testid=prompt-new]'], skills: ['[data-testid=skill-line]'], routing: ['[data-testid=router-state]'], apps: ['[data-testid=apps-installed]'] };
+      computers: ['[data-testid=phones]', '[data-testid=pair-head], [data-testid=add-head]'], prompts: ['[data-testid=prompt-tabs]', '[data-testid=prompt-new]'], skills: ['[data-testid=skill-line]'], routing: ['[data-testid=router-state]'], apps: ['[data-testid=apps-installed]'] };
     const stale = [], seen = new Set();
     for (const [hash] of PAGES) {
       await open(hash);

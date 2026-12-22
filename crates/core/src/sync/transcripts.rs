@@ -98,6 +98,11 @@ pub(crate) fn own_plain(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile
     Ok((src.bytes, src.ext, src.source_rel))
 }
 
+/// The place transcripts go to has none of them (any more): the next carry sends each again.
+pub(super) fn carry_again(ctx: &Ctx) -> Result<()> {
+    ctx.db.with(|c| { tables(c)?; c.execute("delete from transcripts_out where skipped is null", [])?; Ok(()) })
+}
+
 /// The carry with any destination: `put(key, file, bytes)` stores a compressed transcript, `remove(key, file)` drops
 /// one at the cap (`key` is the journal key, `file` the path under this computer's folder).
 #[allow(clippy::type_complexity)]

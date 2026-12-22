@@ -405,7 +405,7 @@ fn paired_directly_with_no_folder_a_transcript_is_asked_of_the_computer_it_ran_o
 }
 
 #[test]
-fn a_transcript_comes_from_a_connected_peer_before_the_folder() {
+fn computers_talk_directly_only_while_no_folder_is_in_use() {
     let t = tempfile::tempdir().unwrap();
     let shared = t.path().join("shared");
     std::fs::create_dir_all(&shared).unwrap();
@@ -432,8 +432,12 @@ fn a_transcript_comes_from_a_connected_peer_before_the_folder() {
     journal::round(&a.ctx).unwrap();
     journal::round(&b.ctx).unwrap();
     assert_eq!(count(&b.ctx, "select count(*) from transcripts"), 1);
-    // the folder's copy is gone (not synced yet): A answers over the direct connection with the same bytes
+    // the folder's copy is gone (not synced yet): while the folder is the way in use A is not asked, nor paired with
     std::fs::remove_dir_all(shared.join("devices").join(&a.ctx.settings.device_id).join("transcripts")).unwrap();
+    assert!(crate::transcripts::fetch(&b.ctx, &a.ctx.settings.device_id, "claude", "claude-main", "s1").is_err());
+    assert!(b.rt.pair_start(&b.ctx, None).unwrap_err().to_string().contains("shared folder"));
+    // the folder left, A answers over the direct connection with the same bytes
+    for c in [&mut a, &mut b] { c.ctx = Arc::new(journal::configure(&c.ctx.data, &c.ctx.home, &json!({"sync_mode": "off"})).unwrap()); }
     let fetched = crate::transcripts::fetch(&b.ctx, &a.ctx.settings.device_id, "claude", "claude-main", "s1").unwrap();
     assert_eq!(std::fs::read(&fetched.path).unwrap(), std::fs::read(&f).unwrap());
     // and B, holding the fetched copy, serves it to a third computer the same way
@@ -585,11 +589,11 @@ fn the_address_a_paired_computer_last_answered_at_is_tried_first() {
     pair(&a, &b);
     a.rt.tick(&a.ctx);
     let b_id = b.ctx.settings.device_id.clone();
-    // the hub names another place for B, and its places come before the address the owner gave
-    a.ctx.db.kv_set("hub:rendezvous", &json!({b_id.as_str(): {"addresses": ["127.0.0.1:1"]}}).to_string()).unwrap();
+    // mDNS names another place for B, and its place comes before the address the owner gave
+    super::mdns::found_for_test(&b_id, "127.0.0.1".parse().unwrap(), 1);
     let p = journal::peers(&a.ctx).unwrap().into_iter().find(|p| p.id == b_id).unwrap();
     assert_eq!(p.last_good, format!("127.0.0.1:{}", port(&b)));
-    let order: Vec<(String, u16)> = super::client::candidates(&a.ctx, &p).into_iter().map(|(h, port, _)| (h, port)).collect();
+    let order: Vec<(String, u16)> = super::client::candidates(&p).into_iter().map(|(h, port, _)| (h, port)).collect();
     assert_eq!(order, [("127.0.0.1".to_string(), port(&b)), ("127.0.0.1".to_string(), 1)]);
 }
 
