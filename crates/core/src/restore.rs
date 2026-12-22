@@ -35,6 +35,9 @@ impl Source {
     }
 }
 
+/// One limit reading, with the computer it was read on and the login it was read for where the source says them.
+struct Reading { profile: String, tier: String, used: f64, resets_at: Option<i64>, at: i64, device: Option<String>, account: Option<String> }
+
 /// Everything a source holds, keyed so that reading it twice (a journal and the backup of the same computer) keeps one.
 #[derive(Default)]
 struct History {
@@ -42,8 +45,7 @@ struct History {
     usage: HashMap<String, Value>,
     /// journal key -> (meta, device); the newest `last_active_at` wins.
     sessions: HashMap<String, (SessionMeta, String)>,
-    /// (profile, tier, used, resets_at, at)
-    quotas: Vec<(String, String, f64, Option<i64>, i64)>,
+    quotas: Vec<Reading>,
     /// "kind/key" -> tags
     tags: HashMap<String, Vec<String>>,
     peers: Vec<Value>,
@@ -143,7 +145,11 @@ fn read_zip(path: &Path, h: &mut History) -> Result<()> {
         h.session(&key, m, &device);
     })?;
     skipped += rows(&mut z, "history/quota_hist.jsonl", |row| {
-        h.quotas.push((row["profile"].as_str().unwrap_or("").into(), row["tier"].as_str().unwrap_or("").into(), row["used"].as_f64().unwrap_or(0.0), row["resets_at"].as_i64(), row["ts"].as_i64().unwrap_or(0)));
+        // one without a computer is that computer's own, from before readings said so; a backup of 1.27.0 or older
+        // names none at all, and whose each was is not known
+        let device = row.get("device").map(|d| d.as_str().unwrap_or(&me).to_string()).filter(|d| !d.is_empty());
+        h.quotas.push(Reading { profile: row["profile"].as_str().unwrap_or("").into(), tier: row["tier"].as_str().unwrap_or("").into(), used: row["used"].as_f64().unwrap_or(0.0),
+            resets_at: row["resets_at"].as_i64(), at: row["ts"].as_i64().unwrap_or(0), device, account: row["account"].as_str().map(String::from) });
     })?;
     skipped += rows(&mut z, "history/tags.jsonl", |row| {
         h.tags.entry(format!("{}/{}", row["kind"].as_str().unwrap_or(""), row["key"].as_str().unwrap_or(""))).or_default().push(row["tag"].as_str().unwrap_or("").into());
@@ -241,7 +247,8 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
                 match e.op.as_str() {
                     "usage" => { let mut d = e.data; d["device"] = json!(id); h.usage(d); }
                     "session" => { if let Ok(m) = serde_json::from_value::<SessionMeta>(e.data) { h.session(&e.key, m, &id); } }
-                    "quota" => { if let Some((p, t)) = e.key.split_once('/') { h.quotas.push((p.into(), t.into(), e.data["used"].as_f64().unwrap_or(0.0), e.data["resets_at"].as_i64(), e.data["at"].as_i64().unwrap_or(e.ts))); } }
+                    "quota" => { if let Some((p, t)) = e.key.split_once('/') { h.quotas.push(Reading { profile: p.into(), tier: t.into(), used: e.data["used"].as_f64().unwrap_or(0.0), resets_at: e.data["resets_at"].as_i64(),
+                        at: e.data["at"].as_i64().unwrap_or(e.ts), device: Some(id.clone()), account: e.data["account"].as_str().map(String::from) }); } }
                     "tag" => { h.tags.insert(e.key.clone(), e.data["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect()); }
                     "tombstone" => { if let Some(k) = e.key.strip_prefix("session/") { h.sessions.remove(k); } }
                     _ => {}
@@ -306,7 +313,7 @@ fn counts(ctx: &Ctx, h: &History, src: &Source) -> Value {
     for (_, d) in h.sessions.values() { per.entry(d.as_str()).or_default().1 += 1; }
     let computers: Vec<Value> = h.devices.iter().map(|(id, name)| { let c = per.get(id.as_str()).copied().unwrap_or_default(); json!({"id": id, "name": name, "requests": c.0, "sessions": c.1}) }).collect();
     let tokens: i64 = h.usage.values().map(|r| ["input", "output", "cache_read", "cache_write"].iter().map(|k| r[k].as_i64().unwrap_or(0)).sum::<i64>()).sum();
-    let mut accounts: Vec<&str> = h.quotas.iter().map(|q| q.0.as_str()).collect();
+    let mut accounts: Vec<&str> = h.quotas.iter().map(|q| q.profile.as_str()).collect();
     accounts.sort();
     accounts.dedup();
     let newest = h.usage.values().filter_map(|r| r["ts"].as_i64()).chain(h.sessions.values().map(|(m, _)| m.last_active_at)).max();
@@ -362,7 +369,8 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         if !crate::sync::peer::identity::has_key(&id) { bail!("this computer does not hold the signing key of {name}, so the other computers would not accept it as {name}: restore as a new computer instead"); }
         Some((id, name))
     } else { None };
-    h.quotas.sort_by_key(|q| q.4);
+    // of the same moment, one that says whose it is first: the other then adds nothing
+    h.quotas.sort_by_key(|q| (q.at, q.device.is_none(), q.account.is_none()));
     let mut n = [0usize; 6];
     // every row is read before the first is written: one that does not fit fails the restore with nothing changed
     let usage = std::mem::take(&mut h.usage).into_values().map(|r| {
@@ -371,7 +379,7 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
     }).collect::<Result<Vec<_>>>()?;
     in_batches(ctx, usage, |tx, (row, device, cost, rev)| { n[0] += upsert_usage(tx, &row, &device, cost, rev.as_deref())?; Ok(()) })?;
     in_batches(ctx, &h.sessions, |tx, (key, (m, device))| { n[1] += upsert_session(tx, key, m, device)?; Ok(()) })?;
-    in_batches(ctx, &h.quotas, |tx, (p, t, used, resets, at)| { if quota_point_in(tx, p, t, *used, *resets, *at, None, None)? { n[2] += 1; } Ok(()) })?;
+    in_batches(ctx, &h.quotas, |tx, q| { if quota_point_in(tx, &q.profile, &q.tier, q.used, q.resets_at, q.at, q.device.as_deref(), q.account.as_deref())? { n[2] += 1; } Ok(()) })?;
     in_batches(ctx, &h.tags, |tx, (kk, tags)| {
         let Some((kind, key)) = kk.split_once('/') else { return Ok(()) };
         if tx.prepare("select 1 from tags where kind=? and key=?")?.exists([kind, key])? { return Ok(()); }
@@ -432,7 +440,7 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         // this computer's own usage in short steps, as above; the last transaction takes what was added meanwhile
         while ctx.db.with(|c| Ok(c.execute("update usage set device=?1 where rowid in (select rowid from usage where device=?2 limit 500)", [&id, &me])?))? > 0 { std::thread::sleep(PAUSE); }
         ctx.db.with(|c| {
-            for t in ["usage", "sessions", "archived"] { c.execute(&format!("update {t} set device=?1 where device=?2"), [&id, &me])?; }
+            for t in ["usage", "sessions", "archived", "quota_hist"] { c.execute(&format!("update {t} set device=?1 where device=?2"), [&id, &me])?; }
             c.execute("delete from peers where device_id=?", [&id])?;
             c.execute("delete from kv where k in ('device:pubkey', 'journal:published_seq')", [])?;
             // the sequence starts again under the new incarnation, so the others see a continuation
@@ -652,6 +660,46 @@ mod tests {
         let r = run(&b, &src, false).unwrap();
         assert_eq!((r["sessions"].as_i64(), r["transcripts"].as_i64(), r["unreadable"].as_array().map(|u| u.len())), (Some(2), Some(1), Some(2)), "{r}");
         assert!(crate::archive::is_archived(&b, "work", "s1") && !crate::archive::is_archived(&b, "work", "s2"));
+    }
+
+    #[test]
+    fn a_limit_reading_keeps_its_computer_and_login_through_a_backup() {
+        let t = tempfile::tempdir().unwrap();
+        std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id()));
+        let a = Ctx::open_at(&t.path().join("A"), &t.path().join("home")).unwrap();
+        let me = a.settings.device_id.clone();
+        a.db.quota_point_of("work", "week", 10.0, None, 1_000, Some("me@here")).unwrap();
+        a.db.with(|c| {
+            quota_point_in(c, "work", "week", 20.0, None, 2_000, Some("far"), Some("me@there"))?;
+            // from before readings said which computer: this one's, as everywhere
+            quota_point_in(c, "work", "week", 30.0, None, 3_000, None, None)?;
+            Ok(())
+        }).unwrap();
+        let zip = crate::backup::dir(&a).join(crate::backup::create(&a, "Manual").unwrap().name);
+        let kept = |ctx: &Ctx| -> Vec<(i64, Option<String>, Option<String>)> {
+            ctx.db.with(|c| Ok(c.prepare("select ts, device, account from quota_hist order by ts")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)).unwrap()
+        };
+        let s = |v: &str| Some(v.to_string());
+        let b = Ctx::open_at(&t.path().join("B"), &t.path().join("home-b")).unwrap();
+        run(&b, &Source::Zip(zip.clone()), false).unwrap();
+        assert_eq!(kept(&b), [(1_000, s(&me), s("me@here")), (2_000, s("far"), s("me@there")), (3_000, s(&me), None)]);
+        // none of them is B's to publish
+        crate::journal::backfill(&b).unwrap();
+        assert_eq!(count(&b, "select count(*) from outbox where op = 'quota'"), 0);
+        // a backup of a version that did not write them says nothing of either
+        let old = t.path().join("old.zip");
+        zip_of(&old, &[("history/device.json", r#"{"id": "dev-a", "name": "A"}"#), ("history/quota_hist.jsonl", "{\"ts\": 1000, \"profile\": \"work\", \"tier\": \"week\", \"used\": 10.0, \"resets_at\": null}\n")]);
+        let c = Ctx::open_at(&t.path().join("C"), &t.path().join("home-c")).unwrap();
+        run(&c, &Source::Zip(old), false).unwrap();
+        assert_eq!(kept(&c), [(1_000, None, None)]);
+        // a computer that continues as A takes A's readings, and brings those it read under its own id
+        crate::sync::peer::identity::load(&a).unwrap();
+        let mut d = Ctx::open_at(&t.path().join("D"), &t.path().join("home-d")).unwrap();
+        d.settings.device_name = a.settings.device_name.clone();
+        d.db.quota_point("work", "week", 40.0, None, 4_000).unwrap();
+        run(&d, &Source::Zip(zip), true).unwrap();
+        assert_eq!(kept(&d).into_iter().map(|k| k.1).collect::<Vec<_>>(), [s(&me), s("far"), s(&me), s(&me)]);
+        let _ = crate::secrets::delete(&crate::sync::peer::identity::target(&me));
     }
 
     #[test]

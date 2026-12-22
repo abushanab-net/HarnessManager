@@ -293,7 +293,7 @@ fn history(ctx: &Ctx, z: &mut Zip, opts: zip::write::SimpleFileOptions) -> Resul
         for (name, sql) in [
             ("history/usage.jsonl", "select request_id, profile, harness, ts, model, project, session_id, input, output, cache_read, cache_write, ttft_ms, gen_ms, device, cost_usd, price_rev from usage"),
             ("history/sessions.jsonl", "select key, profile, harness, path, mtime, len, json, device from sessions"),
-            ("history/quota_hist.jsonl", "select ts, profile, tier, used, resets_at from quota_hist order by ts"),
+            ("history/quota_hist.jsonl", "select ts, profile, tier, used, resets_at, device, account from quota_hist order by ts"),
             ("history/tags.jsonl", "select kind, key, tag from tags order by rowid"),
             ("history/archived.jsonl", "select key, harness, profile, id, device, json, path, bytes, at from archived"),
         ] {
