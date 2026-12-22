@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessions that talk to each other: options for Harness Manager</title>
+<style>
+:root{
+  --bg:#fbfaf7; --fg:#22262b; --muted:#5d6670; --line:#e2ded6; --card:#ffffff;
+  --accent:#0f6e7a; --accent-soft:#e3f1f2; --warn:#8a5a00; --warn-soft:#fbf1dc;
+  --good:#2f6b3a; --good-soft:#e5f2e7; --bad:#8b2e2e; --bad-soft:#f7e4e4; --code:#f1eee8;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#16191c; --fg:#e4e6e8; --muted:#9aa3ab; --line:#2c3238; --card:#1d2125;
+    --accent:#5cc0cc; --accent-soft:#183236; --warn:#e2b45c; --warn-soft:#332a17;
+    --good:#7cc68a; --good-soft:#1b2e1f; --bad:#e08a8a; --bad-soft:#341d1d; --code:#24292e; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 "Segoe UI",system-ui,-apple-system,sans-serif}
+main{max-width:980px;margin:0 auto;padding:40px 24px 80px}
+h1{font-size:1.9rem;line-height:1.25;margin:0 0 6px}
+h2{font-size:1.35rem;margin:48px 0 12px;padding-top:12px;border-top:1px solid var(--line)}
+h3{font-size:1.1rem;margin:28px 0 8px}
+p,li{max-width:76ch}
+a{color:var(--accent)}
+small,.muted{color:var(--muted)}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font:0.88em ui-monospace,Consolas,monospace}
+.lede{font-size:1.08rem;color:var(--muted);margin-top:0}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 22px;margin:18px 0}
+.summary{border-left:5px solid var(--accent)}
+.note{background:var(--warn-soft);border-color:transparent}
+.rec{background:var(--good-soft);border-color:transparent}
+.toc{columns:2;column-gap:32px;padding-left:20px}
+.toc li{break-inside:avoid}
+.opt{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 22px 18px;margin:22px 0}
+.opt h3{margin-top:16px}
+.tag{display:inline-block;font-size:.78rem;font-weight:600;padding:1px 8px;border-radius:99px;margin-right:4px;vertical-align:middle}
+.s{background:var(--good-soft);color:var(--good)} .m{background:var(--warn-soft);color:var(--warn)} .l{background:var(--bad-soft);color:var(--bad)}
+.t{background:var(--accent-soft);color:var(--accent)}
+dl.facts{display:grid;grid-template-columns:150px 1fr;gap:6px 16px;margin:12px 0}
+dl.facts dt{font-weight:600;color:var(--muted)}
+dl.facts dd{margin:0}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:14px 0 6px;font-size:.9rem}
+.flow .n{border:1px solid var(--accent);background:var(--accent-soft);border-radius:8px;padding:6px 10px;text-align:center;line-height:1.3}
+.flow .n.hm{border-color:var(--good);background:var(--good-soft)}
+.flow .n.tool{border-color:var(--line);background:var(--card)}
+.flow .a{color:var(--muted);font-size:.85rem;white-space:nowrap}
+.flow .a::after{content:" \2192"}
+table{border-collapse:collapse;width:100%;font-size:.88rem;margin:14px 0}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{background:var(--code)}
+td.y{color:var(--good);font-weight:600} td.n{color:var(--bad)} td.p{color:var(--warn)}
+.wide{overflow-x:auto}
+.cite{font-size:.82rem}
+.uv{font-size:.75rem;font-weight:700;color:var(--warn);border:1px solid var(--warn);border-radius:4px;padding:0 4px;margin-left:3px}
+blockquote{margin:12px 0;padding:8px 16px;border-left:3px solid var(--line);color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+
+<h1>Sessions that talk to each other</h1>
+<p class="lede">Options for letting Harness Manager sessions know about each other, pass messages, and let you step in, across Claude Code and Codex, on one computer and between computers. Research done on 12 December 2026. Nothing in the code was changed.</p>
+
+<div class="box summary">
+<h3 style="margin-top:4px">Summary</h3>
+<ul>
+<li><b>The tools grew the pipes you need this year.</b> Claude Code now has <a href="https://code.claude.com/docs/en/cross-session-messaging">cross-session messaging</a>: every session has its own inbox (a named pipe on Windows), and a message to an idle session starts a new turn. Codex has <code>codex queue</code> and an app-server with <a href="https://learn.chatgpt.com/docs/app-server"><code>turn/steer</code></a> to add input to a running turn. Hooks in both tools can add text to the model's context.</li>
+<li><b>What is missing is the glue.</b> Nothing ties a Claude session on account A to a Codex session on account B, or to a session on your other computer. Harness Manager (HM) already knows those ties: it groups sessions into families, owns their terminals, runs a hook in every Claude run, and syncs computers. It is the natural place to be the post office.</li>
+<li><b>Codex Cloud does not do what you thought.</b> Its docs show isolated tasks with no way to find or message each other. Inside one Codex session, sub-agents can message each other, and an "Agent Message Board" for messages between independent sessions exists in Codex's source but is unfinished and off. Claude Code is the one with a shipped feature like the one you described.</li>
+<li><b>Recommendation, in three steps.</b> (1) A <b>family status digest</b> plus one <b>"Tell" action</b> (<code>hrm tell</code> and a box on each row) that delivers by the best route each tool offers: the Claude inbox, a Codex hook or queue, or typing into an HM terminal. (2) An <b>HM mailbox exposed as an MCP server</b>, so sessions can read their family's status and message each other through HM, whatever the tool and account. (3) <b>Delivery between computers</b> over the direct connection and the hub, sealed with the ring key. Leave router injection, A2A and fully headless workers for later.</li>
+</ul>
+</div>
+
+<h2>Contents</h2>
+<ol class="toc">
+<li><a href="#problem">The problem</a></li>
+<li><a href="#hm">What HM already has</a></li>
+<li><a href="#tools">What each tool lets in from outside</a></li>
+<li><a href="#cloud">Codex Cloud: does it do this?</a></li>
+<li><a href="#others">How similar products do it</a></li>
+<li><a href="#options">The options (15)</a></li>
+<li><a href="#codex">Second opinion from Codex</a></li>
+<li><a href="#compare">Comparison table</a></li>
+<li><a href="#recommend">Recommendation</a></li>
+<li><a href="#unverified">What could not be verified</a></li>
+</ol>
+
+<h2 id="problem">1. The problem</h2>
+<p>One job is often spread over several sessions. A main Claude Code session starts others, sometimes on other accounts, sometimes in Codex, sometimes on another computer. Today:</p>
+<ul>
+<li>The main session does not know what the others are doing, or how far they are.</li>
+<li>You cannot easily tell a running sub-session to do something differently.</li>
+<li>You cannot easily ask the main session to re-brief another session.</li>
+</ul>
+<p>So there are three separate needs. They are worth keeping apart, because each has a different cheapest answer:</p>
+<ol>
+<li><b>Awareness</b>: who is in this job, what is each doing, are they stuck or done.</li>
+<li><b>Messaging</b>: one session (or you) puts text in front of another session.</li>
+<li><b>Intervention</b>: you redirect or stop a session, either directly or through the main session.</li>
+</ol>
+
+<h2 id="hm">2. What HM already has</h2>
+<p>Most of the building blocks exist. Each option below names which of these it reuses.</p>
+<table>
+<tr><th>Building block</th><th>Where</th><th>What it gives us</th></tr>
+<tr><td><b>Launch hooks</b></td><td><code>crates/core/src/hooks.rs</code> (<code>settings_args</code>, <code>start_run</code>, <code>handle</code>, <code>answer_guarded</code>)</td><td>Every Claude Code run HM starts gets <code>--settings &lt;data&gt;/claude-hooks.json</code>. <code>hrm hook</code> runs on UserPromptSubmit, PermissionRequest, Notification, PostToolUse, Stop, SessionEnd and PreToolUse(AskUserQuestion). It records working / waiting / done in <code>run_state</code>, and holds permission requests and questions so the app can answer them. It prints nothing for other events today. Codex is mapped but not started with hooks yet.</td></tr>
+<tr><td><b>Owned terminals</b></td><td><code>crates/core/src/terminal.rs</code>, <code>terminal/windows.rs</code>, <code>terminal/control.rs</code></td><td>On Windows, <code>hrm run</code> hosts the tool in a pseudo console and listens on an encrypted local socket. <code>hrm reply &lt;run&gt; &lt;text&gt;</code> types one line and presses Enter; <code>hrm stop</code> sends Ctrl+C. Works for any tool HM started in its own terminal. Refuses control characters and empty lines, and answers "busy" if a write is in progress.</td></tr>
+<tr><td><b>Session families</b></td><td><code>crates/core/src/links.rs</code> (<code>Graph</code>, <code>below</code>, <code>children</code>), <code>service.rs::family_graph</code></td><td>Each session's parent: from the tool's own logs (sub-agent, fork), from HM's forks, from <code>run_state.parent_run</code> (an <code>hrm run</code> started inside another), from processes seen under another session, and from your own links. This is the "who is in this job" list.</td></tr>
+<tr><td><b>Transcripts and handoff</b></td><td><code>crates/core/src/transcripts.rs</code> (<code>resume_as</code>, <code>handoff</code>, <code>markdown</code>, <code>resume_here</code>), <code>watch.rs</code>, <code>index.rs</code></td><td>HM reads every tool's transcript live (within about a second). <code>handoff</code> writes a session out as Markdown and starts the other tool told to read it and carry on.</td></tr>
+<tr><td><b>Router</b></td><td><code>crates/router</code></td><td>A local HTTP proxy for API-key and routed accounts. It already rewrites requests (<code>convert::scrub</code> changes the intro line). Subscription logins never pass through it.</td></tr>
+<tr><td><b>Sync</b></td><td><code>crates/core/src/sync/</code> (folder, <code>peer/</code>, <code>hub.rs</code>), <code>journal.rs</code></td><td>Three ways between computers: a shared folder (plain), a direct mutual-TLS connection between paired computers (mDNS or an address, with relaying), and a hub that stores what it cannot read (ring key). Presence already says "running on &lt;computer&gt;". <code>hub::watch</code> keeps an events socket open.</td></tr>
+<tr><td><b>Companion (phone)</b></td><td><code>crates/core/src/companion/</code> (<code>mailbox.rs::pass</code>, <code>actions.rs::act</code>)</td><td>A sealed per-device mailbox on the hub, with leases, receipts, deduplication by action id, grants and expiry. Reply and Stop from a phone are explicitly refused for now ("WP-M8"). This is a ready pattern for addressed, sealed, once-only delivery.</td></tr>
+<tr><td><b>Agent hint</b></td><td><code>items.rs</code> (<code>HINT_BODY</code>, <code>agent_hint</code> setting)</td><td>An optional block in every account's prompt file that teaches agents to use <code>hrm list</code>. It can teach a new command just as easily.</td></tr>
+<tr><td><b>MCP distribution</b></td><td><code>items.rs::add_mcp</code>, <code>sync</code></td><td>HM writes one MCP server into every tool's own format. An HM-provided MCP server would reach every account with no new plumbing.</td></tr>
+</table>
+
+<h2 id="tools">3. What each tool lets in from outside</h2>
+
+<h3>Claude Code</h3>
+<ul>
+<li><b>Cross-session messaging (shipped, on by default).</b> v2.1.224+ (v2.1.234+ on native Windows). Claude uses <code>ListAgents</code> and <code>SendMessage</code>. "When the receiving session is idle, Claude Code starts a new turn with the message"; a busy session reads it between tool calls. On one computer it travels over a per-session socket, a named pipe on Windows, never through Anthropic. Across computers it goes through Anthropic and needs Remote Control and a claude.ai login, so not API keys. <span class="cite">(<a href="https://code.claude.com/docs/en/cross-session-messaging">docs</a>)</span></li>
+<li><b>The inbox is open to scripts.</b> Claude Code exports the inbox path to hooks and Bash as <code>CLAUDE_CODE_MESSAGING_SOCKET</code> and a token as <code>CLAUDE_CODE_MESSAGING_TOKEN</code>, before any hook runs, SessionStart included. On Windows a connection must start with <code>{"type":"auth","token":"…"}</code>. The docs name "a script or hook posting into a session" as a use. Only the auth line is documented, not the message format that follows it. <span class="uv">unverified</span> <span class="cite">(<a href="https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket">docs</a>)</span></li>
+<li><b>Inbound policy.</b> <code>crossSessionInbound</code> is <code>accept</code>, <code>hold</code> or <code>refuse</code>. Without a value, a session that bypasses permissions (as HM's do, with <code>--dangerously-skip-permissions</code>) <i>holds</i> messages from sessions that do not, for your approval. A message can never approve a permission, and slash commands in it do not run. Up to 50 queued messages; loops are throttled. <span class="cite">(<a href="https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages">docs</a>)</span></li>
+<li><b>Idle notice.</b> One session can ask to be told once when another local session next goes idle or exits (<code>notify_when_idle</code>, v2.1.236+). <span class="cite">(<a href="https://code.claude.com/docs/en/cross-session-messaging#get-a-notice-when-another-session-goes-idle">docs</a>)</span></li>
+<li><b>Hooks.</b> <code>additionalContext</code> adds text next to the prompt (UserPromptSubmit), next to a tool result (PreToolUse, PostToolUse, PostToolBatch), or at the end of a turn (Stop). A Stop hook with <code>{"decision":"block","reason":…}</code> or exit code 2 makes Claude keep going. <code>asyncRewake</code> runs a hook in the background and wakes an idle session when it exits with code 2. <span class="cite">(<a href="https://code.claude.com/docs/en/hooks">hooks</a>)</span></li>
+<li><b>Channels (research preview).</b> An MCP server declares <code>claude/channel</code> and pushes <code>notifications/claude/channel</code> into the session. Custom channels need <code>--dangerously-load-development-channels</code>, which asks for confirmation in the terminal and is ignored with <code>-p</code> or the SDK. Team and Enterprise must turn channels on. <span class="cite">(<a href="https://code.claude.com/docs/en/channels-reference">channels reference</a>)</span></li>
+<li><b>Headless and SDK.</b> <code>claude -p --input-format stream-json</code> keeps stdin open for more messages. The Agent SDK adds <code>interrupt()</code> and a message <code>priority</code>: <code>next</code> (after the current tool calls), <code>later</code>, or <code>now</code> (read at once). <span class="cite">(<a href="https://code.claude.com/docs/en/cli-reference">CLI</a>, <a href="https://code.claude.com/docs/en/agent-sdk/typescript">SDK</a>, <a href="https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode">streaming</a>)</span></li>
+<li><b>Agent teams (experimental).</b> A lead and teammates with a shared task list and a JSON inbox per agent; you can talk to any teammate. One computer, one team per session, interactive only. <span class="cite">(<a href="https://code.claude.com/docs/en/agent-teams">docs</a>)</span></li>
+<li><b>Remote Control.</b> Continue a local session from claude.ai/code or the phone, answer its prompts. Subscription only. HM already offers it per account. <span class="cite">(<a href="https://code.claude.com/docs/en/remote-control">docs</a>)</span></li>
+<li><b>Mods</b> (v2.1.287+): in-process plugins whose background job can call <code>$.prompt.submit()</code>, which waits until the session is idle and starts a turn. <span class="cite">(<a href="https://code.claude.com/docs/en/plugins/mods/api">docs</a>)</span></li>
+</ul>
+
+<h3>Codex CLI (0.175 here)</h3>
+<ul>
+<li><b>App-server</b> (experimental): JSON-RPC over stdio, WebSocket or Unix socket, with token auth for WebSocket. <code>turn/start</code>, <code>turn/steer</code> (adds input to the active turn, needs <code>expectedTurnId</code>), <code>turn/interrupt</code>, <code>thread/inject_items</code> (adds to history without a turn), plus a stream of events. The TUI, <code>exec</code>, <code>agents</code> and <code>queue</code> can attach to an existing server with <code>--remote</code>. Whether two clients can steer one thread at the same time is not stated. <span class="uv">unverified</span> <span class="cite">(<a href="https://learn.chatgpt.com/docs/app-server">docs</a>; local <code>--help</code>)</span></li>
+<li><b><code>codex queue --thread &lt;id|name&gt; --message &lt;text&gt; [--resume]</code></b>: "Queue a message for an existing session." Confirmed in local help; not found in the online docs. Whether a TUI that is running sees the message right away is unknown. <span class="uv">unverified</span></li>
+<li><b>Hooks</b> (on by default, in <code>hooks.json</code> or <code>[hooks]</code>): SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Stop, SubagentStart/Stop, Pre/PostModelRequest and more. <code>additionalContext</code> on SessionStart, UserPromptSubmit, SubagentStart, PreToolUse and PostToolUse. A Stop hook with <code>decision:block</code> makes Codex go on, with the reason as the next prompt. No equivalent of <code>asyncRewake</code> was found. <span class="cite">(<a href="https://learn.chatgpt.com/docs/hooks.md">docs</a>)</span></li>
+<li><b><code>notify</code></b>: a program run with JSON at <code>agent-turn-complete</code>. <span class="cite">(<a href="https://learn.chatgpt.com/docs/config-file/config-advanced">docs</a>)</span></li>
+<li><b>Sub-agents</b> inside one session: tools to spawn, send input, send a message, list and interrupt agents. <span class="cite">(<a href="https://learn.chatgpt.com/docs/agent-configuration/subagents.md">docs</a>, <a href="https://github.com/openai/codex/blob/main/codex-rs/prompts/src/model_messages/multi_agent.rs">source</a>)</span></li>
+<li><b><code>codex mcp-server</code> has been removed</b>, so the old <code>codex</code> / <code>codex-reply</code> MCP tools are gone; the docs point to the app-server. <span class="cite">(<a href="https://learn.chatgpt.com/docs/mcp-server.md">docs</a>)</span></li>
+<li><b>MCP client</b>: stdio and streamable HTTP servers in <code>config.toml</code>. <span class="cite">(<a href="https://developers.openai.com/codex/mcp">docs</a>)</span></li>
+</ul>
+
+<h3>OpenCode, Pi and others</h3>
+<ul>
+<li><b>OpenCode 2.0</b>: <code>opencode serve</code> with an HTTP API marked experimental. <code>POST /api/session/{id}/prompt</code> takes <code>delivery: steer|queue</code>, and there are <code>/synthetic</code>, <code>/interrupt</code>, an inbox and an event stream. <span class="cite">(<a href="https://opencode.ai/docs/openapi.json">OpenAPI</a>, <a href="https://opencode.ai/docs/cli/web">server</a>)</span></li>
+<li><b>Pi</b>: <code>pi --mode rpc</code>, JSON lines over stdin/stdout. <code>steer</code>, <code>follow_up</code> and <code>abort</code> appear only in npm copies of its docs. <span class="cite">(<a href="https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/rpc.md">rpc.md</a>, <a href="https://unpkg.com/@earendil-works/pi-coding-agent@0.83.0/docs/rpc.md">npm copy</a>)</span></li>
+<li><b>Gemini CLI</b>: <code>--acp</code> (Agent Client Protocol over stdio). <span class="cite">(<a href="https://geminicli.com/docs/cli/acp-mode/">docs</a>)</span> Antigravity was not checked.</li>
+</ul>
+
+<h2 id="cloud">4. Codex Cloud: does it do this?</h2>
+<div class="box note">
+<p><b>Not according to its docs.</b> Each Codex Cloud task runs in its own workspace. You start tasks from the web, Slack or GitHub, inspect them and ask for follow-ups. The <a href="https://learn.chatgpt.com/docs/cloud.md">Cloud page</a> says nothing about tasks finding or messaging each other. <a href="https://learn.chatgpt.com/docs/remote-connections.md">Remote connections</a> let your phone or desktop control a host and hand a named chat to another host, but a chat cannot be handed to a cloud environment.</p>
+<p>What probably explains the impression:</p>
+<ul>
+<li><b>Inside one Codex session</b>, sub-agents can list each other and send messages (<code>list_agents</code>, <code>send_message</code>, <code>followup_task</code>).</li>
+<li><b><code>codex agents</code></b> opens a "command center to browse and switch sessions" on a shared app-server. That is for a person, not for sessions talking to each other.</li>
+<li><b>An "Agent Message Board"</b> is in Codex's source: a shared, SQLite-backed board that any session holding the same connection can use, with an MCP adapter that puts notices into threads through <code>thread/inject_items</code>. Its flags are marked "under development" and are off. <span class="cite">(<a href="https://raw.githubusercontent.com/openai/codex/main/codex-rs/ext/agent-message-board/README.md">README</a>, <a href="https://raw.githubusercontent.com/openai/codex/main/codex-rs/message-board-mcp/README.md">MCP adapter</a>)</span> So OpenAI is building this, but it has not shipped.</li>
+</ul>
+<p>The feature that matches your description and has shipped is Claude Code's cross-session messaging (section 3).</p>
+</div>
+
+<h2 id="others">5. How similar products do it</h2>
+<table>
+<tr><th>Product</th><th>How sessions talk</th><th>How a human steps in</th><th>How work is routed</th></tr>
+<tr><td><a href="https://www.conductor.build/docs/api">Conductor</a></td><td>Mostly they do not: one git worktree per workspace. A REST API, CLI and MCP let one agent create workspaces, send messages and read status (idle / working / errored).</td><td>Review of diff and PR; messages through the API.</td><td>Human or a planner agent splits work; one branch per workspace.</td></tr>
+<tr><td><a href="https://github.com/smtg-ai/claude-squad">Claude Squad</a></td><td>None. tmux session and worktree per agent.</td><td>Attach to the tmux pane and type; pause and resume.</td><td>Human.</td></tr>
+<tr><td><a href="https://www.vibekanban.com/docs/integrations/vibe-kanban-mcp-server">Vibe Kanban</a> (sunsetting)</td><td>A local MCP server: create and assign issues, start a workspace, send a prompt to a session. Agents inside can start others.</td><td>Inline review comments sent back to the agent.</td><td>Kanban issues.</td></tr>
+<tr><td><a href="https://ampcode.com/docs/orbs/agent-to-agent">Amp</a></td><td>Sub-agents return a summary and cannot talk to each other. Separately, one agent can start other threads, send instructions and gather results. Threads reference each other by URL.</td><td>A message sent mid-run steers after the current step; Ctrl+Enter queues; Esc twice interrupts. Steer a CLI thread from web or phone.</td><td>Keep tightly coupled work in one thread; split only independent work.</td></tr>
+<tr><td><a href="https://docs.grok.com/build/agents-window/cloud-agent">Cursor cloud agents</a> (now "Grok Build")</td><td>No agent-to-agent channel; hand-off by branch.</td><td>Teammates add context "without interrupting it" from Slack, Linear and others; take over the agent's desktop.</td><td>API or human.</td></tr>
+<tr><td><a href="https://github.com/Dicklesworthstone/mcp_agent_mail">MCP Agent Mail</a></td><td>An MCP server: named agents, inboxes, threads, acknowledgements, stored as Markdown in git with search. Advisory file "leases", with an optional pre-commit guard.</td><td>A "HumanOverseer" sends high-priority messages from a web UI that tell agents to pause and handle it.</td><td>Agents coordinate themselves through mail and leases.</td></tr>
+<tr><td><a href="https://code.claude.com/docs/en/agent-teams">Claude Code agent teams</a></td><td>Per-agent JSON inbox files, shared task list with dependencies and locked claims.</td><td>Select any teammate and type.</td><td>Lead assigns, or teammates claim unblocked tasks.</td></tr>
+<tr><td><a href="https://openai.github.io/openai-agents-python/handoffs/">OpenAI Agents SDK</a></td><td>In one process: a handoff is a tool (<code>transfer_to_x</code>) the model calls; the next agent sees the history, optionally filtered.</td><td>Code you write.</td><td>The model picks by description.</td></tr>
+<tr><td><a href="https://a2a-protocol.org/latest/specification/">Google A2A</a> (Linux Foundation, AAIF)</td><td>HTTP JSON-RPC, gRPC or REST between agents; Agent Cards for discovery; tasks with states including INPUT_REQUIRED; streaming and webhooks.</td><td>A client answers INPUT_REQUIRED.</td><td>Matching skills in Agent Cards. "MCP is vertical, A2A is horizontal" (<a href="https://a2a-protocol.org/latest/topics/a2a-and-mcp/">A2A and MCP</a>).</td></tr>
+<tr><td><a href="https://blog.github.com/ai-and-ml/github-copilot/how-to-orchestrate-agents-using-mission-control/">GitHub Agent HQ</a></td><td>None; parallel draft PRs from Copilot, Claude and Codex.</td><td>Stop an agent mid-task and give refined instructions.</td><td>Sequential when dependent, parallel when in separate modules.</td></tr>
+<tr><td><a href="https://github.com/Jedward23/Tmux-Orchestrator">Tmux-Orchestrator</a></td><td>A script types into other tmux windows (send-keys). Orchestrator, then managers, then engineers.</td><td>Type into any window.</td><td>Hierarchy and a written spec; commit every 30 minutes.</td></tr>
+<tr><td><a href="https://github.com/ruvnet/claude-flow">Ruflo (claude-flow)</a></td><td>An MCP server with swarm topologies and shared memory; cross-computer "federation" over mTLS.</td><td>Approval modes.</td><td>A "queen" agent.</td></tr>
+</table>
+<p><b>What recurs.</b> Most products isolate sessions (worktree, container, VM) and do not let them talk at all; the branch and the PR are where work meets. The ones that do let them talk use one of four shapes: a <b>supervisor</b> that starts workers and gathers their summaries; a <b>mailbox</b> with threads and acknowledgements, often with file leases; a <b>shared task board</b> with claims and dependencies; or a <b>control API / MCP server</b> that agents themselves can call to start, message and check sessions. Typing into terminals appears only on one computer.</p>
+<p><b>Human steering</b> comes in a few forms everywhere: steer after the current step, queue until done, interrupt, attach to the terminal, a high-priority overseer message, and review at the end. <b>Routing criteria</b> repeat too: split work only when it is independent (separate files or modules), give each session its own files or branch, gate on dependencies, match by described capability, and sometimes run the same task twice and pick the better result.</p>
+
+<h2 id="options">6. The options</h2>
+<p>From cheapest to most ambitious. Effort: <span class="tag s">small</span> about a week or less, <span class="tag m">medium</span> a few weeks, <span class="tag l">large</span> more. "Wakes idle" means a message can start work in a session that is waiting at its prompt.</p>
+
+<!-- 1 -->
+<div class="opt" id="o1">
+<h3>1. Family status digest <span class="tag s">small</span> <span class="tag t">awareness</span></h3>
+<p>HM already reads every transcript live and knows each session's family and state. It can write a short digest for a family: each member, its tool, account and computer, working / waiting / done, its last prompt, its last answer in one line, files changed, and how long since it last moved. The main session gets it on request (<code>hrm family &lt;session&gt; --json</code>, and later an MCP tool), and you see it on the family's page.</p>
+<div class="flow"><span class="n tool">Sub-sessions<br><small>transcripts, hooks</small></span><span class="a">read live</span><span class="n hm">HM index + links + run_state</span><span class="a">digest</span><span class="n tool">Main session<br><small>runs hrm family</small></span><span class="a">and</span><span class="n">You<br><small>family page</small></span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Every tool HM indexes (Claude Code, Codex, OpenCode, Pi, Antigravity read-only).</dd>
+<dt>Reach</dt><dd>Same computer now; other computers through synced sessions and presence (carried transcripts for detail).</dd>
+<dt>HM reuses</dt><dd><code>service::family_graph</code>, <code>links::Graph::below</code>, <code>hooks</code> run states, <code>watch.rs</code>, <code>service::transcript</code>, the agent hint.</dd>
+<dt>Risks</dt><dd>Read-only, so low. "How far along" cannot be known from activity alone. Codex suggests letting workers report milestones explicitly (option 6 gives them a tool for it).</dd>
+<dt>You intervene</dt><dd>Not by itself. It tells you and the main session where to intervene.</dd>
+</dl>
+</div>
+
+<!-- 2 -->
+<div class="opt" id="o2">
+<h3>2. Use Claude Code's own cross-session messaging <span class="tag s">small</span> <span class="tag t">messaging</span></h3>
+<p>Claude sessions on this computer can already find each other (<code>ListAgents</code>) and message each other (<code>SendMessage</code>). HM's part is to make it work well for its sessions: put <code>crossSessionInbound: "accept"</code> in the <code>--settings</code> file HM already passes (otherwise a bypass-permission session holds messages from non-bypass senders), name each session after its HM row so the names are clear, and show messages that arrive in the reading view.</p>
+<div class="flow"><span class="n tool">Claude session A<br><small>SendMessage</small></span><span class="a">per-session named pipe</span><span class="n tool">Claude session B<br><small>new turn if idle</small></span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Claude Code only.</dd>
+<dt>Reach</dt><dd>Same computer. Across computers only through Anthropic with Remote Control and a claude.ai login on both ends (not API keys or routed accounts).</dd>
+<dt>HM reuses</dt><dd><code>hooks::settings_args</code> (the settings file), session naming (<code>hrm rename</code>).</dd>
+<dt>Risks</dt><dd>Whether sessions with <i>different</i> <code>CLAUDE_CONFIG_DIR</code>s (HM's accounts) can see each other is not documented <span class="uv">unverified</span>. Test it first: start two HM accounts and run <code>/list-agents</code>. Messages cost tokens; slow loops between two sessions can run for a long time.</dd>
+<dt>You intervene</dt><dd>Type in the main session: "tell @api-worker to stop touching the schema". Claude writes and sends the message.</dd>
+</dl>
+</div>
+
+<!-- 3 -->
+<div class="opt" id="o3">
+<h3>3. HM posts into a Claude session's inbox <span class="tag s">small</span> <span class="tag t">messaging</span> <span class="tag t">intervention</span></h3>
+<p>Claude Code exports its inbox path and token to hooks before SessionStart. <code>hrm hook</code> already runs in every HM Claude session, so it can record <code>CLAUDE_CODE_MESSAGING_SOCKET</code> and <code>CLAUDE_CODE_MESSAGING_TOKEN</code> in the run's <code>run_state</code> row. HM then has a reliable address for every Claude session it started, whichever account. A message from you, from HM's UI or from another tool's session is written to that pipe. If the session is idle it starts a turn; if it is busy Claude reads it between tool calls. This is much safer than typing into the terminal.</p>
+<div class="flow"><span class="n">You / any session<br><small>hrm tell</small></span><span class="a"></span><span class="n hm">HM looks up run_state<br><small>inbox path + token</small></span><span class="a">auth line, then message</span><span class="n tool">Claude session<br><small>any account</small></span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Claude Code (v2.1.234+ on Windows).</dd>
+<dt>Reach</dt><dd>Same computer. Across computers when combined with option 12.</dd>
+<dt>HM reuses</dt><dd><code>hooks::handle</code> (SessionStart, already the hook entry point), <code>run_state</code>, <code>terminal::reply</code>'s UI box and "pending until the transcript has it" logic.</dd>
+<dt>Risks</dt><dd>The message format after the auth line is not documented <span class="uv">unverified</span>; it has to be found by testing and could change in a Claude Code update. The token is a secret: keep it in <code>hm.db</code> only, never in sync or backups. HM's post is verified as an "own-child" message only because it carries the token, which is the documented check on Windows, but HM is not literally a child process; Anthropic could tighten this. The message is marked as coming "from another session", not from you, so it cannot approve anything (which is good).</dd>
+<dt>You intervene</dt><dd>The reply box under a running session sends through the inbox instead of the keyboard, so it works while Claude is busy and does not collide with what is on screen.</dd>
+</dl>
+</div>
+
+<!-- 4 -->
+<div class="opt" id="o4">
+<h3>4. Hooks deliver pending messages at each turn and tool call <span class="tag m">medium</span> <span class="tag t">messaging</span></h3>
+<p>HM keeps a queue of messages per session. <code>hrm hook</code> already runs on UserPromptSubmit, PostToolUse and Stop. When a message is waiting, it prints it as <code>additionalContext</code> (next to the tool result, so it lands mid-turn), and on Stop it returns <code>decision: "block"</code> with the message as the reason, so the session carries on with it instead of stopping. For an idle Claude session, an <code>asyncRewake</code> hook started at SessionStart can wait on HM and exit with code 2 when a message arrives, which wakes the session.</p>
+<div class="flow"><span class="n">Sender</span><span class="a">queue</span><span class="n hm">HM queue (hm.db)</span><span class="a">next PostToolUse / Stop</span><span class="n tool">hrm hook prints additionalContext / block</span><span class="a"></span><span class="n tool">Model sees it</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Claude Code and Codex: both have these hooks and <code>additionalContext</code>. Codex has no <code>asyncRewake</code>, so an idle Codex session needs option 5 or 7 to wake.</dd>
+<dt>Reach</dt><dd>Same computer; across computers through option 12 (the hook reads a local queue that sync fills).</dd>
+<dt>HM reuses</dt><dd>Almost all of <code>hooks.rs</code>: the events, <code>HRM_RUN</code>, <code>run_state</code>, the polling pattern of <code>run_ask</code>. For Codex, HM must start Codex with hooks (the README says this is not done yet). Doing it without writing the account's <code>config.toml</code>, as HM does for Claude, needs a per-launch way to pass hooks <span class="uv">unverified</span>.</dd>
+<dt>Risks</dt><dd>Delivery only happens when a hook fires; a session thinking for a long time without tools gets it late. Blocking Stop too often can trap a session in a loop. Hook output formats are versioned by each vendor.</dd>
+<dt>You intervene</dt><dd>Your message arrives at the next tool call, without stopping the work, like Amp's "steer after the current step".</dd>
+</dl>
+</div>
+
+<!-- 5 -->
+<div class="opt" id="o5">
+<h3>5. HM types into sessions it owns <span class="tag s">small</span> <span class="tag t">intervention</span> <span class="tag t">exists</span></h3>
+<p>This is already built: <code>hrm reply</code> and <code>hrm stop</code>, and the reply box in the app. What is missing is to make it addressable by family and usable by agents: <code>hrm tell &lt;session&gt;</code> can fall back to it, and the agent hint can explain it.</p>
+<div class="flow"><span class="n">You / main session<br><small>hrm reply</small></span><span class="a">encrypted local socket</span><span class="n hm">hrm run (pseudo console)</span><span class="a">keystrokes + Enter</span><span class="n tool">Any TUI tool</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Every tool, when HM started it in its own terminal.</dd>
+<dt>Reach</dt><dd>Same computer, Windows only today. Remote needs a new grant (the phone path refuses it on purpose).</dd>
+<dt>HM reuses</dt><dd><code>terminal::reply</code>, <code>terminal::stop</code>, <code>app/src-tauri/src/sessions.rs::reply</code>.</dd>
+<dt>Risks</dt><dd>Keystrokes land in whatever the screen shows: a menu, a permission dialog, half-typed text by you. One line only. A sub-agent inside its parent's process has no terminal of its own. Tool UI changes can break it. Best used when the session is idle (<code>run_state</code> says <code>done</code>).</dd>
+<dt>You intervene</dt><dd>Directly, today. Ctrl+C to stop is the only interrupt that works the same in every tool.</dd>
+</dl>
+</div>
+
+<!-- 6 -->
+<div class="opt" id="o6">
+<h3>6. An HM mailbox exposed to every session as an MCP server <span class="tag m">medium</span> <span class="tag t">messaging</span> <span class="tag t">awareness</span></h3>
+<p>HM adds one MCP server (<code>hrm mcp</code>, stdio) and writes it into every account with the machinery it already uses for MCP servers. Tools: <code>family()</code> (option 1's digest), <code>send(to, text)</code>, <code>inbox()</code>, <code>ack(id)</code>, <code>report(status, milestone)</code>. The server knows which session it is serving from <code>HRM_RUN</code> in its environment. MCP calls are pulled by the agent, so on their own they never wake an idle session; <code>send</code> therefore also triggers the push routes (options 3, 4, 5, 7) to tell the receiver "you have mail".</p>
+<div class="flow"><span class="n tool">Claude, account A<br><small>send()</small></span><span class="a">MCP</span><span class="n hm">HM mailbox<br><small>hm.db + family graph</small></span><span class="a">push "you have mail"</span><span class="n tool">Codex, account B<br><small>inbox()</small></span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Everything with an MCP client: Claude Code, Codex, OpenCode, Antigravity. Pi does not ship MCP, as far as checked <span class="uv">unverified</span>.</dd>
+<dt>Reach</dt><dd>Same computer; across computers with option 12.</dd>
+<dt>HM reuses</dt><dd><code>items::add_mcp</code> and the ledger, <code>family_graph</code>, <code>run_state</code>, the agent hint. Ideas from MCP Agent Mail: threads, acknowledgements, optional file leases.</dd>
+<dt>Risks</dt><dd>A message bus is a prompt-injection path: every message must be labelled as coming from a session, never from you, and permission answers must stay on <code>hooks::answer_guarded</code> so a parent's message can never approve a child's request (Codex's point). Limit who may send to whom (same family by default). Agents may forget to check their inbox without the push.</dd>
+<dt>You intervene</dt><dd>You become just another sender, with your own label and priority (Agent Mail's "HumanOverseer").</dd>
+</dl>
+</div>
+
+<!-- 7 -->
+<div class="opt" id="o7">
+<h3>7. Codex: queue a message, or steer through an app-server HM owns <span class="tag s">small</span> for queue, <span class="tag l">large</span> for app-server</h3>
+<p><b>Cheap:</b> <code>codex queue --thread &lt;id&gt; --message &lt;text&gt; --resume</code>, run with the account's <code>CODEX_HOME</code>, puts a message on a Codex session. <b>Full:</b> HM starts a Codex app-server per account (Unix socket or loopback WebSocket with a token) and launches the Codex TUI with <code>--remote</code> to it. You still see the normal TUI, and HM, as a second client, can call <code>turn/steer</code> during a turn, <code>turn/start</code> when idle and <code>turn/interrupt</code> to stop, and read events without parsing logs.</p>
+<div class="flow"><span class="n hm">HM<br><small>app-server client</small></span><span class="a">turn/steer</span><span class="n">codex app-server<br><small>per account</small></span><span class="a">--remote</span><span class="n tool">Codex TUI in HM terminal</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Codex only.</dd>
+<dt>Reach</dt><dd>Same computer (the app-server can listen remotely with a token, but HM's own sync is safer).</dd>
+<dt>HM reuses</dt><dd><code>service::launch_spec</code>, the Codex adapter, <code>hooks::start_run</code> for identity.</dd>
+<dt>Risks</dt><dd>App-server is marked experimental; its WebSocket listener accepts unauthenticated connections by default when not on loopback. Two clients steering one thread is not documented <span class="uv">unverified</span>. <code>codex queue</code> is in local help only; when a running TUI picks the message up is unknown <span class="uv">unverified</span>, and a failed <code>--resume</code> still exits successfully.</dd>
+<dt>You intervene</dt><dd>Real steering mid-turn, and a clean interrupt, for Codex.</dd>
+</dl>
+</div>
+
+<!-- 8 -->
+<div class="opt" id="o8">
+<h3>8. A shared blackboard file in the repository <span class="tag s">small</span> <span class="tag t">awareness</span></h3>
+<p>Each job gets a folder, for example <code>.hm/jobs/&lt;job&gt;/</code>, with <code>plan.md</code> (tasks, who owns which files), a status file per session, and an append-only notes file. Sessions are told in their brief to read it before starting work and to update it after each milestone. A hook can remind them (option 4).</p>
+<div class="flow"><span class="n tool">Session A</span><span class="a">writes status</span><span class="n">.hm/jobs/x/*.md</span><span class="a">reads</span><span class="n tool">Session B</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Any tool that can read and write files.</dd>
+<dt>Reach</dt><dd>Same computer; another computer through git or the sync folder.</dd>
+<dt>HM reuses</dt><dd><code>util::write_atomic</code>, the agent hint or a prompt; HM's UI could render it.</dd>
+<dt>Risks</dt><dd>Agents forget; two agents edit the same file; worktrees each see their own copy; plain text in the repo. Fine for plans and ownership, poor for urgent messages.</dd>
+<dt>You intervene</dt><dd>Edit the plan. Sessions see it when they next read it.</dd>
+</dl>
+</div>
+
+<!-- 9 -->
+<div class="opt" id="o9">
+<h3>9. An HM channel for Claude Code <span class="tag m">medium</span> <span class="tag t">deferred</span></h3>
+<p>HM ships a small channel server that pushes HM messages into Claude sessions and offers a reply tool. It is the vendor's designed way to push events in, with permission relay included.</p>
+<div class="flow"><span class="n hm">HM</span><span class="a">local socket</span><span class="n">HM channel (MCP, stdio)</span><span class="a">notifications/claude/channel</span><span class="n tool">Claude session</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Claude Code, claude.ai login or Console key; not Bedrock, Vertex or Foundry.</dd>
+<dt>HM reuses</dt><dd><code>items::add_mcp</code>, <code>launch_spec</code>.</dd>
+<dt>Risks</dt><dd>Research preview. A custom channel needs <code>--dangerously-load-development-channels</code> and a confirmation in the terminal on every start; ignored in <code>-p</code>. Option 3 gives the same result without this. Revisit if Anthropic opens the allowlist.</dd>
+<dt>You intervene</dt><dd>Same as option 3.</dd>
+</dl>
+</div>
+
+<!-- 10 -->
+<div class="opt" id="o10">
+<h3>10. Headless workers that HM fully controls <span class="tag l">large</span></h3>
+<p>For jobs HM starts on purpose (a "worker" mode), HM runs the tool headless and holds its input: Claude through the Agent SDK or <code>claude -p --input-format stream-json</code> (with <code>priority: "now"</code> and <code>interrupt()</code>), Codex through its app-server, OpenCode through <code>/api/session/{id}/prompt</code> with <code>delivery: steer</code>, Pi through RPC <code>steer</code>. Every message and interrupt is exact, and events arrive structured.</p>
+<div class="flow"><span class="n hm">HM supervisor</span><span class="a">stdin / JSON-RPC / HTTP</span><span class="n tool">Headless worker</span><span class="a">events</span><span class="n hm">HM UI + main session</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>All four, each with its own adapter.</dd>
+<dt>Reach</dt><dd>Runs on its own computer; results relayed by option 12.</dd>
+<dt>HM reuses</dt><dd><code>launch_spec</code>, accounts and keys, the transcript reader, the permission UI (it would answer <code>canUseTool</code> / approval requests).</dd>
+<dt>Risks</dt><dd>You lose the familiar terminal for those sessions, unless HM builds a view of its own. Four protocols to keep up with, two marked experimental. The Agent SDK runs on API keys or the login it is given; whether every subscription account can be used this way needs checking per vendor's terms <span class="uv">unverified</span>.</dd>
+<dt>You intervene</dt><dd>Best possible: steer now, steer after the current step, or interrupt, in HM's window.</dd>
+</dl>
+</div>
+
+<!-- 11 -->
+<div class="opt" id="o11">
+<h3>11. Inject at the router <span class="tag l">large</span> <span class="tag t">not recommended</span></h3>
+<p>For routed or API-key accounts, the router could add a pending message to the next model request.</p>
+<div class="flow"><span class="n tool">Tool</span><span class="a">request</span><span class="n hm">HM router<br><small>appends message</small></span><span class="a"></span><span class="n">Model endpoint</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Claude Code, Codex and Pi, only through the router; never subscription logins.</dd>
+<dt>HM reuses</dt><dd><code>crates/router</code> (<code>convert::scrub</code> already edits requests).</dd>
+<dt>Risks</dt><dd>The tool's transcript never shows the message, so what the model saw and what the tool recorded disagree. The next request may be a retry or a sub-agent's. The route names the account, not the run, so it needs per-run identity. Idle sessions send no request. It also breaks prompt caching.</dd>
+<dt>You intervene</dt><dd>Invisibly, which is the problem.</dd>
+</dl>
+</div>
+
+<!-- 12 -->
+<div class="opt" id="o12">
+<h3>12. Delivery between computers over HM's sync <span class="tag m">medium</span> one transport, <span class="tag l">large</span> all three</h3>
+<p>A message for a session on another computer travels as a sealed envelope addressed to <code>&lt;computer&gt;/&lt;tool&gt;/&lt;account&gt;/&lt;session&gt;</code>. On the direct connection it is one mutual-TLS request to the paired computer (seconds). Through the hub it goes in a per-computer mailbox slot, sealed with the ring key, the way phone messages already travel, and the hub's events socket wakes the receiver. The receiving HM then hands it to the local route (options 3 to 5, 7). A receipt comes back: queued, accepted by the tool, acknowledged by the worker.</p>
+<div class="flow"><span class="n hm">HM, computer 1</span><span class="a">mTLS / hub (sealed)</span><span class="n hm">HM, computer 2</span><span class="a">local route</span><span class="n tool">Session on computer 2</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Any, since the last step is local.</dd>
+<dt>HM reuses</dt><dd><code>sync/peer</code> (listener, client, relay), <code>sync/hub.rs::watch</code>, <code>companion/mailbox.rs::pass</code> and <code>actions.rs::act</code> (leases, receipts, deduplication, expiry, grants).</dd>
+<dt>Risks</dt><dd>Do not put messages in the append-only journal: the folder copy is plain and a journal cannot take anything back (the same reason key sync uses a snapshot). A computer that can message sessions can make them run commands, so it needs its own grant, separate from pairing, and should be off by default. Messages to a computer that is offline need an expiry.</dd>
+<dt>You intervene</dt><dd>From any of your computers, and later from the phone (finishing WP-M8 on the same path).</dd>
+</dl>
+</div>
+
+<!-- 13 -->
+<div class="opt" id="o13">
+<h3>13. Native cross-machine paths the vendors offer <span class="tag s">small</span></h3>
+<p>Claude Code's cross-session messaging reaches your sessions on other computers through Anthropic when both use Remote Control and a claude.ai login; HM can already start an account with Remote Control. Codex's remote connections and <code>--remote</code> app-server do similar for Codex. HM only needs to switch them on and explain them.</p>
+<div class="flow"><span class="n tool">Claude, computer 1</span><span class="a">Anthropic (Remote Control)</span><span class="n tool">Claude, computer 2</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Claude Code (subscription logins), Codex (its own remote features).</dd>
+<dt>HM reuses</dt><dd><code>Profile::remote_control</code>.</dd>
+<dt>Risks</dt><dd>Not for API-key or routed accounts; Claude to Codex not possible; messages pass through the vendor; the session's working directory is withheld in listings while connected.</dd>
+<dt>You intervene</dt><dd>From claude.ai/code or the Claude phone app.</dd>
+</dl>
+</div>
+
+<!-- 14 -->
+<div class="opt" id="o14">
+<h3>14. Re-brief by handoff <span class="tag s">small</span> <span class="tag t">exists</span></h3>
+<p>When a sub-session has gone too far the wrong way, a message is not enough. HM can already write its conversation out and start a fresh session (same tool or the other one) with a new instruction on top: "read this, then do it differently: …". This is Amp's "Handoff and…".</p>
+<div class="flow"><span class="n tool">Session gone wrong</span><span class="a">markdown()</span><span class="n hm">HM handoff</span><span class="a">new brief</span><span class="n tool">Fresh session, linked as fork</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Claude Code and Codex today (<code>HANDOFF_TO</code>).</dd>
+<dt>HM reuses</dt><dd><code>transcripts::handoff</code>, <code>resume_as</code>, <code>resume_here</code>, links (<code>record_account_fork</code>).</dd>
+<dt>Risks</dt><dd>Running shells and uncommitted files do not move; the original keeps running unless stopped.</dd>
+<dt>You intervene</dt><dd>Stop the old one, start the corrected one, in one action.</dd>
+</dl>
+</div>
+
+<!-- 15 -->
+<div class="opt" id="o15">
+<h3>15. An A2A gateway <span class="tag l">large</span> <span class="tag t">deferred</span></h3>
+<p>HM publishes each session (or each account) as an A2A agent with an Agent Card, maps A2A tasks to sessions and INPUT_REQUIRED to waiting, and accepts messages from any A2A client.</p>
+<div class="flow"><span class="n">Any A2A client</span><span class="a">JSON-RPC / SSE</span><span class="n hm">HM A2A gateway</span><span class="a">local route</span><span class="n tool">Session</span></div>
+<dl class="facts">
+<dt>Tools</dt><dd>Any, behind HM.</dd>
+<dt>HM reuses</dt><dd>Everything above; A2A is only a different front door.</dd>
+<dt>Risks</dt><dd>Nothing you use speaks A2A today, so this is cost without a user. A network-facing endpoint that makes coding agents act is a large attack surface. Worth it only if outside orchestrators should drive HM sessions.</dd>
+<dt>You intervene</dt><dd>Through whatever A2A client you use.</dd>
+</dl>
+</div>
+
+<h2 id="codex">7. Second opinion from Codex</h2>
+<p>Codex CLI 0.175 was run with <code>codex exec -m gpt-6.2-astra -s read-only</code> in this repository, asked for options that fit HM. There is no model called "Astra 6.23". The configured default, <code>gpt-6.3-astra</code>, was refused ("not supported when using Codex with a ChatGPT account"), so the run used <b>GPT-6.2-Astra</b>, the newest Astra model available to this login. Its twelve options largely match the ones above. Ideas it added, credited to Codex:</p>
+<ul>
+<li><b>Three delivery states, shown separately</b>: <i>queued</i>, <i>accepted by the tool</i>, <i>acknowledged by the worker</i>. Sending is not the same as being read and acted on.</li>
+<li><b>Workers report milestones explicitly</b>, because activity, token counts and silence cannot tell how far along a session is.</li>
+<li><b>An explicit job grant for authority</b>, and keeping permission answers on <code>answer_guarded</code>, so a parent's message can never approve a child's request.</li>
+<li><b><code>codex queue</code></b> as the cheap Codex route (checked locally: it exists in 0.175), and <code>turn/steer</code> with the expected turn id for live correction.</li>
+<li><b>Claude's idle notice</b> (<code>notify_when_idle</code>) as a cheap "tell me when it is done" for the main session.</li>
+<li><b>The router needs per-run identity</b>, since a route names an account, not a run (one more reason to defer option 11).</li>
+<li><b>First step</b>: prove one round trip on one computer, a Claude parent and a Codex worker on separate HM accounts. You correct the worker directly, then ask the parent to send a second correction. This tests the hardest assumption, that the right worker receives and acts on the message, before any network work.</li>
+</ul>
+<p class="muted">Every function Codex named (<code>family_graph</code>, <code>start_run</code>, <code>settings_args</code>, <code>answer_guarded</code>, <code>add_mcp</code>, <code>mailbox::pass</code>, <code>actions::act</code>, <code>hub::watch</code>, <code>resume_here</code>, the app's <code>sessions.rs::reply</code>) was checked and exists.</p>
+
+<h2 id="compare">8. Comparison</h2>
+<div class="wide">
+<table>
+<tr><th>#</th><th>Option</th><th>Claude</th><th>Codex</th><th>Others</th><th>Across computers</th><th>Mid-turn</th><th>Wakes idle</th><th>You steer</th><th>HM has</th><th>Effort</th><th>Fragility</th></tr>
+<tr><td>1</td><td>Family digest</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="p">via sync</td><td>n/a</td><td>n/a</td><td class="n">no</td><td>most</td><td>S</td><td>low</td></tr>
+<tr><td>2</td><td>Claude native messaging</td><td class="y">yes</td><td class="n">no</td><td class="n">no</td><td class="p">claude.ai login only</td><td class="y">yes</td><td class="y">yes</td><td class="p">via main</td><td>settings file</td><td>S</td><td>low</td></tr>
+<tr><td>3</td><td>HM posts to Claude inbox</td><td class="y">yes</td><td class="n">no</td><td class="n">no</td><td class="p">with 12</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td>hook, run_state</td><td>S</td><td>medium (format undocumented)</td></tr>
+<tr><td>4</td><td>Hook delivery</td><td class="y">yes</td><td class="y">yes</td><td class="n">no</td><td class="p">with 12</td><td class="y">at tool calls</td><td class="p">Claude only</td><td class="y">yes</td><td>hooks.rs</td><td>M</td><td>low</td></tr>
+<tr><td>5</td><td>Type into owned terminal</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="n">no</td><td class="p">risky</td><td class="y">yes</td><td class="y">yes</td><td>built</td><td>S</td><td>high</td></tr>
+<tr><td>6</td><td>HM mailbox MCP</td><td class="y">yes</td><td class="y">yes</td><td class="p">MCP tools</td><td class="p">with 12</td><td class="p">pull</td><td class="p">with push</td><td class="y">yes</td><td>MCP sync, links</td><td>M</td><td>low</td></tr>
+<tr><td>7</td><td>Codex queue / app-server</td><td class="n">no</td><td class="y">yes</td><td class="n">no</td><td class="n">no</td><td class="y">steer</td><td class="y">yes</td><td class="y">yes</td><td>launch spec</td><td>S / L</td><td>medium (experimental)</td></tr>
+<tr><td>8</td><td>Blackboard file</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="p">git / folder</td><td class="n">no</td><td class="n">no</td><td class="p">edit plan</td><td>little</td><td>S</td><td>low (agents forget)</td></tr>
+<tr><td>9</td><td>Claude channel</td><td class="y">yes</td><td class="n">no</td><td class="n">no</td><td class="p">with 12</td><td class="y">yes</td><td class="y">likely</td><td class="y">yes</td><td>MCP sync</td><td>M</td><td>high (preview)</td></tr>
+<tr><td>10</td><td>Headless workers</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="p">with 12</td><td class="y">exact</td><td class="y">yes</td><td class="y">best</td><td>launch, accounts</td><td>L</td><td>medium</td></tr>
+<tr><td>11</td><td>Router injection</td><td class="p">routed</td><td class="p">routed</td><td class="p">Pi routed</td><td class="n">no</td><td class="p">next request</td><td class="n">no</td><td class="p">invisible</td><td>router</td><td>L</td><td>high</td></tr>
+<tr><td>12</td><td>Sync delivery</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td>as local</td><td>as local</td><td class="y">yes</td><td>peer, hub, mailbox</td><td>M / L</td><td>low</td></tr>
+<tr><td>13</td><td>Vendor cross-machine</td><td class="p">subscription</td><td class="p">own features</td><td class="n">no</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="y">vendor apps</td><td>Remote Control flag</td><td>S</td><td>low</td></tr>
+<tr><td>14</td><td>Re-brief by handoff</td><td class="y">yes</td><td class="y">yes</td><td class="n">no</td><td class="y">resume here</td><td class="n">no</td><td>new session</td><td class="y">yes</td><td>built</td><td>S</td><td>low</td></tr>
+<tr><td>15</td><td>A2A gateway</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td>as local</td><td>as local</td><td class="p">A2A client</td><td>building blocks</td><td>L</td><td>medium</td></tr>
+</table>
+</div>
+
+<h2 id="recommend">9. Recommendation</h2>
+<div class="box rec">
+<p><b>Build HM as the post office, not a new agent framework.</b> The tools now have their own doors: Claude's inbox, hooks in both tools, Codex's queue and app-server. HM's job is the address book (families, accounts, computers), choosing the right door for each session, and carrying messages between computers. The cheapest step answers most of the problem.</p>
+
+<h3>First: awareness and one "Tell" action (about 1 to 2 weeks)</h3>
+<ol>
+<li><b>Test before building (a day).</b> Two HM Claude accounts: does <code>/list-agents</code> show each other (option 2)? Does a post to <code>CLAUDE_CODE_MESSAGING_SOCKET</code> with the token arrive, and in what format (option 3)? Does <code>codex queue --resume</code> reach a running Codex TUI (option 7)? Codex's round-trip test, Claude parent with Codex worker, is the acceptance test.</li>
+<li><b>Family digest</b> (option 1): <code>hrm family &lt;session&gt; [--json]</code> and the same on the family's page. Add one line to the agent hint so the main session knows it can call it.</li>
+<li><b><code>hrm tell &lt;session&gt; &lt;text&gt;</code></b>, and the reply box upgraded to use it. It picks the route: Claude inbox (option 3, with <code>crossSessionInbound: accept</code> in HM's settings file); for Codex, <code>codex queue</code> or a hook (option 4); typing into the owned terminal only when the session is idle (option 5). It shows <i>queued / accepted / acknowledged</i> separately, and the pending state already used for replies.</li>
+</ol>
+
+<h3>Second: the mailbox for agents (a few weeks)</h3>
+<ol start="4">
+<li><b>HM mailbox MCP server</b> (option 6) with <code>family</code>, <code>send</code>, <code>inbox</code>, <code>ack</code>, <code>report</code>, written into every account. <code>send</code> uses step 3's routes to wake the receiver. Hook delivery (option 4) for Codex mid-turn, which needs Codex started with hooks, already on the roadmap. Sends limited to the same family unless you allow more; every message labelled with its sender; permissions never answerable by a message.</li>
+</ol>
+
+<h3>Third: between computers</h3>
+<ol start="5">
+<li><b>Sealed envelopes over the direct connection first, then the hub</b> (option 12), reusing the phone mailbox's receipts, leases and expiry, behind a grant of its own that is off by default. Not in the journal. Phone Reply and Stop (WP-M8) then ride on the same path.</li>
+</ol>
+
+<h3>Defer</h3>
+<ul>
+<li><b>Codex app-server integration</b> (option 7, full) until it leaves "experimental"; it is the best Codex route once stable.</li>
+<li><b>Headless worker mode</b> (option 10): powerful, but a second product. Revisit if you want HM to plan and dispatch work itself.</li>
+<li><b>Claude channels</b> (option 9) until custom channels run without the development flag.</li>
+<li><b>Router injection</b> (option 11): invisible to the transcript and limited to routed accounts. Do not build.</li>
+<li><b>A2A</b> (option 15) until something you use speaks it.</li>
+</ul>
+<p><b>Why this order.</b> Step 1 reuses code HM has (hooks, run_state, terminals, families) and fixes the daily pain: knowing where things stand and redirecting a session without fighting its screen. Step 2 lets sessions do it themselves across tools and accounts, which neither vendor offers. Step 3 is the most security-sensitive, so it comes after the local message model is proven.</p>
+</div>
+
+<h2 id="unverified">10. What could not be verified</h2>
+<ul>
+<li>The message format for posting into a Claude Code inbox after the auth line. Only the auth line is documented.</li>
+<li>Whether Claude sessions under different <code>CLAUDE_CONFIG_DIR</code>s (HM's accounts) see and message each other with <code>ListAgents</code> / <code>SendMessage</code>.</li>
+<li>That a channel notification starts a turn in a fully idle Claude session (the docs imply it).</li>
+<li>Whether <code>claude -p</code> stream-json input accepts the SDK's <code>priority</code> field.</li>
+<li><code>codex queue</code> semantics with a running TUI; it appears in local help but not in the online docs. Same for <code>codex remote-control</code> and <code>app-server daemon</code>.</li>
+<li>Whether several app-server clients can steer one Codex thread at the same time.</li>
+<li>A per-launch way to give Codex hooks without writing the account's config (a <code>-c</code> override was not tested).</li>
+<li>Codex Cloud: no official source for cross-task messaging, best-of-N or cloud sub-agents. The Agent Message Board is in source only.</li>
+<li>OpenCode 1.x routes and whether <code>run --attach</code> still exists in 2.0; Pi's <code>steer</code> beyond npm copies of its docs; whether Pi has MCP; Antigravity's external input (not checked).</li>
+<li>Products: Conductor's mid-run steering, Crystal's successor Nimbalyst, Cursor's change to "Grok Build" (rebrand or acquisition), and Devin, Factory, uzi and Terragon (not researched).</li>
+<li>Whether running subscription accounts through the Agent SDK or headless mode fits each vendor's terms.</li>
+</ul>
+<p class="muted">Vendor docs in this area change monthly. Re-check the linked pages before building on a detail.</p>
+
+</main>
+</body>
+</html>

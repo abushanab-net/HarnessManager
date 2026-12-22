@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Account sync between computers</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Onest:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE investigation for the owner: plain, exact, every claim with file:line at 2cbe129
+   IDEA a verdict first, the evidence, a second opinion, then the design drawn as the app
+   PICTURE six app screens: Computers, Accounts, an account, first run, the login queue, a name clash
+   COLOUR Daybook tokens (app/ui/app.css, html[data-brand=hm]): pale violet-grey at three depths, one violet accent; night set the same
+   TYPE Onest 400-800, JetBrains Mono for paths, ids and aligned figures
+   LAYOUT one 1240px column: title and the two asks, then a section per screen (why, mock-up, what changed, your feedback) */
+:root{color-scheme:light dark;
+--canvas:light-dark(#e5e6ee,#16161d);--panel:light-dark(#f0f1f7,#1e1e28);--hi:light-dark(#fbfbfe,#292936);--well:light-dark(#dbdce7,#101016);
+--line:light-dark(#cfd1dd,#323243);--line2:light-dark(#b4b7c8,#4a4a60);
+--ink:light-dark(#211e2a,#ecebf3);--ink2:light-dark(#504b5b,#bdbacb);--ink3:light-dark(#5a5566,#a5a2b5);
+--ac:light-dark(#5746db,#a79bf7);--ac-h:light-dark(#4a3aca,#b9aff9);--ac-mid:light-dark(#8c80e8,#7b6ee6);--ac-soft:light-dark(#e5e1fa,#2c2852);--ac-soft2:light-dark(#d8d2f6,#383369);--ac-ink:light-dark(#3a2ca3,#c5bdfb);--on-ac:light-dark(#fff,#17112f);--tint:light-dark(#eeebfb,#242238);
+--ok:light-dark(#1c6442,#6fd3a0);--ok-f:light-dark(#26875a,#3fae78);--ok-s:light-dark(#d8eedf,#173528);
+--warn:light-dark(#7a4700,#f0b860);--warn-f:light-dark(#b96d00,#d08a1e);--warn-s:light-dark(#fae6bf,#3a2c10);
+--bad:light-dark(#a1271f,#f58a7c);--bad-f:light-dark(#c63d2e,#e0594a);--bad-s:light-dark(#f8dcd6,#3d1c18);
+--sand:light-dark(#a56a00,#e5a93c);--grid:light-dark(rgba(33,30,42,.09),rgba(236,235,243,.1));
+--sh-hi:light-dark(rgba(255,255,255,.9),rgba(255,255,255,.055));--sh-lo:light-dark(rgba(96,98,130,.27),rgba(0,0,0,.55));--sh-ac:light-dark(rgba(87,70,219,.36),rgba(0,0,0,.5));
+--raise:-5px -5px 12px var(--sh-hi),6px 8px 18px var(--sh-lo);--raise-sm:-2px -2px 5px var(--sh-hi),2px 3px 7px var(--sh-lo);
+--inset:inset 2px 2px 5px var(--sh-lo),inset -2px -2px 5px var(--sh-hi);--inset-sm:inset 1px 1px 3px var(--sh-lo),inset -1px -1px 2px var(--sh-hi);
+--prim:0 6px 14px var(--sh-ac),inset 0 1px 0 rgba(255,255,255,.25);
+--stripe:repeating-linear-gradient(-45deg,light-dark(rgba(198,61,46,.24),rgba(224,89,74,.3)) 0 5px,light-dark(rgba(198,61,46,.06),rgba(224,89,74,.08)) 5px 10px);
+--pin:light-dark(#c2255c,#f783ac);--paper:light-dark(#f7f7fb,#111117);
+--ui:"Onest","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;--mono:"JetBrains Mono","Cascadia Mono",Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0;margin:0;padding:0}
+body{background:var(--paper);color:var(--ink);font:16px/1.55 var(--ui);overflow-x:clip;-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.mono{font-family:var(--mono);font-size:12px}.num{font-variant-numeric:tabular-nums}.muted{color:var(--ink3)}
+.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.ic.s{width:13px;height:13px;stroke-width:2}
+.tic{width:18px;height:18px;flex:none;display:inline-block;vertical-align:middle}.tic.s{width:15px;height:15px}
+/* ---- the report ---- */
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.wrap{max-width:1240px;margin:0 auto}
+header.band{background:var(--canvas);padding-bottom:28px}
+h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;font-weight:800;letter-spacing:-.025em;text-wrap:balance;max-width:20ch}
+.lede{font-size:18px;color:var(--ink2);max-width:68ch;margin-top:14px}
+.asks{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-top:26px}
+.ask{background:var(--panel);border-radius:22px;box-shadow:var(--raise);padding:20px 22px}
+.ask b{display:block;font-size:17px;margin-bottom:4px}.ask p{color:var(--ink2);font-size:15px}
+.ask ul{margin:10px 0 0 18px;font-size:15px;color:var(--ink2)}
+.toc{display:flex;gap:8px;flex-wrap:wrap;margin-top:22px}
+.toc a{flex:none;text-decoration:none;color:var(--ink2);font-size:14px;font-weight:600;padding:8px 14px;border-radius:999px;background:var(--panel);box-shadow:var(--raise-sm)}
+.toc a:hover{color:var(--ac-ink)}
+@media(min-width:900px){.tocbar{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--paper) 88%,transparent);backdrop-filter:blur(8px)}}
+.tocbar .toc{margin:0;padding:10px max(5vw,16px);max-width:1240px;margin:0 auto;overflow-x:auto;flex-wrap:nowrap}
+html{scroll-padding-top:72px}
+section.sec{border-top:1px solid var(--line)}
+h2{font-size:clamp(24px,2.6vw,32px);line-height:1.1;font-weight:800;letter-spacing:-.02em;text-wrap:balance;max-width:30ch}
+.why{color:var(--ink2);max-width:72ch;margin-top:10px}
+.changes{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px 28px;margin-top:20px;list-style:none}
+.changes li{display:grid;grid-template-columns:26px 1fr;gap:10px;font-size:15px;color:var(--ink2)}.changes li b{color:var(--ink)}
+.mk{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--pin);color:#fff;font:700 12px/1 var(--ui);flex:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--pin) 25%,transparent)}
+.mk.at{position:absolute;z-index:3}
+.note{font-size:13px;color:var(--ink3);margin-top:10px}
+/* ---- the mock-up's frame: the app window at 1280 wide ---- */
+.shot{margin-top:22px;overflow-x:auto;border-radius:20px;box-shadow:0 0 0 1px var(--line),0 24px 60px -24px var(--sh-lo)}
+.app{width:1240px;background:var(--canvas);display:grid;grid-template-columns:84px 1fr;font-size:14px;line-height:1.45;color:var(--ink);position:relative}
+.rail{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0}
+.brand{width:44px;height:44px;border-radius:15px;background:var(--ac);display:grid;place-items:center;box-shadow:var(--prim);margin-bottom:12px;color:var(--on-ac)}
+.nav{width:66px;height:58px;border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--ink2);font-size:11.5px;font-weight:600;position:relative}
+.nav .ic{width:20px;height:20px}
+.nav.on{background:var(--well);color:var(--ac-ink);box-shadow:var(--inset);font-weight:700}
+.nav .bd{position:absolute;top:4px;right:6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;font-size:11px;font-weight:700;line-height:18px;text-align:center;background:var(--ok-f);color:#fff}
+.nav .bd.w{background:var(--warn);color:var(--hi)}
+.nav.new{outline:2px dashed var(--pin);outline-offset:2px}
+.main{display:flex;flex-direction:column;min-width:0;padding:0 22px 22px 4px}
+.top{display:flex;align-items:center;gap:12px;height:60px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:36px;padding:0 14px;border-radius:12px;background:var(--hi);box-shadow:var(--raise-sm);font-weight:600;font-size:13.5px;white-space:nowrap;color:var(--ink)}
+.btn.sm{height:30px;padding:0 11px;font-size:13px;border-radius:10px}.btn.ic-only{width:36px;padding:0}.btn.sm.ic-only{width:30px}
+.btn.pri{background:var(--ac);color:var(--on-ac);box-shadow:var(--prim)}.btn.ton{background:var(--ac-soft);color:var(--ac-ink);box-shadow:var(--raise-sm)}
+.btn.q{background:transparent;box-shadow:none;color:var(--ink2)}.btn.lg{height:44px;font-size:15px;border-radius:14px}
+.btn[disabled]{opacity:.55;cursor:not-allowed}
+.search{flex:1;max-width:460px;height:38px;margin:0 auto;display:flex;align-items:center;gap:8px;padding:0 10px 0 12px;border-radius:999px;background:var(--well);box-shadow:var(--inset);color:var(--ink3)}
+kbd{font:11px var(--mono);padding:2px 6px;border-radius:6px;background:var(--panel);box-shadow:var(--raise-sm);color:var(--ink2)}
+.pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 10px;border-radius:999px;font-size:12.5px;font-weight:600;white-space:nowrap;background:var(--well);color:var(--ink2)}
+.pill.ok{background:var(--ok-s);color:var(--ok)}.pill.warn{background:var(--warn-s);color:var(--warn)}.pill.bad{background:var(--bad-s);color:var(--bad)}.pill.ac{background:var(--ac-soft);color:var(--ac-ink)}
+.tag{font-size:11.5px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--well);color:var(--ink2)}
+.card{background:var(--panel);border-radius:22px;box-shadow:var(--raise);padding:18px 20px;position:relative}
+.well{background:var(--well);box-shadow:var(--inset);border-radius:14px}
+.ch{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ch h3{font-size:16px;font-weight:700}.ch .sp{flex:1}
+.lnk{color:var(--ac-ink);font-weight:600;font-size:13px;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--ac-mid)}
+.head{display:flex;align-items:flex-start;gap:16px;padding:6px 0 16px}.head h1{font-size:26px;max-width:none;letter-spacing:-.02em}.head .st{color:var(--ink2);font-size:14px;margin-top:2px}.head .sp{flex:1}
+.seg{display:inline-flex;gap:2px;padding:3px;border-radius:12px;background:var(--well);box-shadow:var(--inset-sm)}
+.seg>span{padding:5px 11px;border-radius:9px;font-size:13px;font-weight:600;color:var(--ink2);display:inline-flex;gap:6px;align-items:center;white-space:nowrap}.seg>span.on{background:var(--hi);color:var(--ink);box-shadow:var(--raise-sm)}
+.seg .n{color:var(--ink3);font-weight:500}
+/* block meter: ten cells */
+.m{display:inline-flex;gap:2px}.m i{width:7px;height:11px;border-radius:2px;background:var(--well);box-shadow:var(--inset-sm)}
+.m i.f{background:var(--ok-f);box-shadow:none}.m.low i.f{background:repeating-linear-gradient(-45deg,var(--warn-f) 0 3px,var(--warn) 3px 5px)}.m.out i{background:var(--bad-s);box-shadow:inset 0 0 0 1.4px var(--bad-f)}
+.m.un i{background:repeating-linear-gradient(-45deg,var(--line2) 0 1.5px,transparent 1.5px 4px);box-shadow:inset 0 0 0 1px var(--line2)}
+/* the reset runway lane: now on the left, +7 d on the right */
+.lane{position:relative;height:10px;border-radius:5px;background:var(--well);box-shadow:var(--inset-sm)}
+.lane .f{position:absolute;left:0;top:0;bottom:0;border-radius:5px;background:var(--ok-f)}.lane .f.w{background:var(--warn-f)}
+.lane .x{position:absolute;top:0;bottom:0;background:var(--stripe)}
+.lane .t{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1.5px;border-radius:2px;background:var(--ink)}
+.lane .g{position:absolute;top:-3px;bottom:-3px;width:1px;background:var(--grid)}
+.lane.sm{height:6px}.lane.sm .t{top:-3px;bottom:-3px;width:2px;margin-left:-1px}
+.rs{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--ink2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.rs.soon{color:var(--ac-ink)}
+/* today */
+.grt{display:flex;align-items:flex-end;gap:22px;padding:4px 0 14px}.grt h1{font-size:30px;letter-spacing:-.025em}.grt .st{color:var(--ink2)}
+.kpi{border-left:1px solid var(--line);padding-left:18px}.kpi b{font-size:20px;font-weight:800;display:block;line-height:1.1}.kpi span{font-size:12.5px;color:var(--ink2)}
+.today{display:grid;grid-template-columns:minmax(0,1fr) 384px;gap:18px;align-items:start}
+.shelf{white-space:nowrap;overflow:hidden;display:flex;align-items:center;gap:10px;margin:12px 0 14px;font-size:13px;color:var(--ink2);font-weight:600}
+.chip{white-space:nowrap;flex:none;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 6px 0 12px;border-radius:12px;background:var(--hi);box-shadow:var(--raise-sm);font-weight:700;color:var(--ink)}
+.chip .s{font-weight:500;color:var(--ink3);font-size:12.5px}.chip .nw{color:var(--ac-ink);font-weight:600;border-left:1px solid var(--line);padding:0 8px}
+.wait{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:999px;background:var(--panel);box-shadow:var(--raise-sm);font-size:13.5px;color:var(--ink2)}
+.row{display:grid;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}.row .tt{font-weight:600}.row .sub{font-size:12.5px;color:var(--ink2);display:flex;gap:5px;align-items:center;white-space:nowrap;overflow:hidden}
+.na{display:grid;grid-template-columns:1fr 1fr;gap:0 22px}
+.na .row{grid-template-columns:20px 1fr auto}
+.rw{display:grid;grid-template-columns:160px minmax(0,1fr) 118px;gap:14px;align-items:center;padding:7px 0}
+.rw .who{display:flex;align-items:center;gap:7px;font-weight:600;white-space:nowrap;overflow:hidden}
+.rw .when{text-align:right;line-height:1.2}.rw .when b{display:block;font-size:14px}.rw .when span{font-size:12px;color:var(--ink3)}
+.axis{position:relative;height:18px;font-size:11.5px;color:var(--ink3)}.axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}.axis span.tod{color:var(--ac-ink);font-weight:700;transform:none}
+.np{background:var(--panel);border-radius:22px;box-shadow:var(--raise);padding:16px 14px 14px;position:relative}
+.unit{display:grid;grid-template-columns:22px 1fr;column-gap:6px;padding:6px 8px;border-radius:12px}
+.unit.sel{background:var(--well);box-shadow:var(--inset-sm)}
+.unit .l1{display:flex;align-items:center;gap:6px;font-weight:700;white-space:nowrap}.unit .l1 .sp{flex:1}
+.unit .l2{grid-column:2;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink2);white-space:nowrap}.unit .l2 b{font-weight:600;color:var(--ink)}
+.us{font-size:12.5px;font-weight:600;display:inline-flex;gap:4px;align-items:center}
+.us.ok{color:var(--ok)}.us.warn{color:var(--warn)}.us.bad{color:var(--bad)}.us.n{color:var(--ink2)}
+.rec{display:inline-flex;align-items:center;gap:2px;font-size:11.5px;font-weight:700;color:var(--ac-ink);background:var(--ac-soft);padding:1px 7px;border-radius:999px}
+.whyb{padding:10px 12px;font-size:13px;color:var(--ink2);margin:8px 0 10px}.whyb b{color:var(--ink)}
+/* accounts table */
+.tbl .cols,.tbl .ar{display:grid;grid-template-columns:230px 340px 186px minmax(0,1fr) 120px;gap:14px;align-items:center}
+.tbl .cols{font-size:12.5px;font-weight:600;color:var(--ink2);padding:0 12px 8px}
+.grp{display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:12px;background:var(--well);font-weight:700;margin:6px 0 2px}.grp .c{font-weight:500;color:var(--ink2);font-size:13px}.grp .sp{flex:1}.grp .r{font-weight:500;font-size:12.5px;color:var(--ink2)}
+.ar{padding:10px 12px;border-bottom:1px solid var(--line)}
+.ar .who{display:flex;gap:10px;align-items:center}.ar .av{width:36px;height:36px;border-radius:12px;background:var(--hi);box-shadow:var(--raise-sm);display:grid;place-items:center;flex:none}
+.ar .nm{font-weight:700;text-decoration:underline;text-decoration-color:var(--ac-mid);text-underline-offset:3px}.ar .pl{font-size:12.5px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lims{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.lim{display:grid;gap:3px;font-size:12.5px}.lim .lh{display:flex;justify-content:space-between;white-space:nowrap}.lim .lh b{font-weight:700}
+.rcol{display:grid;gap:4px;padding:6px 10px;border-radius:12px;background:var(--tint);position:relative}.rcol .top2{display:flex;align-items:baseline;gap:6px;white-space:nowrap}.rcol b{font-size:15px;font-weight:800}.rcol span{font-size:12px;color:var(--ink2)}
+.exp{font-size:12.5px;color:var(--ink2);display:grid;gap:3px;justify-items:start}
+.acts{display:flex;gap:8px;justify-content:flex-end}
+/* account page */
+.tabs{display:flex;gap:4px;margin-bottom:16px}.tabs span{padding:7px 14px;border-radius:10px;font-weight:600;color:var(--ink2);font-size:13.5px}.tabs span.on{background:var(--well);box-shadow:var(--inset-sm);color:var(--ac-ink)}
+.hero{display:grid;grid-template-columns:300px minmax(0,1fr);gap:28px}
+.big{font-size:46px;font-weight:800;letter-spacing:-.03em;line-height:1}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:14px}.days i{height:28px;border-radius:8px;background:var(--well);box-shadow:var(--inset-sm);display:grid;place-items:center;font:600 11px var(--ui);color:var(--ink3);font-style:normal}
+.days i.d{background:var(--ac-mid);color:#fff;box-shadow:none}.days i.c{background:var(--ac);color:var(--on-ac);box-shadow:var(--prim)}
+.dl{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;font-size:11px;color:var(--ink3);text-align:center;margin-top:4px}
+.lanes{display:grid;gap:14px}.ln{display:grid;grid-template-columns:96px minmax(0,1fr) 150px;gap:14px;align-items:center;font-size:13px}.ln .lt{font-weight:700}.ln .lv{font-size:12.5px;color:var(--ink2);text-align:right;line-height:1.25}
+.fore{margin-top:14px;padding:12px 14px;font-size:13.5px;color:var(--ink2);display:flex;gap:12px;align-items:center}.fore b{color:var(--warn)}
+.tiles{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:14px 0}
+.tile{background:var(--panel);border-radius:16px;box-shadow:var(--raise-sm);padding:10px 14px;display:grid;gap:1px}.tile span{font-size:12px;color:var(--ink2)}.tile b{font-size:20px;font-weight:800}
+.ghost{opacity:.6}
+/* projects */
+.pgrid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.pc{display:grid;gap:12px}
+.pc .pt{display:flex;align-items:center;gap:8px}.pc .pt h3{font-size:18px;font-weight:800;letter-spacing:-.01em}.pc .pt .sp{flex:1}
+.pc .path{font-family:var(--mono);font-size:12px;color:var(--ink2);margin-top:-8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st4{display:grid;grid-template-columns:repeat(4,1fr);padding:10px 4px}.st4 div{padding:0 12px;border-left:1px solid var(--line);display:grid}.st4 div:first-child{border:0}.st4 b{font-size:18px;font-weight:800;line-height:1.2}.st4 span{font-size:12px;color:var(--ink2)}
+.spark{height:40px;width:100%;display:block}.spark .a{fill:color-mix(in srgb,var(--ac) 16%,transparent)}.spark .l{fill:none;stroke:var(--ac);stroke-width:1.6}
+.share{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px}.share i{display:block}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px;color:var(--ink2)}.legend span{display:inline-flex;align-items:center;gap:5px}.legend i{width:9px;height:9px;border-radius:3px;display:inline-block}
+.sl{display:grid;grid-template-columns:20px minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:13.5px}
+.sl .tt{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sl .sub{font-size:12px;color:var(--ink2);white-space:nowrap}
+.pfoot{display:flex;gap:8px;align-items:center}.pfoot .sp{flex:1}
+.split{display:inline-flex}.split .btn:first-child{border-radius:12px 0 0 12px}.split .btn:last-child{border-radius:0 12px 12px 0;border-left:1px solid color-mix(in srgb,var(--on-ac) 30%,transparent);padding:0 9px}
+.addp{border:2px dashed var(--line2);border-radius:22px;display:grid;place-items:center;align-content:center;gap:8px;color:var(--ink2);text-align:center;padding:24px;min-height:220px}
+.pj{display:grid;grid-template-columns:minmax(0,1fr) 384px;gap:18px;align-items:start}
+.day{font-size:12.5px;font-weight:700;color:var(--ink2);margin:12px 0 2px}
+.facts{display:grid;grid-template-columns:96px 1fr;gap:6px 10px;font-size:13px}.facts dt{color:var(--ink2)}.facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.lock{display:flex;align-items:center;gap:8px;padding:8px 10px;font-size:13px}
+/* feedback */
+.fb{margin-top:22px;background:var(--panel);border-radius:18px;box-shadow:var(--raise-sm);padding:16px 18px;display:grid;gap:10px;max-width:860px}
+.fb h4{font-size:15px}.fb .opts{display:flex;gap:8px;flex-wrap:wrap}
+.fb .opts button{min-height:40px;padding:0 14px;border-radius:12px;background:var(--hi);box-shadow:var(--raise-sm);font-weight:600;font-size:14px;color:var(--ink2)}
+.fb .opts button[aria-pressed=true]{background:var(--ac);color:var(--on-ac);box-shadow:var(--prim)}
+.fb textarea{width:100%;min-height:84px;border:0;border-radius:12px;padding:10px 12px;background:var(--well);box-shadow:var(--inset);font-size:16px;resize:vertical}
+.fb .saved{font-size:13px;color:var(--ink3)}
+.dock{position:sticky;bottom:0;z-index:6;display:flex;justify-content:center;padding:10px 16px;pointer-events:none}
+.dock div{pointer-events:auto;flex-wrap:wrap;justify-content:center;display:flex;align-items:center;gap:12px;padding:8px 8px 8px 16px;border-radius:999px;background:var(--hi);box-shadow:var(--raise);font-size:14px;color:var(--ink2)}
+.dock .btn{height:40px}
+#out{display:none;width:100%;min-height:200px;margin-top:12px;font:13px var(--mono);border-radius:12px;padding:12px;background:var(--well);border:0}
+table.k{border-collapse:collapse;width:100%;font-size:15px;margin-top:14px}table.k th,table.k td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}table.k th{font-size:13px;color:var(--ink2);font-weight:600}
+.qs{display:grid;gap:14px;margin-top:16px;counter-reset:q;list-style:none}.qs li{background:var(--panel);border-radius:16px;box-shadow:var(--raise-sm);padding:14px 18px}.qs li b{display:block}.qs li span{color:var(--ink2);font-size:15px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--ink3)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.lane .t{animation:tick 1.6s var(--e,ease) 1}@keyframes tick{from{transform:scaleY(0)}}}
+/* ---- added for this report: verdict, evidence, settings rows, dialogs over the app ---- */
+.ask.ok{box-shadow:var(--raise),inset 4px 0 0 var(--ok-f)}.ask.bad{box-shadow:var(--raise),inset 4px 0 0 var(--bad-f)}.ask.warn{box-shadow:var(--raise),inset 4px 0 0 var(--warn-f)}
+.verdict{margin-top:22px;background:var(--panel);border-radius:22px;box-shadow:var(--raise);padding:20px 24px;max-width:980px}
+.verdict b.big2{display:block;font-size:22px;font-weight:800;letter-spacing:-.015em;line-height:1.2;margin-bottom:6px}
+.verdict p{color:var(--ink2)}
+table.k td .mono,table.k td.mono{font-size:12px}
+table.k td:first-child{font-weight:600}
+.yes{color:var(--ok);font-weight:700}.no{color:var(--bad);font-weight:700}.part{color:var(--warn);font-weight:700}
+.prose{max-width:78ch;color:var(--ink2);margin-top:12px}.prose b{color:var(--ink)}
+.prose ul,.prose ol{margin:8px 0 0 20px}.prose li{margin:4px 0}
+h3.sub{font-size:19px;font-weight:800;margin-top:26px;letter-spacing:-.01em}
+.unv{font-size:11.5px;font-weight:700;color:var(--warn);background:var(--warn-s);padding:1px 7px;border-radius:999px;white-space:nowrap}
+.cx{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-top:18px}
+.cx .card h4{font-size:15px;margin-bottom:6px}.cx .card p,.cx .card li{font-size:14.5px;color:var(--ink2)}.cx .card ul{margin:6px 0 0 18px}
+.phase{display:grid;grid-template-columns:120px 1fr;gap:6px 20px;margin-top:16px;max-width:1000px}
+.phase>b{font-size:14px;color:var(--ac-ink);padding-top:2px}.phase>div{color:var(--ink2);font-size:15px;border-left:2px solid var(--line);padding:0 0 14px 18px}.phase>div b{color:var(--ink)}
+/* the app inside: settings, computers, accounts with origin, dialogs */
+.crumb{font-size:13px;color:var(--ink2);font-weight:600;padding-top:4px}.crumb a{color:var(--ac-ink)}
+.setw{display:grid;grid-template-columns:210px minmax(0,1fr);gap:20px;align-items:start}
+.setnav{display:grid;gap:2px;padding:8px;background:var(--panel);border-radius:18px;box-shadow:var(--raise-sm)}
+.setnav span{padding:7px 12px;border-radius:10px;font-weight:600;font-size:13.5px;color:var(--ink2)}.setnav span.on{background:var(--well);box-shadow:var(--inset-sm);color:var(--ac-ink)}
+.sr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center;padding:12px 0;border-top:1px solid var(--line);position:relative}
+.sr:first-of-type{border-top:0}.sr .t>b{font-size:14.5px;display:flex;gap:8px;align-items:center}.sr .t span{font-size:12.5px;color:var(--ink2);display:block;margin-top:1px}
+.sr .c{display:flex;gap:10px;align-items:center}
+.sr.new{background:color-mix(in srgb,var(--pin) 5%,transparent);margin:0 -12px;padding-inline:12px;border-radius:12px}
+.sw{width:40px;height:24px;border-radius:12px;background:var(--well);box-shadow:var(--inset-sm);position:relative;flex:none;display:inline-block}
+.sw::after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--hi);box-shadow:var(--raise-sm)}
+.sw.on{background:var(--ac);box-shadow:none}.sw.on::after{left:19px}
+.pct{display:grid;grid-template-columns:230px 130px 70px 110px 170px minmax(0,1fr) 120px;gap:12px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line);font-size:13.5px}
+.pct.h{font-size:12.5px;font-weight:600;color:var(--ink2);border:0;padding-bottom:6px}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none}
+.ways{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:4px 0 8px}
+.way{padding:12px 14px;border-radius:14px;display:grid;gap:4px;font-size:13px}.way b{font-size:14px;display:flex;gap:8px;align-items:center}
+.from{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--ac-ink);background:var(--ac-soft);padding:1px 8px;border-radius:999px;white-space:nowrap}
+.from.here{color:var(--ink2);background:var(--well)}
+.bn{display:flex;gap:10px;align-items:center;padding:10px 14px;border-radius:14px;font-size:13.5px;position:relative;margin-bottom:10px}
+.bn.info{background:var(--tint);color:var(--ink)}.bn.warn{background:var(--warn-s);color:var(--ink)}.bn .sp{flex:1}
+.at2{display:grid;grid-template-columns:250px 250px minmax(0,1fr) 190px;gap:14px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
+.at2.h{font-size:12.5px;font-weight:600;color:var(--ink2);border:0;padding-bottom:6px}
+.at2 .who{display:flex;gap:10px;align-items:center}.at2 .av{width:36px;height:36px;border-radius:12px;background:var(--hi);box-shadow:var(--raise-sm);display:grid;place-items:center;flex:none}
+.at2 .nm{font-weight:700}.at2 .pl{font-size:12.5px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.at2 .stt{display:grid;gap:2px;font-size:12.5px;color:var(--ink2)}
+.at2.sel{background:var(--tint);border-radius:12px}
+.pane{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:18px;align-items:start}
+.scrim{position:absolute;inset:0;z-index:2;background:rgba(22,20,32,.42);display:grid;place-items:start center;padding-top:40px}
+.dlg{width:660px;background:var(--panel);border-radius:24px;box-shadow:0 30px 80px -20px rgba(0,0,0,.5);padding:22px 24px;display:grid;gap:14px;position:relative}
+.dlg h3{font-size:20px;font-weight:800;letter-spacing:-.015em}.dlg .lead{color:var(--ink2);font-size:14px}
+.dlg .foot{display:flex;gap:10px;justify-content:flex-end;align-items:center;padding-top:6px}.dlg .foot .sp{flex:1}
+.srcs{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.src{padding:12px 14px;border-radius:16px;background:var(--hi);box-shadow:var(--raise-sm);display:grid;gap:4px;font-size:12.5px;color:var(--ink2);position:relative}
+.src b{font-size:14px;color:var(--ink);display:flex;gap:6px;align-items:center}.src.on{outline:2px solid var(--ac);background:var(--tint)}
+.cl{display:grid;gap:0}.cl label{display:grid;grid-template-columns:22px 1fr auto;gap:10px;align-items:center;padding:8px 2px;border-top:1px solid var(--line);font-size:13.5px}.cl label:first-child{border:0}
+.cb{width:18px;height:18px;border-radius:5px;background:var(--ac);display:grid;place-items:center;color:var(--on-ac)}.cb.off{background:var(--well);box-shadow:var(--inset-sm)}
+.inp{height:38px;border-radius:12px;background:var(--well);box-shadow:var(--inset);display:flex;align-items:center;padding:0 12px;font:13px var(--mono);color:var(--ink3)}
+.q{display:grid;grid-template-columns:22px 26px minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 4px;border-top:1px solid var(--line);font-size:13.5px}
+.q:first-child{border:0}.q .s{font-size:12.5px;color:var(--ink2)}.q.cur{background:var(--tint);border-radius:12px;padding-inline:8px}
+.prog{height:8px;border-radius:4px;background:var(--well);box-shadow:var(--inset-sm);overflow:hidden}.prog i{display:block;height:100%;background:var(--ac);border-radius:4px}
+.opt2{display:grid;grid-template-columns:22px 1fr;gap:10px;padding:12px 14px;border-radius:14px;background:var(--hi);box-shadow:var(--raise-sm);font-size:13.5px;color:var(--ink2)}
+.opt2 b{color:var(--ink);display:block;font-size:14px}.opt2.on{outline:2px solid var(--ac);background:var(--tint)}
+.rad{width:18px;height:18px;border-radius:50%;background:var(--well);box-shadow:var(--inset-sm);margin-top:2px}.rad.on{background:var(--ac);box-shadow:inset 0 0 0 4px var(--hi)}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:10px}.cmp .well{padding:10px 12px;font-size:12.5px;color:var(--ink2)}.cmp .well b{color:var(--ink);display:block;font-size:13.5px}
+.at2.cp{grid-template-columns:minmax(0,1fr) 200px 96px}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band">
+  <div class="wrap">
+    <h1>Accounts do not sync between your computers. Only API keys do.</h1>
+    <p class="lede">You asked whether account sync works. Your example: reformat the notebook, connect it to the desktop, and get every account back, defined and logged in. I read the sync code and its tests at commit <span class="mono">2cbe129</span> (Release 1.17.0), and Codex did the same separately. Line numbers below are at that commit. The last part of the report proposes how to build account sync, with mock-ups of the screens it changes. Pink pins mark what is new. Each section has a feedback box, and the bar at the bottom copies your notes as Markdown.</p>
+    <div class="verdict">
+      <b class="big2">Verdict: account sync is not built. It is a missing feature, not a broken one. Key sync, which is built, also has two real bugs.</b>
+      <p>None of the app's three ways of syncing (shared folder, hub, direct connection) carries an account. Logins never travel, by design. Release 1.15.0 sends API keys between computers, but a key is only used on a computer that already has the same account. In practice that means the account list must reach the notebook some other way first: a <i>profiles.json</i> in OneDrive, or a restore from a backup. If you made the same account again by hand on the notebook, its key never arrives, and the vault still says the key is "Here".</p>
+    </div>
+    <div class="asks">
+      <div class="ask ok"><b>Works today</b><ul><li>API keys of accounts and router providers travel sealed, if you turn on <i>Sync API keys</i> and type the vault key on each computer</li><li>Usage, sessions, limit readings, tags and transcripts sync</li><li>With a shared folder: after a reformat, <i>Welcome back</i> restores the account list from the desktop's newest backup</li></ul></div>
+      <div class="ask warn"><b>Works only with a workaround</b><ul><li>The account list syncs only if <i>Settings › Account list</i> points both computers at one file in OneDrive. The cloud drive does the syncing, not the app</li><li>A hub-only or direct-only setup has no way at all to get the list</li></ul></div>
+      <div class="ask bad"><b>Not built, or wrong</b><ul><li>No account definition in any sync channel</li><li>No login is ever carried (Claude Code, Codex, OpenCode, Antigravity, Pi)</li><li>Bug 1: an account made again by hand never gets its key, and the vault shows it as "Here"</li><li>Bug 2: when two computers change one key at the same time, one of them can keep the old key</li></ul></div>
+    </div>
+  </div>
+</header>
+<nav class="tocbar" aria-label="Sections"><div class="toc">
+  <a href="#today">What syncs</a><a href="#evidence">Evidence</a><a href="#logins">Logins</a><a href="#bugs">Bugs</a><a href="#codex">Codex</a><a href="#design">Design</a><a href="#s-settings">Computers</a><a href="#s-accounts">Accounts</a><a href="#s-account">An account</a><a href="#s-first">Bring accounts</a><a href="#s-queue">Log in queue</a><a href="#s-conflict">Same name</a><a href="#risks">Risks</a><a href="#decide">Decisions</a>
+</div></nav>
+
+<section class="sec band" id="today"><div class="wrap">
+  <h2>What travels between your computers today</h2>
+  <p class="why">There are two separate channels. The <b>journal</b> carries history. The <b>vault</b> carries API keys, and only when you turn it on. Both run over the same three transports. Neither carries the account list.</p>
+  <table class="k stack"><thead><tr><th>Item</th><th>Travels?</th><th>How</th><th>Protection</th></tr></thead><tbody>
+    <tr><td>Usage rows, session list, limit readings, tags, transcript references</td><td class="yes">Yes</td><td>Journal entries of kind <span class="mono">usage, session, quota, tag, tombstone, transcript</span>. The list of kinds is closed (<span class="mono">journal.rs:235-270</span>)</td><td>Each chunk is signed by its computer. On the hub it is also sealed with the ring key (<span class="mono">hub.rs:1-5</span>). In a folder it is plain JSON</td></tr>
+    <tr><td>Transcripts (optional)</td><td class="yes">Yes, if <i>Carry transcripts</i> is on</td><td>Folder, hub, or the direct connection's <span class="mono">/v1/transcript</span> (<span class="mono">listener.rs:122</span>)</td><td>As above</td></tr>
+    <tr><td>What runs where (presence)</td><td class="yes">Yes</td><td>Account names and running sessions, so Today can name the computer an account runs on (<span class="mono">folder.rs:88-97</span>)</td><td>As above</td></tr>
+    <tr><td>Account API keys, router provider keys</td><td class="part">Yes, opt-in</td><td>The vault: one sealed snapshot per computer, at <span class="mono">GET /v1/vault</span>, in a hub slot, or as <span class="mono">devices/&lt;id&gt;/vault.bin</span> in the folder (<span class="mono">vault.rs:1-11</span>, <span class="mono">listener.rs:123</span>, <span class="mono">vault.rs:261-271</span>)</td><td>ChaCha20-Poly1305 with the <b>vault key</b>, bound to the computer that sealed it (<span class="mono">vault.rs:68-95</span>). Pairing does not carry the vault key. You type it on each computer</td></tr>
+    <tr><td><b>Account definitions</b> (profiles.json: accounts, providers, routes, MCP servers, skills, prompts)</td><td class="no">No</td><td>Not a journal kind, not a vault item, not a direct-connection route. The only routes are <span class="mono">hello, chunks, chunk, presence, transcript, vault</span> (<span class="mono">listener.rs:118-123</span>)</td><td>n/a</td></tr>
+    <tr><td><b>Logins</b> (each tool's sign-in)</td><td class="no">No, by design</td><td>"Logins and MCP values stay out" (<span class="mono">vault.rs:11</span>). "Harness Manager never refreshes, copies or stores it" (<span class="mono">claude.rs:93-95</span>)</td><td>n/a</td></tr>
+    <tr><td>MCP env and header values</td><td class="no">No</td><td>They are kept in the credential store. The list file writes <span class="mono">null</span> in their place (<span class="mono">registry.rs:271-283</span>)</td><td>n/a</td></tr>
+    <tr><td>Settings</td><td class="no">No</td><td>"Per-computer settings (not synced)" (<span class="mono">ctx.rs:10</span>)</td><td>n/a</td></tr>
+  </tbody></table>
+  <p class="note">The UI says this accurately. Computers › Sync API keys: "Logins stay on each computer" (<span class="mono">computers-page.js:192</span>). Settings › Account list: "Enter a path in a OneDrive folder to share the same accounts with your other computer; each computer keeps its own logins" (<span class="mono">settings.js:66</span>).</p>
+  <div class="fb" data-id="today" data-title="What travels today"></div>
+</div></section>
+
+<section class="sec band" id="evidence"><div class="wrap">
+  <h2>Where an account lives, and how a new computer could get it today</h2>
+  <p class="why">An account is one entry in <span class="mono">profiles.json</span> plus a folder that the tool owns. The entry has no secrets. The folder holds the login.</p>
+  <table class="k stack"><thead><tr><th>Piece</th><th>Where</th><th>Evidence</th></tr></thead><tbody>
+    <tr><td>The account list</td><td><span class="mono">&lt;data&gt;/profiles.json</span> (<span class="mono">%APPDATA%\HarnessManager</span>), or the path set in <i>Settings › Account list</i></td><td><span class="mono">ctx.rs:14-15, 164-166</span></td></tr>
+    <tr><td>An account entry</td><td>name, label, tool, kind (subscription, API key, routed), email, main, base URL, model, route, daily cap, intro, remote control, <span class="mono">created_at</span>. The comment says: "Its home folder is derived, so the registry can sync between computers"</td><td><span class="mono">registry.rs:21-58</span></td></tr>
+    <tr><td>The account's folder</td><td><span class="mono">~/.&lt;tool&gt;-&lt;name&gt;</span>, for example <span class="mono">~/.claude-work-max</span>. A main account uses the tool's own folder (<span class="mono">~/.claude</span>). <span class="mono">HRM_PROFILES_HOME</span> moves the root, and tests use it</td><td><span class="mono">harness/mod.rs:39-44</span>, <span class="mono">ctx.rs:136-141</span></td></tr>
+    <tr><td>Route 1: a shared file</td><td>Point <i>Account list</i> at <span class="mono">OneDrive\…\profiles.json</span> on both computers. If a list already exists there, the app keeps it, so a second computer joins it. The cloud drive syncs the file. Harness Manager does not</td><td><span class="mono">service.rs:1330-1336</span>, tested by <span class="mono">e2e.rs:779</span></td></tr>
+    <tr><td>Route 2: Welcome back from a sync folder</td><td>In folder mode, backups go into the folder by default (<span class="mono">ctx.rs:117</span>, <span class="mono">backup.rs:403-413</span>). On a fresh install that points at the folder, <i>Welcome back</i> reads the newest backup of each computer and adds every account that is not here yet, by name. It keeps <span class="mono">created_at</span>, so API keys from the vault match these accounts. It brings back accounts only, not providers, routes, MCP servers or prompts</td><td><span class="mono">restore.rs:177-217, 334-346</span>, <span class="mono">restore.js:54-55</span></td></tr>
+    <tr><td>Route 3: restore a backup zip</td><td>Replaces the whole list and the settings, except who this computer is and how it syncs. The zip has to be copied over by hand. Backups never contain keys or logins</td><td><span class="mono">backup.rs:1-3, 484-514</span></td></tr>
+    <tr><td>Hub-only or direct-only setup</td><td><span class="no">No route.</span> The hub and the direct connection carry no backup and no list</td><td><span class="mono">listener.rs:118-123</span>, <span class="mono">backup.rs:409-412</span> (backups go to the folder only)</td></tr>
+  </tbody></table>
+  <p class="prose">For your reformat case <b>today</b>: with a shared sync folder, you choose the folder on the notebook. <i>Welcome back</i> adds the desktop's accounts. You then turn on <i>Sync API keys</i> and type the vault key, and the API-key accounts work. Every subscription account has to be logged in again by hand. Providers, routes, MCP servers and prompts do not come back unless you also use the OneDrive account list or a backup zip. With the hub or the direct connection only, you have to define everything again.</p>
+  <div class="fb" data-id="evidence" data-title="Evidence: where accounts live"></div>
+</div></section>
+
+<section class="sec band" id="logins"><div class="wrap">
+  <h2>Where each tool keeps its login, and whether a login can move</h2>
+  <p class="why">Each tool keeps its own sign-in, usually as a file in the account's folder. Harness Manager reads these files to show who is logged in. It does not copy them, and it refreshes nothing. The one exception is Antigravity on Windows.</p>
+  <table class="k stack"><thead><tr><th>Tool</th><th>Where the login is</th><th>Evidence</th><th>Could it be copied to another computer?</th></tr></thead><tbody>
+    <tr><td>Claude Code</td><td><span class="mono">&lt;account folder&gt;/.credentials.json</span>, field <span class="mono">claudeAiOauth</span> (access token, expiry, refresh-token expiry). On macOS the code treats the account as logged in from <span class="mono">.claude.json</span> alone, which suggests the token is in the Keychain there</td><td><span class="mono">claude.rs:40, 98, 360-362</span></td><td>It is a file on Windows and Linux, so a copy is possible. Whether a refresh on one computer invalidates the other copy is <span class="unv">unverified</span>. The code handles a login "refused by Anthropic" after another sign-out (<span class="mono">claude.rs:128-131</span>)</td></tr>
+    <tr><td>Codex</td><td><span class="mono">&lt;CODEX_HOME&gt;/auth.json</span></td><td><span class="mono">codex.rs:1, 195</span></td><td>It is a file, so a copy is possible. Codex says Codex can also keep it in the OS keyring, which Harness Manager does not read <span class="unv">unverified by me</span></td></tr>
+    <tr><td>OpenCode</td><td><span class="mono">&lt;data&gt;/opencode/auth.json</span> is read. The header says 2.x keeps logins in <span class="mono">opencode.db</span> and a shared background service</td><td><span class="mono">opencode.rs:1-4, 73</span></td><td>Unclear which store 2.x really uses <span class="unv">unverified</span></td></tr>
+    <tr><td>Antigravity</td><td>Windows Credential Manager, target <span class="mono">gemini:antigravity</span>. Harness Manager saves each account's login as <span class="mono">HarnessManager:agy:&lt;account&gt;</span> and swaps it into the slot at start. Windows only</td><td><span class="mono">agy.rs:1-2, 19-26, 75-96</span></td><td>Harness Manager already stores these logins. A copy would be technically simple. On macOS and Linux the location is unknown, and a non-main account cannot start there (<span class="mono">agy.rs:28-33</span>)</td></tr>
+    <tr><td>Pi / Oh My Pi</td><td>Pi: <span class="mono">&lt;PI_CODING_AGENT_DIR&gt;/auth.json</span>, one entry per provider. Oh My Pi: <span class="mono">agent.db</span></td><td><span class="mono">pi.rs:3, 162-163</span>, <span class="mono">omp.rs:2-3</span></td><td>Pi's entries are mostly provider API keys, so a copy is possible <span class="unv">unverified</span></td></tr>
+    <tr><td>Harness Manager's own secrets</td><td>OS credential store under the <span class="mono">HarnessManager:</span> prefix (<span class="mono">HRM_CRED_PREFIX</span> in tests): <span class="mono">key:, provider:, mcp:, vault-key:, agy:</span>. On Windows they are saved with <span class="mono">CRED_PERSIST_LOCAL_MACHINE</span>, so they do not roam. Where the store cannot be reached, they go into a private <span class="mono">secrets.json</span> instead</td><td><span class="mono">secrets.rs:1-5, 9-33, 63</span>, <span class="mono">vault.rs:54</span>, <span class="mono">agy.rs:22</span></td><td>Already sealed and synced for keys only</td></tr>
+  </tbody></table>
+  <p class="prose"><b>Is moving a login safe?</b> Copying the files is technically easy. Whether it keeps working is not proven. The OAuth logins here hold a refresh token. If a vendor rotates refresh tokens (each refresh issues a new one and voids the old), then two computers with one copy race each other. The first to refresh wins, and the other is signed out. The key-sync plan already recorded this and kept logins as a spike with "no product code" (<span class="mono">docs/reports/2026-12-01-key-sync-plan.html</span>, section 6). I did not test any vendor's rotation or device binding, and I did not read any vendor's terms. So the design below never <i>syncs</i> a live login. It offers a guided "log in here" first. A one-time copy comes only per tool, and only after a test shows it holds.</p>
+  <div class="fb" data-id="logins" data-title="Logins: where they live, can they move"></div>
+</div></section>
+
+<section class="sec band" id="bugs"><div class="wrap">
+  <h2>Is something broken? Yes: two bugs in key sync</h2>
+  <p class="why">Account sync is missing, not broken. But key sync, which you may be judging it by, has two faults. Neither is covered by a test.</p>
+  <h3 class="sub">Bug 1: a key for an account made again by hand is dropped, and the vault says it is "Here"</h3>
+  <p class="prose">A vault item is named <span class="mono">key:&lt;account&gt;#&lt;created_at&gt;</span> (<span class="mono">vault.rs:46-47, 141</span>). On the notebook, an account with the same name but a different <span class="mono">created_at</span> is treated as another account: <span class="mono">Some(_) =&gt; Here::Skip</span> (<span class="mono">vault.rs:201-202</span>). If you add <i>work</i> on the notebook by hand, its <span class="mono">created_at</span> is the moment you added it. The desktop's key is then skipped, and <span class="mono">apply()</span> records it as applied (<span class="mono">vault.rs:225</span>). So the status reports <span class="mono">applied: true</span> (<span class="mono">vault.rs:350</span>), and <i>Keys in the vault</i> shows <b>Here</b> (<span class="mono">computers.js:399</span>). The key is not in the notebook's credential store, and <span class="mono">hrm run work</span> says "no API key saved". The only end-to-end test shares the account list first (<span class="mono">e2e.rs:1407-1415</span>), so it never meets this case. That fits your sense that "it is not working".</p>
+  <h3 class="sub">Bug 2: a tie between two computers can leave one with the old key (found by Codex, confirmed)</h3>
+  <p class="prose">The merge picks a winner by <span class="mono">(counter, computer id)</span> (<span class="mono">vault.rs:129</span>). The applied marker stores only the counter (<span class="mono">vault.rs:126, 157</span>). Example: A and B both change one key to counter 2 before they sync. B's id is higher, so B's value wins everywhere. On A, though, the marker already says 2, so <span class="mono">apply()</span> skips B's value (<span class="mono">vault.rs:221</span>). A keeps its own key, the vault holds B's, and the status says applied. This is rare, because both computers must change the same key between two rounds.</p>
+  <p class="note">Fixes (small, can ship before account sync): for 1, keep a skipped item shown as "Another account named work is here" with a <i>Link</i> action, and never mark it applied. For 2, store <span class="mono">(n, by)</span> as the applied marker. Add one test for each.</p>
+  <div class="fb" data-id="bugs" data-title="The two key-sync bugs"></div>
+</div></section>
+
+<section class="sec band" id="codex"><div class="wrap">
+  <h2>Codex's independent view</h2>
+  <p class="why">I sent Codex (codex-cli 0.173.0, read-only sandbox) the same four questions, the repository path, and no conclusions of mine. It read the code for 6½ minutes and edited nothing. The 25 changed paths in the run window belong to the engineer working on <span class="mono">feat/resets-projects-families</span>. Its verdict: "Built-in account-definition and subscription-login sync are absent. API-key sync exists and has an independent conflict bug."</p>
+  <div class="cx">
+    <div class="card"><h4>Where we agree</h4><ul><li>No transport carries account definitions, MCP definitions, skills or prompts (<span class="mono">journal.rs:235-270</span>)</li><li>The shared <span class="mono">profiles.json</span> and the backup restore are the only partial routes. A folder holding only journals cannot restore accounts</li><li>Logins never travel. Backups hold no keys, logins or MCP values</li><li>The <span class="mono">created_at</span> skip when an account is made again by hand (bug 1)</li><li>Definitions first, with deletion markers so a deleted account does not come back, and keys kept opt-in</li></ul></div>
+    <div class="card"><h4>What Codex added</h4><ul><li><b>Bug 2</b>, the tie between <span class="mono">(n, by)</span> and the counter-only applied marker. I checked it in the code and it holds</li><li>Hub blobs are still written in the 1.11 unbound form, so origin binding is off for new hub blobs (consistent with commit <span class="mono">41c7f9d</span>; I did not check the lines)</li><li>MCP values can end up in plain text in a shared <span class="mono">profiles.json</span> when the credential store refuses them. The key-sync plan also records this as Issue D</li><li>It cites Claude Code's docs (macOS Keychain with a file fallback) and OpenAI's (Codex can use the OS keyring) <span class="unv">I did not open these pages</span></li></ul></div>
+    <div class="card"><h4>Where it differs from my design</h4><ul><li><b>Logins:</b> Codex says never move raw OAuth tokens. Each device should sign in through the vendor. My default is the same, the <i>Log in to each</i> queue. I keep a per-tool, tested, one-time transfer as an option for you to approve or drop (decision 2)</li><li><b>Identity:</b> Codex asks for stable ids. I keep <span class="mono">name#created_at</span>, which the vault already uses, and add a <i>Link</i> step for the cases where they disagree</li><li><b>Enrollment:</b> Codex wants approved device enrollment with revocation and key rotation. Pairing approval and <i>Make a new vault key</i> already exist. I reuse them</li></ul></div>
+  </div>
+  <div class="fb" data-id="codex" data-title="Codex's view"></div>
+</div></section>
+
+<section class="sec band" id="design"><div class="wrap">
+  <h2>The proposal: sync the account list, carry keys as now, log in on each computer</h2>
+  <p class="why">Your account list becomes a third synced item beside the journal and the vault. It goes over the same transports and needs no cloud drive. Logins stay local. After a reformat, the notebook shows each account as "from DESKTOP, not logged in here", and one queue logs you in to each.</p>
+  <div class="phase">
+    <b>Phase 0<br><span class="muted" style="font-weight:500">days</span></b><div><b>Fix the two vault bugs</b>, with a test each. Ship on its own.</div>
+    <b>Phase 1<br><span class="muted" style="font-weight:500">the core</span></b><div><b>Sync accounts.</b> Each computer publishes a <span class="mono">list</span> snapshot shaped like the vault's: one item per account, provider, route, MCP server (no values), prompt, skill source and project name. Item names are <span class="mono">account:&lt;name&gt;#&lt;created_at&gt;</span>, <span class="mono">provider:&lt;id&gt;</span> and so on. Each item has an <span class="mono">(n, by)</span> counter, and a deleted item stays as a marker. It travels exactly where <span class="mono">vault.bin</span> does: <span class="mono">GET /v1/list</span>, a hub slot, and <span class="mono">devices/&lt;id&gt;/list.json</span>. It is signed by the computer's identity key, sealed with the ring key on the hub, and sent over pinned TLS on the direct connection. I chose not to use the journal: an older Harness Manager stops reading a computer's whole journal at the first kind it does not know (<span class="mono">journal.rs:296-297</span>), so a new kind would also stall usage sync on any computer not yet updated.</div>
+    <b>Phase 1b</b><div><b>Bring your accounts from another computer.</b> The first-run dialog gains a step: choose the source, preview the list, and type the vault key. Then the <b>Log in to each</b> queue opens each tool's own sign-in, one after another, as <i>Log in</i> does today. Nothing secret travels in this phase.</div>
+    <b>Phase 2<br><span class="muted" style="font-weight:500">only if tested</span></b><div><b>Bring a login from DESKTOP</b>: a one-time transfer of one account's login file, sealed with the vault key, offered for a tool only after a 48-hour test on two computers shows that refreshing on one does not sign out the other. It needs your approval on the sending computer, as phone pairing does. It is sent once and deleted on delivery, never kept in a snapshot. Every transfer goes into a list, so you know what a lost computer held. If the test fails for a tool, that tool keeps the queue.</div>
+  </div>
+  <h3 class="sub">Rules</h3>
+  <table class="k stack"><thead><tr><th>Case</th><th>Rule</th></tr></thead><tbody>
+    <tr><td>Who an account is</td><td><span class="mono">name + created_at</span>, as in the vault. That way a key, a list item and the folder <span class="mono">~/.claude-&lt;name&gt;</span> all agree</td></tr>
+    <tr><td>Same name, two <span class="mono">created_at</span> values (made by hand on each computer)</td><td>Neither side changes until you choose: <i>Same account: link them</i> (both take the older <span class="mono">created_at</span>, and keys line up) or <i>Different accounts: rename the one here</i></td></tr>
+    <tr><td>One account edited on two computers</td><td>Last change wins per account, by counter and then computer id (the vault's rule). The losing change is listed in the account's history</td></tr>
+    <tr><td>Deleted on DESKTOP</td><td>The notebook shows "Removed on DESKTOP" with <i>Remove here too</i> and <i>Keep here</i>. A remote deletion never deletes the account's folder, its sessions or its login</td></tr>
+    <tr><td>Main accounts (<span class="mono">~/.claude</span>, <span class="mono">~/.codex</span>)</td><td><i>Main</i> belongs to each computer. A main account that arrives where that tool already has a main stays non-main there (<span class="mono">registry.rs:383-385</span> refuses two)</td></tr>
+    <tr><td>Per account</td><td><i>Keep on this computer only</i> takes it out of the list and is itself never synced. Default: every account is shared once <i>Sync accounts</i> is on</td></tr>
+    <tr><td>A shared <span class="mono">profiles.json</span> already in use</td><td><i>Sync accounts</i> says so and stays off. The two must not both write the list. Moving the list back to the data folder turns it on</td></tr>
+    <tr><td>Never travels</td><td>A live login, kept in sync · the vault key · the ring key · the hub token · the computer's signing key · the router token · phone enrollments · MCP values (unless you decide otherwise) · settings · the Antigravity slot owner</td></tr>
+  </tbody></table>
+  <h3 class="sub">Security model</h3>
+  <table class="k stack"><thead><tr><th>Item</th><th>Who can read it</th><th>Protection</th></tr></thead><tbody>
+    <tr><td>Account list</td><td>Your paired computers. On the hub, nobody else. In a folder, anyone who can read the folder, as with the journal today</td><td>Signed by the origin computer. Ring key on the hub. Pinned mutual TLS on the direct connection. It holds no secret: MCP values stay <span class="mono">null</span></td></tr>
+    <tr><td>API keys</td><td>Only computers holding the vault key</td><td>Unchanged from 1.15.0</td></tr>
+    <tr><td>A login (phase 2 only)</td><td>Only the one computer that asked for it, and only after approval on the sender</td><td>Vault key, bound to sender, receiver and account item. One-shot. Listed for revocation</td></tr>
+  </tbody></table>
+  <div class="fb" data-id="design" data-title="The design: phases, rules, security"></div>
+</div></section>
+
+<section class="sec band" id="s-settings"><div class="wrap">
+  <h2>Computers: a Sync accounts switch beside Sync API keys</h2>
+  <p class="why">The switches stay where key sync is today, under <i>How your computers sync</i>. Each computer's row also says how many of its accounts are logged in, so the desktop can see that the notebook still needs logins.</p>
+  <div class="shot"><div class="app" id="m-settings"></div></div>
+  <ul class="changes">
+    <li><span class="mk">A</span><span><b>Sync accounts.</b> On or off per computer. Its line counts what the list holds. Its info text says that logins and MCP values stay here.</span></li>
+    <li><span class="mk">B</span><span><b>Logins.</b> A choice, not a switch. <i>Log in on each computer</i> is the default. <i>Bring a login when I ask</i> is phase 2: listing the tools that passed the test. None has yet, so it lists none.</span></li>
+    <li><span class="mk">C</span><span><b>Accounts column.</b> "14 · 6 logged in" per computer. A click opens Accounts filtered to that computer.</span></li>
+    <li><span class="mk">D</span><span><b>Kept here only.</b> The accounts left out of sync, with a link to each.</span></li>
+  </ul>
+  <div class="fb" data-id="s-settings" data-title="Computers: Sync accounts and Logins"></div>
+</div></section>
+
+<section class="sec band" id="s-accounts"><div class="wrap">
+  <h2>Accounts on the notebook: from DESKTOP, not logged in here</h2>
+  <p class="why">The notebook just received the desktop's list. Each account shows where it came from and what this computer still lacks. The one action is <i>Log in</i>, or <i>Start</i> when nothing is missing.</p>
+  <div class="shot"><div class="app" id="m-accounts"></div></div>
+  <ul class="changes">
+    <li><span class="mk">E</span><span><b>One banner, one action.</b> "8 accounts from DESKTOP are not logged in here" with <i>Log in to each…</i>.</span></li>
+    <li><span class="mk">F</span><span><b>A name clash is a banner, not a guess.</b> Nothing changes until you resolve it.</span></li>
+    <li><span class="mk">G</span><span><b>The Here column.</b> It says what this computer has: logged in, not logged in, key arrived, key waiting. The old block meters stay, with "Not read" until the login exists.</span></li>
+    <li><span class="mk">H</span><span><b>Origin chip.</b> "from DESKTOP" for accounts made there. Accounts made here have no chip.</span></li>
+  </ul>
+  <div class="fb" data-id="s-accounts" data-title="Accounts: origin and login state per computer"></div>
+</div></section>
+
+<section class="sec band" id="s-account"><div class="wrap">
+  <h2>An account's pane: the login and where the account came from</h2>
+  <p class="why">The pane's <i>Login and folder</i> card (<span class="mono">accounts.js:468</span>) gets the facts this computer did not have before: who is logged in on the other computer, and whether this account is shared.</p>
+  <div class="shot"><div class="app" id="m-account"></div></div>
+  <ul class="changes">
+    <li><span class="mk">I</span><span><b>Login, per computer.</b> "Not on this computer · DESKTOP: alex@example.com, Max 20x". The email and plan come from the shared list and DESKTOP's presence. No token is involved.</span></li>
+    <li><span class="mk">J</span><span><b>Bring login from DESKTOP…</b> Phase 2, shown only for a tool that passed the test. For Claude Code it reads "not offered: not tested".</span></li>
+    <li><span class="mk">K</span><span><b>Shared with your computers.</b> On by default. Off means "Keep on this computer only".</span></li>
+  </ul>
+  <div class="fb" data-id="s-account" data-title="Account pane: login per computer, shared switch"></div>
+</div></section>
+
+<section class="sec band" id="s-first"><div class="wrap">
+  <h2>After a reformat: Bring your accounts from another computer</h2>
+  <p class="why">The first-run dialog <i>Add this computer to your others</i> (<span class="mono">computers.js:435-449</span>) becomes the start of this flow. Step one finds the desktop by any transport. Step two shows what comes and what does not.</p>
+  <div class="shot"><div class="app" id="m-first" style="min-height:800px"></div></div>
+  <ul class="changes">
+    <li><span class="mk">L</span><span><b>Three sources, one list.</b> DESKTOP on this network (direct connection, six-digit code), a sync folder, or your hub. The desktop needs no change.</span></li>
+    <li><span class="mk">M</span><span><b>What comes, as counts.</b> Accounts, providers and routes, MCP servers, prompts and skills. Each can be unticked.</span></li>
+    <li><span class="mk">N</span><span><b>The vault key in the same step.</b> Typed once here, the 3 API keys arrive in the same round.</span></li>
+    <li><span class="mk">O</span><span><b>Said up front:</b> logins do not come over, and the next step logs you in to each.</span></li>
+  </ul>
+  <div class="fb" data-id="s-first" data-title="First run: Bring your accounts"></div>
+</div></section>
+
+<section class="sec band" id="s-queue"><div class="wrap">
+  <h2>Log in to each: one queue instead of eight separate trips</h2>
+  <p class="why">The queue runs the same login each account's <i>Log in</i> button runs today, one account after another. It moves on when the tool's login file appears. Nothing is copied from the desktop.</p>
+  <div class="shot"><div class="app" id="m-queue" style="min-height:840px"></div></div>
+  <ul class="changes">
+    <li><span class="mk">P</span><span><b>Progress and the current account.</b> The browser sign-in is open for work-max. Its row says so.</span></li>
+    <li><span class="mk">Q</span><span><b>Tool rules said in place.</b> Antigravity has one login slot, so the queue asks you to close Antigravity first (<span class="mono">agy.rs:105</span>).</span></li>
+    <li><span class="mk">R</span><span><b>Skip and Stop for now.</b> Whatever is left stays on the Accounts banner.</span></li>
+  </ul>
+  <div class="fb" data-id="s-queue" data-title="Log in to each: the queue"></div>
+</div></section>
+
+<section class="sec band" id="s-conflict"><div class="wrap">
+  <h2>Two accounts with one name: you choose, the app does not guess</h2>
+  <p class="why">This is bug 1 turned into a question. It appears when an account was made by hand on both computers.</p>
+  <div class="shot"><div class="app" id="m-conflict" style="min-height:700px"></div></div>
+  <ul class="changes">
+    <li><span class="mk">S</span><span><b>Side by side.</b> Made when and where, the tool, the email, and whether each side is logged in, so you can tell whether they are one account.</span></li>
+    <li><span class="mk">T</span><span><b>Link them</b> keeps this computer's login and folder and takes the older identity, so the key from the vault applies.</span></li>
+  </ul>
+  <div class="fb" data-id="s-conflict" data-title="Same name on two computers"></div>
+</div></section>
+
+<section class="sec band" id="risks"><div class="wrap">
+  <h2>Risks</h2>
+  <table class="k stack"><thead><tr><th>Risk</th><th>What reduces it</th></tr></thead><tbody>
+    <tr><td>An older version on one computer</td><td>The list travels beside the journal, not inside it, so an old version ignores it and keeps syncing usage. The list snapshot carries a format number. A newer format is refused, never half-read, as with <span class="mono">vault.rs:93</span></td></tr>
+    <tr><td>A deletion spreads by mistake</td><td>A remote deletion asks before removing the account here, and never deletes the folder, sessions or login</td></tr>
+    <tr><td>Both the OneDrive list and Sync accounts are on</td><td>Refused. Only one place owns the list</td></tr>
+    <tr><td>The account list in a cloud folder is readable</td><td>It holds emails, base URLs and prompt bodies, the same as a shared <span class="mono">profiles.json</span> today. If that is not acceptable, seal it with the vault key (decision 3)</td></tr>
+    <tr><td>Copying logins (phase 2) signs one computer out, or breaks a vendor rule</td><td>Not built until a per-tool test passes. Vendor terms have to be read first. I have not read them, and I make no claim about them</td></tr>
+    <tr><td>Antigravity off Windows</td><td>A non-main Antigravity account from the list cannot start on macOS or Linux (<span class="mono">agy.rs:28-33</span>). Its row says so</td></tr>
+    <tr><td>Skills</td><td>The list carries each skill's source. The skill files are installed again from that source, and a skill that came from a local folder cannot be. Its row says so</td></tr>
+  </tbody></table>
+  <div class="fb" data-id="risks" data-title="Risks"></div>
+</div></section>
+
+<section class="sec band" id="decide"><div class="wrap">
+  <h2>Decisions for you</h2>
+  <ol class="qs">
+    <li><b>1. Ship the two vault fixes now, on their own?</b><span>My recommendation: yes. They are small and do not depend on the rest.</span></li>
+    <li><b>2. Logins: the queue only, or also test "Bring a login" per tool?</b><span>My recommendation: build the queue with phase 1. Run the 48-hour test for Codex and Claude Code before any code for phase 2. Codex recommends the queue only.</span></li>
+    <li><b>3. In a sync folder, is the account list signed only (like the journal), or also sealed with the vault key?</b><span>Signed only means it works without key sync. Sealed means one more thing to type. My recommendation: signed only, because it holds no secret.</span></li>
+    <li><b>4. Sync accounts: on by default once a computer syncs, or its own choice?</b><span>My recommendation: its own switch, ticked in the first-run step, so nobody's list changes without a visible choice.</span></li>
+    <li><b>5. What happens to the OneDrive Account list setting?</b><span>My recommendation: keep it for people who use it, move it under Connections › Advanced, and turn Sync accounts off while it is set.</span></li>
+    <li><b>6. MCP values: stay out for good, or join the vault later?</b><span>The plan's Issue D (plain-text values in a shared list) should be fixed first in either case.</span></li>
+  </ol>
+  <div class="fb" data-id="overall" data-title="Overall, and anything not covered above"></div>
+  <textarea id="out" readonly aria-label="Your feedback as Markdown"></textarea>
+</div></section>
+<div class="dock"><div><span id="cnt">No notes yet</span><button class="btn pri" id="copy" type="button">Copy feedback as Markdown</button></div></div>
+
+<script>
+{
+const TI={claude:'data:image/svg+xml;base64,PHN2ZyBoZWlnaHQ9IjFlbSIgc3R5bGU9ImZsZXg6bm9uZTtsaW5lLWhlaWdodDoxIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHdpZHRoPSIxZW0iIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHRpdGxlPkNsYXVkZSBDb2RlPC90aXRsZT48cGF0aCBjbGlwLXJ1bGU9ImV2ZW5vZGQiIGQ9Ik0yMC45OTggMTAuOTQ5SDI0djMuMTAyaC0zdjMuMDI4aC0xLjQ4N1YyMEgxOHYtMi45MjFoLTEuNDg3VjIwSDE1di0yLjkyMUg5VjIwSDcuNDg4di0yLjkyMUg2VjIwSDQuNDg3di0yLjkyMUgzVjE0LjA1SDBWMTAuOTVoM1Y1aDE3Ljk5OHY1Ljk0OXpNNiAxMC45NDloMS40ODhWOC4xMDJINnYyLjg0N3ptMTAuNTEgMEgxOFY4LjEwMmgtMS40OXYyLjg0N3oiIGZpbGw9IiNEOTc3NTciIGZpbGwtcnVsZT0iZXZlbm9kZCI+PC9wYXRoPjwvc3ZnPg==',codex:'data:image/svg+xml;base64,PHN2ZyBoZWlnaHQ9IjFlbSIgc3R5bGU9ImZsZXg6bm9uZTtsaW5lLWhlaWdodDoxIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHdpZHRoPSIxZW0iIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHRpdGxlPkNvZGV4PC90aXRsZT48cGF0aCBkPSJNMTkuNTAzIDBINC40OTZBNC40OTYgNC40OTYgMCAwMDAgNC40OTZ2MTUuMDA3QTQuNDk2IDQuNDk2IDAgMDA0LjQ5NiAyNGgxNS4wMDdBNC40OTYgNC40OTYgMCAwMDI0IDE5LjUwM1Y0LjQ5NkE0LjQ5NiA0LjQ5NiAwIDAwMTkuNTAzIDB6IiBmaWxsPSIjZmZmIj48L3BhdGg+PHBhdGggZD0iTTkuMDY0IDMuMzQ0YTQuNTc4IDQuNTc4IDAgMDEyLjI4NS0uMzEyYzEgLjExNSAxLjg5MS41NCAyLjY3MyAxLjI3NS4wMS4wMS4wMjQuMDE3LjAzNy4wMjFhLjA5LjA5IDAgMDAuMDQzIDAgNC41NSA0LjU1IDAgMDEzLjA0Ni4yNzVsLjA0Ny4wMjIuMTE2LjA1N2E0LjU4MSA0LjU4MSAwIDAxMi4xODggMi4zOTljLjIwOS41MS4zMTMgMS4wNDEuMzE1IDEuNTk1YTQuMjQgNC4yNCAwIDAxLS4xMzQgMS4yMjMuMTIzLjEyMyAwIDAwLjAzLjExNWMuNTk0LjYwNy45ODggMS4zMyAxLjE4MyAyLjE3LjI4OSAxLjQyNS0uMDA3IDIuNzEtLjg4NyAzLjg1NGwtLjEzNi4xNjZhNC41NDggNC41NDggMCAwMS0yLjIwMSAxLjM4OC4xMjMuMTIzIDAgMDAtLjA4MS4wNzZjLS4xOTEuNTUxLS4zODMgMS4wMjMtLjc0IDEuNDk0LS45IDEuMTg3LTIuMjIyIDEuODQ2LTMuNzExIDEuODM4LTEuMTg3LS4wMDYtMi4yMzktLjQ0LTMuMTU3LTEuMzAyYS4xMDcuMTA3IDAgMDAtLjEwNS0uMDI0Yy0uMzg4LjEyNS0uNzguMTQzLTEuMjA0LjEzOGE0LjQ0MSA0LjQ0MSAwIDAxLTEuOTQ1LS40NjYgNC41NDQgNC41NDQgMCAwMS0xLjYxLTEuMzM1Yy0uMTUyLS4yMDItLjMwMy0uMzkyLS40MTQtLjYxN2E1LjgxIDUuODEgMCAwMS0uMzctLjk2MSA0LjU4MiA0LjU4MiAwIDAxLS4wMTQtMi4yOTguMTI0LjEyNCAwIDAwLjAwNi0uMDU2LjA4NS4wODUgMCAwMC0uMDI3LS4wNDggNC40NjcgNC40NjcgMCAwMS0xLjAzNC0xLjY1MSAzLjg5NiAzLjg5NiAwIDAxLS4yNTEtMS4xOTIgNS4xODkgNS4xODkgMCAwMS4xNDEtMS42Yy4zMzctMS4xMTIuOTgyLTEuOTg1IDEuOTMzLTIuNjE4LjIxMi0uMTQxLjQxMy0uMjUxLjYwMS0uMzMuMjE1LS4wODkuNDMtLjE2NC42NDYtLjIyN2EuMDk4LjA5OCAwIDAwLjA2NS0uMDY2IDQuNTEgNC41MSAwIDAxLjgyOS0xLjYxNSA0LjUzNSA0LjUzNSAwIDAxMS44MzctMS4zODh6bTMuNDgyIDEwLjU2NWEuNjM3LjYzNyAwIDAwMCAxLjI3MmgzLjYzNmEuNjM3LjYzNyAwIDEwMC0xLjI3MmgtMy42MzZ6TTguNDYyIDkuMjNhLjYzNy42MzcgMCAwMC0xLjEwNi42MzFsMS4yNzIgMi4yMjQtMS4yNjYgMi4xMzZhLjYzNi42MzYgMCAxMDEuMDk1LjY0OWwxLjQ1NC0yLjQ1NWEuNjM2LjYzNiAwIDAwLjAwNS0uNjRMOC40NjIgOS4yM3oiIGZpbGw9InVybCgjbG9iZS1pY29ucy1jb2RleC1fUl8wXykiPjwvcGF0aD48ZGVmcz48bGluZWFyR3JhZGllbnQgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiIGlkPSJsb2JlLWljb25zLWNvZGV4LV9SXzBfIiB4MT0iMTIiIHgyPSIxMiIgeTE9IjMiIHkyPSIyMSI+PHN0b3Agc3RvcC1jb2xvcj0iI0IxQTdGRiI+PC9zdG9wPjxzdG9wIG9mZnNldD0iLjUiIHN0b3AtY29sb3I9IiM3QTlERkYiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzOTQxRkYiPjwvc3RvcD48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48L3N2Zz4=',opencode:'data:image/svg+xml;base64,PHN2ZyBmaWxsPSJjdXJyZW50Q29sb3IiIGZpbGwtcnVsZT0iZXZlbm9kZCIgaGVpZ2h0PSIxZW0iIHN0eWxlPSJmbGV4Om5vbmU7bGluZS1oZWlnaHQ6MSIgdmlld0JveD0iMCAwIDI0IDI0IiB3aWR0aD0iMWVtIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjx0aXRsZT5vcGVuY29kZTwvdGl0bGU+PHBhdGggZD0iTTE2IDZIOHYxMmg4VjZ6bTQgMTZINFYyaDE2djIweiI+PC9wYXRoPjwvc3ZnPg==',agy:'data:image/svg+xml;base64,PHN2ZyBoZWlnaHQ9IjFlbSIgc3R5bGU9ImZsZXg6bm9uZTtsaW5lLWhlaWdodDoxIiB2aWV3Qm94PSItMS41IC0xLjUgMjcgMjciIHdpZHRoPSIxZW0iIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHRpdGxlPkFudGlncmF2aXR5PC90aXRsZT48bWFzayBoZWlnaHQ9IjIzIiBpZD0ibG9iZS1pY29ucy1hbnRpZ3Jhdml0eS0wLV9SXzBfIiBtYXNrVW5pdHM9InVzZXJTcGFjZU9uVXNlIiB3aWR0aD0iMjQiIHg9IjAiIHk9IjEiPjxwYXRoIGQ9Ik0yMS43NTEgMjIuNjA3YzEuMzQgMS4wMDUgMy4zNS4zMzUgMS41MDgtMS41MDhDMTcuNzMgMTUuNzQgMTguOTA0IDEgMTIuMDM3IDEgNS4xNyAxIDYuMzQyIDE1Ljc0LjgxNSAyMS4xYy0yLjAxIDIuMDA5LjE2NyAyLjUxMSAxLjUwNyAxLjUwNiA1LjE5Mi0zLjUxNyA0Ljg1Ny05LjcxNCA5LjcxNS05LjcxNCA0Ljg1NyAwIDQuNTIyIDYuMTk3IDkuNzE0IDkuNzE1eiIgZmlsbD0iI2ZmZiI+PC9wYXRoPjwvbWFzaz48ZyBtYXNrPSJ1cmwoI2xvYmUtaWNvbnMtYW50aWdyYXZpdHktMC1fUl8wXykiPjxnIGZpbHRlcj0idXJsKCNsb2JlLWljb25zLWFudGlncmF2aXR5LTEtX1JfMF8pIj48cGF0aCBkPSJNLTEuMDE4LTMuOTkyYy0uNDA4IDMuNTkxIDIuNjg2IDYuODkgNi45MSA3LjM3IDQuMjI1LjQ4IDcuOTgtMi4wNDMgOC4zODctNS42MzMuNDA4LTMuNTktMi42ODYtNi44OS02LjkxLTcuMzctNC4yMjUtLjQ3OS03Ljk4IDIuMDQzLTguMzg3IDUuNjMzeiIgZmlsbD0iI0ZGRTQzMiI+PC9wYXRoPjwvZz48ZyBmaWx0ZXI9InVybCgjbG9iZS1pY29ucy1hbnRpZ3Jhdml0eS0yLV9SXzBfKSI+PHBhdGggZD0iTTE1LjI2OSA3Ljc0N2MxLjA1OCA0LjU1NyA1LjY5MSA3LjM3NCAxMC4zNDggNi4yOTMgNC42NTctMS4wODIgNy41NzUtNS42NTMgNi41MTYtMTAuMjEtMS4wNTgtNC41NTYtNS42OTEtNy4zNzQtMTAuMzQ4LTYuMjkyLTQuNjU3IDEuMDgyLTcuNTc1IDUuNjUzLTYuNTE2IDEwLjIxeiIgZmlsbD0iI0ZDNDEzRCI+PC9wYXRoPjwvZz48ZyBmaWx0ZXI9InVybCgjbG9iZS1pY29ucy1hbnRpZ3Jhdml0eS0zLV9SXzBfKSI+PHBhdGggZD0iTS0xMi40NDMgMTAuODA0YzEuMzM4IDQuNzAzIDcuMzYgNy4xMSAxMy40NTMgNS4zNzggNi4wOTItMS43MzMgOS45NDctNi45NSA4LjYxLTExLjY1MkM4LjI4Mi0uMTczIDIuMjYtMi41OC0zLjgzMy0uODQ4LTkuOTI1Ljg4NC0xMy43OCA2LjEtMTIuNDQzIDEwLjgwNHoiIGZpbGw9IiMwMEI5NUMiPjwvcGF0aD48L2c+PGcgZmlsdGVyPSJ1cmwoI2xvYmUtaWNvbnMtYW50aWdyYXZpdHktNC1fUl8wXykiPjxwYXRoIGQ9Ik0tMTIuNDQzIDEwLjgwNGMxLjMzOCA0LjcwMyA3LjM2IDcuMTEgMTMuNDUzIDUuMzc4IDYuMDkyLTEuNzMzIDkuOTQ3LTYuOTUgOC42MS0xMS42NTJDOC4yODItLjE3MyAyLjI2LTIuNTgtMy44MzMtLjg0OC05LjkyNS44ODQtMTMuNzggNi4xLTEyLjQ0MyAxMC44MDR6IiBmaWxsPSIjMDBCOTVDIj48L3BhdGg+PC9nPjxnIGZpbHRlcj0idXJsKCNsb2JlLWljb25zLWFudGlncmF2aXR5LTUtX1JfMF8pIj48cGF0aCBkPSJNLTcuNjA4IDE0LjcwM2MzLjM1MiAzLjQyNCA5LjEyNiAzLjIwOCAxMi44OTYtLjQ4MyAzLjc3LTMuNjkgNC4xMDgtOS40NTkuNzU2LTEyLjg4M0MyLjY5LTIuMDg3LTMuMDgzLTEuODcxLTYuODUzIDEuODJjLTMuNzcgMy42OS00LjEwOCA5LjQ1OC0uNzU1IDEyLjg4M3oiIGZpbGw9IiMwMEI5NUMiPjwvcGF0aD48L2c+PGcgZmlsdGVyPSJ1cmwoI2xvYmUtaWNvbnMtYW50aWdyYXZpdHktNi1fUl8wXykiPjxwYXRoIGQ9Ik05LjkzMiAyNy42MTdjMS4wNCA0LjQ4MiA1LjM4NCA3LjMwMyA5LjcgNi4zIDQuMzE2LTEuMDAyIDYuOTcxLTUuNDQ4IDUuOTMtOS45My0xLjA0LTQuNDgzLTUuMzg0LTcuMzA0LTkuNy02LjMwMS00LjMxNiAxLjAwMi02Ljk3MSA1LjQ0OC01LjkzIDkuOTN6IiBmaWxsPSIjMzE4NkZGIj48L3BhdGg+PC9nPjxnIGZpbHRlcj0idXJsKCNsb2JlLWljb25zLWFudGlncmF2aXR5LTctX1JfMF8pIj48cGF0aCBkPSJNMi41NzItOC4xODVDLjM5Mi0zLjMyOSAyLjc3OCAyLjQ3MiA3LjkgNC43NzFjNS4xMjIgMi4zIDExLjA0Mi4yMjcgMTMuMjIyLTQuNjMgMi4xOC00Ljg1NS0uMjA1LTEwLjY1Ni01LjMyNy0xMi45NTUtNS4xMjItMi4zLTExLjA0Mi0uMjI3LTEzLjIyMiA0LjYzeiIgZmlsbD0iI0ZCQkMwNCI+PC9wYXRoPjwvZz48ZyBmaWx0ZXI9InVybCgjbG9iZS1pY29ucy1hbnRpZ3Jhdml0eS04LV9SXzBfKSI+PHBhdGggZD0iTS0zLjI2NyAzOC42ODZjLTUuMjc3LTIuMDcyIDMuNzQyLTE5LjExNyA1Ljk4NC0yNC44MyAyLjI0My01LjcxMiA4LjM0LTguNjY0IDEzLjYxNi02LjU5MiA1LjI3OCAyLjA3MSAxMS41MzMgMTMuNDgyIDkuMjkgMTkuMTk1LTIuMjQyIDUuNzEzLTIzLjYxMyAxNC4yOTgtMjguODkgMTIuMjI3eiIgZmlsbD0iIzMxODZGRiI+PC9wYXRoPjwvZz48ZyBmaWx0ZXI9InVybCgjbG9iZS1pY29ucy1hbnRpZ3Jhdml0eS05LV9SXzBfKSI+PHBhdGggZD0iTTI4LjcxIDE3LjQ3MWMtMS40MTMgMS42NDktNS4xLjgwOC04LjIzNi0xLjg3OC0zLjEzNS0yLjY4Ny00LjUzMS02LjIwMS0zLjExOC03Ljg1IDEuNDEyLTEuNjQ5IDUuMS0uODA4IDguMjM1IDEuODc4czQuNTMyIDYuMiAzLjExOSA3Ljg1eiIgZmlsbD0iIzc0OUJGRiI+PC9wYXRoPjwvZz48ZyBmaWx0ZXI9InVybCgjbG9iZS1pY29ucy1hbnRpZ3Jhdml0eS0xMC1fUl8wXykiPjxwYXRoIGQ9Ik0xOC4xNjMgOS4wNzdjNS44MSAzLjkzIDEyLjUwMiA0LjE5IDE0Ljk0Ni41NzcgMi40NDMtMy42MTItLjI4Ny05LjcyNy02LjA5OC0xMy42NTgtNS44MS0zLjkzMS0xMi41MDItNC4xOS0xNC45NDYtLjU3Ny0yLjQ0MyAzLjYxMi4yODcgOS43MjcgNi4wOTggMTMuNjU4eiIgZmlsbD0iI0ZDNDEzRCI+PC9wYXRoPjwvZz48ZyBmaWx0ZXI9InVybCgjbG9iZS1pY29ucy1hbnRpZ3Jhdml0eS0xMS1fUl8wXykiPjxwYXRoIGQ9Ik0tLjkxNSAyLjY4NGMtMS40NCAzLjQ3My0uOTcgNi45NjcgMS4wNSA3LjgwNCAyLjAyLjgzNyA0LjgyNC0xLjMgNi4yNjQtNC43NzIgMS40NC0zLjQ3My45Ny02Ljk2Ny0xLjA1LTcuODA0LTIuMDItLjgzNy00LjgyNCAxLjMtNi4yNjQgNC43NzJ6IiBmaWxsPSIjRkZFRTQ4Ij48L3BhdGg+PC9nPjwvZz48ZGVmcz48ZmlsdGVyIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBoZWlnaHQ9IjE3LjU4NyIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktMS1fUl8wXyIgd2lkdGg9IjE5LjgzOCIgeD0iLTMuMjg4IiB5PSItMTEuOTE3Ij48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSIxLjExNyI+PC9mZUdhdXNzaWFuQmx1cj48L2ZpbHRlcj48ZmlsdGVyIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBoZWlnaHQ9IjM4LjU2NSIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktMi1fUl8wXyIgd2lkdGg9IjM4LjkiIHg9IjQuMjUxIiB5PSItMTMuNDkzIj48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSI1LjQiPjwvZmVHYXVzc2lhbkJsdXI+PC9maWx0ZXI+PGZpbHRlciBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgaGVpZ2h0PSIzNi41MTciIGlkPSJsb2JlLWljb25zLWFudGlncmF2aXR5LTMtX1JfMF8iIHdpZHRoPSI0MC45NTUiIHg9Ii0yMS44ODkiIHk9Ii0xMC41OTIiPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ij48L2ZlRmxvb2Q+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIj48L2ZlQmxlbmQ+PGZlR2F1c3NpYW5CbHVyIHJlc3VsdD0iZWZmZWN0MV9mb3JlZ3JvdW5kQmx1cl85NzdfMTE1IiBzdGREZXZpYXRpb249IjQuNTkxIj48L2ZlR2F1c3NpYW5CbHVyPjwvZmlsdGVyPjxmaWx0ZXIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGhlaWdodD0iMzYuNTE3IiBpZD0ibG9iZS1pY29ucy1hbnRpZ3Jhdml0eS00LV9SXzBfIiB3aWR0aD0iNDAuOTU1IiB4PSItMjEuODg5IiB5PSItMTAuNTkyIj48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSI0LjU5MSI+PC9mZUdhdXNzaWFuQmx1cj48L2ZpbHRlcj48ZmlsdGVyIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBoZWlnaHQ9IjM2LjU5NSIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktNS1fUl8wXyIgd2lkdGg9IjM2LjYzMiIgeD0iLTE5LjA5OSIgeT0iLTEwLjI3OCI+PGZlRmxvb2QgZmxvb2Qtb3BhY2l0eT0iMCIgcmVzdWx0PSJCYWNrZ3JvdW5kSW1hZ2VGaXgiPjwvZmVGbG9vZD48ZmVCbGVuZCBpbj0iU291cmNlR3JhcGhpYyIgaW4yPSJCYWNrZ3JvdW5kSW1hZ2VGaXgiIHJlc3VsdD0ic2hhcGUiPjwvZmVCbGVuZD48ZmVHYXVzc2lhbkJsdXIgcmVzdWx0PSJlZmZlY3QxX2ZvcmVncm91bmRCbHVyXzk3N18xMTUiIHN0ZERldmlhdGlvbj0iNC41OTEiPjwvZmVHYXVzc2lhbkJsdXI+PC9maWx0ZXI+PGZpbHRlciBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgaGVpZ2h0PSIzNC4wODciIGlkPSJsb2JlLWljb25zLWFudGlncmF2aXR5LTYtX1JfMF8iIHdpZHRoPSIzMy41MzMiIHg9Ii45ODEiIHk9IjguNzU4Ij48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSI0LjM2MyI+PC9mZUdhdXNzaWFuQmx1cj48L2ZpbHRlcj48ZmlsdGVyIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBoZWlnaHQ9IjM1LjI3NiIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktNy1fUl8wXyIgd2lkdGg9IjM1Ljk3OCIgeD0iLTYuMTQzIiB5PSItMjEuNjU5Ij48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSIzLjk1NCI+PC9mZUdhdXNzaWFuQmx1cj48L2ZpbHRlcj48ZmlsdGVyIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBoZWlnaHQ9IjQ2LjUyMyIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktOC1fUl8wXyIgd2lkdGg9IjQ1LjExNCIgeD0iLTExLjk2IiB5PSItLjQ2Ij48ZmVGbG9vZCBmbG9vZC1vcGFjaXR5PSIwIiByZXN1bHQ9IkJhY2tncm91bmRJbWFnZUZpeCI+PC9mZUZsb29kPjxmZUJsZW5kIGluPSJTb3VyY2VHcmFwaGljIiBpbjI9IkJhY2tncm91bmRJbWFnZUZpeCIgcmVzdWx0PSJzaGFwZSI+PC9mZUJsZW5kPjxmZUdhdXNzaWFuQmx1ciByZXN1bHQ9ImVmZmVjdDFfZm9yZWdyb3VuZEJsdXJfOTc3XzExNSIgc3RkRGV2aWF0aW9uPSIzLjUzMSI+PC9mZUdhdXNzaWFuQmx1cj48L2ZpbHRlcj48ZmlsdGVyIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBoZWlnaHQ9IjI0LjA1NCIgaWQ9ImxvYmUtaWNvbnMtYW50aWdyYXZpdHktOS1fUl8wXyIgd2lkdGg9IjI1LjA5NCIgeD0iMTAuNDg1IiB5PSIuNTgiPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ij48L2ZlRmxvb2Q+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIj48L2ZlQmxlbmQ+PGZlR2F1c3NpYW5CbHVyIHJlc3VsdD0iZWZmZWN0MV9mb3JlZ3JvdW5kQmx1cl85NzdfMTE1IiBzdGREZXZpYXRpb249IjMuMTU5Ij48L2ZlR2F1c3NpYW5CbHVyPjwvZmlsdGVyPjxmaWx0ZXIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGhlaWdodD0iMzAuMDA3IiBpZD0ibG9iZS1pY29ucy1hbnRpZ3Jhdml0eS0xMC1fUl8wXyIgd2lkdGg9IjMzLjUwOCIgeD0iNS44MzMiIHk9Ii0xMi40NjciPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ij48L2ZlRmxvb2Q+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIj48L2ZlQmxlbmQ+PGZlR2F1c3NpYW5CbHVyIHJlc3VsdD0iZWZmZWN0MV9mb3JlZ3JvdW5kQmx1cl85NzdfMTE1IiBzdGREZXZpYXRpb249IjIuNjY5Ij48L2ZlR2F1c3NpYW5CbHVyPjwvZmlsdGVyPjxmaWx0ZXIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGhlaWdodD0iMjYuMTUxIiBpZD0ibG9iZS1pY29ucy1hbnRpZ3Jhdml0eS0xMS1fUl8wXyIgd2lkdGg9IjIyLjE5NCIgeD0iLTguMzU1IiB5PSItOC44NzYiPjxmZUZsb29kIGZsb29kLW9wYWNpdHk9IjAiIHJlc3VsdD0iQmFja2dyb3VuZEltYWdlRml4Ij48L2ZlRmxvb2Q+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9InNoYXBlIj48L2ZlQmxlbmQ+PGZlR2F1c3NpYW5CbHVyIHJlc3VsdD0iZWZmZWN0MV9mb3JlZ3JvdW5kQmx1cl85NzdfMTE1IiBzdGREZXZpYXRpb249IjMuMzAzIj48L2ZlR2F1c3NpYW5CbHVyPjwvZmlsdGVyPjwvZGVmcz48L3N2Zz4='};
+const ti=(t,s)=>`<img class="tic ${s?'s':''}" src="${TI[t]}" alt="">`;
+const I={home:'<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>',sessions:'<path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4 3v-3h-.5A1.5 1.5 0 0 1 4 15.5z"/>',projects:'<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4.2l2 2.2H19a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19.2H5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M12 11.2v4.2M10 11.2h4"/>',accounts:'<circle cx="9" cy="9" r="3.2"/><path d="M3 19c.6-3 3-4.6 6-4.6s5.4 1.6 6 4.6M16 6.2a3 3 0 0 1 0 5.6M17.8 14.8c1.8.6 2.9 2 3.2 4.2"/>',usage:'<path d="M5 20v-8M10.5 20V5M16 20v-6M21 20H3"/>',library:'<path d="M6 3.5h11a1 1 0 0 1 1 1V20H7.5A2.5 2.5 0 0 1 5 17.5v-13a1 1 0 0 1 1-1zM5 17.5A2.5 2.5 0 0 1 7.5 15H18M9 7.5h5"/>',settings:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+search:'<circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/>',plus:'<path d="M12 5v14M5 12h14"/>',pc:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/>',down:'<path d="m7 10 5 5 5-5"/>',refresh:'<path d="M19 12a7 7 0 1 1-2.2-5.1M19 4v4h-4"/>',help:'<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.6a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.2 1-1.2 1.9M12 16.6v.3"/>',
+pin:'<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>',play:'<path d="M8 5.5v13l10-6.5z"/>',reset:'<path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4"/>',check:'<path d="m5 12.5 4.5 4.5L19 7.5"/>',warn:'<path d="M12 4 2.8 19.5h18.4zM12 10v4.5M12 17v.3"/>',x:'<circle cx="12" cy="12" r="8.5"/><path d="M8 12h8"/>',key:'<circle cx="8" cy="15" r="3.5"/><path d="m10.5 12.5 9-9M16 7l2.5 2.5"/>',dollar:'<circle cx="12" cy="12" r="8.5"/><path d="M14.5 9.3c-.4-.9-1.3-1.4-2.5-1.4-1.5 0-2.5.8-2.5 1.9 0 2.7 5.2 1.4 5.2 4.2 0 1.1-1.1 2-2.7 2-1.3 0-2.3-.6-2.7-1.6M12 6.5v11"/>',inf:'<path d="M7 9a3 3 0 1 0 0 6c2.5 0 7.5-6 10-6a3 3 0 1 1 0 6c-2.5 0-7.5-6-10-6z"/>',folder:'<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4.2l2 2.2H19a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19.2H5a1.5 1.5 0 0 1-1.5-1.5z"/>',term:'<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15h4"/>',dots:'<circle cx="6" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18" cy="12" r="1"/>',back:'<path d="m14 6-6 6 6 6"/>',lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',arrow:'<path d="M5 12h14M13 6l6 6-6 6"/>',archive:'<rect x="3.5" y="5" width="17" height="4" rx="1"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>'};
+const ic=(n,s)=>`<svg class="ic ${s?'s':''}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+const mk=(l,css)=>`<span class="mk at" style="${css}">${l}</span>`;
+const meter=(left,cls='')=>`<span class="m ${cls||(left===0?'out':left<50?'low':'')}">${Array.from({length:10},(_,i)=>`<i class="${i<Math.round(left/10)?'f':''}"></i>`).join('')}</span>`;
+/* the shell as 1.17.0 draws it: six destinations, the computer switcher in the top bar */
+const NAV=[['home','Today'],['sessions','Sessions'],['accounts','Accounts'],['usage','Usage'],['library','Library']];
+const PCS={DESKTOP:'var(--ac)',NOTEBOOK:'var(--sand)'};
+const shell=(on,body,o={})=>{const pc=o.pc||'DESKTOP';return `<aside class="rail"><div class="brand"><svg class="ic" viewBox="0 0 24 24" style="width:24px;height:24px;stroke-width:2.4"><path d="M7 4v16M17 4v16M7 12h10"/></svg></div>${NAV.map(([k,l])=>`<div class="nav ${k===on?'on':''}">${ic(k)}<span>${l}</span>${k==='accounts'&&o.acBadge?`<span class="bd w">${o.acBadge}</span>`:''}</div>`).join('')}<div style="flex:1"></div><div class="nav ${on==='settings'?'on':''}">${ic('settings')}<span>Settings</span></div><span class="mono muted" style="font-size:11px">v1.18.0</span></aside>
+ <div class="main"><div class="top"><span class="btn">${ic('pc')}${pc} <span style="color:${PCS[pc]}">●</span><span style="color:${pc==='DESKTOP'?'var(--sand)':'var(--ac)'};margin-left:-5px">●</span>${ic('down',1)}</span><span class="pill ${o.live?'ok':''}">${ic('play',1)}${o.live||0} live</span><label class="search">${ic('search')}<span style="flex:1">${o.find||'Search sessions'}</span><kbd>/</kbd><kbd>Ctrl K</kbd></label><span class="muted" style="font-size:12.5px">${o.read||'limits read 1 m ago'}</span><span class="btn ic-only">${ic('refresh')}</span><span class="btn ic-only">${ic('help')}</span><span class="btn pri">${ic('plus')}New session</span></div>${body}</div>${o.over||''}`};
+const sw=on=>`<span class="sw ${on?'on':''}"></span>`;
+const dot=c=>`<i class="dot" style="background:${c}"></i>`;
+
+/* the desktop's accounts (the e2e sample set); on the notebook after the list arrived */
+const AC=[
+ {id:'claude-main',t:'claude',plan:'Max 5x',main:1,tool:'Claude Code'},
+ {id:'work-max',t:'claude',plan:'Max 20x',tool:'Claude Code'},
+ {id:'client-acme',t:'claude',plan:'Pro',tool:'Claude Code',clash:1},
+ {id:'team-ci',t:'claude',api:1,plan:'API key',tool:'Claude Code'},
+ {id:'codex-main',t:'codex',plan:'ChatGPT Pro',main:1,tool:'Codex'},
+ {id:'codex-personal',t:'codex',plan:'Plus',tool:'Codex'},
+ {id:'opencode-main',t:'opencode',plan:'No plan limits',main:1,tool:'OpenCode'},
+ {id:'agy-main',t:'agy',plan:'Google AI Pro',main:1,tool:'Antigravity'}];
+
+/* ---------- 1. Settings › Computers on DESKTOP ---------- */
+document.getElementById('m-settings').innerHTML=shell('settings',`
+ <div class="crumb"><a>Settings</a> › Computers</div>
+ <div class="head"><div><h1>Computers</h1><div class="st">Two computers and one phone. This computer syncs through a folder and connects directly.</div></div><span class="sp"></span><span class="btn">${ic('plus')}Pair a computer…</span></div>
+ <div class="card" style="padding:12px 8px">
+  <div class="pct h"><span>Computer</span><span>System</span><span>Version</span><span>Last seen</span><span style="position:relative">Accounts ${mk('C','left:62px;top:-6px')}</span><span>Reached by</span><span></span></div>
+  <div class="pct"><span style="display:flex;gap:8px;align-items:center">${dot(PCS.DESKTOP)}<b>DESKTOP</b><span class="pill ok">${ic('check',1)}This computer</span></span><span>Windows 11</span><span class="mono">1.18.0</span><span>now</span><span><b>14</b> · <span class="us ok">${ic('check',1)}14 logged in</span></span><span class="muted">Folder · direct</span><span class="acts"><span class="btn sm">Sync now</span><span class="btn sm ic-only">${ic('dots')}</span></span></div>
+  <div class="pct" style="border:0"><span style="display:flex;gap:8px;align-items:center">${dot(PCS.NOTEBOOK)}<b>NOTEBOOK</b></span><span>Windows 11</span><span class="mono">1.18.0</span><span>2 m ago</span><span><b>14</b> · <span class="us warn">${ic('warn',1)}6 logged in</span></span><span class="muted">Direct, 192.168.1.24</span><span class="acts"><span class="btn sm">Sync now</span><span class="btn sm ic-only">${ic('dots')}</span></span></div>
+ </div>
+ <div class="card" style="margin-top:16px">
+  <div class="ch"><h3>How your computers sync</h3><span class="sp"></span><span class="muted" style="font-size:12.5px">Last round 40 s ago</span><span class="btn sm q">First-run choices…</span></div>
+  <div class="ways"><div class="well way"><b>${ic('folder',1)}Shared folder <span class="pill ok">In use</span></b><span class="mono" style="font-size:12px">C:\\Users\\alex\\OneDrive\\HarnessSync</span></div><div class="well way"><b>${ic('pc',1)}Hub</b><span>Not joined. Join with a code…</span></div></div>
+  <div class="sr"><div class="t"><b>Carry transcripts</b><span>Your other computers can read and resume this computer's sessions.</span></div><div class="c">${sw(1)}</div></div>
+  <div class="sr"><div class="t"><b>Share what runs here</b><span>Your other computers show it in Running now.</span></div><div class="c">${sw(1)}</div></div>
+  <div class="sr"><div class="t"><b>Connect directly</b><span>Finds NOTEBOOK on this network after pairing once.</span></div><div class="c"><span class="btn sm">Listen port 47211</span>${sw(1)}</div></div>
+  <div class="sr new">${mk('A','left:-12px;top:8px')}<div class="t"><b>Sync accounts <span class="pill ac">New</span></b><span>14 accounts, 4 providers, 2 routes, 9 MCP servers and 23 prompts go to your computers that turn this on. Logins and MCP values stay on each computer. Last change: label of work-max, on DESKTOP, 2 Dec.</span></div><div class="c"><span class="btn sm ic-only">${ic('dots')}</span>${sw(1)}</div></div>
+  <div class="sr" style="position:relative">${mk('D','left:-30px;top:10px')}<div class="t"><b>Kept on this computer only</b><span>scratch-test is left out of the shared list. <a class="lnk">Open it</a></span></div><div class="c"><span class="muted" style="font-size:12.5px">1 account</span></div></div>
+  <div class="sr"><div class="t"><b>Sync API keys</b><span>3 keys in the vault · all applied on NOTEBOOK</span></div><div class="c"><span class="btn sm ic-only">${ic('dots')}</span>${sw(1)}</div></div>
+  <div class="sr new">${mk('B','left:-12px;top:8px')}<div class="t"><b>Logins <span class="pill ac">New</span></b><span>A login never syncs. <b>Log in on each computer</b> lists what is missing and logs you in one by one. <b>Bring a login when I ask</b> sends one account's login once, sealed, after you approve it here. Offered for no tool yet: each one is added after it passes the test.</span></div><div class="c"><span class="seg"><span class="on">Log in on each computer</span><span>Bring a login when I ask</span></span></div></div>
+ </div>`,{find:'Search settings',live:3});
+
+/* ---------- 2. Accounts on NOTEBOOK ---------- */
+const here=a=>a.api?`<span class="stt"><span class="us ok">${ic('key',1)}Key arrived · ready</span><span>from the vault, 1 m ago</span></span>`
+ :a.id==='client-acme'?`<span class="stt"><span class="us ok">${ic('check',1)}Logged in here</span><span>the one made here on 2 Dec</span></span>`
+ :`<span class="stt"><span class="us warn">${ic('lock',1)}Not logged in here</span><span>${a.t==='agy'?'Antigravity has one login slot':'limits: Not read'}</span></span>`;
+const act=a=>a.api?`<span class="btn sm ton">${ic('play',1)}Start</span>`:a.id==='client-acme'?`<span class="btn sm">Resolve…</span>`:`<span class="btn sm ton">${ic('key',1)}Log in</span>`;
+const arow=(a,i)=>`<div class="at2 ${i===1?'sel':''}"><span class="who"><span class="av">${ti(a.t)}</span><span><span class="nm">${a.id}</span>${a.main?' <span class="tag">main</span>':''}<br><span class="pl">${a.plan}</span></span></span>
+ <span>${here(a)}</span><span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${a.id==='client-acme'?`<span class="from here">made here</span><span class="from">and one from DESKTOP</span>`:`<span class="from">${ic('pc',1)}from DESKTOP</span>`}</span><span class="acts">${act(a)}<span class="btn sm ic-only">${ic('dots')}</span></span></div>`;
+const grp=(t,n,rows)=>`<div class="grp">${ti(t)}<span>${n}</span><span class="c">${rows.length}</span><span class="sp"></span></div>${rows.join('')}`;
+document.getElementById('m-accounts').innerHTML=shell('accounts',`
+ <div class="head"><div><h1>Accounts</h1><div class="st">14 accounts: 13 came from DESKTOP 3 minutes ago. 6 are ready here.</div></div><span class="sp"></span><span class="seg"><span class="on">All <span class="n">14</span></span><span>Not logged in here <span class="n">8</span></span><span>Ready <span class="n">6</span></span></span><span class="btn">${ic('plus')}Add account</span></div>
+ <div class="bn info">${mk('E','left:-10px;top:-8px')}${ic('key')}<span><b>8 accounts from DESKTOP are not logged in here.</b> Each tool keeps its login on its own computer, so each needs one sign-in on NOTEBOOK.</span><span class="sp"></span><span class="btn sm pri">Log in to each…</span></div>
+ <div class="bn warn">${mk('F','left:-10px;top:-8px')}${ic('warn')}<span><b>Two accounts named client-acme.</b> One was made here on 2 Dec, one on DESKTOP on 14 Oct. Its API usage and key stay apart until you choose.</span><span class="sp"></span><span class="btn sm">Resolve…</span></div>
+ <div class="card" style="padding:10px 8px">
+  <div class="at2 h"><span>Account</span><span style="position:relative">Here, on NOTEBOOK ${mk('G','left:118px;top:-6px')}</span><span style="position:relative">Origin ${mk('H','left:50px;top:-6px')}</span><span></span></div>
+  ${grp('claude','Claude Code',AC.filter(a=>a.t==='claude').map(a=>arow(a,9)))}
+  ${grp('codex','Codex',AC.filter(a=>a.t==='codex').map((a,i)=>arow(a,i+9)))}
+  ${grp('agy','Antigravity',AC.filter(a=>a.t==='agy').map((a,i)=>arow(a,i+9)))}
+  ${grp('opencode','OpenCode',AC.filter(a=>a.t==='opencode').map((a,i)=>arow(a,i+9)))}
+  <div class="muted" style="font-size:12.5px;padding:10px 12px 2px">and 6 more from DESKTOP: 2 routed, 3 Codex, 1 Claude Code</div>
+ </div>`,{pc:'NOTEBOOK',acBadge:'8',find:'Search accounts',read:'limits: 6 of 14 read'});
+
+/* ---------- 3. An account's pane on NOTEBOOK ---------- */
+document.getElementById('m-account').innerHTML=shell('accounts',`
+ <div class="head"><div><h1>Accounts</h1><div class="st">work-max is selected.</div></div><span class="sp"></span><span class="btn">${ic('plus')}Add account</span></div>
+ <div class="pane"><div class="card" style="padding:10px 8px">
+   <div class="at2 cp h"><span>Account</span><span>Here, on NOTEBOOK</span><span></span></div>
+   ${AC.slice(0,4).map((a,i)=>`<div class="at2 cp ${i===1?'sel':''}"><span class="who"><span class="av">${ti(a.t)}</span><span><span class="nm">${a.id}</span>${a.main?' <span class="tag">main</span>':''}<br><span class="pl">${a.plan} · ${a.id==='client-acme'?'made here':'from DESKTOP'}</span></span></span><span>${here(a)}</span><span class="acts">${act(a)}</span></div>`).join('')}
+  </div>
+  <div class="card" style="display:grid;gap:14px">
+   <div class="ch" style="margin:0">${ti('claude')}<h3>work-max</h3><span class="tag">Max 20x</span><span class="sp"></span><span class="btn sm ic-only">${ic('dots')}</span></div>
+   <div class="well" style="padding:12px 14px;position:relative">${mk('I','left:-12px;top:-8px')}<div style="font-weight:700;margin-bottom:6px">Login and folder</div>
+    <dl class="facts" style="grid-template-columns:110px 1fr"><dt>Login here</dt><dd><span class="us warn">${ic('lock',1)}Not on this computer</span></dd><dt>On DESKTOP</dt><dd>alex@example.com · Max 20x · logged in, renewed by Claude Code there</dd><dt>Folder</dt><dd class="mono">C:\\Users\\alex\\.claude-work-max</dd><dd style="grid-column:2;font-size:12px;color:var(--ink3);margin-top:-4px">made at the first login or start</dd><dt>Defined</dt><dd>on DESKTOP, 3 Oct · last change there 2 Dec</dd></dl>
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;position:relative"><span class="btn ton">${ic('key',1)}Log in here</span><span class="btn" disabled title="Phase 2" style="position:relative">${ic('pc',1)}Bring login from DESKTOP…${mk('J','right:-10px;top:-10px')}</span></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">Bring login: not offered for Claude Code. It has not passed the test that a login copied to two computers keeps working on both.</div></div>
+   <div class="sr" style="border:0;position:relative">${mk('K','left:-30px;top:10px')}<div class="t"><b>Shared with your computers</b><span>Changes here go to DESKTOP. Off: keep this account on this computer only. Its folder and sessions stay either way.</span></div><div class="c">${sw(1)}</div></div>
+   <div class="well whyb" style="margin:0"><b>Limits are not read yet.</b> They come from the login on this computer. DESKTOP's last reading: Week 41% left, resets Thu 09:20.</div>
+  </div></div>`,{pc:'NOTEBOOK',acBadge:'8',find:'Search accounts',read:'limits: 6 of 14 read'});
+
+/* ---------- 4. First run on the reformatted NOTEBOOK ---------- */
+const emptyToday=`<div class="grt"><div><h1>Good afternoon</h1><div class="st">No accounts yet on this computer.</div></div></div><div class="card ghost" style="height:380px"></div>`;
+document.getElementById('m-first').innerHTML=shell('home',emptyToday,{pc:'NOTEBOOK',read:'no limits yet',over:`<div class="scrim"><div class="dlg" style="width:760px">
+  <h3>Bring your accounts from another computer</h3><span class="lead">Harness Manager is new on NOTEBOOK. Your accounts, providers, routes, MCP servers and prompts can come from a computer that has them.</span>
+  <div class="srcs" style="position:relative">${mk('L','left:-12px;top:-10px')}
+   <div class="src on"><b>${ic('pc',1)}DESKTOP</b>Found on this network just now. Paired with code <span class="mono">482 913</span><span class="us ok">${ic('check',1)}Connected</span></div>
+   <div class="src"><b>${ic('folder',1)}A sync folder</b>The folder your computers share, in OneDrive or Dropbox.<span class="lnk">Choose folder…</span></div>
+   <div class="src"><b>${ic('refresh',1)}Your hub</b>The service you host for your computers.<span class="lnk">Join with a code…</span></div></div>
+  <div class="well" style="padding:4px 14px;position:relative">${mk('M','left:-12px;top:-8px')}<div class="cl">
+   <label><span class="cb">${ic('check',1)}</span><span><b>Accounts</b> · claude-main, work-max, codex-main and 11 more</span><span class="muted">14</span></label>
+   <label><span class="cb">${ic('check',1)}</span><span><b>Providers and routes</b> · OpenRouter, DeepSeek, Ollama, LM Studio · fast-fail, cheap-first</span><span class="muted">4 · 2</span></label>
+   <label><span class="cb">${ic('check',1)}</span><span><b>MCP servers</b> · definitions only. Values (tokens, headers) stay on DESKTOP</span><span class="muted">9</span></label>
+   <label><span class="cb">${ic('check',1)}</span><span><b>Prompts and skills</b> · skills install again from their source. 1 came from a local folder and cannot</span><span class="muted">23 · 11</span></label></div></div>
+  <div style="display:grid;gap:6px;position:relative">${mk('N','left:-30px;top:-2px')}<b style="font-size:14px">API keys: the vault key from DESKTOP</b><span class="inp">abcd efgh ijkl mnop qrst uvwx yz12 3456</span><span class="muted" style="font-size:12.5px">3 keys are in DESKTOP's vault. Leave it empty to add them later in Computers › Sync API keys.</span></div>
+  <div class="well whyb" style="margin:0;position:relative">${mk('O','left:-12px;top:-8px')}<b>Logins do not come over.</b> Each tool keeps its login on its own computer. Next you log in to each account, one click each: 8 logins for this list.</div>
+  <div class="foot"><span class="btn q">Not now</span><span class="sp"></span><span class="btn">Back</span><span class="btn pri">Bring 14 accounts</span></div></div></div>`});
+
+/* ---------- 5. The log-in queue on NOTEBOOK ---------- */
+const Q=[['claude','claude-main','done','alex@example.com · Max 5x'],['claude','work-max','cur','The sign-in is open in your browser. Waiting for Claude Code to save the login…'],['claude','client-acme','held','Waits until you resolve the two client-acme accounts'],['codex','codex-main','next','ChatGPT sign-in'],['codex','codex-personal','next','ChatGPT sign-in'],['codex','codex-review','next','ChatGPT sign-in'],['agy','agy-main','warn','Close Antigravity first: it has one login slot'],['opencode','opencode-main','next','Logs in each provider: Anthropic, OpenRouter']];
+const qs={done:`<span class="us ok">${ic('check',1)}</span>`,cur:`<span class="us" style="color:var(--ac-ink)">${ic('refresh',1)}</span>`,next:`<span class="muted">·</span>`,held:`<span class="us n">${ic('x',1)}</span>`,warn:`<span class="us warn">${ic('warn',1)}</span>`};
+document.getElementById('m-queue').innerHTML=shell('accounts',`<div class="head"><div><h1>Accounts</h1><div class="st">14 accounts: 13 from DESKTOP.</div></div></div><div class="card ghost" style="height:520px"></div>`,{pc:'NOTEBOOK',acBadge:'7',over:`<div class="scrim"><div class="dlg">
+  <h3>Log in to each account</h3><span class="lead">Each one opens the tool's own sign-in, as its Log in button does. Nothing is copied from DESKTOP.</span>
+  <div style="display:flex;gap:12px;align-items:center;position:relative">${mk('P','left:-12px;top:-10px')}<div class="prog" style="flex:1"><i style="width:12.5%"></i></div><span class="muted num" style="font-size:12.5px">1 of 8 done</span></div>
+  <div>${Q.map(([t,n,s,d])=>`<div class="q ${s==='cur'?'cur':''}" style="position:relative">${s==='warn'?mk('Q','left:-14px;top:8px'):''}${qs[s]}${ti(t)}<span><b>${n}</b><br><span class="s">${d}</span></span>${s==='cur'?'<span class="btn sm">Open again</span>':s==='warn'?'<span class="btn sm">Close Antigravity</span>':s==='done'?'<span class="muted" style="font-size:12px">done</span>':''}</div>`).join('')}</div>
+  <div class="foot" style="position:relative"><span class="btn q">Stop for now</span><span class="sp"></span><span class="btn" style="position:relative">Skip work-max${mk('R','right:-10px;top:-10px')}</span></div></div></div>`});
+
+/* ---------- 6. Two accounts with one name ---------- */
+document.getElementById('m-conflict').innerHTML=shell('accounts',`<div class="head"><div><h1>Accounts</h1><div class="st">14 accounts: 13 from DESKTOP.</div></div></div><div class="card ghost" style="height:470px"></div>`,{pc:'NOTEBOOK',acBadge:'7',over:`<div class="scrim"><div class="dlg">
+  <h3>Two accounts named client-acme</h3><span class="lead">One was made on this computer and one on DESKTOP. Harness Manager tells accounts apart by name and the moment each was made, so until you choose they are two.</span>
+  <div class="cmp" style="position:relative">${mk('S','left:-12px;top:-10px')}
+   <div class="well"><b>Here, on NOTEBOOK</b>Claude Code · subscription<br>made 2 Dec 09:12<br>alex@acme.example · Pro<br><span class="us ok">${ic('check',1)}Logged in here</span></div>
+   <div class="well"><b>From DESKTOP</b>Claude Code · subscription<br>made 14 Oct 16:40<br>alex@acme.example · Pro<br><span class="us ok">${ic('check',1)}Logged in on DESKTOP</span></div></div>
+  <div class="opt2 on" style="position:relative">${mk('T','left:-12px;top:-8px')}<span class="rad on"></span><span><b>Same account: link them</b>One account on both computers, made 14 Oct. This computer keeps its login and its folder <span class="mono">.claude-client-acme</span>. Edits made on DESKTOP apply here from now on.</span></div>
+  <div class="opt2"><span class="rad"></span><span><b>Different accounts: rename the one here</b>The account made here gets a new name, for example client-acme-2, and its folder moves with it. DESKTOP's arrives as client-acme.</span></div>
+  <div class="foot"><span class="btn q">Later</span><span class="sp"></span><span class="btn pri">Link them</span></div></div></div>`});
+
+/* ---------- feedback: one store in this browser, copied out as Markdown ---------- */
+const KEY='hm-account-sync-fb';let st={};try{st=JSON.parse(localStorage.getItem(KEY)||'{}')}catch{}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(st))}catch{}count()};
+const OPTS=['Looks right','Needs changes','Drop it'];
+document.querySelectorAll('.fb').forEach(f=>{const id=f.dataset.id,s=st[id]||{};
+ f.innerHTML=`<h4>Your feedback: ${f.dataset.title}</h4><div class="opts" role="group" aria-label="Verdict">${OPTS.map(o=>`<button type="button" aria-pressed="${s.v===o}">${o}</button>`).join('')}</div><textarea id="fb-${id}" aria-label="Notes on ${f.dataset.title}" placeholder="What to change, keep or drop. Use the pin letters (A, B…) to point at a part."></textarea><span class="saved" aria-live="polite"></span>`;
+ const ta=f.querySelector('textarea'),sv=f.querySelector('.saved');ta.value=s.n||'';
+ f.querySelectorAll('.opts button').forEach(b=>b.addEventListener('click',()=>{const on=b.getAttribute('aria-pressed')!=='true';f.querySelectorAll('.opts button').forEach(x=>x.setAttribute('aria-pressed','false'));b.setAttribute('aria-pressed',String(on));st[id]={...st[id],t:f.dataset.title,v:on?b.textContent:''};save();sv.textContent='Saved in this browser'}));
+ ta.addEventListener('input',()=>{st[id]={...st[id],t:f.dataset.title,n:ta.value};save();sv.textContent='Saved in this browser'})});
+const md=()=>['# Feedback: account sync between computers','',...Object.values(st).filter(s=>s.v||(s.n||'').trim()).flatMap(s=>[`## ${s.t}${s.v?` (${s.v})`:''}`,'',...((s.n||'').trim()?[s.n.trim(),'']:[])])].join('\n');
+function count(){const n=Object.values(st).filter(s=>s.v||(s.n||'').trim()).length;document.getElementById('cnt').textContent=n?`${n} of ${document.querySelectorAll('.fb').length} sections have notes`:'No notes yet'}
+count();
+document.getElementById('copy').addEventListener('click',async()=>{const t=md(),o=document.getElementById('out');try{await navigator.clipboard.writeText(t);document.getElementById('cnt').textContent='Copied. Paste it into the chat.'}catch{o.style.display='block';o.value=t;o.focus();o.select();document.getElementById('cnt').textContent='Select all and copy from the box above'}});
+}
+</script>
+</body>
+</html>
