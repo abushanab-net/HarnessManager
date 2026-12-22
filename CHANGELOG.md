@@ -16,6 +16,8 @@ How it is kept:
 
 ## Unreleased
 
+## 1.29.0 - 2026-12-22
+
 ### Changes
 
 - Adding a computer to your hub takes one code and one approval: the computer that shows the code tells you who wants to join, both show the same three words, and Approve or Reject decides. The recovery key goes over by itself. The hub and both computers need this version.
