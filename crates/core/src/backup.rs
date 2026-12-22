@@ -10,7 +10,7 @@ use rusqlite::{types::ValueRef, Connection};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::util::{now_ms, valid_name, write_atomic};
+use crate::util::{now_ms, valid_name};
 use crate::Ctx;
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,6 +101,50 @@ mod keep_tests {
     }
 
     #[test]
+    fn an_imported_backup_is_checked_first_kept_as_it_is_and_stays_out_of_the_sync_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let mut ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        ctx.settings.sync_mode = "folder".into();
+        ctx.settings.sync_folder = shared.display().to_string();
+        create(&ctx, "Manual").unwrap();
+        let there = || list_in(&folder_dir(&ctx).unwrap()).into_iter().map(|b| b.label).collect::<Vec<_>>();
+        let files = || std::fs::read_dir(dir(&ctx)).unwrap().count();
+        let from = t.path().join("from.zip");
+        // not a zip, a zip of something else, and a backup whose settings do not parse: nothing is kept
+        std::fs::write(&from, "a letter").unwrap();
+        assert!(import(&ctx, &from).unwrap_err().to_string().contains("not a zip"));
+        zip_of(&from, &[("letter.txt", "x")]);
+        assert!(import(&ctx, &from).unwrap_err().to_string().contains("no profiles.json"));
+        zip_of(&from, &[("profiles.json", "{}"), ("settings.json", "{")]);
+        assert!(import(&ctx, &from).unwrap_err().to_string().contains("settings are not valid"));
+        assert_eq!((files(), there()), (1, vec!["Manual".to_string()]));
+        zip_of(&from, &[("profiles.json", "{}"), ("settings.json", r#"{"theme": "dark"}"#)]);
+        let b = import(&ctx, &from).unwrap();
+        assert_eq!((b.label.as_str(), files()), ("Imported", 2));
+        assert_eq!(std::fs::read(dir(&ctx).join(&b.name)).unwrap(), std::fs::read(&from).unwrap());
+        assert_eq!(there(), ["Manual"], "a file from elsewhere is not this computer's backup there");
+        restore(&ctx, &b.name).unwrap();
+        assert!(there().contains(&"Before restore".to_string()), "the state before is");
+    }
+
+    #[test]
+    fn a_restore_neither_turns_the_archive_on_nor_takes_back_an_account_left_out() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        let ctx = crate::service::settings_set(&ctx, "archive_exclude", json!(["work", "both"])).unwrap();
+        let zip = t.path().join("b.zip");
+        zip_of(&zip, &[("profiles.json", "{}"), ("settings.json", r#"{"theme": "dark", "archive_on": true, "archive_days": 7, "archive_keep_days": 90, "archive_big_mb": 5, "archive_dir": "D:\\old",
+            "archive_seal": true, "archive_in_sync_folder": false, "archive_exclude": ["both", "client"]}"#)]);
+        restore_file(&ctx, &zip).unwrap();
+        let s = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap().settings;
+        assert_eq!(s.theme, "dark", "a preference comes back");
+        assert_eq!((s.archive_on, s.archive_days, s.archive_keep_days, s.archive_big_mb, s.archive_dir.as_str(), s.archive_seal, s.archive_in_sync_folder), (false, 30, 0, 0, "", false, true), "what moves, copies and deletes sessions is as it was");
+        assert_eq!(s.archive_exclude, ["work", "both", "client"], "left out here or there: left out");
+    }
+
+    #[test]
     fn the_zip_holds_the_history_files_and_with_the_switch_the_transcripts() {
         let t = tempfile::tempdir().unwrap();
         let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
@@ -132,6 +176,21 @@ mod keep_tests {
         assert_eq!(serde_json::from_str::<Value>(&dev).unwrap()["name"], ctx.settings.device_name);
         let with = create_with(&ctx, "Manual", true).unwrap();
         assert!(names(&with).contains(&"transcripts/claude/work/s1.jsonl.zst".to_string()), "{:?}", names(&with));
+    }
+
+    #[test]
+    fn a_table_goes_into_the_backup_row_by_row_and_never_whole_into_memory() {
+        /// How many pieces came, the longest of them, and how many bytes in all.
+        #[derive(Default)]
+        struct Pieces(usize, usize, usize);
+        impl Write for Pieces {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { (self.0, self.1, self.2) = (self.0 + 1, self.1.max(b.len()), self.2 + b.len()); Ok(b.len()) }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let c = Connection::open_in_memory().unwrap();
+        let mut out = Pieces::default();
+        rows_jsonl(&c, "with recursive n(i) as (select 1 union all select i + 1 from n where i < 50000) select i, 'a request' as text from n", &mut out).unwrap();
+        assert!(out.0 == 50_000 && out.1 < 100 && out.2 > 1_000_000, "{} pieces, the longest {} of {} bytes", out.0, out.1, out.2);
     }
 
     #[test]
@@ -241,11 +300,11 @@ fn list_in(dir: &Path) -> Vec<Backup> {
     out
 }
 
-/// Every row of a query as one JSON object per line, keyed by column name.
-fn rows_jsonl(c: &Connection, sql: &str) -> rusqlite::Result<String> {
+/// Every row of a query as one JSON object per line, keyed by column name, each written as it is read: the usage
+/// table alone is hundreds of MB as text.
+fn rows_jsonl(c: &Connection, sql: &str, out: &mut dyn Write) -> Result<()> {
     let mut st = c.prepare(sql)?;
     let names: Vec<String> = st.column_names().map(String::from).collect();
-    let mut out = String::new();
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
         let mut o = serde_json::Map::new();
@@ -257,46 +316,54 @@ fn rows_jsonl(c: &Connection, sql: &str) -> rusqlite::Result<String> {
                 _ => Value::Null,
             });
         }
-        out.push_str(&Value::Object(o).to_string());
-        out.push('\n');
+        out.write_all(format!("{}\n", Value::Object(o)).as_bytes())?;
     }
-    Ok(out)
+    Ok(())
 }
+
+type Zip = zip::ZipWriter<std::fs::File>;
 
 /// The history a restore merges: every usage row, session row, limit reading and tag this computer knows (its own
 /// and the merged ones, each with its computer), the archived sessions, the other computers (names, certificates
 /// and addresses, never keys) and this computer's record. Keys and logins stay out, as everywhere.
-fn history(ctx: &Ctx) -> Result<Vec<(&'static str, String)>> {
+fn history(ctx: &Ctx, z: &mut Zip, opts: zip::write::SimpleFileOptions) -> Result<()> {
     // read before the database is held below: the key is kept in it
     let device = json!({"id": ctx.settings.device_id, "name": ctx.settings.device_name, "incarnation": ctx.settings.incarnation, "pubkey": crate::sync::peer::identity::pubkey(ctx)});
     ctx.db.with(|c| Ok(crate::archive::tables(c)?))?;
     // on a read connection, in one transaction: every table as of the same moment, and no write waits while the
-    // whole usage table is put into text
+    // whole usage table is put into the zip
     ctx.db.read(|c| {
         let c = &c.transaction()?;
-        let peers: Vec<Value> = rows_jsonl(c, "select device_id, name, os, app_version, incarnation, address, port, cert_pem, pubkey, roots from peers")?
-            .lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        Ok(vec![
-            ("history/usage.jsonl", rows_jsonl(c, "select request_id, profile, harness, ts, model, project, session_id, input, output, cache_read, cache_write, ttft_ms, gen_ms, device, cost_usd, price_rev from usage")?),
-            ("history/sessions.jsonl", rows_jsonl(c, "select key, profile, harness, path, mtime, len, json, device from sessions")?),
-            ("history/quota_hist.jsonl", rows_jsonl(c, "select ts, profile, tier, used, resets_at from quota_hist order by ts")?),
-            ("history/tags.jsonl", rows_jsonl(c, "select kind, key, tag from tags order by rowid")?),
-            ("history/archived.jsonl", rows_jsonl(c, "select key, harness, profile, id, device, json, path, bytes, at from archived")?),
-            ("history/peers.json", serde_json::to_string_pretty(&peers)?),
-            ("history/device.json", serde_json::to_string_pretty(&device)?),
-        ])
+        for (name, sql) in [
+            ("history/usage.jsonl", "select request_id, profile, harness, ts, model, project, session_id, input, output, cache_read, cache_write, ttft_ms, gen_ms, device, cost_usd, price_rev from usage"),
+            ("history/sessions.jsonl", "select key, profile, harness, path, mtime, len, json, device from sessions"),
+            ("history/quota_hist.jsonl", "select ts, profile, tier, used, resets_at, device, account from quota_hist order by ts"),
+            ("history/tags.jsonl", "select kind, key, tag from tags order by rowid"),
+            ("history/archived.jsonl", "select key, harness, profile, id, device, json, path, bytes, at from archived"),
+        ] {
+            z.start_file(name, opts)?;
+            rows_jsonl(c, sql, z)?;
+        }
+        let mut peers = vec![];
+        rows_jsonl(c, "select device_id, name, os, app_version, incarnation, address, port, cert_pem, pubkey, roots from peers", &mut peers)?;
+        let peers: Vec<Value> = peers.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect();
+        z.start_file("history/peers.json", opts)?;
+        z.write_all(serde_json::to_string_pretty(&peers)?.as_bytes())?;
+        z.start_file("history/device.json", opts)?;
+        Ok(z.write_all(serde_json::to_string_pretty(&device)?.as_bytes())?)
     })
 }
 
 /// This computer's transcripts as the folder carries them: `transcripts/<harness>/<profile>/<id>.jsonl.zst`
 /// for every session whose file is still in the tool's folder (archived ones are already compressed, in the archive).
-fn transcripts(ctx: &Ctx) -> Result<Vec<(String, Vec<u8>)>> {
+/// Each goes into the zip before the next is read: together they are over a gigabyte.
+fn transcripts(ctx: &Ctx, z: &mut Zip) -> Result<()> {
     let rows: Vec<String> = ctx.db.read(|c| {
         let mut st = c.prepare("select json from sessions where device = ? and instr(key, '|') > 0 and harness in ('claude', 'codex', 'pi', 'omp') order by mtime desc")?;
         let v = st.query_map([&ctx.db.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })?;
-    let (mut out, mut seen) = (vec![], std::collections::HashSet::new());
+    let mut seen = std::collections::HashSet::new();
     for j in rows {
         let m: Value = serde_json::from_str(&j).unwrap_or(Value::Null);
         let (h, p, id, path) = (m["harness"].as_str().unwrap_or(""), m["profile"].as_str().unwrap_or(""), m["id"].as_str().unwrap_or(""), Path::new(m["source_path"].as_str().unwrap_or("")));
@@ -309,9 +376,11 @@ fn transcripts(ctx: &Ctx) -> Result<Vec<(String, Vec<u8>)>> {
         // the bytes as they are, so a restore puts back exactly this file
         let Ok(plain) = crate::harness::parse::read_plain(path) else { continue };
         // sealed with the ring key when the owner asked for it, as the archive's copies are
-        out.push((name, crate::archive::seal_copy(ctx, zstd::encode_all(&plain[..], 3)?)?));
+        let packed = crate::archive::seal_copy(ctx, zstd::encode_all(&plain[..], 3)?)?;
+        z.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))?;
+        z.write_all(&packed)?;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Write the zip of what Harness Manager owns now; with `with_transcripts`, this computer's transcripts too.
@@ -342,16 +411,8 @@ fn write_zip(ctx: &Ctx, out: &Path, with_transcripts: bool) -> Result<()> {
         z.write_all(serde_json::to_string_pretty(&ctx.settings)?.as_bytes())?;
         z.start_file("state.json", opts)?;
         z.write_all(serde_json::to_string_pretty(&state)?.as_bytes())?;
-        for (name, text) in history(ctx)? {
-            z.start_file(name, opts)?;
-            z.write_all(text.as_bytes())?;
-        }
-        if with_transcripts {
-            for (name, bytes) in transcripts(ctx)? {
-                z.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))?;
-                z.write_all(&bytes)?;
-            }
-        }
+        history(ctx, &mut z, opts)?;
+        if with_transcripts { transcripts(ctx, &mut z)?; }
         // the skills it manages, so a lost store folder can come back
         let store = crate::items::skill_store(ctx);
         for s in &reg.skills {
@@ -392,12 +453,15 @@ pub fn create_now(ctx: &Ctx, label: Option<&str>, transcripts: Option<bool>) -> 
     Ok((create_with(ctx, label.unwrap_or("Manual"), with)?, with))
 }
 
-pub fn create_with(ctx: &Ctx, label: &str, with_transcripts: bool) -> Result<Backup> {
-    let label = clean_label(label)?;
+/// A file name for a backup made now; two in the same second get different ones.
+fn new_name(ctx: &Ctx, label: &str) -> String {
     let mut at = now_ms();
-    // two in the same second get different names
-    while dir(ctx).join(file_name(at, &label)).exists() { at += 1000; }
-    let name = file_name(at, &label);
+    while dir(ctx).join(file_name(at, label)).exists() { at += 1000; }
+    file_name(at, label)
+}
+
+pub fn create_with(ctx: &Ctx, label: &str, with_transcripts: bool) -> Result<Backup> {
+    let name = new_name(ctx, &clean_label(label)?);
     write_zip(ctx, &dir(ctx).join(&name), with_transcripts)?;
     crate::log::info(&format!("backup made: {name}"));
     // a copy beside the journal, so a fresh computer finds it; a folder out of reach does not fail the backup
@@ -463,6 +527,25 @@ pub fn auto(ctx: &Ctx) -> Result<Option<Backup>> {
     Ok(Some(b))
 }
 
+/// What a part of a backup that is there and does not read is called.
+pub(crate) fn damaged(name: &str) -> String { format!("{name} in this backup is damaged and does not read; use another backup") }
+
+/// An entry of a backup's zip; None when it has none of that name, which older versions' backups say of newer parts.
+pub(crate) fn entry<'a>(z: &'a mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<Option<impl Read + 'a>> {
+    match z.by_name(name) {
+        Ok(f) => Ok(Some(f)),
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(e) => Err(e).with_context(|| damaged(name)),
+    }
+}
+
+pub(crate) fn entry_text(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<Option<String>> {
+    let Some(mut f) = entry(z, name)? else { return Ok(None) };
+    let mut s = String::new();
+    f.read_to_string(&mut s).with_context(|| damaged(name))?;
+    Ok(Some(s))
+}
+
 fn checked(ctx: &Ctx, name: &str) -> Result<PathBuf> {
     if parse_name(name).is_none() || name.contains(['/', '\\']) { bail!("no backup named {name}"); }
     let p = dir(ctx).join(name);
@@ -481,38 +564,63 @@ pub fn rename(ctx: &Ctx, name: &str, label: &str) -> Result<String> {
     Ok(to)
 }
 
+/// What a restore puts back from a backup, read and checked: the account list, the settings, the saved state. A list
+/// that does not parse is not written over the one in use.
+fn parts(zip_path: &Path) -> Result<(crate::registry::Registry, Option<crate::ctx::Settings>, Value)> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path).with_context(|| format!("open {}", zip_path.display()))?)
+        .context("not a Harness Manager backup (not a zip)")?;
+    let mut text = |name: &str| entry_text(&mut z, name);
+    let reg = text("profiles.json")?.context("not a Harness Manager backup: it has no profiles.json")?;
+    let reg = crate::registry::Registry::from_text(&reg).context("the backup's account list is not valid")?;
+    let settings = text("settings.json")?.map(|s| serde_json::from_str(&s).context("the backup's settings are not valid")).transpose()?;
+    let state = match text("state.json")? { Some(s) => serde_json::from_str(&s).with_context(|| damaged("state.json"))?, None => json!({}) };
+    Ok((reg, settings, state))
+}
+
+/// A backup file from elsewhere, kept with the others as "Imported", for `restore` to put back. Checked first: a file
+/// that is not a backup is not kept. It is not this computer's history, so none of it goes into the sync folder; the
+/// backup `restore` makes of the state before does.
+pub fn import(ctx: &Ctx, from: &Path) -> Result<Backup> {
+    parts(from)?;
+    let (d, name) = (dir(ctx), new_name(ctx, "Imported"));
+    std::fs::create_dir_all(&d)?;
+    let tmp = d.join(format!("{name}.part"));
+    if let Err(e) = std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, d.join(&name))) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("copy {}", from.display()));
+    }
+    list(ctx).into_iter().find(|b| b.name == name).context("backup not found after copying it")
+}
+
 /// Put a backup back: the account list, settings, ledger and saved state, and the skill folders that are
 /// missing from the store (folders still there are left as they are). The state before is backed up first.
 /// Returns what was put back. The settings take effect when the context is opened again; who this computer is and
-/// how it syncs stay as they are: a backup from another computer must not make this one a copy of it.
+/// how it syncs and archives stay as they are: a backup from another computer must not make this one a copy of it.
 pub fn restore_file(ctx: &Ctx, zip_path: &Path) -> Result<Value> {
-    let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path).with_context(|| format!("open {}", zip_path.display()))?)
-        .context("not a Harness Manager backup (not a zip)")?;
-    let mut text = |name: &str| -> Result<Option<String>> {
-        match z.by_name(name) {
-            Ok(mut f) => { let mut s = String::new(); f.read_to_string(&mut s)?; Ok(Some(s)) }
-            Err(_) => Ok(None),
-        }
-    };
-    let reg_text = text("profiles.json")?.context("not a Harness Manager backup: it has no profiles.json")?;
-    // a list that does not parse is not written over the one in use
-    let mut reg = crate::registry::Registry::from_text(&reg_text).context("the backup's account list is not valid")?;
-    let settings = text("settings.json")?;
-    let state: Value = text("state.json")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}));
+    let (mut reg, settings, state) = parts(zip_path)?;
     create(ctx, "Before restore")?;
     // a backup holds no env or header value (`null`, read as empty): this computer's value stays
     let here = ctx.registry()?;
     for s in &mut reg.mcp { if let Some(h) = here.mcp.iter().find(|h| h.name == s.name) { s.fill_unset(h); } }
     reg.save_restored(&ctx.registry_path())?;
-    if let Some(s) = settings {
-        let mut b: crate::ctx::Settings = serde_json::from_str(&s).context("the backup's settings are not valid")?;
-        let here = ctx.settings.clone();
-        (b.device_id, b.device_name, b.incarnation, b.registry_path) = (here.device_id, here.device_name, here.incarnation, here.registry_path);
-        (b.sync_mode, b.sync_folder, b.hub_url, b.sync_transcripts, b.sync_presence, b.direct_connection, b.listen_port, b.sync_keys) =
-            (here.sync_mode, here.sync_folder, here.hub_url, here.sync_transcripts, here.sync_presence, here.direct_connection, here.listen_port, here.sync_keys);
-        // what this computer lets other computers do stays this computer's choice
-        b.messages_from_computers = here.messages_from_computers;
-        write_atomic(&ctx.data.join("settings.json"), serde_json::to_string_pretty(&b)?.as_bytes())?;
+    if let Some(mut b) = settings {
+        crate::ctx::change_settings(&ctx.data, |s| {
+            let here = s.clone();
+            (b.device_id, b.device_name, b.incarnation, b.registry_path) = (here.device_id, here.device_name, here.incarnation, here.registry_path);
+            (b.sync_mode, b.sync_folder, b.hub_url, b.sync_transcripts, b.sync_presence, b.direct_connection, b.listen_port, b.sync_keys) =
+                (here.sync_mode, here.sync_folder, here.hub_url, here.sync_transcripts, here.sync_presence, here.direct_connection, here.listen_port, here.sync_keys);
+            // what this computer lets other computers do stays this computer's choice
+            b.messages_from_computers = here.messages_from_computers;
+            // and so does everything about the archive: it moves the tools' files, copies them elsewhere and deletes
+            // them after a while, which a backup from another time or computer must not start without a word
+            (b.archive_on, b.archive_days, b.archive_big_mb, b.archive_keep_days, b.archive_dir, b.archive_in_sync_folder, b.archive_seal) =
+                (here.archive_on, here.archive_days, here.archive_big_mb, here.archive_keep_days, here.archive_dir, here.archive_in_sync_folder, here.archive_seal);
+            // an account left out here or in the backup stays left out
+            let there = std::mem::replace(&mut b.archive_exclude, here.archive_exclude);
+            for p in there { if !b.archive_exclude.contains(&p) { b.archive_exclude.push(p); } }
+            *s = b;
+            Ok(())
+        })?;
     }
     ctx.db.with(|c| {
         let tx = c.transaction()?;

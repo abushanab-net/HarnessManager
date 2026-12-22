@@ -213,7 +213,7 @@ action('backup-rename', (el) => {
   document.getElementById('bk-ok').onclick = async () => { if (await attempt(() => call('backup_rename', { name: el.dataset.name, label: document.getElementById('bk-l').value }))) { closeDialog(); changed(); } };
 });
 action('backup-restore', async (el) => {
-  if (!(await confirmDialog('Restore backup', 'The account list, settings and what Harness Manager wrote into each tool go back to this backup, and skill folders missing from the store come back. The state now is kept as a backup named Before restore first. Keys and logins are not touched.', 'Restore', false))) return;
+  if (!(await confirmDialog('Restore backup', 'The account list, settings and what Harness Manager wrote into each tool go back to this backup, and skill folders missing from the store come back. The state now is kept as a backup named Before restore first. Keys, logins, and how this computer syncs and archives are not touched.', 'Restore', false))) return;
   const r = await attempt(() => call('backup_restore', { name: el.dataset.name }));
   if (r) restored(r);
 });
@@ -224,7 +224,7 @@ action('backup-export', async () => {
 action('backup-import', async () => {
   const from = await pickFile({ name: 'Backup', extensions: ['zip'] });
   if (!from) return;
-  if (!(await confirmDialog('Import backup', `Everything in <span class="mono">${esc(from)}</span> is put back, as for a backup made here. The state now is kept as a backup first; keys and logins stay here.`, 'Restore', false))) return;
+  if (!(await confirmDialog('Import backup', `Everything in <span class="mono">${esc(from)}</span> is put back, as for a backup made here. The state now is kept as a backup first; keys, logins, and how this computer syncs and archives stay as they are.`, 'Restore', false))) return;
   const r = await attempt(() => call('backup_import', { path: from }));
   if (r) restored(r);
 });

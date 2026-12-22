@@ -76,9 +76,7 @@ pub fn backup_export(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hrm_
 // a backup file from elsewhere is kept with the others, then put back
 fn backup_restore_or_backup_import(state: &AppState, ctx: &Ctx, a: &Value, op: &str) -> Result<Value> {
     let r = if op == "backup_import" {
-        let from = PathBuf::from(s(a, "path")?);
-        let b = hrm_core::backup::create(ctx, "Imported")?;
-        std::fs::copy(&from, hrm_core::backup::dir(ctx).join(&b.name)).with_context(|| format!("read {}", from.display()))?;
+        let b = hrm_core::backup::import(ctx, &PathBuf::from(s(a, "path")?))?;
         hrm_core::backup::restore(ctx, &b.name)?
     } else {
         hrm_core::backup::restore(ctx, &s(a, "name")?)?

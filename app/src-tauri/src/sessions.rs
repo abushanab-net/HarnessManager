@@ -153,11 +153,13 @@ pub fn project_alias(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { serv
 // pin or unpin a project in the sidebar
 pub fn project_pin(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let key = s(a, "key")?;
-    let mut fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
-    let aliases = fresh.registry()?.projects;
-    fresh.settings.pinned_projects.retain(|k| hrm_core::projects::merged(&aliases, k) != key);
-    if a["on"] == true { fresh.settings.pinned_projects.push(key); }
-    fresh.save_settings()?;
+    let aliases = ctx.registry()?.projects;
+    hrm_core::ctx::change_settings(&ctx.data, |s| {
+        s.pinned_projects.retain(|k| hrm_core::projects::merged(&aliases, k) != key);
+        if a["on"] == true { s.pinned_projects.push(key); }
+        Ok(())
+    })?;
+    let fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
     *state.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(fresh);
     *state.settings_mtime.lock().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(json!(true))

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
 use crate::registry::Registry;
-use crate::util::write_atomic;
+use crate::util::{write_atomic, NamedLock};
 
 /// Per-computer settings (not synced): where the registry lives, which terminal to open, refresh pace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,6 +147,35 @@ pub fn data_dir() -> PathBuf {
     std::env::var_os("HRM_HOME").map(PathBuf::from).unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("HarnessManager"))
 }
 
+impl Settings {
+    /// The settings in a data folder; the defaults only when there is no file: a broken one would otherwise be saved
+    /// over with defaults later.
+    fn load(data: &Path) -> Result<Settings> {
+        let path = data.join("settings.json");
+        let text = crate::util::read_or_empty(&path)?;
+        if text.trim().is_empty() { return Ok(Settings::default()); }
+        serde_json::from_str(&text).with_context(|| format!("{} is not valid; fix it or delete it to use the defaults", path.display()))
+    }
+
+    fn save(&self, data: &Path) -> Result<()> { write_atomic(&data.join("settings.json"), serde_json::to_string_pretty(self)?.as_bytes()) }
+
+    pub fn registry_path(&self, data: &Path) -> PathBuf {
+        if self.registry_path.is_empty() { data.join("profiles.json") } else { PathBuf::from(&self.registry_path) }
+    }
+}
+
+/// Change this computer's settings: the one way to, for the window, `hrm`, the listener and a restore. `change` gets
+/// them as they are on disk now, under a lock every process shares, since each writer writes the whole file: one that
+/// changed a copy read earlier would undo what another wrote meanwhile. Nothing is written when it fails. Returns
+/// them as saved; an open `Ctx` keeps its own until it is opened again.
+pub fn change_settings(data: &Path, change: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
+    let _one = NamedLock::take("settings");
+    let mut s = Settings::load(data)?;
+    change(&mut s)?;
+    s.save(data)?;
+    Ok(s)
+}
+
 /// Everything a command needs: where data lives, the user's home, settings, registry and database.
 pub struct Ctx {
     pub data: PathBuf,
@@ -166,27 +195,22 @@ impl Ctx {
 
     pub fn open_at(data: &Path, home: &Path) -> Result<Ctx> {
         std::fs::create_dir_all(data).with_context(|| format!("create {}", data.display()))?;
-        let settings_path = data.join("settings.json");
-        // defaults only when there is no file: a broken one would otherwise be saved over with defaults later
-        let text = crate::util::read_or_empty(&settings_path)?;
-        let mut settings: Settings = if text.trim().is_empty() { Settings::default() } else {
-            serde_json::from_str(&text).with_context(|| format!("{} is not valid; fix it or delete it to use the defaults", settings_path.display()))?
-        };
+        let mut settings = Settings::load(data)?;
         crate::log::init(data, settings.log_enabled, &settings.log_level);
-        // this computer's ids are made once and kept; the name defaults to the computer's
-        let mut made = false;
-        for id in [&mut settings.device_id, &mut settings.incarnation] {
-            if id.is_empty() { *id = crate::util::uuid4(); made = true; }
+        // this computer's ids are made once and kept (by the first of two processes that open a new folder together);
+        // the name defaults to the computer's
+        if settings.device_id.is_empty() || settings.incarnation.is_empty() || settings.device_name.is_empty() {
+            settings = change_settings(data, |s| {
+                for id in [&mut s.device_id, &mut s.incarnation] { if id.is_empty() { *id = crate::util::uuid4(); } }
+                if s.device_name.is_empty() { s.device_name = crate::util::hostname(); }
+                Ok(())
+            })?;
         }
-        if settings.device_name.is_empty() { settings.device_name = crate::util::hostname(); made = true; }
-        if made { write_atomic(&settings_path, serde_json::to_string_pretty(&settings)?.as_bytes())?; }
         let db = Db::open(&data.join("hm.db"), &settings.device_id, settings.sync_mode != "off" || settings.direct_connection)?;
         Ok(Ctx { data: data.to_path_buf(), home: home.to_path_buf(), settings, db })
     }
 
-    pub fn registry_path(&self) -> PathBuf {
-        if self.settings.registry_path.is_empty() { self.data.join("profiles.json") } else { PathBuf::from(&self.settings.registry_path) }
-    }
+    pub fn registry_path(&self) -> PathBuf { self.settings.registry_path(&self.data) }
 
     pub fn registry(&self) -> Result<Registry> { Registry::load(&self.registry_path()) }
 
@@ -195,14 +219,32 @@ impl Ctx {
     /// Hold this across load, change and save of the registry, so two writers never lose each other's change.
     pub fn lock_registry(&self) -> crate::util::NamedLock { crate::util::NamedLock::take("registry") }
 
-    pub fn save_settings(&self) -> Result<()> {
-        write_atomic(&self.data.join("settings.json"), serde_json::to_string_pretty(&self.settings)?.as_bytes())
-    }
+    /// This context's settings over the file's, whatever changed there meanwhile: for the tests, which set up a folder
+    /// of their own. Everything else goes through `change_settings`.
+    pub fn save_settings(&self) -> Result<()> { self.settings.save(&self.data) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_settings_changed_at_the_same_moment_both_hold() {
+        let t = tempfile::tempdir().unwrap();
+        let (data, home) = (t.path().join("data"), t.path().join("home"));
+        let ctx = Ctx::open_at(&data, &home).unwrap();
+        // the window's change, and the other ways in: `computers set`, and the listener's port. Each is the only writer
+        // of its own setting, so what it wrote is there until it writes again
+        let now = || Settings::load(&data).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| for i in 1..=60 { crate::service::settings_set(&ctx, "refresh_minutes", serde_json::json!(i)).unwrap(); assert_eq!(now().refresh_minutes, i); });
+            s.spawn(|| for i in 1..=60 { crate::journal::configure(&data, &home, &serde_json::json!({"device_name": format!("name {i}")})).unwrap(); assert_eq!(now().device_name, format!("name {i}")); });
+            s.spawn(|| for i in 1..=200 { change_settings(&data, |s| { s.listen_port = i; Ok(()) }).unwrap(); assert_eq!(now().listen_port, i); });
+        });
+        // one that fails writes nothing
+        assert!(change_settings(&data, |s| { s.listen_port = 1; anyhow::bail!("no") }).is_err());
+        assert_eq!(now().listen_port, 200);
+    }
 
     #[test]
     fn a_settings_file_with_keys_no_longer_known_still_loads() {

@@ -263,8 +263,9 @@ pub fn daily(ctx: &Ctx) -> Result<()> {
 
 /// Retention: this computer's archived sessions archived more than `archive_keep_days` ago (0: kept for good) are
 /// deleted for good: every copy Harness Manager wrote of each (in each archive location, or the data folder's copies
-/// from a backup), its sidecar and its row. A copy anywhere else is never touched. Returns how many sessions went;
-/// each is named in the log, and the count in the events.
+/// from a backup), its sidecar and its row. A copy anywhere else is never touched. While a location is out of reach
+/// (a drive unplugged) or a copy cannot be removed, the row stays, so the next run goes on with what is left. Returns
+/// how many sessions went; each is named in the log, and the count in the events.
 pub fn expire(ctx: &Ctx) -> Result<usize> {
     let keep = ctx.settings.archive_keep_days;
     if keep == 0 { return Ok(0); }
@@ -275,7 +276,14 @@ pub fn expire(ctx: &Ctx) -> Result<usize> {
         let v = st.query_map(params![ctx.db.device, before], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })?;
-    let rs = roots(ctx);
+    // every location that is set, also one that is away now, which `roots` leaves out: a copy may be in it
+    let s = &ctx.settings;
+    let mut rs = roots(ctx);
+    if s.archive_in_sync_folder && s.sync_mode == "folder" && !s.sync_folder.is_empty() && !Path::new(&s.sync_folder).is_dir() {
+        rs.push(Path::new(&s.sync_folder).join("archive").join(&s.device_id));
+    }
+    let away: Vec<&str> = [(&s.sync_folder, s.archive_in_sync_folder && s.sync_mode == "folder"), (&s.archive_dir, true)].into_iter()
+        .filter(|(d, on)| *on && !d.is_empty() && !Path::new(d).is_dir()).map(|(d, _)| d.as_str()).collect();
     let ours: Vec<PathBuf> = rs.iter().cloned().chain([ctx.data.join("transcripts").join("from-backup")]).collect();
     let mut n = 0;
     for (key, path, id) in rows {
@@ -284,12 +292,19 @@ pub fn expire(ctx: &Ctx) -> Result<usize> {
             crate::log::warn(&format!("archive: {id} is past its keep but its copy {path} is not in an archive location; left as it is"));
             continue;
         };
+        let mut left = !away.is_empty();
         for c in rs.iter().map(|r| r.join(&rel)).chain([copy.clone()]) {
             for f in [sidecar(&c), c.clone()] {
-                if f.is_file() {
-                    if let Err(e) = std::fs::remove_file(&f) { crate::log::warn(&format!("archive: remove {}: {e}", f.display())); } else { crate::log::info(&format!("archive: past its keep, removed {}", f.display())); }
+                match std::fs::remove_file(&f) {
+                    Ok(()) => crate::log::info(&format!("archive: past its keep, removed {}", f.display())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => { left = true; crate::log::warn(&format!("archive: remove {}: {e}", f.display())); }
                 }
             }
+        }
+        if left {
+            crate::log::warn(&format!("archive: {id} is past its keep, but a copy may be left{}; tried again at the next run", if away.is_empty() { String::new() } else { format!(" in {}, which is out of reach", away.join(" and ")) }));
+            continue;
         }
         ctx.db.with(|c| { c.execute("delete from archived where key=?", [&key])?; Ok(()) })?;
         n += 1;
@@ -719,6 +734,38 @@ mod tests {
         assert_eq!(expire(&ctx).unwrap(), 1);
         assert_eq!((copy("older"), copy("old")), (0, 2));
         assert!(!is_archived(&ctx, "claude-main", "older") && is_archived(&ctx, "claude-main", "old") && is_archived(&ctx, "claude-main", "far"));
+    }
+
+    #[test]
+    fn retention_keeps_after_a_copy_it_could_not_reach_until_it_is_gone_too() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let (mut ctx, cwd, chosen) = archiving(t.path(), 30);
+        ctx.settings.sync_mode = "folder".into();
+        ctx.settings.sync_folder = shared.display().to_string();
+        ctx.settings.archive_keep_days = 90;
+        ctx.save_settings().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        let copies = |d: &Path| { let mut f = vec![]; walk_files(d, &|_| true, &mut f); f.len() };
+        let archived = |id: &str, stamp: &str| {
+            claude_session(&ctx, id, &cwd, stamp);
+            assert_eq!(archive_now(&ctx).unwrap()["archived"], 1);
+            ctx.db.with(|c| Ok(c.execute("update archived set at = ?", [now_ms() - 100 * 86_400_000])?)).unwrap();
+            assert_eq!((copies(&shared.join("archive")), copies(&chosen)), (2, 2));
+        };
+        // each location in turn is away: a drive that is unplugged, a sync folder that is not mounted
+        for (id, stamp, root) in [("one", "2026-01-10T10:00:00.000Z", &chosen), ("two", "2026-01-11T10:00:00.000Z", &shared)] {
+            archived(id, stamp);
+            let away = t.path().join("away");
+            std::fs::rename(root, &away).unwrap();
+            assert_eq!(expire(&ctx).unwrap(), 0, "{id}: not deleted for good yet");
+            assert!(is_archived(&ctx, "claude-main", id), "{id}: known, so the next run goes on");
+            assert_eq!(copies(if root == &chosen { &shared } else { &chosen }), 0, "{id}: the copy in reach is gone");
+            std::fs::rename(&away, root).unwrap();
+            assert_eq!(expire(&ctx).unwrap(), 1, "{id}");
+            assert!(!is_archived(&ctx, "claude-main", id) && copies(root) == 0, "{id}");
+        }
     }
 
     #[test]
