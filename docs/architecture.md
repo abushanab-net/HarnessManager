@@ -339,7 +339,10 @@ joined file as an ordinary chunk. One writer changes a chunk list at a time (a n
 listed chunk whose file is gone is cut again from the outbox.
 
 **The shared folder** (`sync/folder.rs`): one folder per computer under `devices/<id>/`, holding its journal
-chunks and manifest, `device.json` and `presence.json`. Nothing in it is encrypted; the folder is the owner's.
+chunks and manifest, `device.json`, `presence.json` and `mail.json`. Nothing in it is encrypted; the folder is the
+owner's. `mail.json` (messages between computers) is signed: its messages are taken only from the key known for that
+computer, never older than the last post seen, and only from a computer that is paired or was known when messages were
+turned on (`mail::take_folder_post`). From 1.27 and before, which do not sign it, only the receipts are read.
 
 **The direct connection** (`sync/peer/`): paired computers talk HTTPS with mutual TLS on `listen_port`, each
 pinning the other's certificate (`listener.rs`, `client.rs`). They find each other by mDNS

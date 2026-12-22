@@ -18,6 +18,9 @@ const since = (ms) => { const m = Math.max(1, Math.round(ms / 60000)); return (m
 const OS = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
 /** The one line of a card whose computer's journal did not arrive whole (`gap` of the status). */
 const GAP = "Part of this computer's history is missing here.";
+// why messages of a computer in the sync folder are not taken (journal::status, mail_held)
+const HELD = { unsigned: 'Messages from it through the sync folder are not taken: its version does not sign them. Update Harness Manager there.',
+  new: 'Messages from it through the sync folder are not taken: it is new here. If it is yours, turn Take messages from your other computers off and on again, or pair the two.' };
 const dots = (label, act, data, testid) => `<button class="btn sm icon" data-act="${act}" ${data} aria-haspopup="menu" aria-label="${esc(label)}" title="${esc(label)}" data-testid="${testid}">${icon('more')}</button>`;
 /** The columns of the table of computers, and of the phones. */
 const COLS = 'minmax(150px, 1.5fr) 96px 96px 90px minmax(130px, 1.2fr) 70px 136px', PCOLS = 'minmax(170px, 1.3fr) repeat(3, 108px) 96px';
@@ -65,7 +68,7 @@ function card(c, d, st) {
     <span class="trunc ${tone}" title="${esc(conn)}"><span class="b-sr">Connection: </span><span data-testid="transport">${esc(conn)}</span></span>
     <span class="pc-run"><b class="${running ? '' : 'dim'}">${running}</b><span class="b-sr"> ${running === 1 ? 'session' : 'sessions'} running</span></span>
     <span class="racts">${!me && d.direct ? `<button class="btn sm" data-act="computers-now" data-testid="now-${esc(id)}">Sync now</button>` : ''}${menu}</span>
-    ${!me && d.gap ? `<p class="pc-note warnT" data-testid="gap-${esc(id)}">${icon('alert', true)}${esc(GAP)}</p>` : ''}</div>`;
+    ${!me && d.gap ? `<p class="pc-note warnT" data-testid="gap-${esc(id)}">${icon('alert', true)}${esc(GAP)}</p>` : ''}${!me && HELD[d.mail_held] ? `<p class="pc-note warnT" data-testid="held-${esc(id)}">${icon('alert', true)}${esc(HELD[d.mail_held])}</p>` : ''}</div>`;
 }
 // the ⋯ of a card: Rename… for this computer; Sync now, Edit address… (a paired one) and Forget… for another; Details… for both
 action('pc-menu', (el) => {

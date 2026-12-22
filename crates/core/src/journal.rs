@@ -583,7 +583,7 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
     let peers: Vec<Value> = peers(ctx)?.into_iter().map(|p| json!({"id": p.id, "name": p.name, "os": p.os, "app_version": p.app_version, "last_seen": p.last_seen,
         "last_seq": p.last_seq, "applied_seq": p.applied_seq, "transport": p.transport, "presence_at": p.presence["at"], "running": if fresh(&p, now) { p.presence["running"].as_array().cloned().unwrap_or_default() } else { vec![] },
         "address": p.address, "path": p.path, "connected": p.connected.map(|t| now - t < CONNECTED_MS).unwrap_or(false), "last_pull": p.last_pull, "paired_at": p.paired_at,
-        "relayed_by": p.relayed_by, "direct": !p.cert_pem.is_empty(), "error": p.last_error, "gap": if p.gap.is_object() { json!({"from": p.gap["from"], "to": p.gap["to"]}) } else { Value::Null }})).collect();
+        "relayed_by": p.relayed_by, "direct": !p.cert_pem.is_empty(), "mail_held": crate::mail::held_in_folder(ctx, &p.id), "error": p.last_error, "gap": if p.gap.is_object() { json!({"from": p.gap["from"], "to": p.gap["to"]}) } else { Value::Null }})).collect();
     Ok(json!({"mode": s.sync_mode, "folder": s.sync_folder, "direct_connection": s.direct_connection,
         "this": {"id": s.device_id, "name": s.device_name, "incarnation": s.incarnation, "last_seq": last_seq, "published_seq": published, "port": s.listen_port, "pubkey": identity::pubkey(ctx), "pairing": pairing},
         "last_run": last["at"], "error": last["error"], "peers": peers, "hub": crate::sync::hub::status(ctx), "keys": crate::sync::vault::status(ctx)}))
@@ -612,7 +612,9 @@ pub fn configure(data: &Path, home: &Path, a: &Value) -> Result<Ctx> {
     if let Some(b) = a["sync_transcripts"].as_bool() { s.sync_transcripts = b; }
     if let Some(b) = a["sync_presence"].as_bool() { s.sync_presence = b; }
     if let Some(b) = a["direct_connection"].as_bool() { s.direct_connection = b; }
+    let took = s.messages_from_computers;
     if let Some(b) = a["messages_from_computers"].as_bool() { s.messages_from_computers = b; }
+    let takes = s.messages_from_computers && !took;
     if let Some(b) = a["phones_via_hub"].as_bool() { s.phones_via_hub = b; }
     if let Some(b) = a["sync_keys"].as_bool() { s.sync_keys = b; }
     if let Some(p) = a["listen_port"].as_i64() {
@@ -626,6 +628,7 @@ pub fn configure(data: &Path, home: &Path, a: &Value) -> Result<Ctx> {
     if s.sync_mode == "hub" && (s.hub_url.is_empty() || crate::sync::hub::token(&ctx).is_none()) { bail!("join a hub first: Join with a code… on the hub card"); }
     if ctx.settings.sync_keys && !crate::sync::vault::has_key(&ctx) { bail!("key sync needs the vault key: turn it on with `hrm computers keys on`"); }
     ctx.save_settings()?;
+    if takes { crate::mail::turned_on(&ctx)?; }
     if on(&ctx) != before { ctx.db.kv_set("journal:backfilled", "0")?; }
     Ctx::open_at(data, home)
 }

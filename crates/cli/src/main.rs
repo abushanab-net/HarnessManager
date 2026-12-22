@@ -1116,6 +1116,11 @@ fn real_main(cli: Cli) -> Result<i32> {
                 println!("  {:<24} {:<8} {:<8} seen {}  applied {}/{}  {} running", p["name"].as_str().unwrap_or(""), p["os"].as_str().unwrap_or(""), p["app_version"].as_str().unwrap_or(""),
                     fmt_reset(p["last_seen"].as_i64()), p["applied_seq"], p["last_seq"], p["running"].as_array().map(|r| r.len()).unwrap_or(0));
                 if p["gap"].is_object() { println!("    Part of this computer's history is missing here."); }
+                match p["mail_held"].as_str() {
+                    Some("unsigned") => println!("    Messages from it through the sync folder are not taken: its version does not sign them. Update Harness Manager there."),
+                    Some("new") => println!("    Messages from it through the sync folder are not taken: it is new here. If it is yours, turn Take messages from your other computers off and on again, or pair the two."),
+                    _ => {}
+                }
             }
         }
         Cmd::ResumeHere { session, cwd } => {

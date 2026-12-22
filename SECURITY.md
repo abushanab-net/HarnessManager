@@ -42,6 +42,8 @@ These are the rules a report would show broken:
   is never in a backup, and `hrm secrets check` says which of the two a computer uses.
 - What another computer, the shared folder or the hub sends is checked before it is used: names must be plain
   names, sizes have a limit, and another computer's journal can change only its own rows.
+  A message for a session that comes through the shared folder is delivered only when a computer this one already
+  knew signed it.
 - The environment switches the test suite uses are ignored by an installed copy working on its own data folder.
 - The local router listens on 127.0.0.1 only and refuses any request without its token.
 - Updates install only when signed by the release key.
