@@ -101,6 +101,21 @@ mod keep_tests {
     }
 
     #[test]
+    fn a_restore_neither_turns_the_archive_on_nor_takes_back_an_account_left_out() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        let ctx = crate::service::settings_set(&ctx, "archive_exclude", json!(["work", "both"])).unwrap();
+        let zip = t.path().join("b.zip");
+        zip_of(&zip, &[("profiles.json", "{}"), ("settings.json", r#"{"theme": "dark", "archive_on": true, "archive_days": 7, "archive_keep_days": 90, "archive_big_mb": 5, "archive_dir": "D:\\old",
+            "archive_seal": true, "archive_in_sync_folder": false, "archive_exclude": ["both", "client"]}"#)]);
+        restore_file(&ctx, &zip).unwrap();
+        let s = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap().settings;
+        assert_eq!(s.theme, "dark", "a preference comes back");
+        assert_eq!((s.archive_on, s.archive_days, s.archive_keep_days, s.archive_big_mb, s.archive_dir.as_str(), s.archive_seal, s.archive_in_sync_folder), (false, 30, 0, 0, "", false, true), "what moves, copies and deletes sessions is as it was");
+        assert_eq!(s.archive_exclude, ["work", "both", "client"], "left out here or there: left out");
+    }
+
+    #[test]
     fn the_zip_holds_the_history_files_and_with_the_switch_the_transcripts() {
         let t = tempfile::tempdir().unwrap();
         let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
@@ -520,7 +535,7 @@ pub fn rename(ctx: &Ctx, name: &str, label: &str) -> Result<String> {
 /// Put a backup back: the account list, settings, ledger and saved state, and the skill folders that are
 /// missing from the store (folders still there are left as they are). The state before is backed up first.
 /// Returns what was put back. The settings take effect when the context is opened again; who this computer is and
-/// how it syncs stay as they are: a backup from another computer must not make this one a copy of it.
+/// how it syncs and archives stay as they are: a backup from another computer must not make this one a copy of it.
 pub fn restore_file(ctx: &Ctx, zip_path: &Path) -> Result<Value> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path).with_context(|| format!("open {}", zip_path.display()))?)
         .context("not a Harness Manager backup (not a zip)")?;
@@ -544,6 +559,13 @@ pub fn restore_file(ctx: &Ctx, zip_path: &Path) -> Result<Value> {
                 (here.sync_mode, here.sync_folder, here.hub_url, here.sync_transcripts, here.sync_presence, here.direct_connection, here.listen_port, here.sync_keys);
             // what this computer lets other computers do stays this computer's choice
             b.messages_from_computers = here.messages_from_computers;
+            // and so does everything about the archive: it moves the tools' files, copies them elsewhere and deletes
+            // them after a while, which a backup from another time or computer must not start without a word
+            (b.archive_on, b.archive_days, b.archive_big_mb, b.archive_keep_days, b.archive_dir, b.archive_in_sync_folder, b.archive_seal) =
+                (here.archive_on, here.archive_days, here.archive_big_mb, here.archive_keep_days, here.archive_dir, here.archive_in_sync_folder, here.archive_seal);
+            // an account left out here or in the backup stays left out
+            let there = std::mem::replace(&mut b.archive_exclude, here.archive_exclude);
+            for p in there { if !b.archive_exclude.contains(&p) { b.archive_exclude.push(p); } }
             *s = b;
             Ok(())
         })?;

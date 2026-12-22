@@ -197,7 +197,9 @@ you are on. The **?** button replays the page's tour.
   requests, tokens, sessions, limit history, archived transcripts, the newest date) and merges it by the same
   rules sync uses, so nothing is counted twice and restoring again adds nothing. When the source names this
   computer, "Restore and continue as <name>" takes over that identity (its id, a new incarnation, so the other
-  computers see a continuation); otherwise the restored computer stays a past computer in the lists. **The
+  computers see a continuation); otherwise the restored computer stays a past computer in the lists. Restoring
+  a backup from the list itself puts the account list and settings back too, but never the sync or archive
+  settings: those stay as this computer has them, and an account left out here or in the backup stays left out. **The
   archive** is off until you choose an age (Never by default, since it deletes the tools' files); then it moves
   the transcripts of sessions older than that out of the tools' folders into `archive\<this computer>` in the
   sync folder and into a folder of your choice, compressed, each copy checked byte for byte before the original
