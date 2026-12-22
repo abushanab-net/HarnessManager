@@ -1042,6 +1042,11 @@ try {
         await waitFor(() => said().includes('fixture ready'), 'the tool ready for input');
         await waitFor(async () => exec("const t = document.querySelector('[data-testid=reply-text]'); return !!t && !t.disabled"), 'the reply box on');
         assert.ok(!(await page.$('[data-testid=reply-off]')), 'no line about the terminal');
+        // a reply not sent yet stays while the reader changes only what is shown
+        await page.fill('[data-testid=reply-text]', 'a draft');
+        await click('[data-testid=mode-failed]'); await sleep(200);
+        await click('[data-testid=mode-all]'); await sleep(200);
+        assert.equal(await exec("return document.querySelector('[data-testid=reply-text]').value"), 'a draft', 'the draft is kept');
         // several lines are refused, as the terminal refuses them
         await page.fill('[data-testid=reply-text]', 'one\ntwo');
         await click('[data-testid=reply-send]');
@@ -4489,6 +4494,62 @@ description: Bulk skill ${i}
       if (op !== 'transcript' || !String(a.id).startsWith('slow-')) return undefined;
       const t = { meta: { harness: 'claude', profile: 'claude-main', id: a.id, title: 'Title ' + a.id, cwd: '', device: a.device, device_name: 'FAR', started_at: 1, last_active_at: 2, tokens: 1, tags: [], resumable: true }, turns: [] };
       return a.id === 'slow-1' ? new Promise((ok) => window.__late.push(() => ok(t))) : t;`);
+    await nav('#home');
+  });
+
+  await test('small truths: a slip in the daily cap keeps it, None of these dismisses all that is listed, a removed copy is said once it is gone, a refused switch shows what is saved, a long group goes on past 1,000', async () => {
+    const said = () => exec('return window.__sent.splice(0)');
+    const fake = `window.__sent = window.__sent || [];
+      if (['set_cap', 'accounts_dismiss', 'library_dismiss'].includes(op)) { window.__sent.push([op, a.kind || '', a.names || a.cap]); return op === 'set_cap' ? true : { dismissed: a.names.length }; }
+      if (op === 'accounts_offered') return { accounts: [{ name: 'far', tool: 'claude', tool_label: 'Claude Code', state: 'new', from: { id: 'x', name: 'LAPTOP' }, dismissed: false }], mcp: [], prompts: [{ id: 'far', name: 'far', title: 'Tone', state: 'new', from: { id: 'x', name: 'LAPTOP' } }], skills: [{ name: 'notes', size: 3072, files: true, installable: true, state: 'new', from: { id: 'x', name: 'LAPTOP' } }] };
+      if (op === 'app_remove_copy') { window.__gone = false; return 'npm uninstall'; }
+      if (op === 'settings_set' && a.key === 'hidden_tools') return Promise.reject('Error: refused');
+      return undefined;`;
+    const change = `if (op === 'detail') { r.view.kind = 'routed'; r.view.daily_cap_usd = 5; }
+      if (op === 'apps') { const c = r.apps.find((x) => x.id === 'codex'); window.__copy = 'C:\\\\npm\\\\codex.cmd'; if (c && c.copies.length && !window.__gone) c.copies.push({ ...c.copies[0], path: window.__copy, runs: false }); }
+      if (op === 'sessions' && r.groups.length) { const g = r.groups[0], one = g.sessions[0]; window.__per = a.filter.per; if (one) { g.total = 1500; const n = Math.min(a.filter.per, 1500); g.sessions = Array.from({ length: n }, (_, i) => ({ ...one, id: 'n' + i, link: null, children: null, open: false, open_elsewhere: false })); r.groups = [g]; r.total = 1500; } }`;
+    await withOps(async () => {
+      await nav('#account?name=claude-main&tab=settings');
+      await $('[data-testid=cap-input]');
+      await page.focus('[data-testid=cap-input]'); await page.keyboard.press('Control+A'); await page.keyboard.type('1e');
+      await click('[data-testid=cap-save]');
+      await hasText('#notice', 'not an amount');
+      assert.deepEqual(await said(), [], 'the cap is not touched');
+      await page.fill('[data-testid=cap-input]', '');
+      await click('[data-testid=cap-save]');
+      await hasText('#toast', 'Cap removed');
+      assert.deepEqual(await said(), [['set_cap', '', null]]);
+
+      await exec("return import('./accounts.js').then((m) => m.bringDialog())");
+      await hasText('[data-testid=bring-skills-notes]', '3 KB');
+      await click('[data-testid=bring-dismiss]');
+      await hasText('#toast', '3 items not offered again');
+      assert.deepEqual(await said(), [['accounts_dismiss', '', ['far']], ['library_dismiss', 'prompt', ['far']], ['library_dismiss', 'skill', ['notes']]]);
+
+      await exec('window.__gone = false');
+      await nav('#library?tab=apps'); await drawn();
+      // a refused switch, its box without the focus as on macOS: the page shows what is saved
+      const show = 'input[data-act=app-show][data-id=codex]';
+      const was = await exec('return document.querySelector(arguments[0]).checked', [show]);
+      await exec('const b = document.querySelector(arguments[0]); b.click(); b.blur();', [show]);
+      await hasText('#notice', 'refused');
+      await waitFor(async () => (await exec('return document.querySelector(arguments[0]).checked', [show])) === was, 'the switch back as saved');
+      await sleep(1500);
+      assert.equal(await exec('return document.querySelector(arguments[0]).checked', [show]), was, 'and it stays so');
+      await click('[data-testid=app-remove-codex]');
+      await click('#confirm-ok');
+      await hasText('#toast', 'Running in a new terminal');
+      await sleep(6000); // past the first look, which used to say that the version changed
+      assert.ok(!/is now|is removed/.test(await exec("return (document.getElementById('toast') || {}).textContent || ''")), 'both copies are there: nothing is announced');
+      await exec('window.__gone = true');
+      await hasText('#toast', 'is removed');
+
+      await nav('#sessions?group=tool&days=all'); await drawn();
+      const more = '[data-testid^=s-more-]';
+      await hasText(more, 'Show 1,000 more of 1,500 sessions');
+      await click(more); await hasText(more, 'Show all 1,500 sessions');
+      await click(more); await waitFor(() => exec("return !document.querySelector('[data-testid^=s-more-]') && document.querySelectorAll('[data-testid^=session-n]').length === 1500"), 'every session, and no button left');
+    }, change, fake);
     await nav('#home');
   });
 

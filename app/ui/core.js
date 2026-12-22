@@ -124,6 +124,10 @@ export async function mutate(fn, okMsg) {
   return r;
 }
 
+/** A switch whose save failed shows what is saved: the state the page last drew it with. mutate() has drawn the page
+ * again by then; on macOS, where a click does not focus the box, that set it already, so flipping it here was wrong. */
+export const asSaved = (el) => { el.checked = el.defaultChecked; };
+
 // ---------- the router ----------
 const routes = {};
 export function view(name, render) { routes[name] = render; }
