@@ -608,6 +608,14 @@ const FOLDER_KNOWN: &str = "mail:folder_known";
 /// Taking messages was turned on: which computers it is for is read anew at the next look at the folder.
 pub(crate) fn turned_on(ctx: &Ctx) -> Result<()> { ctx.db.kv_set(FOLDER_KNOWN, "") }
 
+/// A computer the owner forgot is off that list too: let back, it is a new one until it is paired or messages are
+/// turned on again.
+pub(crate) fn not_known(ctx: &Ctx, id: &str) -> Result<()> {
+    let Some(mut k) = ctx.db.kv_get(FOLDER_KNOWN)?.and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok()) else { return Ok(()) };
+    k.retain(|k| k != id);
+    ctx.db.kv_set(FOLDER_KNOWN, &serde_json::to_string(&k)?)
+}
+
 fn trusted_in_folder(ctx: &Ctx, from: &str) -> Result<bool> {
     let peers = crate::journal::peers(ctx)?;
     if peers.iter().any(|p| p.id == from && p.paired_at.is_some()) { return Ok(true); }

@@ -333,6 +333,10 @@ Four rules sit on top of the entries:
   chunks. A chunk list that starts past the cursor is taken all the same, and the range passed is kept on that
   computer's row; its card then says that part of its history is missing here.
 
+- **Forgotten computers:** the `forgotten` table keeps the id of each computer the owner forgot. Its journal, record,
+  accounts and keys are refused on every transport, relays included, until the owner pairs with it again, lets it back
+  (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`).
+
 This computer's own chunk files are kept whole. Chunks older than the newest 100 are joined into files of up to
 1 MB, one run per publish; a reader skips the entries its cursor is past, so a reader of any version takes a
 joined file as an ordinary chunk. One writer changes a chunk list at a time (a named lock per origin), and a

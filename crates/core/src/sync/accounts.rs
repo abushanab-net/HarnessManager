@@ -83,7 +83,7 @@ pub fn offer_bytes(ctx: &Ctx) -> Result<Vec<u8>> { Ok(offer(ctx)?.to_string().in
 /// Another computer's offer, as a transport brought it: kept when it is that computer's, signed by the key this
 /// computer knows for it, and newer than the one kept. Returns whether it was kept.
 pub fn take(ctx: &Ctx, origin: &str, bytes: &[u8]) -> Result<bool> {
-    if origin == ctx.settings.device_id || !store::safe_origin(origin) { return Ok(false); }
+    if origin == ctx.settings.device_id || !store::safe_origin(origin) || journal::forgotten(ctx, origin)? { return Ok(false); }
     let v: Value = serde_json::from_slice(bytes).with_context(|| format!("the accounts {origin} offers"))?;
     if v["v"].as_u64().unwrap_or(0) > FORMAT {
         crate::log::info(&format!("accounts: {origin} offers them in a newer format; update Harness Manager here to see them"));

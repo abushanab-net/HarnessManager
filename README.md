@@ -233,7 +233,9 @@ you are on. The **?** button replays the page's tour.
   TLS that only paired computers can open. They find each other by mDNS on the same network; across a VPN give
   the computer an address (⋯ › Details on its row), a stable name or IP. Journal chunks are signed by the computer they come
   from, and a computer reachable only through another paired computer is relayed. Forget removes a computer
-  and its certificate (what was merged from it stays).
+  and its certificate (what was merged from it stays), and nothing of it is taken any more, not from the folder, the
+  hub or a computer that relays it either, until you pair the two again or let it back. A lost computer must also be
+  forgotten on your other computers and removed from the hub and the folder: it can read what is there until then.
 
   **A hub you host:** the other choice beside the folder: a small service on a VPS behind Caddy, in Docker
   (`deploy/hub/`), that every computer pushes its journal to and pulls the others' from, with presence,
@@ -357,7 +359,7 @@ Router
   hrm router serve|status|stop|log|models    the local router
 
 Computers
-  hrm computers status|now|set|pair|join|peers|forget|serve
+  hrm computers status|now|set|pair|join|peers|forget|remember|serve
   hrm transcripts                            transcripts carried and known from the other computers
   hrm resume-here <computer>/<tool>/<account>/<id> [--cwd <folder>]
   hrm hub join <url> --code <c> | --admin    --admin asks for the token (in a script: --admin <token>)

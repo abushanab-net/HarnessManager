@@ -287,8 +287,10 @@ enum ComputersCmd {
         code: String,
         #[arg(long)] host: Option<String>,
     },
-    /// Forget a paired computer (what was merged from it stays)
+    /// Forget a computer (what was merged from it stays): nothing more is taken from it until you pair again or `remember` it
     Forget { id: String },
+    /// Let a forgotten computer back (by id or name), when it is known through the folder or the hub only
+    Remember { id: String },
     /// The paired and known computers, how each is reached
     Peers { #[command(flatten)] j: Json },
     /// Run the direct connection's listener (and mDNS) for n seconds without the app
@@ -1049,6 +1051,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                     (service::computers_round(&service::computers_set(&ctx, &args)?)?, j)
                 }
                 ComputersCmd::Forget { id } => (hrm_core::sync::peer::forget(&ctx, &id)?, Json { json: false }),
+                ComputersCmd::Remember { id } => (hrm_core::sync::peer::remember(&ctx, &id)?, Json { json: false }),
                 ComputersCmd::Peers { j } => {
                     let st = hrm_core::journal::status(&ctx)?;
                     if j.json { return print_json(&st["peers"]).map(|_| 0); }
