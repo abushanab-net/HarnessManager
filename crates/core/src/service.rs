@@ -370,7 +370,7 @@ fn list_model(reg: &mut Registry, provider: &str, model: &str) {
 
 /// Remove a profile from the registry; `delete_home` also deletes its folder (never a main profile's).
 pub fn remove_profile(ctx: &Ctx, name: &str, delete_home: bool) -> Result<()> {
-    let _lock = ctx.lock_registry();
+    let _lock = ctx.lock_registry_to_change()?;
     let mut reg = ctx.registry()?;
     let p = reg.remove_profile(name)?;
     // the folder first: deleting it can fail (a console still open), and then the key and login must still be there
@@ -1500,12 +1500,28 @@ pub fn skill_import(ctx: &Ctx, harness_id: &str) -> Result<(Vec<String>, Vec<Str
 pub fn skill_install(ctx: &Ctx, source: &str, name: Option<&str>, enable: &[String]) -> Result<(crate::registry::Skill, Result<crate::items::SyncReport>)> {
     // before anything is copied: refused at its tick, the skill was in the store and not in the list
     if let Some(h) = enable.iter().find(|h| harness::by_id(h).is_none()) { bail!("unknown harness '{h}'"); }
-    let _lock = ctx.lock_registry();
+    // downloaded first: a slow one held the list's lock past the time the others wait for it
+    let staged = crate::items::stage_skill(ctx, source, name)?;
+    let _lock = ctx.lock_registry_to_change()?;
     let mut reg = ctx.registry()?;
-    let skill = crate::items::install_skill(ctx, &mut reg, source, name)?;
+    let skill = crate::items::install_staged(ctx, &mut reg, staged)?;
     for h in enable { crate::items::set_target(&mut reg, "skill", &skill.name, h, None, true)?; }
     ctx.save_registry(&reg)?;
     Ok((skill, crate::items::sync(ctx, &reg)))
+}
+
+/// A skill installed again from where it came from; its ticks stay.
+pub fn skill_update(ctx: &Ctx, name: &str) -> Result<crate::registry::Skill> {
+    let src = ctx.registry()?.skills.iter().find(|x| x.name == name).map(|x| x.source.clone()).context("no such skill")?;
+    if !src.starts_with("https://github.com/") && !Path::new(&src).is_dir() { bail!("{name} has no source to update from ({src})"); }
+    let staged = crate::items::stage_skill(ctx, &src, Some(name))?;
+    let _lock = ctx.lock_registry_to_change()?;
+    let mut reg = ctx.registry()?;
+    // removed while its download ran: not brought back
+    if !reg.skills.iter().any(|x| x.name == name) { bail!("no such skill"); }
+    let skill = crate::items::install_staged(ctx, &mut reg, staged)?;
+    ctx.save_registry(&reg)?;
+    Ok(skill)
 }
 
 // ---------- in-app login ----------

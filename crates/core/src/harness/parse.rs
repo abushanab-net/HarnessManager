@@ -171,7 +171,8 @@ pub fn refresh_session_later(ctx: &Ctx, key: String, path: std::path::PathBuf, m
 /// A file that shrank or whose bytes before the cursor changed is read again from the start; usage ids
 /// are deduplicated, so a re-read never double counts. Compressed files are re-read whole when their size
 /// or time changes. The cursor is looked up by the caller (an import fetches all of an account's cursors in one
-/// query), and the file's size and time come from the directory listing.
+/// query), and the file's size and time come from the directory listing. The file is read a line at a time and never
+/// held whole: a first import reads the largest logs of every account side by side.
 pub fn for_new_lines_sig(profile: &str, path: &Path, mtime: i64, len: u64, cur: Option<(i64, i64, i64, String)>, mut f: impl FnMut(&str)) -> Result<Option<NewCursor>> {
     let key = path.display().to_string();
     let compressed = is_zst(path);
@@ -181,8 +182,8 @@ pub fn for_new_lines_sig(profile: &str, path: &Path, mtime: i64, len: u64, cur: 
         }
     }
     if compressed {
-        for line in read_text(path)?.lines() {
-            f(line);
+        for line in lines(path)? {
+            f(line?.trim_end_matches('\r'));
         }
         return Ok(Some(NewCursor { key, profile: profile.into(), offset: len as i64, mtime, len: len as i64, tail: String::new() }));
     }
@@ -200,14 +201,18 @@ pub fn for_new_lines_sig(profile: &str, path: &Path, mtime: i64, len: u64, cur: 
         }
     }
     file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    // only complete lines; a half-written last line waits for the next import
-    let end = bytes.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
-    for line in String::from_utf8_lossy(&bytes[..end]).lines() {
-        f(line);
+    let mut new_off = start;
+    let mut r = std::io::BufReader::with_capacity(1 << 16, &mut file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        std::io::BufRead::read_until(&mut r, b'\n', &mut line)?;
+        // only complete lines; a half-written last line waits for the next import
+        let Some(text) = line.strip_suffix(b"\n") else { break };
+        new_off += line.len() as u64;
+        f(&String::from_utf8_lossy(text.strip_suffix(b"\r").unwrap_or(text)));
     }
-    let new_off = start + end as u64;
+    drop(r);
     let tail = if new_off >= 32 {
         let mut buf = [0u8; 32];
         file.seek(SeekFrom::Start(new_off - 32))?;

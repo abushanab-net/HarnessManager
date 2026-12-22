@@ -472,6 +472,97 @@ fn discover_lists_each_skill_in_a_repository_from_one_download() {
 }
 
 #[test]
+fn an_hrm_block_with_its_end_mark_gone_costs_the_owner_no_text() {
+    let (_dir, mut ctx) = ctx();
+    ctx.settings.agent_hint = true;
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("codex", "codex", true)).unwrap();
+    let f = harness::of(&reg.profiles[0]).item_paths(&ctx, &reg.profiles[0]).prompt.unwrap();
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let damaged = "above\n\n<!-- hrm:accounts:start -->\nold wording\n\nmy own rules\n";
+    assert_eq!(items::strip_hint(&items::with_hint(damaged, "codex")), damaged);
+    std::fs::write(&f, damaged).unwrap();
+    for _ in 0..2 {
+        assert!(items::apply_hint(&ctx, &reg).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), damaged, "left alone");
+    }
+    // what an earlier version's sync made of it: a whole block after the stray mark. Turned off, only that block goes
+    std::fs::write(&f, items::with_hint(damaged, "codex")).unwrap();
+    ctx.settings.agent_hint = false;
+    items::apply_hint(&ctx, &reg).unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), damaged);
+}
+
+#[test]
+fn a_prompt_reaches_a_main_file_that_imports_another_and_an_account_that_imports_the_main_one_follows() {
+    let (_dir, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    for (n, main) in [("claude", true), ("work", false), ("own", false)] { reg.add_profile(profile(n, "claude", main)).unwrap(); }
+    let f = |n: &str| { let p = reg.get(n).unwrap(); harness::of(p).item_paths(&ctx, p).prompt.unwrap() };
+    let (main, work, own) = (f("claude"), f("work"), f("own"));
+    let import = format!("@{}\n", main.display());
+    for (f, body) in [(&main, "@AGENTS.md\n"), (&work, import.as_str()), (&own, "@my-rules.md\n")] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, body).unwrap();
+    }
+    let id = items::add_prompt(&mut reg, "claude", "Shared", "shared rules").unwrap();
+    items::enable_prompt(&ctx, &mut reg, &id).unwrap();
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), "shared rules");
+    assert_eq!(std::fs::read_to_string(&work).unwrap(), import, "it follows the main file by its import");
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "shared rules");
+    for was in ["@AGENTS.md\n", "@my-rules.md\n"] { assert!(reg.prompts.iter().any(|p| p.body == was), "{was:?} is kept in the library"); }
+    // no account, so no file to write: said, not shown as enabled
+    let id = items::add_prompt(&mut reg, "codex", "Rules", "rules").unwrap();
+    assert!(items::enable_prompt(&ctx, &mut reg, &id).is_err());
+    assert!(!reg.prompts.iter().find(|p| p.id == id).unwrap().enabled);
+}
+
+/// The main account's settings and servers as `sync_claude` reads them, and an account's folder.
+fn mirrored(dir: &std::path::Path, settings: &str, servers: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let (main, main_json, prof) = (dir.join("home").join(".claude"), dir.join("home").join(".claude.json"), dir.join("prof"));
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::write(main.join("settings.json"), settings).unwrap();
+    std::fs::write(&main_json, servers).unwrap();
+    (main, main_json, prof)
+}
+
+#[test]
+fn the_mirrors_own_state_holds_no_secret_and_an_older_one_is_moved_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, main_json, prof) = mirrored(dir.path(), r#"{"env": {"MY_KEY": "sk-setting", "B": "1"}, "theme": "dark"}"#, r#"{"mcpServers": {"gh": {"command": "gh", "env": {"TOKEN": "sk-server"}}, "old": {"command": "old"}}}"#);
+    // the state as earlier versions kept it, with what they mirrored
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::copy(main.join("settings.json"), prof.join("settings.json")).unwrap();
+    std::fs::copy(&main_json, prof.join(".claude.json")).unwrap();
+    let state = prof.join(".mirror-state.json");
+    std::fs::write(&state, r#"{"settings": {"env": {"MY_KEY": "sk-setting", "B": "1"}, "theme": "dark"}, "mcp": ["gh", "old"], "mcp_cfg": {"gh": {"command": "gh", "env": {"TOKEN": "sk-server"}}, "old": {"command": "old"}}}"#).unwrap();
+    let read = |f: &str| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(prof.join(f)).unwrap()).unwrap();
+    // the main account changes: what the account had from the mirror follows, by the older state
+    std::fs::write(main.join("settings.json"), r#"{"env": {"MY_KEY": "sk-setting", "B": "2"}, "theme": "light"}"#).unwrap();
+    std::fs::write(&main_json, r#"{"mcpServers": {"gh": {"command": "gh2", "env": {"TOKEN": "sk-server"}}}}"#).unwrap();
+    hrm_core::shared::sync_claude(&main, &main_json, &prof).unwrap();
+    assert_eq!((read("settings.json")["env"]["B"].clone(), read("settings.json")["theme"].clone()), ("2".into(), "light".into()));
+    assert_eq!((read(".claude.json")["mcpServers"]["gh"]["command"].clone(), read(".claude.json")["mcpServers"]["old"].clone()), ("gh2".into(), serde_json::Value::Null));
+    let kept = std::fs::read_to_string(&state).unwrap();
+    assert!(!kept.contains("sk-setting") && !kept.contains("sk-server"), "{kept}");
+    // and by the new one: the same keys in another order are no change of the account's, another value is
+    std::fs::write(prof.join("settings.json"), r#"{"theme": "mine", "env": {"B": "2", "MY_KEY": "sk-setting"}}"#).unwrap();
+    std::fs::write(main.join("settings.json"), r#"{"env": {"MY_KEY": "sk-setting", "B": "3"}, "theme": "dark"}"#).unwrap();
+    hrm_core::shared::sync_claude(&main, &main_json, &prof).unwrap();
+    assert_eq!((read("settings.json")["env"]["B"].clone(), read("settings.json")["theme"].clone()), ("3".into(), "mine".into()));
+}
+
+#[test]
+fn an_account_does_not_get_the_main_ones_cloud_provider_or_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = r#"{"env": {"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_MODEL": "m", "ANTHROPIC_BASE_URL": "u", "EDITOR": "vi"}}"#;
+    let (main, main_json, prof) = mirrored(dir.path(), env, "{}");
+    hrm_core::shared::sync_claude(&main, &main_json, &prof).unwrap();
+    let own: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(prof.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(own["env"], serde_json::json!({"EDITOR": "vi"}));
+}
+
+#[test]
 fn store_folders_not_in_the_list_are_shown_and_adopted_with_the_ticks_their_links_show() {
     let (_d, ctx) = ctx();
     let mut reg = ctx.registry().unwrap();

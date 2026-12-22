@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
@@ -176,6 +176,8 @@ pub fn change_settings(data: &Path, change: impl FnOnce(&mut Settings) -> Result
     Ok(s)
 }
 
+const LIST_BUSY: &str = "another operation is changing the account list; nothing was saved. Try again in a moment";
+
 /// Everything a command needs: where data lives, the user's home, settings, registry and database.
 pub struct Ctx {
     pub data: PathBuf,
@@ -194,7 +196,7 @@ impl Ctx {
     }
 
     pub fn open_at(data: &Path, home: &Path) -> Result<Ctx> {
-        std::fs::create_dir_all(data).with_context(|| format!("create {}", data.display()))?;
+        crate::util::private_dir(data)?; // the database in it holds the router's token
         let mut settings = Settings::load(data)?;
         crate::log::init(data, settings.log_enabled, &settings.log_level);
         // this computer's ids are made once and kept (by the first of two processes that open a new folder together);
@@ -210,14 +212,44 @@ impl Ctx {
         Ok(Ctx { data: data.to_path_buf(), home: home.to_path_buf(), settings, db })
     }
 
+    /// An empty folder for a tool that is run only to report (its limits, a renewed login). A tool takes its working
+    /// folder for its project and loads that project's settings: the system's temp folder, where every user of a
+    /// Linux computer can put some, is no place for it.
+    pub fn quiet_dir(&self) -> Result<PathBuf> {
+        let d = self.data.join("tool-reports");
+        crate::util::private_dir(&d)?;
+        Ok(d)
+    }
+
     pub fn registry_path(&self) -> PathBuf { self.settings.registry_path(&self.data) }
 
     pub fn registry(&self) -> Result<Registry> { Registry::load(&self.registry_path()) }
 
-    pub fn save_registry(&self, reg: &Registry) -> Result<()> { reg.save(&self.registry_path()) }
+    /// The lock's name: `registry`, as every version has it, for the computer's own data folder. A data folder set
+    /// with `HRM_HOME` has its own list and so its own lock (the tests run many at once, each on another list).
+    fn registry_lock_name(&self) -> String {
+        if dirs::data_dir().is_some_and(|d| d.join("HarnessManager") == self.data) { return "registry".into(); }
+        let data = std::fs::canonicalize(&self.data).unwrap_or_else(|_| self.data.clone());
+        format!("registry-{}", &crate::util::sha256_hex(data.to_string_lossy().as_bytes())[..16])
+    }
 
-    /// Hold this across load, change and save of the registry, so two writers never lose each other's change.
-    pub fn lock_registry(&self) -> crate::util::NamedLock { crate::util::NamedLock::take("registry") }
+    /// Refused on a thread that waited for the list's lock in vain: the list it read may be older than the one
+    /// another writer has saved since, and saving it would undo that change.
+    pub fn save_registry(&self, reg: &Registry) -> Result<()> {
+        if crate::util::NamedLock::missed(&self.registry_lock_name()) { bail!("{LIST_BUSY}"); }
+        reg.save(&self.registry_path())
+    }
+
+    /// Hold this across load, change and save of the registry, so two writers never lose each other's change. Never
+    /// across a download or anything else that waits: after 10 s the others give up.
+    pub fn lock_registry(&self) -> crate::util::NamedLock { crate::util::NamedLock::take(&self.registry_lock_name()) }
+
+    /// `lock_registry` for an operation that changes more than the list: refused before it starts, not at its save.
+    pub fn lock_registry_to_change(&self) -> Result<crate::util::NamedLock> {
+        let l = self.lock_registry();
+        if crate::util::NamedLock::missed(&self.registry_lock_name()) { bail!("{LIST_BUSY}"); }
+        Ok(l)
+    }
 
     /// This context's settings over the file's, whatever changed there meanwhile: for the tests, which set up a folder
     /// of their own. Everything else goes through `change_settings`.
@@ -227,6 +259,19 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_the_data_folder_is_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        // one an earlier version made for every user to enter
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Ctx::open_at(&data, &t.path().join("home")).unwrap();
+        assert_eq!(std::fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 
     #[test]
     fn two_settings_changed_at_the_same_moment_both_hold() {

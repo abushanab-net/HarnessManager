@@ -192,8 +192,8 @@ fn write_dsh_patch(ctx: &Ctx, path: &Path, wanted: &[&McpServer], rep: &mut Sync
     let out = serde_json::to_string_pretty(&rows)?;
     if std::fs::read_to_string(path).ok().as_deref() != Some(out.as_str()) {
         if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
-        write_atomic(path, out.as_bytes())?;
-    }
+        crate::util::write_atomic_private(path, out.as_bytes())?;
+    } else { crate::util::make_private(path); }
     let written: BTreeSet<String> = wanted.iter().map(|s| s.name.clone()).filter(|n| !skipped.contains(n)).collect();
     for n in &written { ctx.db.ledger_set(&target, "mcp", n, true)?; rep.written.push(format!("{}: {n}", path.display())); }
     for n in owned.difference(&written) { ctx.db.ledger_set(&target, "mcp", n, false)?; rep.removed.push(format!("{}: {n}", path.display())); }
@@ -296,7 +296,7 @@ fn write_mcp_file(ctx: &Ctx, path: &Path, format: &str, wanted: &[&McpServer], r
             crate::log::info(&format!("{} changed while its MCP servers were being written; left for the next sync", path.display()));
             return Ok(());
         }
-        write_atomic(path, out.as_bytes())?;
+        crate::util::write_atomic_config(path, out.as_bytes())?;
     }
     commit(ledger)
 }
@@ -546,15 +546,24 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Install a skill into the store from a local folder or a GitHub URL
-/// (`https://github.com/owner/repo` or `.../tree/<branch>/<path>`).
-pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&str>) -> Result<Skill> {
-    let store = skill_store(ctx);
-    std::fs::create_dir_all(&store)?;
-    let staged = ctx.data.join("skill-staging");
-    if staged.exists() { std::fs::remove_dir_all(&staged)?; }
-    // kept until the copy below is done: dropping it deletes the download
-    let mut repos = Repos::new(staged.clone());
+/// A skill ready to go into the store: its folder on this computer, downloaded when it came from GitHub. Dropping it
+/// deletes the download.
+pub struct StagedSkill { name: String, source: String, folder: PathBuf, repos: Option<Repos> }
+impl Drop for StagedSkill {
+    fn drop(&mut self) {
+        let Some(dir) = self.repos.take().map(|r| r.dir.clone()) else { return };
+        // the folder all downloads share, when this was the last one in it
+        if let Some(d) = dir.parent() { let _ = std::fs::remove_dir(d); }
+    }
+}
+
+/// Get a skill from a local folder or a GitHub URL (`https://github.com/owner/repo` or `.../tree/<branch>/<path>`),
+/// for `install_staged`. It downloads, so it is called before the account list's lock is taken, never under it.
+pub fn stage_skill(ctx: &Ctx, source: &str, name: Option<&str>) -> Result<StagedSkill> {
+    // a folder of its own: two installs can download at the same time
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = ctx.data.join("skill-staging").join(format!("{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let mut repos = Repos::new(dir);
     let folder = if source.starts_with("https://github.com/") {
         fetch_github_dir(source, &mut repos)?
     } else {
@@ -564,14 +573,27 @@ pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&
     };
     let name = name.map(String::from).unwrap_or_else(|| folder.file_name().and_then(|n| n.to_str()).unwrap_or("skill").to_string());
     if !valid_name(&name) { bail!("'{name}' is not a valid skill name"); }
-    let dst = store.join(&name);
+    Ok(StagedSkill { name, source: source.into(), folder, repos: Some(repos) })
+}
+
+/// `stage_skill` and `install_staged` in one, for a source that is not downloaded or a caller with no lock to hold.
+pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&str>) -> Result<Skill> {
+    install_staged(ctx, reg, stage_skill(ctx, source, name)?)
+}
+
+/// Put a staged skill into the store and into `reg` (saved by the caller, who holds the list's lock).
+pub fn install_staged(ctx: &Ctx, reg: &mut Registry, staged: StagedSkill) -> Result<Skill> {
+    let store = skill_store(ctx);
+    std::fs::create_dir_all(&store)?;
+    let (name, folder) = (&staged.name, &staged.folder);
+    let dst = store.join(name);
     // the source may be the installed copy itself, or a link to it: replacing it would lose it
-    if dst.exists() && std::fs::canonicalize(&folder).ok() == std::fs::canonicalize(&dst).ok() { bail!("{} is the installed copy of '{name}' already", folder.display()); }
+    if dst.exists() && std::fs::canonicalize(folder).ok() == std::fs::canonicalize(&dst).ok() { bail!("{} is the installed copy of '{name}' already", folder.display()); }
     // copy beside the installed version, then swap: a copy that fails halfway leaves the old skill working
     let fresh = store.join(format!(".{name}.new"));
     let old = store.join(format!(".{name}.old"));
     for d in [&fresh, &old] { if d.exists() { std::fs::remove_dir_all(d)?; } }
-    if let Err(e) = copy_dir(&folder, &fresh) {
+    if let Err(e) = copy_dir(folder, &fresh) {
         let _ = std::fs::remove_dir_all(&fresh);
         return Err(e.context(format!("copy {}; the installed '{name}' is unchanged", folder.display())));
     }
@@ -581,9 +603,8 @@ pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&
         return Err(anyhow::Error::from(e).context(format!("install {}", dst.display())));
     }
     if old.exists() { let _ = std::fs::remove_dir_all(&old); }
-    let _ = std::fs::remove_dir_all(&staged);
-    let skill = Skill { name: name.clone(), source: source.into() };
-    reg.skills.retain(|s| s.name != name);
+    let skill = Skill { name: name.clone(), source: staged.source.clone() };
+    reg.skills.retain(|s| &s.name != name);
     reg.skills.push(skill.clone());
     Ok(skill)
 }
@@ -612,7 +633,12 @@ fn download_repo(owner: &str, repo: &str, branch: &str, into: &Path) -> Result<P
     let bytes = reqwest::blocking::Client::new().get(&zip_url).header("User-Agent", "Harness Manager").send()?.error_for_status()?.bytes()?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))?;
     std::fs::create_dir_all(into)?;
-    zip.extract(into)?;
+    // a symbolic link that cannot be made (it needs a right most Windows users lack) or that leads out of the
+    // repository: links are then files that name their target, as Git for Windows writes them
+    if zip.extract(into).is_err() {
+        std::fs::remove_dir_all(into)?;
+        zip.extract_with_options(into, zip::read::ExtractOptions::default().symlink_action(zip::read::SymlinkExtractAction::ExtractAsFile))?;
+    }
     std::fs::read_dir(into)?.flatten().find(|e| e.path().is_dir()).map(|e| e.path()).context("empty archive")
 }
 
@@ -782,10 +808,15 @@ pub fn import_skills(ctx: &Ctx, reg: &mut Registry, harness_id: &str) -> Result<
 
 fn prompt_files(ctx: &Ctx, reg: &Registry, harness_id: &str) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = vec![];
+    let file = |p: &crate::registry::Profile| harness::of(p).item_paths(ctx, p).prompt;
+    let main = reg.profiles.iter().find(|p| p.harness == harness_id && p.main).and_then(file);
     for p in reg.profiles.iter().filter(|p| p.harness == harness_id) {
-        if let Some(f) = harness::of(p).item_paths(ctx, p).prompt {
-            // a Claude profile whose CLAUDE.md imports the main one follows it
-            let follows = std::fs::read_to_string(&f).map(|t| t.trim_start().starts_with('@') && t.lines().count() <= 2).unwrap_or(false);
+        if let Some(f) = file(p) {
+            // a Claude profile whose CLAUDE.md is an import of the main one (and a line at most) follows it; an import of anything else is its own text
+            let follows = harness_id == "claude" && !p.main && main.as_ref().is_some_and(|m| std::fs::read_to_string(&f).is_ok_and(|t| t.lines().count() <= 2 && t.trim_start().lines().next().and_then(|l| l.trim_end().strip_prefix('@')).is_some_and(|to| {
+                let to = to.strip_prefix("~/").map(|r| ctx.home.join(r)).unwrap_or_else(|| f.with_file_name(to));
+                &to == m || std::fs::canonicalize(&to).is_ok_and(|t| std::fs::canonicalize(m).is_ok_and(|m| t == m))
+            })));
             if !follows && !files.contains(&f) { files.push(f); }
         }
     }
@@ -797,6 +828,7 @@ fn prompt_files(ctx: &Ctx, reg: &Registry, harness_id: &str) -> Vec<PathBuf> {
 pub fn enable_prompt(ctx: &Ctx, reg: &mut Registry, id: &str) -> Result<()> {
     let harness_id = reg.prompts.iter().find(|p| p.id == id).map(|p| p.harness.clone()).context("no such prompt")?;
     let files = prompt_files(ctx, reg, &harness_id);
+    if files.is_empty() { bail!("no {harness_id} account here has a prompt file to write"); }
     let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     let mut cur_taken = false;
     for (n, f) in files.iter().enumerate() {
@@ -846,11 +878,12 @@ fn hint_body(harness_id: &str) -> String {
 }
 
 /// A prompt file's text without the hrm block: the text as its owner wrote it, to the byte. The block goes with
-/// the blank line put before it and the line end after it.
+/// the blank line put before it and the line end after it. A start mark whose end is gone is no block: what stands
+/// between it and the next block is the owner's.
 pub fn strip_hint(text: &str) -> String {
-    let Some(a) = text.find(HINT_START) else { return text.to_string() };
-    let Some(len) = text[a..].find(HINT_END) else { return text.to_string() };
-    let (mut start, mut end) = (a, a + len + HINT_END.len());
+    let Some(first) = text.find(HINT_START) else { return text.to_string() };
+    let Some(len) = text[first..].find(HINT_END) else { return text.to_string() };
+    let (mut start, mut end) = (text[..first + len].rfind(HINT_START).unwrap_or(first), first + len + HINT_END.len());
     if text[end..].starts_with("\r\n") { end += 2; } else if text[end..].starts_with('\n') { end += 1; }
     for _ in 0..2 {
         if text[..start].ends_with("\r\n") { start -= 2; } else if text[..start].ends_with('\n') { start -= 1; }
@@ -868,17 +901,24 @@ pub fn with_hint(base: &str, harness_id: &str) -> String {
 /// Put every account's prompt file in step with the `agent_hint` setting: on, the file ends with the block (added,
 /// or replaced where an older wording stands); off, the block is taken out. Nothing outside the marks changes, and
 /// a file that is already right is not written. Answers the files it changed. A file that held only the block is
-/// removed with it; an account whose folder is not made yet, and a file that cannot be read, are left alone.
+/// removed with it; an account whose folder is not made yet, a file that cannot be read, and (while the setting is
+/// on) one with a start mark whose end is gone are left alone.
 pub fn apply_hint(ctx: &Ctx, reg: &Registry) -> Result<Vec<String>> {
     let (mut changed, mut seen) = (vec![], BTreeSet::new());
     for h in reg.profiles.iter().map(|p| p.harness.as_str()).collect::<BTreeSet<_>>() {
         for f in prompt_files(ctx, reg, h) {
-            if !seen.insert(f.clone()) || !f.parent().map(|d| d.is_dir()).unwrap_or(false) { continue; }
+            // two tools whose files are links to one (a dotfiles setup) share it: it takes the first one's block
+            let file = if cfg!(unix) { std::fs::canonicalize(&f).unwrap_or_else(|_| f.clone()) } else { f.clone() };
+            if !seen.insert(file) || !f.parent().map(|d| d.is_dir()).unwrap_or(false) { continue; }
             let live = match crate::util::read_or_empty(&f) { Ok(t) => t, Err(e) => { crate::log::info(&format!("the hrm block: {e:#}")); continue; } };
             let base = strip_hint(&live);
+            if ctx.settings.agent_hint && base.contains(HINT_START) {
+                crate::log::warn(&format!("the hrm block: {} has a start mark ({HINT_START}) with no end; left alone. Delete that line to get the block again", f.display()));
+                continue;
+            }
             let want = if ctx.settings.agent_hint { with_hint(&base, h) } else { base };
             if want == live { continue; }
-            if want.is_empty() { std::fs::remove_file(&f).with_context(|| format!("could not remove {}", f.display()))?; } else { write_atomic(&f, want.as_bytes())?; }
+            if want.is_empty() && !crate::shared::is_link(&f) { std::fs::remove_file(&f).with_context(|| format!("could not remove {}", f.display()))?; } else { write_atomic(&f, want.as_bytes())?; }
             changed.push(f.display().to_string());
         }
     }

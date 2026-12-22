@@ -300,11 +300,14 @@ pub fn dismiss(ctx: &Ctx, names: &[String]) -> Result<usize> {
 /// providers when this computer has none by those ids. `library`: the MCP servers, prompts (by id) and skills picked
 /// with them, as `[("mcp", names), ("prompt", ids), ("skill", names)]` (see `library::bring`). `addresses`: the new
 /// address of an account here (its `base_url`, "" for none) that the owner agreed to, by name: its API key stays here
-/// and would go there, so an update that changes the address without it is skipped (`new_address`). The caller holds the
-/// registry lock. Returns `{brought, updated, routes, providers, library: {mcp, prompts, skills}, mcp_empty:
+/// and would go there, so an update that changes the address without it is skipped (`new_address`). It takes
+/// the registry lock itself, once the skills are downloaded: the caller must not hold it. Returns `{brought, updated, routes, providers, library: {mcp, prompts, skills}, mcp_empty:
 /// [{name, keys}], skipped: [{name, why}, {kind, name, why}]}`. `mcp_empty`: brought servers whose secret values are
 /// still empty here (key sync off, or the vault has not brought them yet).
 pub fn bring(ctx: &Ctx, names: &[String], rename: &BTreeMap<String, String>, library: &[(&str, Vec<String>)], addresses: &BTreeMap<String, String>) -> Result<Value> {
+    let docs = docs(ctx)?;
+    let staged = library::stage(ctx, &ctx.registry()?, &docs, library);
+    let _lock = ctx.lock_registry_to_change()?;
     let mut reg = ctx.registry()?;
     let all = offers(ctx)?;
     let (mut brought, mut updated, mut routes, mut providers, mut skipped) = (vec![], vec![], vec![], vec![], vec![]);
@@ -345,7 +348,7 @@ pub fn bring(ctx: &Ctx, names: &[String], rename: &BTreeMap<String, String>, lib
             }
         }
     }
-    let (lib, lib_skipped) = library::bring(ctx, &mut reg, &docs(ctx)?, library);
+    let (lib, lib_skipped) = library::bring(ctx, &mut reg, &docs, library, staged);
     skipped.extend(lib_skipped);
     let lib_any = ["mcp", "prompts", "skills"].iter().any(|k| lib[*k].as_array().is_some_and(|a| !a.is_empty()));
     if !brought.is_empty() || !updated.is_empty() || lib_any { ctx.save_registry(&reg)?; }

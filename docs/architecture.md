@@ -75,9 +75,12 @@ when set.
 | `journal-cache/` | The published chunks of this computer and of every origin it received, for relay | `sync/peer/store.rs` |
 | `transcripts/` | Transcripts fetched from other computers | `transcripts.rs` |
 
-Writes go through `util::write_atomic` (a temporary `<file>.hrm-tmp-<pid>-<n>`, then a rename). Code that loads,
+Writes go through `util::write_atomic` (a temporary `<file>.hrm-tmp-<pid>-<n>`, then a rename). On macOS and Linux
+a file keeps its mode, a file that is a symbolic link stays one and its target is written, and a new config that can
+hold a login or an MCP value is made with mode 0600 (`write_atomic_config`). Code that loads,
 changes and saves the account list holds a named lock across the three (`Ctx::lock_registry`), so the app and
-`hrm` never lose each other's change. The skill store is `~/.agents/skills` (`items::skill_store`).
+`hrm` never lose each other's change. A skill is downloaded before the lock is taken, and a writer that waited 10 s
+for it in vain is refused at its save, since the list it read may be old. The skill store is `~/.agents/skills` (`items::skill_store`).
 
 ## Tool adapters
 
@@ -102,7 +105,8 @@ another computer. `harness::all()` lists the eight adapters; adding a tool is on
 
 Antigravity keeps its login in the credential store under one name. On Windows, starting another account saves
 the login in the slot back to its owner and puts the other account's copy in (`agy::can_swap()` is
-`cfg!(windows)`); Start refuses while Antigravity runs for a different account. On macOS and Linux it runs as its
+`cfg!(windows)`); Start refuses while Antigravity runs for a different account, or is being started for one
+(`agy:starter`). The swap holds a named lock and first lets a limits reading of Harness Manager's own finish. On macOS and Linux it runs as its
 main account only.
 
 ## How a start works
