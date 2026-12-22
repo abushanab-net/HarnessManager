@@ -474,7 +474,7 @@ fn prune_first(b: &Computer, c: &Computer) {
 }
 
 #[test]
-fn a_journal_whose_start_a_relay_no_longer_holds_is_taken_at_once_and_what_was_passed_stays_on_its_card() {
+fn a_journal_whose_start_a_relay_no_longer_holds_is_taken_at_once_and_what_was_passed_comes_from_the_computer_itself() {
     let t = tempfile::tempdir().unwrap();
     let (a, b, c) = (computer(t.path(), "A"), computer(t.path(), "B"), computer(t.path(), "C"));
     pair(&a, &b);
@@ -493,12 +493,14 @@ fn a_journal_whose_start_a_relay_no_longer_holds_is_taken_at_once_and_what_was_p
     // a list of another incarnation that brings nothing leaves the record
     assert_eq!(journal::apply_manifest(&a.ctx, &c_id, &json!({"incarnation": "another", "chunks": []}), &|_| anyhow::bail!("not read")).unwrap(), 0);
     assert_eq!(card().2, json!({"from": 1, "to": 1}));
-    // C itself, paired later, lists its whole journal: A's cursor is past the entry, so it is not read again, and the card goes on saying so
+    // the relay does not have it: asked again, the card goes on saying so
+    a.rt.tick(&a.ctx);
+    assert_eq!(card(), (1, Some(2), json!({"from": 1, "to": 1})));
+    // C itself, paired later, lists its whole journal: what was passed is read from it, and the card says nothing more
     pair(&c, &a);
     a.rt.tick(&a.ctx);
     assert_eq!(peer(&journal::status(&a.ctx).unwrap(), &c_id)["connected"], true);
-    assert_eq!(card(), (1, Some(2), json!({"from": 1, "to": 1})));
-    // only forgetting the computer takes it off
+    assert_eq!(card(), (2, Some(2), Value::Null));
     super::forget(&a.ctx, &c_id).unwrap();
     assert!(journal::status(&a.ctx).unwrap()["peers"].as_array().unwrap().iter().all(|p| p["id"] != c_id.as_str()));
 }

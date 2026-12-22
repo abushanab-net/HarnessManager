@@ -331,7 +331,9 @@ Four rules sit on top of the entries:
   keeps the project that computer gave it. A session whose project changed is journaled again, though it did not move.
 - **Missing entries:** a relay keeps the newest 50 MB of another computer's journal and the hub drops old
   chunks. A chunk list that starts past the cursor is taken all the same, and the range passed is kept on that
-  computer's row; its card then says that part of its history is missing here.
+  computer's row; its card then says that part of its history is missing here. Once a source lists that whole range
+  (the computer itself over the direct connection, the folder or the hub, each asked at most once an hour), the cursor goes back
+  to its start and the journal is applied again from there (`journal::refill`).
 
 - **Forgotten computers:** the `forgotten` table keeps the id of each computer the owner forgot. Its journal, record,
   accounts and keys are refused on every transport, relays included, until the owner pairs with it again, lets it back

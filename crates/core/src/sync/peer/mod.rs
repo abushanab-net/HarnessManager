@@ -353,6 +353,8 @@ pub fn forget(ctx: &Ctx, id_or_name: &str) -> Result<Value> {
         // kept by its id: the folder, the hub and the computers that relay it go on naming it (`journal::forgotten`)
         tx.execute("insert or replace into forgotten(device_id, name, at) select device_id, coalesce(name, ''), ?2 from peers where device_id=?1", rusqlite::params![id, crate::util::now_ms()])?;
         tx.execute("delete from peers where device_id=?", [&id])?;
+        // let back, its journal is read from the start: what was passed or missed meanwhile comes too
+        tx.execute("delete from cursors2 where device_id=?", [&id])?;
         tx.commit()?;
         Ok(())
     })?;
