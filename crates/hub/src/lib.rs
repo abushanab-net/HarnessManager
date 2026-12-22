@@ -738,17 +738,28 @@ async fn rendezvous(State(hub): St, headers: HeaderMap) -> Reply {
 
 /// One text message per change: `{kind: "presence" | "chunks" | "device", id}`.
 async fn events(State(hub): St, headers: HeaderMap, ws: WebSocketUpgrade) -> Reply {
-    hub.who(&headers)?;
+    // listening starts before the token is checked: a computer removed in between is heard of by `pump`
     let rx = hub.events.subscribe();
-    Ok(ws.on_upgrade(move |socket| pump(socket, rx)))
+    let me = match hub.who(&headers)? { Who::Device(id) => Some((id, Hub::token_hash(&headers))), Who::Admin => None };
+    Ok(ws.on_upgrade(move |socket| pump(socket, rx, hub, me)))
 }
 
-async fn pump(mut socket: WebSocket, mut rx: broadcast::Receiver<String>) {
+/// `me`: the computer listening and the hash of the token it showed. Once it is removed, or joined again under
+/// another token, it hears nothing more and the socket closes.
+async fn pump(mut socket: WebSocket, mut rx: broadcast::Receiver<String>, hub: Arc<Hub>, me: Option<(String, String)>) {
+    let gone = |msg: Option<&str>| me.as_ref().is_some_and(|(id, token)| {
+        // only a change of this computer's own record can mean that, or messages missed
+        let about_me = msg.is_none_or(|m| serde_json::from_str::<Value>(m).is_ok_and(|v| v["kind"] == "device" && v["id"] == id.as_str()));
+        about_me && still(&hub.lock(), id, token).is_err()
+    });
     loop {
         tokio::select! {
             ev = rx.recv() => match ev {
-                Ok(msg) => { if socket.send(Message::Text(msg.into())).await.is_err() { return; } }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Ok(msg) => {
+                    if gone(Some(&msg)) { let _ = socket.send(Message::Close(None)).await; return; }
+                    if socket.send(Message::Text(msg.into())).await.is_err() { return; }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => { if gone(None) { return; } }
                 Err(_) => return,
             },
             in_ = socket.recv() => match in_ {

@@ -739,3 +739,28 @@ async fn a_blob_write_holds_nobody_up_and_brings_nothing_back() {
     let db = rusqlite::Connection::open(hub._dir.path().join("hub.db")).unwrap();
     assert_eq!(db.query_row("select (select count(*) from chunks) + (select count(*) from transcripts)", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
+
+/// F42: the events socket of a computer that is removed, or joined again under a new token, closes; its own record
+/// changing does not close it, and the others' stay open.
+#[tokio::test]
+async fn a_removed_computers_events_socket_closes() {
+    let hub = start(2048).await;
+    let (a, mut b) = joined(&hub).await;
+    let open = |token: &str| {
+        let mut req = format!("{}/v1/events", hub.url.replacen("http", "ws", 1)).into_client_request().unwrap();
+        req.headers_mut().insert("Authorization", format!("Bearer {token}").parse().unwrap());
+        async move { tokio_tungstenite::connect_async(req).await.unwrap().0 }
+    };
+    let (mut wa, mut wb) = (open(&a.token).await, open(&b.token).await);
+    // the next text, or None once it closed
+    macro_rules! next { ($ws:expr) => { tokio::time::timeout(std::time::Duration::from_secs(5), $ws.next()).await.expect("it neither spoke nor closed").and_then(|m| m.ok()).filter(|m| m.is_text()).map(|m| m.to_string()) } }
+    assert_eq!(b.req(reqwest::Method::PUT, &hub, "/v1/devices/bbbb").json(&b.record_at(2)).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert!(next!(wa).is_some() && next!(wb).is_some(), "its own record changed: still open");
+    assert_eq!(b.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
+    assert!(next!(wa).is_some());
+    assert_eq!(next!(wb), None, "its token was replaced");
+    let mut wb = open(&b.token).await;
+    assert_eq!(Client::new().delete(format!("{}/v1/devices/bbbb", hub.url)).bearer_auth(ADMIN).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(next!(wb), None, "it was removed");
+    assert!(next!(wa).is_some_and(|m| m.contains("bbbb")), "the others hear of it");
+}
