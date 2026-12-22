@@ -470,13 +470,15 @@ function followPane(key, s, pcs) {
   watchFile(s, () => { const on = S.route.view === 'sessions' && !!last && last.sel === key && !!document.getElementById('pane'); if (!on) paneWatch = ''; return on; }, () => readPane(key, true));
 }
 // Open transcript on a running session: its page from the start, not following (Follow live opens it at its end)
-action('pane-transcript', (el) => { Object.assign(rv, { sessionKey: el.dataset.key, open: new Set(), more: new Set(), mode: 'all', follow: false }); location.hash = el.getAttribute('href'); });
+action('pane-transcript', (el) => { Object.assign(rv, { sessionKey: el.dataset.key, open: new Set(), more: new Set(), mode: 'all', follow: false, from: -1 }); location.hash = el.getAttribute('href'); });
 
 // ---------- read a session ----------
 // a header, five numbers, and the conversation as a chat with each turn's steps (folded) where they happened;
 // Changes and Failed list only those steps. open: the steps unfolded; more: the long runs shown in full;
 // follow: stay at the end of the conversation as a live session grows
-const rv = { mode: 'all', open: new Set(), more: new Set(), sessionKey: '', follow: false, pending: [] };
+const rv = { mode: 'all', open: new Set(), more: new Set(), sessionKey: '', follow: false, pending: [], from: 0 };
+/** How many of the last turns a session's page draws at first; the ones before them wait behind a button. */
+const TURNS = 60;
 /** The task notifications a prompt is made of, or null when it is not one: what Claude Code says when a background agent or command ends. */
 export const notices = (p) => {
   if (!/^\s*<task-notification>/.test(p || '')) return null;
@@ -501,7 +503,9 @@ view('session', async (sheet, params) => {
   if (!S.state) await loadState();
   if (!sheet.isConnected) return; // the reader moved on while it was read, maybe to another session
   const run = !params.device && runOf(params.profile, params.id);
-  if (rv.sessionKey !== key) { rv.sessionKey = key; rv.open = new Set(); rv.more = new Set(); rv.follow = t.meta.open || !!run || !!(params.device && t.meta.open_elsewhere); rv.mode = 'all'; }
+  if (rv.sessionKey !== key) { rv.sessionKey = key; rv.open = new Set(); rv.more = new Set(); rv.follow = t.meta.open || !!run || !!(params.device && t.meta.open_elsewhere); rv.mode = 'all'; rv.from = -1; }
+  // where the drawn turns begin is set once, so nothing leaves the page while the reader follows it
+  if (rv.from < 0) rv.from = Math.max(0, t.turns.length - TURNS);
   // its family, when it has one: the timeline on the parent's page, the banner on a child's
   const fam = params.device ? null : await call('session_family', { key: `${t.meta.harness}/${params.profile}/${params.id}` }).catch(() => null);
   if (!sheet.isConnected) return;
@@ -562,7 +566,8 @@ function drawSession(sheet, hold = false) {
   const who = (x) => `<span class="a-who">${toolIcon(m.harness, 14)}${esc(tool)}${x.answer_at ? ' · ' + hm(x.answer_at) : ''}${x.model ? ' · ' + esc(x.model) : ''}</span>`;
   // All: each turn in order, the prompt, then the replies with the steps between them where they happened
   let k = 0;
-  const chatAll = t.turns.map((x, ti) => {
+  const chatAll = (rv.from ? `<div class="a-more" data-key="earlier"><button class="btn sm" data-act="earlier-turns" data-testid="earlier-turns">Show ${plural(rv.from, 'earlier turn')}</button></div>` : '') + t.turns.map((x, ti) => {
+    if (ti < rv.from) { k += x.steps.filter((st) => st.kind !== 'thinking').length; return ''; }
     const tn = notices(x.prompt);
     let out = tn ? tn.map((n, i) => noticeCard(n, `tn:${ti}:${i}`, x.prompt_at)).join('')
       : x.prompt ? `<div class="a-msg you" data-key="you:${ti}"><span class="a-who">You${x.prompt_at ? ' · ' + hm(x.prompt_at) : ''}</span><div class="a-tx">${esc(x.prompt)}</div></div>` : '';
@@ -770,6 +775,12 @@ action('follow-end', () => {
   rv.follow = true;
   const chat = document.getElementById('chat');
   if (chat) chat.scrollTop = chat.scrollHeight;
+});
+action('earlier-turns', () => {
+  // the reader keeps the place they are at: what is added goes above it
+  const chat = document.getElementById('chat'), below = chat.scrollHeight - chat.scrollTop;
+  rv.from = 0; rv.follow = false; showSession();
+  chat.scrollTop = chat.scrollHeight - below;
 });
 action('more-steps', (el) => { rv.more.add(el.dataset.run); showSession(); });
 action('step-open', (el) => { const k = /^\d+$/.test(el.dataset.k) ? +el.dataset.k : el.dataset.k; if (rv.open.has(k)) rv.open.delete(k); else rv.open.add(k); showSession(); });

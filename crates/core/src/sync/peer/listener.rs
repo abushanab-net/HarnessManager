@@ -200,8 +200,8 @@ async fn chunk(State(ctx): State<Arc<Ctx>>, Path((origin, file)): Path<(String, 
 }
 
 /// A transcript as it is carried (zstd): this computer's own from the tool's file, another origin's from the
-/// copy fetched here. The asker checks the sha256 against the journal entry.
-async fn transcript(State(ctx): State<Arc<Ctx>>, Path((origin, harness, profile, id)): Path<(String, String, String, String)>) -> Response {
+/// copy fetched here. The asker checks the sha256 against the journal entry. `?have=<sha256>`: 304 when it still is that one.
+async fn transcript(State(ctx): State<Arc<Ctx>>, Path((origin, harness, profile, id)): Path<(String, String, String, String)>, Query(q): Query<std::collections::HashMap<String, String>>) -> Response {
     blocking(move || {
         if origin == ctx.settings.device_id && !switch(&ctx, "sync_transcripts", ctx.settings.sync_transcripts) { return StatusCode::NOT_FOUND.into_response(); }
         let r = if origin == ctx.settings.device_id { crate::sync::transcripts::own_zst(&ctx, &harness, &profile, &id) } else {
@@ -211,6 +211,7 @@ async fn transcript(State(ctx): State<Arc<Ctx>>, Path((origin, harness, profile,
                 .and_then(|plain| Ok(zstd::encode_all(&plain[..], 3)?))
         };
         match r {
+            Ok(b) if q.get("have").is_some_and(|h| *h == crate::util::sha256_hex(&b)) => StatusCode::NOT_MODIFIED.into_response(),
             Ok(b) => (StatusCode::OK, b).into_response(),
             Err(_) => StatusCode::NOT_FOUND.into_response(),
         }
