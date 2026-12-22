@@ -633,7 +633,12 @@ fn download_repo(owner: &str, repo: &str, branch: &str, into: &Path) -> Result<P
     let bytes = reqwest::blocking::Client::new().get(&zip_url).header("User-Agent", "Harness Manager").send()?.error_for_status()?.bytes()?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))?;
     std::fs::create_dir_all(into)?;
-    zip.extract(into)?;
+    // a symbolic link that cannot be made (it needs a right most Windows users lack) or that leads out of the
+    // repository: links are then files that name their target, as Git for Windows writes them
+    if zip.extract(into).is_err() {
+        std::fs::remove_dir_all(into)?;
+        zip.extract_with_options(into, zip::read::ExtractOptions::default().symlink_action(zip::read::SymlinkExtractAction::ExtractAsFile))?;
+    }
     std::fs::read_dir(into)?.flatten().find(|e| e.path().is_dir()).map(|e| e.path()).context("empty archive")
 }
 
