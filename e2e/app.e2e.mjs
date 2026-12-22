@@ -4553,6 +4553,30 @@ description: Bulk skill ${i}
     await nav('#home');
   });
 
+  await test('a long session draws its last 60 turns, and the earlier ones when asked, with the reader kept in place', async () => {
+    await withOps(async () => {
+      await nav('#session?profile=claude-main&id=long-1&device=dev-b');
+      await hasText('[data-testid=earlier-turns]', 'Show 90 earlier turns');
+      const asked = () => exec("return [...document.querySelectorAll('#chat .a-msg.you .a-tx')].map((e) => e.textContent)");
+      assert.deepEqual([(await asked()).length, (await asked())[0]], [60, 'prompt 90']);
+      // a step keeps its number whether the turns before it are drawn or not: the one unfolded stays the one
+      await click('[data-key="st:149"] button');
+      await exec("document.getElementById('chat').scrollTop = 0");
+      const top = () => exec("return Math.round(document.querySelector('[data-key=\"you:90\"]').getBoundingClientRect().top)");
+      await click('[data-testid=mode-all]');
+      await exec("document.getElementById('chat').scrollTop = 0");
+      const before = await top();
+      await click('[data-testid=earlier-turns]');
+      await waitFor(async () => (await asked()).length === 150, 'every turn');
+      assert.ok(!(await page.$('[data-testid=earlier-turns]')), 'the button is gone');
+      assert.ok(Math.abs((await top()) - before) < 60, 'the reader stays at the turn they were at: ' + before + ' ' + (await top()));
+      assert.deepEqual(await exec("return [...document.querySelectorAll('#chat .a-step.open .a-what')].map((e) => e.textContent)"), ['cmd 149']);
+    }, '', `if (op !== 'transcript' || a.id !== 'long-1') return undefined;
+      return { meta: { harness: 'claude', profile: 'claude-main', id: a.id, title: 'Long', cwd: '', device: a.device, device_name: 'FAR', started_at: 1, last_active_at: 2, tokens: 1, tags: [], resumable: true },
+        turns: Array.from({ length: 150 }, (_, i) => ({ prompt: 'prompt ' + i, prompt_at: i + 1, answer_at: i + 1, model: '', steps: [{ kind: 'tool', tool: 'Bash', input: 'cmd ' + i, result: 'ok', status: 'ok', error: '' }], answer: ['done ' + i], answer_pos: [1] })) };`);
+    await nav('#home');
+  });
+
   await test('resume here: a remote session is read from the folder and resumed as a fork in the local clone', async () => {
     const { createHash } = await import('node:crypto');
     const sync = path.join(sb, 'sync-resume'), dev = 'e2e-laptop-7777', inc = 'inc-e2e-7', devDir = path.join(sync, 'devices', dev);
