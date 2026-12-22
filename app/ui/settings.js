@@ -138,6 +138,7 @@ view('settings', async (sheet, params) => {
   const st = await loadState();
   // (the sync folder's state, for the backup rows)
   const [b, ar, path] = await Promise.all([call('backups').catch(() => null), call('archive_status').catch(() => null), call('path_status').catch(() => null), computersStatus().catch(() => null)]);
+  if (!sheet.isConnected) return; // the reader is on another page
   drawn = sections(st, b, ar, path);
   // #settings?tab=updates (Apps › Settings › Updates): that section; an address without one, or with one this system lacks, opens the first
   chosen = drawn.some(([id]) => id === (params && params.tab)) ? params.tab : 'appearance';

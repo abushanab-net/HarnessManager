@@ -159,11 +159,12 @@ const LEGEND = () => `<div class="a-legend" data-testid="legend"><span>${blockCe
 
 /** Read the state, the range's usage (into `au`: the Accounts groups, the pane and the Usage page draw from it) and the
  * limits' extras. Beside them, today's list price per account, asked only when an account pays per use. */
-async function readUsage() {
+async function readUsage(sheet) {
   const stp = loadState();
   const [st, u, x, t] = await Promise.all([stp, call('usage', { days: au.days, scope: au.scope }).catch(() => null), call('limits_extra').catch(() => ({})),
     stp.then((s) => (s.profiles.some((p) => p.kind !== 'subscription') ? call('usage', { days: 1 }).catch(() => null) : null))]);
   S.cache.extra = x;
+  if (!sheet.isConnected) return [st, x]; // the reader is on another page, which reads its own range and computers
   if (u) {
     au.by = Object.fromEntries(u.accounts.map((b) => [b.key, b]));
     au.all = u.summary.all_by_profile || {};
@@ -247,7 +248,7 @@ view('usage', async (sheet) => {
   // the projects come from the Sessions index (the same list the projects page draws), with every token of their requests per day
   // the computer chosen was forgotten since: every computer again
   if (S.cache.computers) au.scope = scopeOf(S.cache.computers, au.scope);
-  const [[st], projects] = await Promise.all([readUsage(), call('projects', { days: au.days || null, scope: au.scope }).catch(() => [])]);
+  const [[st], projects] = await Promise.all([readUsage(sheet), call('projects', { days: au.days || null, scope: au.scope }).catch(() => [])]);
   const pcs = S.cache.computers, rows = au.accounts || [], days = au.days_list || [], listed = new Map(accountViews(st, {}, st.now, pcs).map((a) => [a.id, a]));
   const tok = rows.reduce((s, b) => s + b.tokens, 0), cst = rows.some((b) => b.cost != null) ? rows.reduce((s, b) => s + (b.cost || 0), 0) : null;
   // the share read from cache, of everything sent as a prompt: input, cache reads and cache writes (a breakdown's tokens are those and the output)
@@ -287,7 +288,8 @@ view('accounts', async (sheet, params) => {
   // the list on screen, and only the selection moved: it is drawn from what was last read
   if (last && last.sel !== (params.sel || '') && sheet.querySelector('[data-testid=accounts-table]')) { last.sel = params.sel || ''; return draw(sheet); }
   au.scope = 'all'; // the groups' totals are of every computer, whatever Usage last showed
-  const [st, x] = await readUsage();
+  const [st, x] = await readUsage(sheet);
+  if (!sheet.isConnected) return; // the reader is on another page
   last = { st, x, sel: params.sel || '' };
   pa.stale = true; // the pane's own read follows the list's
   draw(sheet);
