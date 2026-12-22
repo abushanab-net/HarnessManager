@@ -44,7 +44,8 @@ const STARTER_KEY: &str = "agy:starter";
 /// Held by whoever looks at the slot to swap, file or empty the login in it: of two starts at one moment the second
 /// would file the first one's login under the wrong account. Never held while Antigravity runs.
 fn slot_lock() -> Result<crate::util::NamedLock> {
-    let l = crate::util::NamedLock::take("agy-login");
+    // one lock for each slot: a test's own slot is not held up by another's
+    let l = crate::util::NamedLock::take(&format!("agy-login-{}", &crate::util::sha256_hex(live_target().as_bytes())[..16]));
     if !l.held() { bail!("another start or sign-in is using Antigravity's login; try again in a moment"); }
     Ok(l)
 }
