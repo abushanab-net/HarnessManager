@@ -90,10 +90,8 @@ impl Runtime {
         let lis = listener::start(ctx.clone(), self.rt.handle(), self.bind, ctx.settings.listen_port)?;
         let mut ctx = ctx.clone();
         if ctx.settings.listen_port != lis.port {
-            let mut c = Ctx::open_at(&ctx.data, &ctx.home)?;
-            c.settings.listen_port = lis.port;
-            c.save_settings()?;
-            ctx = Arc::new(c);
+            crate::ctx::change_settings(&ctx.data, |s| { s.listen_port = lis.port; Ok(()) })?;
+            ctx = Arc::new(Ctx::open_at(&ctx.data, &ctx.home)?);
         }
         crate::log::info(&format!("computers: listening for paired computers on port {}", lis.port));
         // a loopback-only listener (the tests) cannot be reached at the addresses mDNS would announce

@@ -1963,27 +1963,27 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
         bail!("{key} is not changed here: the mode, the folder and the direct connection go through `hrm computers set`, a hub through `hrm hub join`, key sync through `hrm computers keys`, and this computer's ids are made once");
     }
     if key == "text_size" && !matches!(value.as_str(), Some("compact" | "comfortable" | "large")) { bail!("text_size is compact, comfortable or large"); }
-    let mut fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
-    let mut v = serde_json::to_value(&fresh.settings)?;
-    if v.get(key).is_none() { bail!("no setting named {key}"); }
-    // choosing an age is what turns the archive on (Never turns it off): it is never on by a default alone
-    if key == "archive_days" { v["archive_on"] = serde_json::json!(value.as_u64().map(|d| d > 0).unwrap_or(false)); }
-    v[key] = value;
-    let from = fresh.registry_path();
-    fresh.settings = serde_json::from_value(v).with_context(|| format!("that value does not fit {key}"))?;
-    if key == "push_relay_url" && !fresh.settings.push_relay_url.is_empty() {
-        crate::companion::push::wake_url(&fresh.settings.push_relay_url)?;
-    }
-    if key == "registry_path" {
-        let to = fresh.registry_path();
-        if !(fresh.settings.registry_path.is_empty() || to.is_absolute()) { bail!("give the account list's full path, ending in the file's name (profiles.json)"); }
-        if to.is_dir() { bail!("{} is a folder: give the file's path, for example {}", to.display(), to.join("profiles.json").display()); }
-        // a list already there is kept (a second computer joins a shared one that way); else this one goes along
-        if to.exists() { Registry::load(&to)?; } else { Registry::load(&from)?.save(&to).with_context(|| format!("could not put the account list at {}; it stays where it was", to.display()))?; }
-    }
-    // sealing needs the ring key: the first computer to turn it on makes one (the window then shows its recovery key)
-    if key == "archive_seal" && fresh.settings.archive_seal && !crate::sync::hub::has_ring(&fresh) { crate::sync::hub::ring_make(&fresh)?; }
-    fresh.save_settings()?;
+    crate::ctx::change_settings(&ctx.data, |s| {
+        let mut v = serde_json::to_value(&*s)?;
+        if v.get(key).is_none() { bail!("no setting named {key}"); }
+        // choosing an age is what turns the archive on (Never turns it off): it is never on by a default alone
+        if key == "archive_days" { v["archive_on"] = serde_json::json!(value.as_u64().map(|d| d > 0).unwrap_or(false)); }
+        v[key] = value;
+        let from = s.registry_path(&ctx.data);
+        *s = serde_json::from_value(v).with_context(|| format!("that value does not fit {key}"))?;
+        if key == "push_relay_url" && !s.push_relay_url.is_empty() { crate::companion::push::wake_url(&s.push_relay_url)?; }
+        if key == "registry_path" {
+            let to = s.registry_path(&ctx.data);
+            if !(s.registry_path.is_empty() || to.is_absolute()) { bail!("give the account list's full path, ending in the file's name (profiles.json)"); }
+            if to.is_dir() { bail!("{} is a folder: give the file's path, for example {}", to.display(), to.join("profiles.json").display()); }
+            // a list already there is kept (a second computer joins a shared one that way); else this one goes along
+            if to.exists() { Registry::load(&to)?; } else { Registry::load(&from)?.save(&to).with_context(|| format!("could not put the account list at {}; it stays where it was", to.display()))?; }
+        }
+        // sealing needs the ring key: the first computer to turn it on makes one (the window then shows its recovery key)
+        if key == "archive_seal" && s.archive_seal && !crate::sync::hub::has_ring(ctx) { crate::sync::hub::ring_make(ctx)?; }
+        Ok(())
+    })?;
+    let fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
     // the block goes into every prompt file, or out of it, with the switch
     if key == "agent_hint" { crate::items::apply_hint(&fresh, &fresh.registry()?)?; }
     // Claude Code's sub-agent logs come into the list, or leave it, with the switch: the index is read again at once (KL-12)

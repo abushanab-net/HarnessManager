@@ -606,38 +606,42 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
 /// a backfill for the next round.
 pub fn configure(data: &Path, home: &Path, a: &Value) -> Result<Ctx> {
     let mut ctx = Ctx::open_at(data, home)?;
-    let before = on(&ctx);
-    let s = &mut ctx.settings;
-    if let Some(n) = a["device_name"].as_str() {
-        let n = n.trim();
-        if n.is_empty() || n.chars().count() > 60 { bail!("give this computer a name of up to 60 characters"); }
-        s.device_name = n.into();
-    }
-    if let Some(f) = a["sync_folder"].as_str() { s.sync_folder = f.trim().trim_end_matches(['/', '\\']).into(); }
-    if let Some(u) = a["hub_url"].as_str() { s.hub_url = if u.trim().is_empty() { String::new() } else { crate::sync::hub::normalize_url(u)? }; }
-    if let Some(m) = a["sync_mode"].as_str() {
-        match m {
-            "off" | "folder" | "hub" => s.sync_mode = m.into(),
-            _ => bail!("the mode is off, folder or hub"),
+    let mut before = false;
+    crate::ctx::change_settings(data, |s| {
+        before = s.sync_mode != "off" || s.direct_connection;
+        if let Some(n) = a["device_name"].as_str() {
+            let n = n.trim();
+            if n.is_empty() || n.chars().count() > 60 { bail!("give this computer a name of up to 60 characters"); }
+            s.device_name = n.into();
         }
-    }
-    if let Some(b) = a["sync_transcripts"].as_bool() { s.sync_transcripts = b; }
-    if let Some(b) = a["sync_presence"].as_bool() { s.sync_presence = b; }
-    if let Some(b) = a["direct_connection"].as_bool() { s.direct_connection = b; }
-    if let Some(b) = a["messages_from_computers"].as_bool() { s.messages_from_computers = b; }
-    if let Some(b) = a["phones_via_hub"].as_bool() { s.phones_via_hub = b; }
-    if let Some(b) = a["sync_keys"].as_bool() { s.sync_keys = b; }
-    if let Some(p) = a["listen_port"].as_i64() {
-        if !(0..=65535).contains(&p) { bail!("the port is a number up to 65535, or 0 to pick one"); }
-        s.listen_port = p as u16;
-    }
-    if s.sync_mode == "folder" {
-        let p = Path::new(&s.sync_folder);
-        if s.sync_folder.is_empty() || !p.is_absolute() || !p.is_dir() { bail!("choose an existing folder (its full path) to sync through"); }
-    }
-    if s.sync_mode == "hub" && (s.hub_url.is_empty() || crate::sync::hub::token(&ctx).is_none()) { bail!("join a hub first: Join with a code… on the hub card"); }
-    if ctx.settings.sync_keys && !crate::sync::vault::has_key(&ctx) { bail!("key sync needs the vault key: turn it on with `hrm computers keys on`"); }
-    ctx.save_settings()?;
+        if let Some(f) = a["sync_folder"].as_str() { s.sync_folder = f.trim().trim_end_matches(['/', '\\']).into(); }
+        if let Some(u) = a["hub_url"].as_str() { s.hub_url = if u.trim().is_empty() { String::new() } else { crate::sync::hub::normalize_url(u)? }; }
+        if let Some(m) = a["sync_mode"].as_str() {
+            match m {
+                "off" | "folder" | "hub" => s.sync_mode = m.into(),
+                _ => bail!("the mode is off, folder or hub"),
+            }
+        }
+        if let Some(b) = a["sync_transcripts"].as_bool() { s.sync_transcripts = b; }
+        if let Some(b) = a["sync_presence"].as_bool() { s.sync_presence = b; }
+        if let Some(b) = a["direct_connection"].as_bool() { s.direct_connection = b; }
+        if let Some(b) = a["messages_from_computers"].as_bool() { s.messages_from_computers = b; }
+        if let Some(b) = a["phones_via_hub"].as_bool() { s.phones_via_hub = b; }
+        if let Some(b) = a["sync_keys"].as_bool() { s.sync_keys = b; }
+        if let Some(p) = a["listen_port"].as_i64() {
+            if !(0..=65535).contains(&p) { bail!("the port is a number up to 65535, or 0 to pick one"); }
+            s.listen_port = p as u16;
+        }
+        if s.sync_mode == "folder" {
+            let p = Path::new(&s.sync_folder);
+            if s.sync_folder.is_empty() || !p.is_absolute() || !p.is_dir() { bail!("choose an existing folder (its full path) to sync through"); }
+        }
+        // the hub's token and the vault's key are looked up for the settings as they will be
+        ctx.settings = s.clone();
+        if s.sync_mode == "hub" && (s.hub_url.is_empty() || crate::sync::hub::token(&ctx).is_none()) { bail!("join a hub first: Join with a code… on the hub card"); }
+        if s.sync_keys && !crate::sync::vault::has_key(&ctx) { bail!("key sync needs the vault key: turn it on with `hrm computers keys on`"); }
+        Ok(())
+    })?;
     if on(&ctx) != before { ctx.db.kv_set("journal:backfilled", "0")?; }
     Ctx::open_at(data, home)
 }
