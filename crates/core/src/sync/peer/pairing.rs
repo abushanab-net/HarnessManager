@@ -83,6 +83,8 @@ pub fn store_peer(ctx: &Ctx, p: &Value, address: &str) -> Result<Value> {
             on conflict(device_id) do update set name=?2, os=?3, app_version=?4, incarnation=?5, cert_pem=?6, pubkey=?7, paired_at=?8, address=?9, port=?10, transport='direct'",
             params![id, p["name"].as_str().unwrap_or(""), p["os"].as_str().unwrap_or(""), p["app_version"].as_str().unwrap_or(""), p["incarnation"].as_str().unwrap_or(""),
                 p["cert_pem"].as_str().unwrap_or(""), p["pubkey"].as_str().unwrap_or(""), now_ms(), address, port])?;
+        // paired again by the owner's hand: no longer a forgotten one
+        c.execute("delete from forgotten where device_id=?", [id])?;
         c.commit()?;
         Ok(())
     })?;
@@ -102,6 +104,15 @@ struct Shared {
 }
 
 impl Shared {
+    /// The open exchanges, or the answer once the pairing ended or three codes were wrong: the port takes requests a
+    /// moment longer, and none of them may guess again. A payload is tried, and a wrong one counted, under this lock.
+    fn open_keys(&self) -> std::result::Result<std::sync::MutexGuard<'_, Vec<(String, Vec<u8>)>>, Response> {
+        let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        if self.failures.load(Ordering::SeqCst) < FAILURES && self.done.lock().unwrap_or_else(|e| e.into_inner()).is_none() { return Ok(keys); }
+        keys.clear();
+        Err((StatusCode::GONE, Json(json!({"ok": false, "error": "that code is over; show a new one"}))).into_response())
+    }
+
     fn end(&self, v: Value) {
         *self.done.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
         let _ = self.ctx.db.with(|c| { c.execute("delete from kv where k='pairing:current'", [])?; Ok(()) });
@@ -168,7 +179,7 @@ async fn start_route(State(s): State<Arc<Shared>>, Json(a): Json<Value>) -> Resp
     if joiner.is_empty() { return StatusCode::BAD_REQUEST.into_response(); }
     let (st, outbound) = Spake2::<Ed25519Group>::start_b(&Password::new(s.code.as_bytes()), &Identity::new(joiner.as_bytes()), &Identity::new(s.ctx.settings.device_id.as_bytes()));
     let Ok(key) = st.finish(&inbound) else { return StatusCode::BAD_REQUEST.into_response() };
-    let mut keys = s.keys.lock().unwrap_or_else(|e| e.into_inner());
+    let mut keys = match s.open_keys() { Ok(k) => k, Err(over) => return over };
     keys.retain(|(id, _)| id != &joiner);
     if keys.len() >= OPEN_STARTS { keys.remove(0); }
     keys.push((joiner, key));
@@ -179,10 +190,14 @@ async fn start_route(State(s): State<Arc<Shared>>, Json(a): Json<Value>) -> Resp
 /// otherwise one failure more.
 async fn finish(State(s): State<Arc<Shared>>, Json(a): Json<Value>) -> Response {
     let joiner = a["id"].as_str().unwrap_or("").to_string();
-    let key = { let mut keys = s.keys.lock().unwrap_or_else(|e| e.into_inner()); keys.iter().position(|(id, _)| id == &joiner).map(|i| keys.remove(i).1) };
-    let Some(key) = key else { return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "start first"}))).into_response() };
-    match open(&key, a["payload"].as_str().unwrap_or("")) {
-        Ok(p) => {
+    let tried = {
+        let mut keys = match s.open_keys() { Ok(k) => k, Err(over) => return over };
+        let Some(i) = keys.iter().position(|(id, _)| id == &joiner) else { return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "start first"}))).into_response() };
+        let key = keys.remove(i).1;
+        open(&key, a["payload"].as_str().unwrap_or("")).map(|p| (key, p)).map_err(|_| s.failures.fetch_add(1, Ordering::SeqCst) + 1)
+    };
+    match tried {
+        Ok((key, p)) => {
             // where to reach the joiner comes from the sealed payload; beside it, where anyone on the way can
             // rewrite it, only from a computer up to 1.11.0, which seals none
             let (ctx, address) = (s.ctx.clone(), p["address"].as_str().or(a["address"].as_str()).unwrap_or("").to_string());
@@ -196,8 +211,7 @@ async fn finish(State(s): State<Arc<Shared>>, Json(a): Json<Value>) -> Response 
                 Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": format!("{e:#}")}))).into_response(),
             }
         }
-        Err(_) => {
-            let n = s.failures.fetch_add(1, Ordering::SeqCst) + 1;
+        Err(n) => {
             crate::log::warn(&format!("computers: a pairing attempt with a wrong code ({n} of {FAILURES})"));
             if n >= FAILURES { s.end(json!({"ok": false, "error": "three wrong codes; show a new one"})); }
             (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "the code did not match"}))).into_response()

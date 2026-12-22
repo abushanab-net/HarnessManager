@@ -3795,17 +3795,19 @@ description: Bulk skill ${i}
   await test("computers: a card says when part of another computer's history is missing here", async () => {
     // the status as the backend gives it for two other computers: one whose journal was passed in part, one whole
     await exec(`const t = window.__TAURI__, real = t.core; window.__gapReal = real;
-      const peers = [{ id: 'pc-laptop', name: 'LAPTOP', gap: { from: 1, to: 40 } }, { id: 'pc-tablet', name: 'TABLET', gap: null }];
+      const peers = [{ id: 'pc-laptop', name: 'LAPTOP', gap: { from: 1, to: 40 } }, { id: 'pc-tablet', name: 'TABLET', gap: null }, { id: 'pc-old', name: 'OLD', gap: null, mail_held: 'unsigned' }, { id: 'pc-new', name: 'NEW', gap: null, mail_held: 'new' }];
       t.core = { ...real, invoke: (cmd, a, o) => real.invoke(cmd, a, o).then((r) => (a && a.op === 'computers_status' ? { ...r, peers } : r)) };`);
     try {
       await nav('#home');
       await nav('#computers');
       await $('[data-testid=gap-pc-laptop]');
       const d = await exec(`const q = (id) => document.querySelector('[data-testid=gap-' + id + ']'), ink = (e) => getComputedStyle(e).color;
-        return { laptop: q('pc-laptop').textContent, warns: ink(q('pc-laptop')) !== ink(document.querySelector('[data-testid=computer-pc-laptop] .pc-n')), tablet: !!q('pc-tablet'), lines: document.querySelectorAll('[data-testid=computer-cards] .pc-note').length,
+        return { laptop: q('pc-laptop').textContent, warns: ink(q('pc-laptop')) !== ink(document.querySelector('[data-testid=computer-pc-laptop] .pc-n')), tablet: !!q('pc-tablet'), lines: document.querySelectorAll('[data-testid=computer-cards] .pc-note[data-testid^=gap-]').length,
+          old: document.querySelector('[data-testid=held-pc-old]').textContent, fresh: document.querySelector('[data-testid=held-pc-new]').textContent, held: document.querySelectorAll('[data-testid^=held-]').length,
           inCard: !!q('pc-laptop').closest('[data-testid=computer-pc-laptop]'), px: parseFloat(getComputedStyle(q('pc-laptop')).fontSize) }`);
       assert.equal(d.laptop, "Part of this computer's history is missing here.", 'said as a fact, with no numbers');
       assert.ok(d.warns && d.inCard, 'on that computer\'s own card, in the warning tone');
+      assert.ok(d.old.includes('does not sign them') && d.fresh.includes('it is new here') && d.held === 2, 'a computer whose messages in the folder are not taken says why: ' + JSON.stringify(d));
       assert.ok(!d.tablet && d.lines === 1, 'a computer whose history is whole has no such line, nor has this one');
       assert.ok(d.px >= 12, 'nothing under 12 px');
       await shot('19b-computers-gap');
@@ -4262,6 +4264,11 @@ description: Bulk skill ${i}
     await hasText('[data-testid=session-laptop-s1] .a-when', 'Running on LAPTOP');
     await click('[data-testid=read-laptop-s1]');
     await hasText('[data-testid=pane-primary]', 'Follow');
+    // its log is on the other computer: ⋯ offers no folder to open here
+    await click('[data-testid=pane-menu]');
+    await hasText('.menu', 'Tags…');
+    assert.ok(!(await text('.menu')).includes('Open the log file folder'), 'a path of another computer is not opened here');
+    await page.keyboard.press('Escape');
     // Projects: the repository both computers have carries two dots; the counts sum both
     await nav('#sessions?list=projects&days=all');
     const card = () => exec("return [...document.querySelectorAll('[data-testid^=pcard-]')].find((c) => c.innerText.includes('platform-gitops'))?.querySelector('[data-testid=pcard-pcs]')?.outerHTML || ''");
@@ -4451,6 +4458,12 @@ description: Bulk skill ${i}
       await click('#confirm-ok');
       await waitFor(async () => !(await exec(`return document.querySelector('[data-testid="pc-menu-${id2}"]')?.dataset.direct`)), 'no longer paired', 15000);
       assert.ok(!/Direct/.test(await exec(`return (document.querySelector('[data-testid=computer-${id2}] [data-testid=transport]') || { textContent: '' }).textContent`)), 'not reached directly any more');
+      // and it stays away until it is let back (a sync folder may still name it)
+      await hasText(`[data-testid="forgotten-${id2}"]`, 'Nothing is taken from it');
+      await click(`[data-testid="forgotten-${id2}"] [data-act=computers-remember]`);
+      await hasText('.modal-card', 'pair the two again');
+      await click('#confirm-ok');
+      await waitFor(async () => !(await exec(`return !!document.querySelector('[data-testid="forgotten-${id2}"]')`)), 'no longer among the forgotten', 15000);
       await shot('42c-forgotten');
     } finally { if (serve) serve.kill(); if (pair.exitCode === null) pair.kill(); }
   });
@@ -5683,6 +5696,10 @@ description: Bulk skill ${i}
       assert.ok(!(await page.$('[data-testid=bring-notebook-solo]')), 'an account its owner keeps to itself is not offered');
       // the shared MCP server is offered beside it, its key left behind
       await hasText('[data-testid=bring-mcp-notebook-fs]', 'keys stay empty here');
+      // what it runs is said, and a server that runs a command is ticked by the owner, not beforehand
+      await hasText('[data-testid=bring-mcp-notebook-fs]', 'Runs npx server-fs');
+      assert.equal(await exec("return document.querySelector('[data-testid=bring-mcp-notebook-fs] input').checked"), false, 'a command is never ticked beforehand');
+      await click('[data-testid=bring-mcp-notebook-fs] input');
       await shot('account-sync-bring');
       await click('[data-testid=bring-ok]');
       // Log in to each: the brought account, not logged in here
@@ -5694,6 +5711,23 @@ description: Bulk skill ${i}
       await click('[data-testid=queue-done]');
       await $('[data-testid=row-notebook-work]');
       await hasText('[data-testid=from-notebook-work]', 'NOTEBOOK');
+      // its address changed there: both are shown, and it comes only after a second yes
+      const reg4 = path.join(data4, 'profiles.json'), doc4 = JSON.parse(fs.readFileSync(reg4, 'utf8'));
+      doc4.profiles.find((p) => p.name === 'notebook-work').base_url = 'https://other.example.net';
+      write(reg4, JSON.stringify(doc4));
+      hrm4('computers', 'now');
+      await exec("return window.__TAURI__.core.invoke('call', { op: 'computers_now', args: {} })").catch(() => null);
+      await waitFor(async () => { await exec("return import('./core.js').then((c) => c.changed())"); return !!(await page.$('[data-testid=bring-open]')); }, 'the changed account is offered', 30000);
+      await click('[data-testid=bring-open]');
+      await hasText('[data-testid=bring-address-notebook-work]', 'https://other.example.net');
+      await click('[data-testid=bring-notebook-work] input');
+      await click('[data-testid=bring-ok]');
+      await hasText('#dialog-root', 'Send its key to a new address?');
+      const urlHere = () => (JSON.parse(fs.readFileSync(path.join(data, 'profiles.json'), 'utf8')).profiles.find((p) => p.name === 'notebook-work') || {}).base_url;
+      assert.equal(urlHere(), undefined, 'nothing changes before the second yes');
+      await click('#confirm-ok');
+      await waitFor(() => urlHere() === 'https://other.example.net', 'the address the owner agreed to');
+      await click('[data-testid=queue-done]');
       // this computer has not chosen what it shares: the owner picks, and the row says it is shared
       await click('[data-testid=share-choose-open]');
       await $('[data-testid=share-list]');

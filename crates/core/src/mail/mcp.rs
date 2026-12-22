@@ -67,7 +67,7 @@ static CARRYING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 /// `work` on a thread of its own, on its own connection to the database, so `send` answers at once where the way
 /// can take half a minute (`codex queue`, another computer). How it went lands in the message's row, and a failure
 /// is told to the sender (`undelivered`).
-fn later(ctx: &Ctx, work: impl FnOnce(&Ctx) -> Result<()> + Send + 'static) {
+pub(super) fn later(ctx: &Ctx, work: impl FnOnce(&Ctx) -> Result<()> + Send + 'static) {
     let (data, home) = (ctx.data.clone(), ctx.home.clone());
     let h = std::thread::spawn(move || {
         if let Err(e) = Ctx::open_at(&data, &home).and_then(|ctx| work(&ctx)) { crate::log::warn(&format!("mail: {e:#}")); }
@@ -141,26 +141,44 @@ fn call(ctx: &Ctx, name: &str, args: &Value, me: &impl Fn(&Ctx) -> Option<String
     match name {
         "family" => super::family(ctx, &me),
         "send" => {
-            let g = crate::service::family_graph(ctx)?;
-            let to = match s("to").trim() {
-                "parent" => super::resolve(ctx, g.parent(&me).context("this session has no parent")?)?,
-                t => super::resolve(ctx, t)?,
-            };
-            // an agent messages its own family only, unless you allowed any session
-            if !ctx.settings.messages_any_session && g.root(&to.key()) != g.root(&me) {
-                bail!("{} is not in this session's family; `hrm settings messages_any_session true` allows any session", to.key());
-            }
-            let m = super::keep(ctx, &to, &s("text"), &super::Sender { key: me.clone(), label: label(ctx, &me) })?;
-            // a tool that answers at once (Claude Code: one write here, and its note says whether the session runs)
-            // is carried now; the other ways can take half a minute, so they go behind this answer
-            let m = if to.device.is_empty() && super::tool(&to.harness).is_some_and(|t| t.quick()) { super::carry(ctx, &m)?; super::get(ctx, &m.id)?.unwrap_or(m) }
-                else { let carried = m.clone(); later(ctx, move |c| super::carry(c, &carried)); super::Mail { note: "Harness Manager carries it now.".into(), ..m } };
+            let m = keep_from(ctx, &me, &s("to"), &s("text"))?;
+            let m = super::carry_soon(ctx, m)?;
             Ok(json!({"state": m.state, "route": m.route, "note": m.note}))
         }
         "inbox" => Ok(json!(super::inbox(ctx, &me)?.into_iter().map(|m| json!({"from": m.from, "from_label": m.from_label, "text": m.text, "sent": m.created})).collect::<Vec<_>>())),
         "report" => { super::report(ctx, &me, &s("status"), args["milestone"].as_str())?; Ok(json!({"reported": true})) }
         n => bail!("no tool {n}"),
     }
+}
+
+/// A message from session `me` to one of its family (`parent`, or a session as `family` lists it), checked and kept.
+fn keep_from(ctx: &Ctx, me: &str, to: &str, text: &str) -> Result<super::Mail> {
+    let g = crate::service::family_graph(ctx)?;
+    let to = match to.trim() {
+        "parent" => super::resolve(ctx, g.parent(me).context("this session has no parent")?)?,
+        t => super::resolve(ctx, t)?,
+    };
+    // an agent messages its own family only, unless you allowed any session
+    if !ctx.settings.messages_any_session && g.root(&to.key()) != g.root(me) {
+        bail!("{} is not in this session's family; `hrm settings messages_any_session true` allows any session", to.key());
+    }
+    super::keep(ctx, &to, text, &super::Sender { key: me.to_string(), label: label(ctx, me) })
+}
+
+/// `hrm tell`: from you; typed in the shell of a session Harness Manager runs (`run`, its `HRM_RUN`), from that
+/// session, under the rules of its `send`, so an agent does not speak as you.
+pub fn tell(ctx: &Ctx, run: Option<&str>, to: &str, text: &str) -> Result<super::Mail> {
+    use rusqlite::OptionalExtension;
+    let row: Option<(u32, i64, String)> = match run {
+        Some(run) => ctx.db.read(|c| Ok(c.query_row("select pid, started, session_id from run_state where run = ?", [run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?))?,
+        None => None,
+    };
+    let live = row.filter(|(pid, started, _)| crate::procs::start_ms(*pid).is_some_and(|s| *started == 0 || s == *started));
+    let (Some(run), Some((_, _, session))) = (run, live) else { return super::send(ctx, &super::resolve(ctx, to)?, text, &super::Sender::you()) };
+    if session.is_empty() { bail!(NOT_YET); }
+    let m = keep_from(ctx, &who(ctx, run, Some(&session))?, to, text)?;
+    super::carry(ctx, &m)?;
+    super::get(ctx, &m.id)?.context("the message is gone")
 }
 
 /// How a session signs its messages: its title, tool and account.
@@ -198,6 +216,37 @@ mod tests {
         assert_eq!(answer(&ctx, &json!({"jsonrpc": "2.0", "id": 4, "method": "nope"}), me).unwrap()["error"]["code"], -32601);
         let nobody = answer(&ctx, &json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "inbox"}}), |_: &Ctx| None).unwrap();
         assert_eq!(nobody["result"]["isError"], true);
+    }
+
+    /// `hrm tell` in the shell of a session is that session's message, to its family and under its hourly cap; from any
+    /// other shell it is yours.
+    #[test]
+    fn hrm_tell_from_a_sessions_shell_is_from_that_session() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&d.path().join("data"), &d.path().join("home")).unwrap();
+        let mut reg = ctx.registry().unwrap();
+        reg.add_profile(serde_json::from_value(json!({"name": "a", "harness": "claude", "kind": "subscription", "main": true, "created_at": 0})).unwrap()).unwrap();
+        ctx.save_registry(&reg).unwrap();
+        let dir = ctx.home.join(".claude").join("projects").join("app");
+        std::fs::create_dir_all(&dir).unwrap();
+        for id in ["s-1", "s-2", "s-3"] {
+            std::fs::write(dir.join(format!("{id}.jsonl")), format!("{}\n", json!({"type": "user", "sessionId": id, "cwd": "/app", "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "x"}}))).unwrap();
+        }
+        crate::index::refresh(&ctx, crate::index::Scope::All).unwrap();
+        let pid = std::process::id();
+        ctx.db.with(|c| {
+            c.execute("insert into run_state(run, pid, started, profile, harness, session_id) values('mine', ?1, ?2, 'a', 'claude', 's-1'), ('new', ?1, ?2, 'a', 'claude', ''), ('ended', ?1, 1, 'a', 'claude', 's-1')",
+                rusqlite::params![pid, crate::procs::start_ms(pid).unwrap()])?;
+            Ok(())
+        }).unwrap();
+        crate::links::put_yours(&ctx, "claude/a/s-2", "claude/a/s-1").unwrap();
+        let m = tell(&ctx, Some("mine"), "a/s-2", "hi").unwrap();
+        assert_eq!((m.from.as_str(), m.from_label.starts_with("session ")), ("claude/a/s-1", true), "{m:?}");
+        assert!(tell(&ctx, Some("mine"), "a/s-3", "hi").unwrap_err().to_string().contains("not in this session's family"));
+        assert!(tell(&ctx, Some("new"), "a/s-2", "hi").unwrap_err().to_string().contains("which session this is yet"));
+        for run in [None, Some("ended"), Some("gone")] { assert_eq!(tell(&ctx, run, "a/s-3", "hi").unwrap().from, "", "{run:?}: yours"); }
+        let last = (0..super::super::HOURLY_CAP).find_map(|_| tell(&ctx, Some("mine"), "a/s-2", "hi").err()).expect("the cap holds");
+        assert!(last.to_string().contains("in the last hour"), "{last}");
     }
 
     /// Fix 1: a Codex caller is the thread its call names, kept on the run; without one it is refused, never guessed.

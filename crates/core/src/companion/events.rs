@@ -27,9 +27,9 @@ pub(super) async fn events(ws: WebSocketUpgrade, State(ctx): State<Arc<Ctx>>, Ex
 /// phone may no longer listen.
 #[derive(Debug)]
 pub(super) struct Look {
-    needs: Value,
-    runs: Vec<(String, String, i64)>,
-    changed: (i64, i64, i64),
+    pub(super) needs: Value,
+    pub(super) runs: Vec<(String, String, i64)>,
+    pub(super) changed: (i64, i64, i64),
 }
 
 pub(super) fn look(ctx: &Ctx, phone: &Phone) -> Option<Look> {

@@ -44,8 +44,8 @@ pub fn stop(data: &Path, run: &str) -> Result<()> {
 
 /// After Stop the session is at its prompt, and no hook says so (Claude Code fires no Stop event after an interrupt):
 /// mark it done and close its requests, so Stop is not offered again, where another Ctrl+C would exit the tool.
-#[cfg(windows)]
-fn stopped(data: &Path, run: &str) {
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn stopped(data: &Path, run: &str) {
     let r = rusqlite::Connection::open(data.join("hm.db")).and_then(|c| {
         c.busy_timeout(std::time::Duration::from_secs(2))?;
         let runs = "select run from run_state where run = ?1 or session_id = ?1";

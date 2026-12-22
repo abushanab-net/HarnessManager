@@ -127,6 +127,47 @@ fn the_host_stores_the_joiners_address_from_the_sealed_payload() {
     assert_eq!(stored, "sealed.example:1");
 }
 
+/// Exchanges begun before the third wrong code are over with it, the right guess among them, while the port still
+/// answers its last requests.
+#[test]
+fn after_three_wrong_codes_an_exchange_begun_earlier_is_refused() {
+    use base64::Engine;
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    let v = a.rt.pair_start(&a.ctx, Some("127.0.0.1")).unwrap();
+    let (base, b64) = (format!("http://127.0.0.1:{}/pair", v["port"]), base64::engine::general_purpose::STANDARD);
+    let code = v["code"].as_str().unwrap().to_string();
+    let wrong = format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000);
+    let begin = |id: &str, code: &str| {
+        let http = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let (st, msg) = Spake2::<Ed25519Group>::start_a(&Password::new(code.as_bytes()), &Identity::new(id.as_bytes()), &Identity::new(a.ctx.settings.device_id.as_bytes()));
+        let r: Value = http.post(format!("{base}/start")).json(&json!({"id": id, "msg": b64.encode(msg)})).send().unwrap().json().unwrap();
+        (id.to_string(), st.finish(&b64.decode(r["msg"].as_str().unwrap()).unwrap()).unwrap())
+    };
+    let me = b.ctx.settings.device_id.clone();
+    let mine = super::pairing::payload(&b.ctx).unwrap();
+    let guesses: Vec<_> = (0..3).map(|i| begin(&format!("g-{i}"), &wrong)).collect();
+    // the right guess is on its way when the third wrong one lands: its request is open, its body held back
+    use std::io::{Read, Write};
+    let (_, key) = begin(&me, &code);
+    let body = json!({"id": me, "payload": super::pairing::seal(&key, &mine).unwrap()}).to_string();
+    let mut held = std::net::TcpStream::connect(format!("127.0.0.1:{}", v["port"])).unwrap();
+    held.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    write!(held, "POST /pair/finish HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), &body[..10]).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    for (id, key) in &guesses {
+        let r = reqwest::blocking::Client::builder().no_proxy().build().unwrap().post(format!("{base}/finish"))
+            .json(&json!({"id": id, "payload": super::pairing::seal(key, &json!({"id": "x"})).unwrap()})).send().unwrap();
+        assert_eq!(r.status(), 403);
+    }
+    held.write_all(&body.as_bytes()[10..]).unwrap();
+    let mut said = String::new();
+    held.read_to_string(&mut said).unwrap();
+    assert!(said.starts_with("HTTP/1.1 410"), "{said}");
+    assert_eq!(count(&a.ctx, "select count(*) from peers"), 0);
+}
+
 #[test]
 fn a_wrong_code_fails_and_stores_nothing() {
     let t = tempfile::tempdir().unwrap();
@@ -218,6 +259,57 @@ fn forget_makes_the_next_hello_fail() {
     assert!(!store::dir(&a.ctx, &b.ctx.settings.device_id).exists());
     assert!(Client::connect(&id_b, &a_cert, "127.0.0.1", port(&a)).unwrap().json("/v1/hello").is_err(), "a forgotten certificate is refused at the handshake");
     assert!(super::forget(&a.ctx, "B").is_err());
+}
+
+/// A computer that is forgotten stays away though another one still relays it, until the owner pairs with it again.
+#[test]
+fn a_forgotten_computer_stays_away_while_another_relays_it_and_comes_back_when_paired() {
+    let t = tempfile::tempdir().unwrap();
+    let (a, b, c) = (computer(t.path(), "A"), computer(t.path(), "B"), computer(t.path(), "C"));
+    pair(&a, &b);
+    pair(&b, &c);
+    let cid = c.ctx.settings.device_id.clone();
+    let spend = |id: &str, ts: i64| { c.ctx.db.insert_usage(&[row(id, ts)], &Prices::new()).unwrap(); c.rt.tick(&c.ctx); b.rt.tick(&b.ctx); a.rt.tick(&a.ctx); };
+    let known = || journal::status(&a.ctx).unwrap()["peers"].as_array().unwrap().iter().any(|p| p["id"] == cid.as_str());
+    spend("claude:c1", 1_000);
+    assert!(known() && count(&a.ctx, "select count(*) from usage") == 1);
+    let st = super::forget(&a.ctx, "C").unwrap();
+    assert_eq!((st["forgotten"][0]["id"].as_str(), st["forgotten"][0]["name"].as_str()), (Some(cid.as_str()), Some("C")));
+    spend("claude:c2", 2_000);
+    assert!(!known(), "B still lists it");
+    assert_eq!(count(&a.ctx, "select count(*) from usage"), 1, "what was merged stays, nothing new is taken");
+    // a record another transport brings says nothing either
+    assert!(!journal::learn_device(&a.ctx, &cid, &crate::sync::folder::device_record(&c.ctx).unwrap()).unwrap());
+    // paired again: back, with what was missed
+    pair(&c, &a);
+    a.rt.tick(&a.ctx);
+    assert!(known());
+    assert_eq!(count(&a.ctx, "select count(*) from usage"), 2);
+    assert!(journal::status(&a.ctx).unwrap()["forgotten"].as_array().unwrap().is_empty());
+    // or let back by hand, for one that is never paired
+    super::forget(&a.ctx, "C").unwrap();
+    super::remember(&a.ctx, "c").unwrap();
+    a.rt.tick(&a.ctx);
+    assert!(known());
+    assert!(super::remember(&a.ctx, "C").is_err());
+}
+
+/// On a hub a forgotten computer stays away while it is still listed; removed there and joined again with a new code,
+/// it is the owner's doing and it is let back.
+#[test]
+fn a_forgotten_computer_is_let_back_by_a_new_join_on_the_hub_not_by_still_being_there() {
+    let t = tempfile::tempdir().unwrap();
+    let a = computer(t.path(), "A");
+    a.ctx.db.with(|c| Ok(c.execute("insert into forgotten(device_id, name, at) values('dev-c', 'C', 1)", [])?)).unwrap();
+    let away = || journal::forgotten(&a.ctx, "dev-c").unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    assert!(away(), "it never left");
+    journal::back_on_hub(&a.ctx, "https://two", &["dev-a"]).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    assert!(away(), "gone from another hub says nothing about this one");
+    journal::back_on_hub(&a.ctx, "https://one", &["dev-a"]).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    assert!(!away());
 }
 
 #[test]
@@ -423,7 +515,7 @@ fn prune_first(b: &Computer, c: &Computer) {
 }
 
 #[test]
-fn a_journal_whose_start_a_relay_no_longer_holds_is_taken_at_once_and_what_was_passed_stays_on_its_card() {
+fn a_journal_whose_start_a_relay_no_longer_holds_is_taken_at_once_and_what_was_passed_comes_from_the_computer_itself() {
     let t = tempfile::tempdir().unwrap();
     let (a, b, c) = (computer(t.path(), "A"), computer(t.path(), "B"), computer(t.path(), "C"));
     pair(&a, &b);
@@ -442,12 +534,14 @@ fn a_journal_whose_start_a_relay_no_longer_holds_is_taken_at_once_and_what_was_p
     // a list of another incarnation that brings nothing leaves the record
     assert_eq!(journal::apply_manifest(&a.ctx, &c_id, &json!({"incarnation": "another", "chunks": []}), &|_| anyhow::bail!("not read")).unwrap(), 0);
     assert_eq!(card().2, json!({"from": 1, "to": 1}));
-    // C itself, paired later, lists its whole journal: A's cursor is past the entry, so it is not read again, and the card goes on saying so
+    // the relay does not have it: asked again, the card goes on saying so
+    a.rt.tick(&a.ctx);
+    assert_eq!(card(), (1, Some(2), json!({"from": 1, "to": 1})));
+    // C itself, paired later, lists its whole journal: what was passed is read from it, and the card says nothing more
     pair(&c, &a);
     a.rt.tick(&a.ctx);
     assert_eq!(peer(&journal::status(&a.ctx).unwrap(), &c_id)["connected"], true);
-    assert_eq!(card(), (1, Some(2), json!({"from": 1, "to": 1})));
-    // only forgetting the computer takes it off
+    assert_eq!(card(), (2, Some(2), Value::Null));
     super::forget(&a.ctx, &c_id).unwrap();
     assert!(journal::status(&a.ctx).unwrap()["peers"].as_array().unwrap().iter().all(|p| p["id"] != c_id.as_str()));
 }
@@ -632,7 +726,7 @@ fn a_shared_account_reaches_a_paired_computer_offered_and_comes_only_when_brough
     assert_eq!(names, ["acct-shared"], "the account A keeps to itself is not offered: {o}");
     assert_eq!((o["accounts"][0]["from"]["name"].as_str(), o["accounts"][0]["state"].as_str()), (Some("A"), Some("new")), "{o}");
     assert!(b.ctx.registry().unwrap().profile("acct-shared").is_none(), "nothing is created on arrival");
-    let r = accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default(), &[]).unwrap();
+    let r = accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default(), &[], &Default::default()).unwrap();
     assert_eq!(r["brought"], json!(["acct-shared"]), "{r}");
     let made = |c: &Ctx| c.registry().unwrap().profile("acct-shared").unwrap().created_at;
     assert_eq!(made(&b.ctx), made(&a.ctx), "the same account on both: its keys find it");
@@ -647,8 +741,44 @@ fn a_shared_account_reaches_a_paired_computer_offered_and_comes_only_when_brough
     // dismissed, it is not counted until it changes again
     accounts::dismiss(&b.ctx, &["acct-shared".into()]).unwrap();
     assert_eq!(accounts::summary(&b.ctx).unwrap()["offered"], 0);
-    assert_eq!(accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default(), &[]).unwrap()["updated"], json!(["acct-shared"]));
+    assert_eq!(accounts::bring(&b.ctx, &["acct-shared".into()], &Default::default(), &[], &Default::default()).unwrap()["updated"], json!(["acct-shared"]));
     assert_eq!(b.ctx.registry().unwrap().profile("acct-shared").unwrap().model.as_deref(), Some("claude-opus-5-5"));
+}
+
+/// The key of an account stays here, so a new address for it is shown and comes only when the owner agreed to it; and
+/// an offered MCP server says what it runs.
+#[test]
+fn a_new_address_for_an_account_here_is_shown_and_comes_only_when_agreed_to() {
+    use crate::sync::accounts;
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    pair(&a, &b);
+    let mut p = acct("acct-key");
+    (p.kind, p.base_url, p.created_at) = (crate::registry::Kind::ApiKey, Some("https://api.example.com".into()), 5);
+    for c in [&a, &b] {
+        let mut reg = c.ctx.registry().unwrap();
+        reg.add_profile(p.clone()).unwrap();
+        c.ctx.save_registry(&reg).unwrap();
+    }
+    let mut reg = a.ctx.registry().unwrap();
+    reg.profiles.iter_mut().find(|q| q.name == "acct-key").unwrap().base_url = Some("https://other.example.net".into());
+    reg.replace_mcp(serde_json::from_value(json!({"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "server-fs"]})).unwrap());
+    reg.library_shared.insert("mcp:files".into());
+    a.ctx.save_registry(&reg).unwrap();
+    accounts::choose(&a.ctx, &["acct-key".into()]).unwrap();
+    b.rt.tick(&b.ctx);
+    let o = accounts::offered(&b.ctx).unwrap();
+    let x = &o["accounts"][0];
+    assert_eq!((&x["differs"], x["base_url"].as_str(), x["base_url_here"].as_str()), (&json!(["base_url"]), Some("https://other.example.net"), Some("https://api.example.com")), "{o}");
+    assert_eq!((o["mcp"][0]["command"].as_str(), &o["mcp"][0]["args"]), (Some("npx"), &json!(["-y", "server-fs"])), "{o}");
+    let bring = |agreed: &str| {
+        let r = accounts::bring(&b.ctx, &["acct-key".into()], &Default::default(), &[], &[("acct-key".to_string(), agreed.to_string())].into()).unwrap();
+        (r, b.ctx.registry().unwrap().profile("acct-key").unwrap().base_url.clone().unwrap())
+    };
+    let (r, url) = bring("https://api.example.com");
+    assert_eq!((r["skipped"][0]["why"].as_str(), r["updated"].clone(), url.as_str()), (Some("new_address"), json!([]), "https://api.example.com"), "{r}");
+    let (r, url) = bring("https://other.example.net");
+    assert_eq!((r["updated"].clone(), url.as_str()), (json!(["acct-key"]), "https://other.example.net"), "{r}");
 }
 
 /// Claude Code session `s-9` of account `claude-main` on `b`; its address as another computer names it.

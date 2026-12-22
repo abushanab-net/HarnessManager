@@ -155,14 +155,14 @@ you are on. The **?** button replays the page's tour.
   **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
   Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
   each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). A session of
-  another tool takes no message yet, and one sent to it is refused at once. Sessions Harness Manager starts also get its
+  another tool takes no message yet, and one sent to it is refused at once. `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours. Sessions Harness Manager starts also get its
   `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
   unless `hrm settings messages_any_session true`, and at most 30 messages an hour from one session), `inbox` and
   `report`. A message always reads as coming
   from a session or from you through Harness Manager, never as the user's prompt, and can never approve a permission.
   A session on another of your computers is told once that computer turns on **Take messages from your other
   computers** (off by default): over the direct connection at once, or through the hub or the sync folder within a
-  minute (sealed with the ring key on a hub); until it is taken, the message waits here and is offered again. A message waits a day for its session; `hrm mail` lists the last day's as queued, delivered (its session took it), answered (its session replied to the sender), expired or failed. The rows are deleted after a week. A session's `send` answers before a slow delivery ran (to Codex, to another computer); when that delivery fails, Harness Manager tells the sending session in a message of its own. A message left queued because the process that carried it ended first is carried again the next time a session starts or calls one of these tools.
+  minute (sealed with the ring key on a hub, signed by the computer that wrote it in the folder, where only a paired computer or one that was known when you turned this on is listened to); until it is taken, the message waits here and is offered again. A message waits a day for its session; `hrm mail` lists the last day's as queued, delivered (its session took it), answered (its session replied to the sender), expired or failed. The rows are deleted after a week. A session's `send` answers before a slow delivery ran (to Codex, to another computer); when that delivery fails, Harness Manager tells the sending session in a message of its own. A message left queued because the process that carried it ended first is carried again the next time a session starts or calls one of these tools.
 - **MCP servers, skills and prompts, kept once:** each MCP server is written into every tool you tick.
   Skills live once in `~/.agents/skills` and are linked into each tool; Discover installs skills from
   GitHub repositories. A ledger records what Harness Manager wrote, so it only ever removes its own entries.
@@ -235,7 +235,9 @@ you are on. The **?** button replays the page's tour.
   TLS that only paired computers can open. They find each other by mDNS on the same network; across a VPN give
   the computer an address (⋯ › Details on its row), a stable name or IP. Journal chunks are signed by the computer they come
   from, and a computer reachable only through another paired computer is relayed. Forget removes a computer
-  and its certificate (what was merged from it stays).
+  and its certificate (what was merged from it stays), and nothing of it is taken any more, not from the folder, the
+  hub or a computer that relays it either, until you pair the two again or let it back. A lost computer must also be
+  forgotten on your other computers and removed from the hub and the folder: it can read what is there until then.
 
   **A hub you host:** the other choice beside the folder: a small service on a VPS behind Caddy, in Docker
   (`deploy/hub/`), that every computer pushes its journal to and pulls the others' from, with presence,
@@ -359,7 +361,7 @@ Router
   hrm router serve|status|stop|log|models    the local router
 
 Computers
-  hrm computers status|now|set|pair|join|peers|forget|serve
+  hrm computers status|now|set|pair|join|peers|forget|remember|serve
   hrm transcripts                            transcripts carried and known from the other computers
   hrm resume-here <computer>/<tool>/<account>/<id> [--cwd <folder>]
   hrm hub join <url> --code <c> | --admin    --admin asks for the token (in a script: --admin <token>)

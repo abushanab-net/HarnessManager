@@ -223,7 +223,7 @@ The app reads the table every second and emits `needs` when it changes: Today le
 one card each, their rows (and a folded group's head) get an amber mark, the rail counts them, a toast says when
 one starts waiting, and the tray's tooltip and menu name them. Today's Read the session first, the row's mark and the toast's
 Show open the session's page, where a held request sits at the end of the conversation (the tool, the whole command
-or file and its description, Approve once and Deny; or the questions with their options and Send answer). Terminal
+or file, or the whole input of a tool that has neither, and its description, Approve once and Deny; or the questions with their options and Send answer). Terminal
 brings the console window `hrm run` recorded to the front; in Windows Terminal that is the window, not the tab.
 
 Under the conversation of such a session is a reply box: Enter sends one line with `terminal::reply`, and Stop is
@@ -308,7 +308,7 @@ once its key is known, the signature, and applies them in order with a cursor pe
 
 | Kind | Carries |
 |---|---|
-| `usage` | One model response with its request id and the cost it was valued at; merged by id, so never counted twice |
+| `usage` | One model response with its request id and the cost it was valued at; merged by id, so never counted twice; a row this computer recorded itself is never replaced |
 | `session` | A session's index row, keyed `<tool>/<account>/<id>`; a session this computer holds as its own is never taken over |
 | `quota` | One limit reading |
 | `tag` | The tags of a session or a project |
@@ -331,7 +331,13 @@ Four rules sit on top of the entries:
   keeps the project that computer gave it. A session whose project changed is journaled again, though it did not move.
 - **Missing entries:** a relay keeps the newest 50 MB of another computer's journal and the hub drops old
   chunks. A chunk list that starts past the cursor is taken all the same, and the range passed is kept on that
-  computer's row; its card then says that part of its history is missing here.
+  computer's row; its card then says that part of its history is missing here. Once a source lists that whole range
+  (the computer itself over the direct connection, the folder or the hub, each asked at most once an hour), the cursor goes back
+  to its start and the journal is applied again from there (`journal::refill`).
+
+- **Forgotten computers:** the `forgotten` table keeps the id of each computer the owner forgot. Its journal, record,
+  accounts and keys are refused on every transport, relays included, until the owner pairs with it again, lets it back
+  (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`).
 
 This computer's own chunk files are kept whole. Chunks older than the newest 100 are joined into files of up to
 1 MB, one run per publish; a reader skips the entries its cursor is past, so a reader of any version takes a
@@ -339,7 +345,10 @@ joined file as an ordinary chunk. One writer changes a chunk list at a time (a n
 listed chunk whose file is gone is cut again from the outbox.
 
 **The shared folder** (`sync/folder.rs`): one folder per computer under `devices/<id>/`, holding its journal
-chunks and manifest, `device.json` and `presence.json`. Nothing in it is encrypted; the folder is the owner's.
+chunks and manifest, `device.json`, `presence.json` and `mail.json`. Nothing in it is encrypted; the folder is the
+owner's. `mail.json` (messages between computers) is signed: its messages are taken only from the key known for that
+computer, never older than the last post seen, and only from a computer that is paired or was known when messages were
+turned on (`mail::take_folder_post`). From 1.27 and before, which do not sign it, only the receipts are read.
 
 **The direct connection** (`sync/peer/`): paired computers talk HTTPS with mutual TLS on `listen_port`, each
 pinning the other's certificate (`listener.rs`, `client.rs`). They find each other by mDNS
@@ -350,7 +359,8 @@ three wrong tries or two minutes end it.
 
 **The hub** (`sync/hub.rs` on the client, `crates/hub` for the service): every computer pushes its chunks to
 the hub and pulls the others', with presence, transcripts and rendezvous addresses for the direct connection.
-Chunks, presence and transcripts are sealed with the ring key, a 32-byte secret shared by the owner's computers
+Chunks, presence and transcripts are sealed with the ring key (each bound to its computer, kind and name since
+the version after 1.27; blobs sealed without are still read), a 32-byte secret shared by the owner's computers
 (carried in the pairing payload, or typed as the recovery key), so the hub stores what it cannot read; the
 signed device records are plain. Each request carries a bearer token: the admin token for the first join, a
 per-computer token minted at join and stored hashed after that; it is checked before a request's body is read. While the app runs, `hub::watch` keeps the

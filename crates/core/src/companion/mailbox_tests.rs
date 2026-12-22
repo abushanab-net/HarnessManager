@@ -514,6 +514,30 @@ fn an_interrupted_pairing_does_not_leave_a_live_token() {
 
 /// #4: Summaries withdrawn just before the PUT (after the slot was found) stops the snapshot.
 #[test]
+fn usage_alone_sends_a_snapshot_once_a_minute_and_a_request_at_once() {
+    let w = world();
+    let me = PhoneIdentity::generate().unwrap();
+    let (j, _desk, m) = paired(&w, &me, Grants { summaries: true, transcripts: true, control: false });
+    pass(&w.ctx).unwrap();
+    let sent = || {
+        let v: Value = reqwest::blocking::Client::new().get(format!("{}/v1/mail/{}/down?limit=100", w.url, j.mailbox)).bearer_auth(&j.token).send().unwrap().json().unwrap();
+        v["max"].as_i64().unwrap()
+    };
+    let used = |n: i64| w.ctx.db.with(|c| Ok(c.execute("insert into usage(request_id, profile, harness, ts, day, model, project, session_id, input, output, cache_read, cache_write, device) values(?1, 'work', 'claude', ?2, '2026-12-01', 'm', 'p', 's', 1, 1, 0, 0, 'd')", rusqlite::params![format!("claude:u{n}"), crate::util::now_ms()])?)).unwrap();
+    let first = sent();
+    for n in 0..3 { used(n); pass(&w.ctx).unwrap(); }
+    assert_eq!(sent(), first, "a session at work does not send one at every pass");
+    super::mailbox::age_sent(&j.mailbox, 61_000);
+    pass(&w.ctx).unwrap();
+    assert_eq!(sent(), first + 1, "a minute later it goes");
+    used(9);
+    let (_, ask, _) = waiting(&w.ctx, 60_000);
+    pass(&w.ctx).unwrap();
+    assert_eq!(sent(), first + 2, "a request goes at once");
+    assert!(w.rt.block_on(m.requests()).unwrap().requests.iter().any(|q| q.ask_id == ask));
+}
+
+#[test]
 fn a_grant_withdrawn_just_before_the_put_stops_the_snapshot() {
     let w = world();
     let me = PhoneIdentity::generate().unwrap();

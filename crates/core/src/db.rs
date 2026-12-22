@@ -47,6 +47,7 @@ create table if not exists outbox(seq integer primary key autoincrement, ts inte
 create index if not exists outbox_key on outbox(op, key);
 create table if not exists peers(device_id text primary key, name text, os text, app_version text, incarnation text, last_seen integer,
   last_seq integer, applied_seq integer, roots text, transport text, presence text);
+create table if not exists forgotten(device_id text primary key, name text not null, at integer not null, left_hub text not null default '');
 create table if not exists cursors2(device_id text not null, incarnation text not null, seq integer not null, primary key(device_id, incarnation));
 create table if not exists phones(phone_id text primary key, name text, platform text, cert_pem text, pubkey text, x25519 text,
   grants text, paired_at integer, last_seen integer, revoked_at integer, relay_handle text);
@@ -703,7 +704,7 @@ impl Db {
             tx.execute("delete from tags where kind=? and key=?", [kind, key])?;
             for t in tags { tx.execute("insert or ignore into tags values(?,?,?)", [kind, key, t.as_str()])?; }
             // later than the change it replaces even when this computer's clock is behind: every computer must take it
-            let at: i64 = tx.query_row("select max(?1, coalesce((select ts + 1 from tag_times where kind=?2 and key=?3), 0))", params![crate::util::now_ms(), kind, key], |r| r.get(0))?;
+            let at: i64 = tx.query_row("select max(?1, coalesce((select min(ts, ?4) + 1 from tag_times where kind=?2 and key=?3), 0))", params![crate::util::now_ms(), kind, key, crate::journal::LATEST], |r| r.get(0))?;
             tx.execute("insert or replace into tag_times values(?,?,?,?)", params![kind, key, at, self.device])?;
             if self.journal { crate::journal::record_at(&tx, at, "tag", &format!("{kind}/{key}"), &serde_json::json!({"tags": tags}))?; }
             tx.commit()?;

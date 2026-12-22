@@ -1,6 +1,7 @@
 //! The "folder" transport: a shared folder (OneDrive, Google Drive, SMB, a NAS) holding one folder per
 //! computer: its journal chunks and manifest, what it knows (`device.json`) and what runs on it (`presence.json`).
-//! Nothing in it is encrypted: the folder is the owner's.
+//! Nothing in it is encrypted: the folder is the owner's. What another computer acts on (chunks, device records,
+//! messages) is signed all the same.
 
 use std::path::{Path, PathBuf};
 
@@ -51,6 +52,8 @@ impl crate::journal::Source for Folder<'_> {
     }
 
     fn needs_key(&self) -> bool { false }
+
+    fn refills(&self, _: &str) -> Option<&'static str> { Some("folder") }
 }
 
 pub fn write_chunk(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> { write_atomic(&dir.join("journal").join(name), bytes) }
@@ -112,14 +115,16 @@ pub fn presence(ctx: &Ctx) -> Result<Value> {
     Ok(json!({"at": now, "app_version": env!("CARGO_PKG_VERSION"), "running": running, "accounts": accounts, "tps_5m": total as f64 / 300.0}))
 }
 
-/// Messages between computers through the folder: this computer's post (`mail.json`) written when it changed, every
-/// other computer's read.
+/// Messages between computers through the folder: this computer's post (`mail.json`), signed, written when it changed;
+/// every other computer's read, and taken when it is signed as that computer's (`mail::take_folder_post`).
 pub fn mail(ctx: &Ctx, root: &Path) -> Result<()> {
     let file = mine(ctx, root).join("mail.json");
-    let post = crate::mail::post(ctx)?.to_string();
-    if std::fs::read_to_string(&file).ok().as_deref() != Some(&post) { write_atomic(&file, post.as_bytes())?; }
+    let post = crate::mail::signed_post(ctx)?;
+    if std::fs::read(&file).ok().as_deref() != Some(&post[..]) { write_atomic(&file, &post)?; }
     for (id, dir) in others(ctx, root) {
-        if let Some(p) = read_json(&dir.join("mail.json")) { crate::mail::take_post(ctx, &id, &p); }
+        if let Some(p) = read_json(&dir.join("mail.json")) {
+            if let Err(e) = crate::mail::take_folder_post(ctx, &id, &p) { crate::log::warn(&format!("mail: {id} in the folder: {e:#}")); }
+        }
     }
     Ok(())
 }
