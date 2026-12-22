@@ -233,15 +233,19 @@ fn reply(ctx: &Ctx, p: &Phone, a: &Action) -> (Status, String) {
     }
 }
 
-/// Why an answer's request is no longer open: the terminal or another phone answered it, or it expired.
+/// Why an answer's request is not a phone's to answer: the terminal or another phone answered it, it expired, or it
+/// was too long to be shown whole.
 fn ask_gone(c: &Connection, run: &str, ask_id: &str) -> Result<Option<(Status, String)>> {
     let row: Option<(String, i64, i64)> = c.query_row("select state, expires, created from run_ask where id = ?1 and run = ?2", [ask_id, run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+    let (kind, tool, input): (String, String, String) = c.query_row("select kind, tool, input from run_ask where id = ?", [ask_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?.unwrap_or_default();
+    let long = kind == "permission" && hooks::left_out(&tool, &serde_json::from_str(&input).unwrap_or_default()) == Some("input");
     Ok(match row {
         None => un("that request is gone with its session"),
         Some((state, _, _)) if state == "expired" => Some((Status::Expired, "the request expired".into())),
         Some((state, _, _)) if state != "open" => Some((Status::AlreadyHandled, "it was answered already, in the terminal or elsewhere".into())),
         Some((_, expires, _)) if expires <= now_ms() => Some((Status::Expired, "the request expired".into())),
         Some((_, _, created)) if super::phone_expiry(created, i64::MAX) <= now_ms() => Some((Status::Expired, super::AT_COMPUTER.into())),
+        Some(_) if long => un(super::TOO_LONG),
         _ => None,
     })
 }

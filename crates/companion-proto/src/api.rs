@@ -271,7 +271,8 @@ pub struct Request {
     /// "permission" or "question".
     pub kind: String,
     pub tool: String,
-    /// The command or file, or the questions in one line.
+    /// The command or file, the whole input of a tool that has neither (a field to a line), or the questions in one
+    /// line.
     pub what: String,
     /// What the phone is shown of the tool's input: a question's `questions` with their text, `multiSelect` and
     /// options (label, description); `{}` for a permission, whose command or file is `what`.
@@ -281,7 +282,7 @@ pub struct Request {
     pub expires: i64,
     /// What the phone sends back in an action, so a stale screen cannot act.
     pub state_version: i64,
-    /// Set once the request is past a phone's window: why it is answered at the computer.
+    /// Why it is answered at the computer: it is past a phone's window, or too long to be shown whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_computer: Option<String>,
     /// "open", or "expired": a question whose window ended, listed for ten minutes after `ended_at`.
@@ -305,6 +306,10 @@ pub struct Request {
     /// A permission's own description of the command, when the tool gave one.
     #[serde(default)]
     pub description: Option<String>,
+    /// What a permission does not show: "change" (an edit, of which only the file is named) or "input" (the rest of an
+    /// input too long to show; `at_computer` is set too). None when it shows it all, and from a version before this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
 }
 
 /// A WebSocket message on `GET /c1/events`.

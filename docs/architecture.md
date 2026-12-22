@@ -223,7 +223,7 @@ The app reads the table every second and emits `needs` when it changes: Today le
 one card each, their rows (and a folded group's head) get an amber mark, the rail counts them, a toast says when
 one starts waiting, and the tray's tooltip and menu name them. Today's Read the session first, the row's mark and the toast's
 Show open the session's page, where a held request sits at the end of the conversation (the tool, the whole command
-or file and its description, Approve once and Deny; or the questions with their options and Send answer). Terminal
+or file, or the whole input of a tool that has neither, and its description, Approve once and Deny; or the questions with their options and Send answer). Terminal
 brings the console window `hrm run` recorded to the front; in Windows Terminal that is the window, not the tab.
 
 Under the conversation of such a session is a reply box: Enter sends one line with `terminal::reply`, and Stop is
