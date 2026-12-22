@@ -546,15 +546,24 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Install a skill into the store from a local folder or a GitHub URL
-/// (`https://github.com/owner/repo` or `.../tree/<branch>/<path>`).
-pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&str>) -> Result<Skill> {
-    let store = skill_store(ctx);
-    std::fs::create_dir_all(&store)?;
-    let staged = ctx.data.join("skill-staging");
-    if staged.exists() { std::fs::remove_dir_all(&staged)?; }
-    // kept until the copy below is done: dropping it deletes the download
-    let mut repos = Repos::new(staged.clone());
+/// A skill ready to go into the store: its folder on this computer, downloaded when it came from GitHub. Dropping it
+/// deletes the download.
+pub struct StagedSkill { name: String, source: String, folder: PathBuf, repos: Option<Repos> }
+impl Drop for StagedSkill {
+    fn drop(&mut self) {
+        let Some(dir) = self.repos.take().map(|r| r.dir.clone()) else { return };
+        // the folder all downloads share, when this was the last one in it
+        if let Some(d) = dir.parent() { let _ = std::fs::remove_dir(d); }
+    }
+}
+
+/// Get a skill from a local folder or a GitHub URL (`https://github.com/owner/repo` or `.../tree/<branch>/<path>`),
+/// for `install_staged`. It downloads, so it is called before the account list's lock is taken, never under it.
+pub fn stage_skill(ctx: &Ctx, source: &str, name: Option<&str>) -> Result<StagedSkill> {
+    // a folder of its own: two installs can download at the same time
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = ctx.data.join("skill-staging").join(format!("{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let mut repos = Repos::new(dir);
     let folder = if source.starts_with("https://github.com/") {
         fetch_github_dir(source, &mut repos)?
     } else {
@@ -564,14 +573,27 @@ pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&
     };
     let name = name.map(String::from).unwrap_or_else(|| folder.file_name().and_then(|n| n.to_str()).unwrap_or("skill").to_string());
     if !valid_name(&name) { bail!("'{name}' is not a valid skill name"); }
-    let dst = store.join(&name);
+    Ok(StagedSkill { name, source: source.into(), folder, repos: Some(repos) })
+}
+
+/// `stage_skill` and `install_staged` in one, for a source that is not downloaded or a caller with no lock to hold.
+pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&str>) -> Result<Skill> {
+    install_staged(ctx, reg, stage_skill(ctx, source, name)?)
+}
+
+/// Put a staged skill into the store and into `reg` (saved by the caller, who holds the list's lock).
+pub fn install_staged(ctx: &Ctx, reg: &mut Registry, staged: StagedSkill) -> Result<Skill> {
+    let store = skill_store(ctx);
+    std::fs::create_dir_all(&store)?;
+    let (name, folder) = (&staged.name, &staged.folder);
+    let dst = store.join(name);
     // the source may be the installed copy itself, or a link to it: replacing it would lose it
-    if dst.exists() && std::fs::canonicalize(&folder).ok() == std::fs::canonicalize(&dst).ok() { bail!("{} is the installed copy of '{name}' already", folder.display()); }
+    if dst.exists() && std::fs::canonicalize(folder).ok() == std::fs::canonicalize(&dst).ok() { bail!("{} is the installed copy of '{name}' already", folder.display()); }
     // copy beside the installed version, then swap: a copy that fails halfway leaves the old skill working
     let fresh = store.join(format!(".{name}.new"));
     let old = store.join(format!(".{name}.old"));
     for d in [&fresh, &old] { if d.exists() { std::fs::remove_dir_all(d)?; } }
-    if let Err(e) = copy_dir(&folder, &fresh) {
+    if let Err(e) = copy_dir(folder, &fresh) {
         let _ = std::fs::remove_dir_all(&fresh);
         return Err(e.context(format!("copy {}; the installed '{name}' is unchanged", folder.display())));
     }
@@ -581,9 +603,8 @@ pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&
         return Err(anyhow::Error::from(e).context(format!("install {}", dst.display())));
     }
     if old.exists() { let _ = std::fs::remove_dir_all(&old); }
-    let _ = std::fs::remove_dir_all(&staged);
-    let skill = Skill { name: name.clone(), source: source.into() };
-    reg.skills.retain(|s| s.name != name);
+    let skill = Skill { name: name.clone(), source: staged.source.clone() };
+    reg.skills.retain(|s| &s.name != name);
     reg.skills.push(skill.clone());
     Ok(skill)
 }

@@ -562,8 +562,8 @@ fn secret_input(prompt: &str) -> Result<String> {
 /// `hrm computers accounts …`.
 fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
     use hrm_core::sync::accounts;
-    // the commands that change the list hold its lock, as every other one does
-    let _l = (!matches!(cmd, AccountsCmd::Status { .. } | AccountsCmd::Offered { .. } | AccountsCmd::Dismiss { .. })).then(|| ctx.lock_registry());
+    // the commands that change the list hold its lock, as every other one does (`bring` takes it itself, after its downloads)
+    let _l = (!matches!(cmd, AccountsCmd::Status { .. } | AccountsCmd::Offered { .. } | AccountsCmd::Dismiss { .. } | AccountsCmd::Bring { .. })).then(|| ctx.lock_registry());
     let shown = |v: &serde_json::Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     match cmd {
         AccountsCmd::Status { j } => {
@@ -710,8 +710,8 @@ fn real_main(cli: Cli) -> Result<i32> {
     // runs as long as its session: no lock, no first-run setup
     if matches!(cli.cmd, Cmd::Mcp { cmd: McpCmd::Serve }) { return hrm_core::mail::mcp::serve(&ctx).map(|_| 0); }
     // commands that may change the registry hold its lock; ones that wait on the user or run long do not
-    // (`add` takes the lock inside add_profile, before its sign-in)
-    let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. } | Cmd::Tell { .. } | Cmd::Family { .. } | Cmd::Mail { .. }))
+    // (`add` takes the lock inside add_profile, before its sign-in; a skill's install takes it after its download)
+    let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. } | Cmd::Tell { .. } | Cmd::Family { .. } | Cmd::Mail { .. } | Cmd::Skills { cmd: SkillCmd::Install { .. } | SkillCmd::Check }))
         .then(|| ctx.lock_registry());
     if !matches!(cli.cmd, Cmd::Init { .. } | Cmd::Run { .. }) {
         let _l = ctx.lock_registry();

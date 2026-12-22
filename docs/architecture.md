@@ -77,7 +77,8 @@ when set.
 
 Writes go through `util::write_atomic` (a temporary `<file>.hrm-tmp-<pid>-<n>`, then a rename). Code that loads,
 changes and saves the account list holds a named lock across the three (`Ctx::lock_registry`), so the app and
-`hrm` never lose each other's change. The skill store is `~/.agents/skills` (`items::skill_store`).
+`hrm` never lose each other's change. A skill is downloaded before the lock is taken, and a writer that waited 10 s
+for it in vain is refused at its save, since the list it read may be old. The skill store is `~/.agents/skills` (`items::skill_store`).
 
 ## Tool adapters
 
