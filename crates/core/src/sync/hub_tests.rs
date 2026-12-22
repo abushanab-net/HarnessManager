@@ -32,7 +32,7 @@ mod fake {
         pub devices: Mutex<BTreeMap<String, Value>>,
         pub chunks: Mutex<HashMap<String, Vec<Value>>>,
         pub blobs: Mutex<HashMap<String, Vec<u8>>>,
-        presence: Mutex<HashMap<String, (i64, String)>>,
+        pub presence: Mutex<HashMap<String, (i64, String)>>,
         pub vaults: Mutex<HashMap<String, (i64, String)>>,
         pub accounts: Mutex<HashMap<String, (i64, String)>>,
         pub transcripts: Mutex<HashMap<String, Vec<u8>>>,
@@ -388,6 +388,63 @@ fn presence_round_trips_through_the_hub() {
     assert!(peer(&st, &b.ctx.settings.device_id)["presence_at"].as_i64().unwrap() >= p["at"].as_i64().unwrap());
 }
 
+/// The hub hands A's blobs out as B's, and what a version up to 1.27 sealed without a name: neither is taken as B's.
+/// The offer and the messages such a version sent are sent once more, though they did not change.
+#[test]
+fn what_the_hub_gives_out_under_another_name_or_none_is_not_taken() {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let rt = runtime();
+    let (url, hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = joined(t.path(), &url);
+    for c in [&a, &b, &a] { journal::round(&c.ctx).unwrap(); }
+    let (ida, idb, key) = (a.ctx.settings.device_id.clone(), b.ctx.settings.device_id.clone(), ring_key(&a.ctx).unwrap());
+    let h = Hub::open(&a.ctx).unwrap();
+    let src = Sealed { hub: &h, key: &key, me: &ida };
+    let of_b = || journal::Source::presence(&src).unwrap().into_iter().any(|(id, _)| id == idb);
+    assert!(of_b());
+    let good = hub.presence.lock().unwrap()[&idb].clone();
+    let mine = hub.presence.lock().unwrap()[&ida].clone();
+    hub.presence.lock().unwrap().insert(idb.clone(), mine);
+    assert!(!of_b(), "A's presence under B's name");
+    let plain = decrypt(&key, &b64.decode(&good.1).unwrap(), &bound(&idb, "presence", "")).unwrap();
+    hub.presence.lock().unwrap().insert(idb.clone(), (good.0, b64.encode(seal(&key, &plain, b"").unwrap())));
+    assert!(!of_b(), "a presence sealed without a name");
+    // B as it is after the update: the hub holds its offer and post sealed without a name, noted under the old names
+    let post = transcript_path(&idb, MAIL_KEY).trim_start_matches("/v1/transcripts/").to_string();
+    let offer = hub.accounts.lock().unwrap()[&idb].clone();
+    let plain = decrypt(&key, &b64.decode(&offer.1).unwrap(), &bound(&idb, "accounts", "")).unwrap();
+    hub.accounts.lock().unwrap().insert(idb.clone(), (offer.0, b64.encode(seal(&key, &plain, b"").unwrap())));
+    let mail = hub.transcripts.lock().unwrap().get(&post).cloned().expect("B's post on the hub");
+    let plain = decrypt(&key, &mail, &bound(&idb, "mail", "")).unwrap();
+    hub.transcripts.lock().unwrap().insert(post.clone(), seal(&key, &plain, b"").unwrap());
+    for (old, new) in [("hub:accounts_sent", ACCOUNTS_SENT), ("hub:mail_sent", MAIL_SENT)] {
+        b.ctx.db.with(|c| Ok(c.execute("update kv set k=?1 where k=?2", params![old, new])?)).unwrap();
+    }
+    journal::round(&b.ctx).unwrap();
+    assert!(decrypt(&key, &b64.decode(&hub.accounts.lock().unwrap()[&idb].1).unwrap(), &bound(&idb, "accounts", "")).is_ok());
+    assert!(decrypt(&key, &hub.transcripts.lock().unwrap()[&post], &bound(&idb, "mail", "")).is_ok());
+}
+
+/// A chunk that a version up to 1.27 left on the hub is still read; its signature is what says whose it is.
+#[test]
+fn a_chunk_sealed_without_a_name_is_still_read() {
+    let rt = runtime();
+    let (url, hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = joined(t.path(), &url);
+    a.ctx.db.insert_usage(&[row("claude:1", 1_000)], &Prices::new()).unwrap();
+    journal::round(&a.ctx).unwrap();
+    let key = ring_key(&a.ctx).unwrap();
+    for (name, blob) in hub.blobs.lock().unwrap().iter_mut() {
+        let file = name.rsplit('/').next().unwrap();
+        let plain = decrypt(&key, blob, &bound(&a.ctx.settings.device_id, "chunk", file)).unwrap();
+        *blob = seal(&key, &plain, b"").unwrap();
+    }
+    journal::round(&b.ctx).unwrap();
+    assert_eq!(count(&b.ctx, "select count(*) from usage"), 1);
+}
+
 #[test]
 fn a_tampered_chunk_on_the_hub_is_skipped() {
     let rt = runtime();
@@ -588,7 +645,7 @@ fn the_sockets_state_is_written_when_it_changes_and_not_while_it_stays() {
 }
 
 #[test]
-fn a_blob_sealed_for_one_computer_opens_under_no_other_name_and_one_sealed_before_still_opens() {
+fn a_blob_sealed_for_one_computer_opens_under_no_other_name_and_one_sealed_without_a_name_only_where_it_is_checked_after() {
     let key = [7u8; 32];
     let mine = bound("WORKSTATION", "chunk", "i-1-5.jsonl");
     let sealed = seal(&key, b"entries", &mine).unwrap();
@@ -597,9 +654,13 @@ fn a_blob_sealed_for_one_computer_opens_under_no_other_name_and_one_sealed_befor
     for other in [bound("LAPTOP", "chunk", "i-1-5.jsonl"), bound("WORKSTATION", "presence", "i-1-5.jsonl"), bound("WORKSTATION", "chunk", "i-6-9.jsonl"), vec![]] {
         assert!(decrypt(&key, &sealed, &other).is_err(), "{}", String::from_utf8_lossy(&other));
     }
-    // what earlier versions wrote, with no name sealed in, is still read
+    // what versions up to 1.27 wrote, with no name sealed in: read only as a chunk or a transcript, which are checked
+    // after, and one bound to another name is not read there either
     let before = seal(&key, b"entries", b"").unwrap();
-    assert_eq!(decrypt(&key, &before, &mine).unwrap(), b"entries");
+    assert!(decrypt(&key, &before, &mine).is_err());
+    assert_eq!(decrypt_checked_after(&key, &before, &mine).unwrap(), b"entries");
+    assert_eq!(decrypt_checked_after(&key, &sealed, &mine).unwrap(), b"entries");
+    assert!(decrypt_checked_after(&key, &sealed, &bound("LAPTOP", "chunk", "i-1-5.jsonl")).is_err());
     // and this version writes the bound form: it opens as what it is, and as nothing else
     let now = encrypt(&key, b"entries", &mine).unwrap();
     assert_eq!(decrypt(&key, &now, &mine).unwrap(), b"entries");

@@ -18,6 +18,7 @@ How it is kept:
 
 ### Fixes
 
+- What the hub holds about a computer (what it is running, the accounts it offers, its messages) is taken only when it was sealed for that computer. Every computer on the hub needs 1.28.0 or later.
 - On Windows, a key or token you remove is checked to be gone from Credential Manager, and removed again if Windows kept it.
 - A secret value you change or remove on a shared MCP server changes or goes on your other computers too, once they run this version. Before, another computer could put the old value back.
 - Emptying a secret value of an MCP server in the Library also removes it from the tools' own config files.
