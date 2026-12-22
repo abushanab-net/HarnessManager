@@ -272,7 +272,11 @@ fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::
             upsert_usage(tx, &r, device, e.data["cost_usd"].as_f64(), e.data["price_rev"].as_str())?;
         }
         "session" => {
-            let m: SessionMeta = serde_json::from_value(e.data.clone()).context("session entry")?;
+            let mut m: SessionMeta = serde_json::from_value(e.data.clone()).context("session entry")?;
+            // a path of that computer, never opened here; one that names a server is kept without its leading slashes,
+            // since a mere look at it would sign in there. An archived copy is only ever one of this computer's
+            if m.source_path.bytes().take(2).filter(|b| matches!(b, b'\\' | b'/')).count() == 2 { m.source_path = m.source_path.trim_start_matches(['\\', '/']).to_string(); }
+            m.archived = false;
             if !session_key_ok(&e.key) || e.key != crate::db::session_key(&m) { bail!("session entry with names that cannot be used here"); }
             // a session this computer holds as its own (one continued here) is never another computer's to take over
             if tx.query_row("select 1 from sessions where key=? and device=?", [e.key.as_str(), here], |_| Ok(())).optional()?.is_some() { bail!("session entry for a session of this computer"); }
@@ -1726,6 +1730,20 @@ mod tests {
         assert_eq!(keys_of(&ctx, "transcripts"), Vec::<String>::new());
         merge_from(&ctx, "peer-9", &[tr("transcripts/claude/work/s1.jsonl.zst")]);
         assert_eq!(keys_of(&ctx, "transcripts"), ["claude/work/s1"]);
+    }
+
+    #[test]
+    fn the_log_path_of_another_computers_session_never_names_a_server_here() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        for (i, (sent, kept)) in [(r"\\evil\share\s.jsonl", r"evil\share\s.jsonl"), ("//evil/share/s.jsonl", "evil/share/s.jsonl"), (r"\/evil\s.jsonl", r"evil\s.jsonl"), (r"C:\p\s.jsonl", r"C:\p\s.jsonl"), ("/home/me/s.jsonl", "/home/me/s.jsonl")].iter().enumerate() {
+            let id = format!("s{i}");
+            let mut data = session("claude", "work", &id, "t", 5);
+            (data["source_path"], data["archived"]) = (json!(sent), json!(true));
+            merge_from(&ctx, "peer-1", &[entry(i as i64 + 1, "session", &format!("claude/work/{id}"), data)]);
+            let got = ctx.db.with(|c| Ok(c.query_row("select path, json_extract(json, '$.source_path'), json_extract(json, '$.archived') from sessions where id = ?", [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<bool>>(2)?)))?)).unwrap();
+            assert_eq!((got.0.as_str(), got.1.as_str(), got.2.unwrap_or(false)), (*kept, *kept, false), "{sent}");
+        }
     }
 
     #[test]
