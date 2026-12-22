@@ -141,10 +141,13 @@ fn backfill_if_needed(ctx: &Ctx) -> Result<()> {
 }
 
 /// The outbox's entries after `after` up to `upto`, in order.
-fn outbox(ctx: &Ctx, after: i64, upto: i64) -> Result<Vec<Entry>> {
+fn outbox(ctx: &Ctx, after: i64, upto: i64) -> Result<Vec<Entry>> { outbox_page(ctx, after, upto, i64::MAX) }
+
+/// The first `most` of them.
+fn outbox_page(ctx: &Ctx, after: i64, upto: i64, most: i64) -> Result<Vec<Entry>> {
     ctx.db.with(|c| {
-        let mut st = c.prepare("select seq, ts, op, key, data from outbox where seq > ? and seq <= ? order by seq")?;
-        let v = st.query_map([after, upto], |r| Ok(Entry { seq: r.get(0)?, ts: r.get(1)?, op: r.get(2)?, key: r.get(3)?,
+        let mut st = c.prepare("select seq, ts, op, key, data from outbox where seq > ? and seq <= ? order by seq limit ?")?;
+        let v = st.query_map([after, upto, most], |r| Ok(Entry { seq: r.get(0)?, ts: r.get(1)?, op: r.get(2)?, key: r.get(3)?,
             data: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or(Value::Null) }))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })
@@ -152,6 +155,33 @@ fn outbox(ctx: &Ctx, after: i64, upto: i64) -> Result<Vec<Entry>> {
 
 /// An entry as its line of a chunk file.
 fn line(e: &Entry) -> String { format!("{}\n", serde_json::to_string(e).unwrap_or_default()) }
+
+/// How many entries are read from the outbox at a time: the first publish of a long history has over a million.
+const PAGE: i64 = 2_000;
+
+/// The entries after `after` cut into chunks, each handed to `keep(from, to, bytes)` as soon as it is full: no more
+/// than a page of entries and one chunk is held, and the database is free between two pages. Answers the last entry
+/// kept and how many there were. When `keep` fails, what it took before stays published, and the next publish goes
+/// on from there.
+fn cut_outbox(ctx: &Ctx, after: i64, page: i64, keep: &mut dyn FnMut(i64, i64, &[u8]) -> Result<()>) -> Result<(i64, usize)> {
+    let (mut last, mut n) = (after, 0);
+    let mut open: Option<(i64, i64, Vec<u8>)> = None;
+    loop {
+        let entries = outbox_page(ctx, last, i64::MAX, page)?;
+        if entries.is_empty() { break; }
+        for e in &entries {
+            let line = line(e);
+            match &mut open {
+                Some((_, to, bytes)) if bytes.len() + line.len() <= CHUNK_BYTES => { *to = e.seq; bytes.extend_from_slice(line.as_bytes()); }
+                _ => { if let Some((from, to, bytes)) = open.replace((e.seq, e.seq, line.into_bytes())) { keep(from, to, &bytes)?; } }
+            }
+            last = e.seq;
+            n += 1;
+        }
+    }
+    if let Some((from, to, bytes)) = open { keep(from, to, &bytes)?; }
+    Ok((last, n))
+}
 
 /// Unpublished entries as signed chunk files in the local store, then its manifest: readers only ever see whole
 /// chunks. The store's manifest is the water line; a store lost with the data folder is simply made again.
@@ -163,35 +193,27 @@ pub fn publish(ctx: &Ctx) -> Result<()> {
     // a list that could not be read is not an empty one: publishing from it would start the journal over
     let published = store::read_list(ctx, me).context("this computer's chunk list could not be read; nothing is published this time")?
         .filter(|m| m["incarnation"].as_str() == Some(inc)).and_then(|m| m["last_seq"].as_i64()).unwrap_or(0);
-    let entries = outbox(ctx, published, i64::MAX)?;
-    if entries.is_empty() {
+    if outbox_page(ctx, published, i64::MAX, 1)?.is_empty() {
         if store::manifest(ctx, me).is_none() { store::put_manifest_empty(ctx, me, inc)?; }
         ctx.db.kv_set("journal:published_seq", &published.to_string())?;
         return Ok(());
     }
     let id = identity::load(ctx)?;
-    let mut chunks: Vec<(i64, i64, Vec<u8>)> = vec![];
-    for e in &entries {
-        let line = line(e);
-        match chunks.last_mut() {
-            Some((_, to, bytes)) if bytes.len() + line.len() <= CHUNK_BYTES => { *to = e.seq; bytes.extend_from_slice(line.as_bytes()); }
-            _ => chunks.push((e.seq, e.seq, line.into_bytes())),
-        }
-    }
-    for (from, to, bytes) in &chunks {
+    let mut chunks = 0;
+    let (last, n) = cut_outbox(ctx, published, PAGE, &mut |from, to, bytes| {
         let (file, sha) = (format!("{inc}-{from}-{to}.jsonl"), sha256_hex(bytes));
-        let sig = id.sign(identity::chunk_message(inc, *from, *to, &sha).as_bytes());
-        store::put_chunk(ctx, me, inc, &json!({"file": file, "from": from, "to": to, "sha256": sha, "sig": sig, "bytes": bytes.len()}), bytes)?;
-    }
+        let sig = id.sign(identity::chunk_message(inc, from, to, &sha).as_bytes());
+        chunks += 1;
+        store::put_chunk(ctx, me, inc, &json!({"file": file, "from": from, "to": to, "sha256": sha, "sig": sig, "bytes": bytes.len()}), bytes)
+    })?;
     // not beside another publisher: after its 10 s wait this one goes on without the lock, and then only adds its chunks
     if one.held() {
         let sign = |from: i64, to: i64, sha: &str| id.sign(identity::chunk_message(inc, from, to, sha).as_bytes());
         let cut = |from: i64, to: i64| outbox(ctx, from - 1, to).ok().filter(|es| es.len() as i64 == to - from + 1).map(|es| es.iter().map(line).collect::<String>().into_bytes());
         if let Err(e) = store::mend(ctx, &cut, &sign).and_then(|_| store::join_old(ctx, SMALL_KEPT, CHUNK_BYTES, &sign)) { crate::log::warn(&format!("journal: joining old chunks: {e:#}")); }
     }
-    let last = entries.last().map(|e| e.seq).unwrap_or(published);
     ctx.db.kv_set("journal:published_seq", &last.to_string())?;
-    crate::log::info(&format!("journal: published {} entries in {} chunks (to seq {last})", entries.len(), chunks.len()));
+    crate::log::info(&format!("journal: published {n} entries in {chunks} chunks (to seq {last})"));
     Ok(())
 }
 
@@ -784,6 +806,35 @@ mod tests {
         assert_eq!(count(&b, "select count(*) from usage"), 2);
         assert_eq!(count(&b, "select count(*) from quota_hist"), 1);
         assert_eq!(count(&b, "select count(*) from cursors2"), 1);
+    }
+
+    /// A long history goes out a page and a chunk at a time, and a publish that is stopped goes on where it was.
+    #[test]
+    fn a_long_history_is_cut_a_page_at_a_time_and_a_stopped_publish_goes_on() {
+        let t = tempfile::tempdir().unwrap();
+        let a = computer(t.path(), "A", t.path());
+        let _k = keys(&[&a]);
+        let add = |n: usize| a.db.with(|c| { let tx = c.transaction()?; for i in 0..n { record(&tx, "tag", &format!("project/k{i}"), &json!({"tags": ["x".repeat(900)]}))?; } tx.commit()?; Ok(()) }).unwrap();
+        add(3_000);
+        // the first chunk is handed over before the rest is read: what is added then is still cut in the same go
+        let mut spans: Vec<(i64, i64, usize)> = vec![];
+        let (last, n) = cut_outbox(&a, 0, 100, &mut |from, to, bytes| { if spans.is_empty() { add(1); } spans.push((from, to, bytes.len())); Ok(()) }).unwrap();
+        assert_eq!((last, n), (3_001, 3_001));
+        assert!(spans.len() >= 3 && spans.iter().all(|s| s.2 <= CHUNK_BYTES), "{spans:?}");
+        assert!(spans[0].0 == 1 && spans.windows(2).all(|w| w[1].0 == w[0].1 + 1) && spans.last().unwrap().1 == 3_001, "in order, with none left out: {spans:?}");
+        // stopped after the first chunk: the ones before stay, and the publish after it adds the rest only
+        let (me, inc, id) = (&a.settings.device_id, &a.settings.incarnation, identity::load(&a).unwrap());
+        let stopped = cut_outbox(&a, 0, 100, &mut |from, to, bytes| {
+            if from > 1 { bail!("the app was closed"); }
+            let sha = sha256_hex(bytes);
+            store::put_chunk(&a, me, inc, &json!({"file": format!("{inc}-{from}-{to}.jsonl"), "from": from, "to": to, "sha256": sha, "sig": id.sign(identity::chunk_message(inc, from, to, &sha).as_bytes()), "bytes": bytes.len()}), bytes)
+        });
+        assert!(stopped.is_err());
+        publish(&a).unwrap();
+        let man = store::manifest(&a, me).unwrap();
+        let listed: Vec<(i64, i64)> = man["chunks"].as_array().unwrap().iter().map(|c| (c["from"].as_i64().unwrap(), c["to"].as_i64().unwrap())).collect();
+        assert_eq!(listed[0], (1, spans[0].1));
+        assert!(listed.windows(2).all(|w| w[1].0 == w[0].1 + 1) && listed.last().unwrap().1 == 3_001, "{listed:?}");
     }
 
     #[test]
