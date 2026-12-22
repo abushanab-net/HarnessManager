@@ -150,8 +150,11 @@ refused on `/c1`, and phone certificates on `/v1`.
 | `GET /c1/actions/{action_id}` | control | the stored receipt, for "delivery unknown" |
 | `PUT /c1/push` / `DELETE /c1/push` | any | registers or removes the phone's relay handle |
 
-Nothing of a request's tool input reaches a phone beyond its command or file (`what`), a permission's `description`,
-and a question's text and options; and these, every session title (one can be the session's first prompt) and
+Of a request's tool input a phone gets its command or file (`what`), a permission's `description`, and a question's
+text and options. A tool with neither command nor file (a web address, an MCP tool's arguments) has its whole input in
+`what`, a field to a line, up to 4,000 characters: a phone must not approve what it was not shown. `left_out` says what
+is missing: "change" for an edit, of which only the file is named, and "input" for one that is longer, which is marked
+`at_computer` and refused from a phone. All these, every session title (one can be the session's first prompt) and
 Claude's last line reach a phone only with **Transcripts**. A phone with Transcripts already reads the transcripts,
 which hold the same commands word for word, so hiding parts of a request from it protects nothing; a phone with
 Summaries alone gets none of that content, and no attempt is made to guess what in it is a credential. Without

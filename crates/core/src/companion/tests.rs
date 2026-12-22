@@ -717,7 +717,7 @@ fn a_certificate_not_made_for_its_key_or_already_in_use_is_not_enrolled() {
     assert_eq!(count(&a.ctx, "select count(*) from phones"), 1);
 }
 
-/// #7: a request shows its command or file and a question's text and options (with Transcripts), never the rest of the tool's input.
+/// #7: a request shows its command or file and a question's text and options (with Transcripts), never an edit's content.
 #[test]
 fn summaries_show_a_requests_question_and_options_but_never_its_tool_input() {
     let t = tempfile::tempdir().unwrap();
@@ -741,6 +741,41 @@ fn summaries_show_a_requests_question_and_options_but_never_its_tool_input() {
     assert_eq!((perm.what.as_str(), &perm.input), ("notes.txt", &json!({})));
     let q = r.requests.iter().find(|x| x.ask_id == "k2").unwrap();
     assert_eq!(q.input, json!({"questions": [{"question": "Which?", "multiSelect": false, "options": [{"label": "A", "description": "a"}]}]}));
+}
+
+/// A phone approves only what it was shown: a web address and an MCP tool's arguments come with the request, an edit
+/// says that its change does not, and one too long to show whole is the computer's to answer.
+#[test]
+fn a_permission_says_what_it_does_and_one_that_cannot_be_shown_is_refused_from_a_phone() {
+    let t = tempfile::tempdir().unwrap();
+    let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+    let p = enrolled(&ctx, true);
+    crate::hooks::heartbeat(&ctx).unwrap();
+    let ask = |tool: &str, input: Value| {
+        let (run, _) = working(&ctx);
+        let (data, r, ev) = (ctx.data.join("hm.db"), run.clone(), json!({"hook_event_name": "PermissionRequest", "session_id": "s-2", "tool_name": tool, "tool_input": input}));
+        let hook = std::thread::spawn(move || { let c = rusqlite::Connection::open(data).unwrap(); c.busy_timeout(std::time::Duration::from_secs(5)).unwrap(); crate::hooks::handle(&c, &r, &ev, std::time::Duration::from_secs(20)).unwrap() });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let req = loop {
+            if let Some(q) = super::requests_of(&ctx, true).unwrap().into_iter().find(|q| q.run == run) { break q; }
+            assert!(std::time::Instant::now() < end, "the request never showed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let r = super::actions::act(&ctx, &p, &answer(&req.run, &req.ask_id, req.state_version, &format!("w-{tool}"))).unwrap();
+        if r.status != Status::Accepted { crate::hooks::answer(&ctx, &req.ask_id, &json!({"behavior": "deny"})).unwrap(); }
+        hook.join().unwrap();
+        (req, r)
+    };
+    let (q, r) = ask("WebFetch", json!({"url": "https://example.com/x", "prompt": "Read it"}));
+    assert!(q.what.contains("url: https://example.com/x") && q.left_out.is_none() && q.at_computer.is_none(), "{q:?}");
+    assert_eq!(r.status, Status::Accepted, "{r:?}");
+    let (q, r) = ask("mcp__db__run", json!({"sql": "drop table t"}));
+    assert_eq!((q.what.as_str(), r.status), ("sql: drop table t", Status::Accepted));
+    let (q, r) = ask("Write", json!({"file_path": "a.txt", "content": "BODY"}));
+    assert_eq!((q.what.as_str(), q.left_out.as_deref(), r.status), ("a.txt", Some("change"), Status::Accepted));
+    let (q, r) = ask("mcp__db__put", json!({"body": "x".repeat(10_000)}));
+    assert_eq!((q.left_out.as_deref(), q.at_computer.as_deref()), (Some("input"), Some(super::TOO_LONG)));
+    assert_eq!((r.status, r.detail.as_str()), (Status::Unavailable, super::TOO_LONG));
 }
 
 /// A request's command, description, question and options, and every session title, can hold what the person typed
