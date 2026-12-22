@@ -69,15 +69,14 @@ pub fn device_record(ctx: &Ctx) -> Result<Value> {
         Ok(v)
     })?;
     let mut res = Resolver::of(ctx, &reg.projects);
-    let mut roots = serde_json::Map::new();
-    for d in dirs {
-        let info = res.resolve(&d);
-        if info.remembered { continue; }
-        roots.entry(info.key).or_insert(json!(info.root));
-    }
+    // in one order every time: the record is sent again when its text changes
+    let roots: std::collections::BTreeMap<String, String> = crate::projects::roots_by_key(dirs.iter().map(|d| res.resolve(d)).filter(|i| !i.remembered)).into_iter().collect();
+    let me = crate::sync::peer::identity::load(ctx)?;
+    let merges = crate::projects::merges(&reg);
+    let proof = crate::projects::merges_proof(ctx, &ctx.settings.device_id, &me.pubkey(), &merges);
     let mut v = json!({"id": ctx.settings.device_id, "name": ctx.settings.device_name, "os": std::env::consts::OS, "app_version": env!("CARGO_PKG_VERSION"),
-        "incarnation": ctx.settings.incarnation, "roots": roots, "merges": crate::projects::merges(&reg), "updated_at": now_ms()});
-    crate::sync::peer::identity::load(ctx)?.sign_record(&mut v);
+        "incarnation": ctx.settings.incarnation, "roots": roots, "merges": merges, "merges_proof": proof, "updated_at": now_ms()});
+    me.sign_record(&mut v);
     Ok(v)
 }
 

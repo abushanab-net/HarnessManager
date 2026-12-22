@@ -139,6 +139,40 @@ pub fn merges(reg: &Registry) -> Value {
     reg.projects.iter().filter(|a| a.merge_into.is_some() || a.merged_at > 0).map(|a| json!({"key": a.key, "into": a.merge_into, "at": a.merged_at})).collect()
 }
 
+/// Most merges taken from one record: more than an owner makes, few enough to follow at every refresh.
+const MERGES_MAX: usize = 2000;
+
+/// What proves, under the ring key, that the merges of a device record were written by one of the owner's computers:
+/// the record itself is signed only by the key it carries, which a hub could make up. The same merges give the same
+/// proof, so a record with nothing new is not sent again. Null without a ring key.
+pub fn merges_proof(ctx: &Ctx, id: &str, pubkey: &str, merges: &Value) -> Value {
+    use hmac::{Hmac, Mac};
+    let Ok(key) = crate::sync::hub::ring_key(ctx) else { return Value::Null };
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key).expect("any key length");
+    mac.update(json!(["hrm-merges", id, pubkey, merges]).to_string().as_bytes());
+    json!(hex::encode(mac.finalize().into_bytes()))
+}
+
+/// Whether the merges of `dev`, a record its own key signed, may change this computer's: proven under the ring key,
+/// or from a computer paired directly, whose key was learned then. A computer without a ring key uses no hub.
+pub fn merges_trusted(ctx: &Ctx, id: &str, dev: &Value) -> bool {
+    use hmac::{Hmac, Mac};
+    let Ok(key) = crate::sync::hub::ring_key(ctx) else { return true };
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key).expect("any key length");
+    mac.update(json!(["hrm-merges", id, dev["pubkey"], dev["merges"]]).to_string().as_bytes());
+    if dev["merges_proof"].as_str().and_then(|p| hex::decode(p).ok()).is_some_and(|p| mac.verify_slice(&p).is_ok()) { return true; }
+    ctx.db.with(|c| Ok(c.prepare("select 1 from peers where device_id = ? and coalesce(cert_pem, '') <> ''")?.exists([id])?)).unwrap_or(false)
+}
+
+/// The folder each project is opened in here. A folder that is the project's own repository comes before one merged
+/// into it (a parent folder of the clone, say), whatever their order.
+pub fn roots_by_key(infos: impl IntoIterator<Item = ProjectInfo>) -> HashMap<String, String> {
+    let (own, merged): (Vec<_>, Vec<_>) = infos.into_iter().partition(|i| i.remote.as_ref() == Some(&i.key));
+    let mut roots = HashMap::new();
+    for i in own.into_iter().chain(merged) { roots.entry(i.key).or_insert(i.root); }
+    roots
+}
+
 /// Another computer's merges into this one's list, the later change of each key; the sessions are filed again when
 /// one was news. They travel in the device record and not in the journal: a version that does not know them passes
 /// over a field, and would stop at a kind of journal entry.
@@ -146,7 +180,8 @@ pub fn take_merges(ctx: &Ctx, theirs: &Value) -> Result<bool> {
     let ok = |k: &str| !k.is_empty() && k.len() <= 1024 && !k.contains(char::is_control);
     let theirs: Vec<(&str, Option<&str>, i64)> = theirs.as_array().into_iter().flatten()
         .filter_map(|m| Some((m["key"].as_str()?, m["into"].as_str(), m["at"].as_i64()?)))
-        .filter(|(k, into, _)| ok(k) && into.is_none_or(|i| ok(i) && i != *k)).collect();
+        // a time far ahead would hold against every later change here
+        .filter(|(k, into, at)| ok(k) && into.is_none_or(|i| ok(i) && i != *k) && *at <= crate::util::now_ms() + 86_400_000).take(MERGES_MAX).collect();
     let news = |reg: &Registry| theirs.iter().filter(|(k, into, at)| {
         let mine = reg.projects.iter().find(|a| a.key == *k).map(|a| (a.merged_at, a.merge_into.as_deref())).unwrap_or((0, None));
         (*at, *into) > mine
@@ -260,6 +295,13 @@ impl<'a> Resolver<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clone_is_the_root_of_its_project_before_a_parent_folder_merged_into_it() {
+        let i = |root: &str, remote: Option<&str>| ProjectInfo { key: "github.com/o/r".into(), name: "r".into(), root: root.into(), remote: remote.map(String::from), remembered: false };
+        assert_eq!(roots_by_key([i("D:\\Projects", None), i("D:\\Projects\\r", Some("github.com/o/r"))])["github.com/o/r"], "D:\\Projects\\r");
+        assert_eq!(roots_by_key([i("D:\\Projects", None)])["github.com/o/r"], "D:\\Projects", "the merged folder while there is no clone");
+    }
 
     #[test]
     fn a_submodule_url_is_not_the_remote() {

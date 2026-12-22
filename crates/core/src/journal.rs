@@ -455,8 +455,12 @@ pub fn learn_device(ctx: &Ctx, id: &str, dev: &Value) -> Result<bool> {
         Ok(())
     })?;
     store::put_device(ctx, id, dev)?;
-    if let Err(e) = crate::projects::take_merges(ctx, &dev["merges"]) { crate::log::warn(&format!("projects: the merges of {id}: {e:#}")); }
+    if crate::projects::merges_trusted(ctx, id, dev) { take_merges(ctx, id, dev); }
     Ok(true)
+}
+
+fn take_merges(ctx: &Ctx, id: &str, dev: &Value) {
+    if let Err(e) = crate::projects::take_merges(ctx, &dev["merges"]) { crate::log::warn(&format!("projects: the merges of {id}: {e:#}")); }
 }
 
 /// Every other computer's journal, and what each says about itself, into this database. Per computer: an
@@ -465,7 +469,8 @@ fn merge(ctx: &Ctx, root: &Path) -> Result<()> {
     let src = folder::Folder { ctx, root };
     for (id, dir) in folder::others(ctx, root) {
         let dev = crate::util::read_json(&dir.join("device.json")).unwrap_or(Value::Null);
-        if dev.is_object() { learn_device(ctx, &id, &dev)?; }
+        // the folder is the owner's own: its records' merges need no proof under the ring key
+        if dev.is_object() && learn_device(ctx, &id, &dev)? { take_merges(ctx, &id, &dev); }
         let pulled = pull(ctx, &src, &id).unwrap_or_else(|e| { crate::log::warn(&format!("journal: merging {id}: {e:#}")); None });
         let (man, applied) = (pulled.as_ref().map(|p| &p.0), pulled.as_ref().map(|p| p.1));
         ctx.db.with(|c| {
@@ -1448,6 +1453,36 @@ mod tests {
         // and nothing more is news
         let (at, _) = (a.registry().unwrap().projects, round(&a).unwrap());
         assert_eq!(at.iter().map(|p| (p.merged_at, p.merge_into.clone())).collect::<Vec<_>>(), a.registry().unwrap().projects.iter().map(|p| (p.merged_at, p.merge_into.clone())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn merges_from_a_computer_nobody_vouches_for_change_nothing_and_a_time_far_ahead_is_never_taken() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut a, mut b) = (Ctx::open_at(&t.path().join("A"), &t.path().join("home")).unwrap(), Ctx::open_at(&t.path().join("B"), &t.path().join("home")).unwrap());
+        (a.settings.device_id, b.settings.device_id) = ("dev-a".into(), "dev-b".into());
+        let _k = keys(&[&a, &b]);
+        crate::sync::hub::ring_make(&a).unwrap();
+        crate::sync::hub::ring_enter(&b, &crate::sync::hub::ring_show(&a).unwrap()).unwrap();
+        let aliases = || a.registry().unwrap().projects.len();
+        // made up by a hub: signed by the key it carries, and by nothing the owner has
+        let stranger = identity::load(&b).unwrap();
+        let rec = |id: &str, at: i64, merges: Value, proof: Value| { let mut r = json!({"id": id, "name": "PC", "incarnation": "i", "updated_at": at, "merges": merges, "merges_proof": proof}); stranger.sign_record(&mut r); r };
+        let m = |at: i64| json!([{"key": "c:\\x", "into": "github.com/o/r", "at": at}]);
+        assert!(learn_device(&a, "made-up", &rec("made-up", 1, m(5), Value::Null)).unwrap());
+        assert_eq!(aliases(), 0, "no proof");
+        // a real computer's proof does not serve another id
+        let good = crate::projects::merges_proof(&b, "dev-b", &stranger.pubkey(), &m(5));
+        assert!(learn_device(&a, "other", &rec("other", 1, m(5), good.clone())).unwrap());
+        assert_eq!(aliases(), 0, "another computer's proof");
+        let far = m(i64::MAX);
+        learn_device(&a, "dev-b", &rec("dev-b", 1, far.clone(), crate::projects::merges_proof(&b, "dev-b", &stranger.pubkey(), &far))).unwrap();
+        assert_eq!(aliases(), 0, "a time far ahead");
+        learn_device(&a, "dev-b", &rec("dev-b", 2, m(5), good)).unwrap();
+        assert_eq!(a.registry().unwrap().projects[0].merge_into.as_deref(), Some("github.com/o/r"), "the owner's own computer");
+        // the record a computer sends proves its own merges, and says the same twice
+        let own = |x: &Ctx| { let mut r = crate::sync::folder::device_record(x).unwrap(); r.as_object_mut().map(|o| { o.remove("updated_at"); o.remove("sig") }); r };
+        assert!(crate::projects::merges_trusted(&b, "dev-a", &own(&a)));
+        assert_eq!(own(&a), own(&a));
     }
 
     /// What another computer publishes, merged here: `entries` as one chunk of `id`'s journal. No key is known for

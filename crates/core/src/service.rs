@@ -1393,7 +1393,7 @@ pub fn alias_project(ctx: &Ctx, key: &str, name: Option<String>, merge_into: Opt
     let was = reg.projects.iter().position(|a| a.key == key).map(|i| reg.projects.remove(i));
     let (was_into, was_at) = was.map(|a| (a.merge_into, a.merged_at)).unwrap_or_default();
     // the other computers take the later change of a merge; one taken off stays in the list for them to learn of
-    let merged_at = if merge_into == was_into { was_at } else { now_ms().max(was_at + 1) };
+    let merged_at = if merge_into == was_into { was_at } else { now_ms().max(was_at.saturating_add(1)) };
     if name.is_some() || merge_into.is_some() || merged_at > 0 {
         reg.projects.push(crate::registry::ProjectAlias { key: key.into(), name, merge_into, merged_at });
     }
