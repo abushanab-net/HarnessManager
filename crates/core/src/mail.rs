@@ -510,12 +510,16 @@ pub fn family(ctx: &Ctx, key: &str) -> Result<Value> {
 
 // ---------- between computers ----------
 
-/// An outbound message, offered to the computer it goes to. A computer that does not answer keeps it queued here,
-/// for `exchange` to offer again until it expires.
+/// An outbound message on its way at once: to the hub, whose event has the other computer look, or offered to the
+/// computer it goes to. The folder's go with the minute's tick. One not taken stays queued here until it expires.
 pub fn push(ctx: &Ctx, id: &str) {
     let Ok(Some(m)) = get(ctx, id) else { return };
     if m.device.is_empty() || m.state != "queued" { return; }
-    offer(ctx, &m, &computer(ctx, &m.device), |env| crate::sync::peer::client::send_mail(ctx, &m.device, env));
+    match ctx.settings.sync_mode.as_str() {
+        "hub" => if let Err(e) = crate::sync::hub::mail_tick(ctx) { crate::log::warn(&format!("mail: the hub: {e:#}")); },
+        "off" => offer(ctx, &m, &computer(ctx, &m.device), |env| crate::sync::peer::client::send_mail(ctx, &m.device, env)),
+        _ => {}
+    }
 }
 
 /// A computer's name as a message's route and note say it.

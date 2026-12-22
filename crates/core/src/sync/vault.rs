@@ -53,10 +53,19 @@ struct Snapshot {
     items: BTreeMap<String, Item>,
 }
 
-fn key_target(device_id: &str) -> String { format!("{}:vault-key:{device_id}", secrets::prefix()) }
+pub(super) fn key_target(device_id: &str) -> String { format!("{}:vault-key:{device_id}", secrets::prefix()) }
 
 fn seed(ctx: &Ctx) -> Option<String> {
     secrets::read(&key_target(&ctx.settings.device_id)).map(|(_, b)| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| s.len() == 32)
+}
+
+/// The vault key for a computer approved onto the hub, made now when this one has none. Key sync itself stays as it is
+/// on both: each owner turns it on.
+pub(super) fn seed_to_give(ctx: &Ctx) -> Result<String> {
+    if let Some(s) = seed(ctx) { return Ok(s); }
+    let s = hub::new_seed()?;
+    set_seed(ctx, &s)?;
+    Ok(s)
 }
 
 pub fn has_key(ctx: &Ctx) -> bool { seed(ctx).is_some() }
@@ -377,7 +386,7 @@ fn aad_for(purpose: &str, origin: &str, kid: &str) -> Vec<u8> { format!("hrm-{pu
 
 /// A vault key for this computer: the snapshot kept here is sealed again with it (or starts empty), and the notes
 /// about other computers' keys go, as they were about the old one.
-fn set_seed(ctx: &Ctx, seed: &str) -> Result<()> {
+pub(super) fn set_seed(ctx: &Ctx, seed: &str) -> Result<()> {
     let new = hub::seed_key(seed)?;
     let _lock = crate::util::NamedLock::take("vault");
     let old = key(ctx).ok().and_then(|k| load(ctx, &k).ok()).unwrap_or_else(empty);

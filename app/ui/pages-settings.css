@@ -108,6 +108,7 @@
 .pc-note { margin: 0; padding: 10px 12px 2px; border-top: 1px solid var(--line-default); font-size: var(--fs-small); line-height: 18px; color: var(--ink-secondary); }
 .pc > .pc-note { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; padding: 0 0 2px 18px; border-top: 0; }
 .pc-note.warnT { color: var(--warn); }
+.ways-note { margin: 0 0 6px; padding: 0 12px; font-size: var(--fs-small); }
 .ways { display: grid; grid-template-columns: minmax(0, 1fr); }
 .way { min-height: 68px; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 10px 12px; border-top: 1px solid var(--line-default); min-width: 0; }
 .way > svg { color: var(--ink-muted); }

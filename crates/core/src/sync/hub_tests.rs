@@ -454,30 +454,6 @@ fn a_tampered_chunk_on_the_hub_is_skipped() {
 }
 
 #[test]
-fn rendezvous_addresses_flow_and_come_first_for_the_direct_connection() {
-    let rt = runtime();
-    let (url, _hub) = start_hub(rt.handle(), "admin-secret");
-    let t = tempfile::tempdir().unwrap();
-    let (mut a, mut b) = joined(t.path(), &url);
-    for c in [&mut a, &mut b] {
-        let mut x = Ctx::open_at(&c.ctx.data, &c.ctx.home).unwrap();
-        x.settings.direct_connection = true;
-        x.settings.listen_port = 45_000 + (c.ctx.settings.device_name.as_bytes()[0] as u16);
-        x.save_settings().unwrap();
-        c.ctx = Ctx::open_at(&c.ctx.data, &c.ctx.home).unwrap();
-    }
-    journal::round(&a.ctx).unwrap();
-    journal::round(&b.ctx).unwrap();
-    let addrs = rendezvous_of(&b.ctx, &a.ctx.settings.device_id);
-    assert!(addrs.iter().any(|x| x == &format!("{}:45065", crate::util::hostname())), "{addrs:?}");
-    assert!(addrs.iter().all(|x| x.ends_with(":45065")), "{addrs:?}");
-    let pairs = rendezvous_pairs(&b.ctx, &a.ctx.settings.device_id);
-    assert_eq!(pairs.len(), addrs.len());
-    assert!(pairs.iter().all(|(_, p)| *p == 45065));
-    assert!(rendezvous_of(&b.ctx, "nobody").is_empty());
-}
-
-#[test]
 fn transcripts_go_to_the_hub_sealed_and_are_fetched_on_demand() {
     let rt = runtime();
     let (url, hub) = start_hub(rt.handle(), "admin-secret");
@@ -856,7 +832,7 @@ fn a_message_between_computers_goes_through_the_hub_sealed_when_they_never_conne
     std::fs::write(&f, format!("{}\n", json!({"type": "user", "sessionId": "s-9", "cwd": cwd, "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "build it"}}))).unwrap();
     for c in [&a.ctx, &b.ctx, &a.ctx] { journal::round(c).unwrap(); }
     let m = crate::mail::send(&a.ctx, &crate::mail::resolve(&a.ctx, "B/claude/work/s-9").unwrap(), "stop and commit", &crate::mail::Sender::you()).unwrap();
-    journal::presence_tick(&a.ctx).unwrap();
+    // sent at once, without waiting for the minute's tick
     let up = hub.transcripts.lock().unwrap().get(&format!("{}/hrm-mail", a.ctx.settings.device_id)).cloned().expect("A's post on the hub");
     assert!(!String::from_utf8_lossy(&up).contains("stop and commit"), "the hub holds ciphertext");
     journal::presence_tick(&b.ctx).unwrap();

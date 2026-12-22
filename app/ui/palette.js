@@ -11,7 +11,7 @@ import { PAGE, LIBRARY } from './parts.js';
 import { accountViews, metricsOf, TOOL } from './accounts.js';
 import { recommendedFor } from './home.js';
 import { settingRows } from './settings.js';
-import { syncOn, isRemote } from './computers.js';
+import { syncOn, addWay, isRemote } from './computers.js';
 import { tellApart } from './projects.js';
 
 const MAX = 9; // rows on screen: one for Enter, the rest for Ctrl+2 … Ctrl+9
@@ -59,7 +59,8 @@ function build() {
   act(SIGN.plus, 'New session', 'pick the folder and the account', 'session-new');
   for (const p of withRoot) if (p !== recent) inProject(p, false);
   act(SIGN.plus, 'Add account', 'a sign-in, an API key or your own server', 'add-account');
-  act(navIcon('computers'), 'Pair a computer…', 'Computers', 'pair');
+  const add = addWay(pcs);
+  if (add) act(navIcon('computers'), add.label, 'Computers', add.act);
   if (syncOn(pcs)) act(navIcon('computers'), 'Sync now', 'with your other computers', 'computers-now');
   act(navIcon('settings'), 'Back up now', 'Settings › Backups', 'backup-now');
   act(SIGN.refresh, 'Refresh limits', 'read usage and limits now', 'refresh-now');

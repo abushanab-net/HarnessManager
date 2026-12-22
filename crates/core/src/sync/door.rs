@@ -10,6 +10,7 @@ use companion_proto::Keyed;
 use serde_json::{json, Value};
 
 use super::hub::{self, Hub};
+use super::vault;
 use crate::sync::folder;
 use crate::util::now_ms;
 use crate::Ctx;
@@ -92,10 +93,10 @@ impl Host {
         Ok(self.status())
     }
 
-    /// The owner approves the computer shown: it gets the ring key, and the hub its record.
+    /// The owner approves the computer shown: it gets the ring key and the vault key, and the hub its record.
     pub fn approve(&mut self, ctx: &Ctx) -> Result<Value> {
         let Some((knock, key, rec)) = self.asking.as_ref().filter(|_| self.state == "confirm") else { bail!("no computer waits for approval") };
-        let payload = key.seal(&json!({"rings": hub::ring_seeds(ctx)}))?;
+        let payload = key.seal(&json!({"rings": hub::ring_seeds(ctx), "vault": vault::seed_to_give(ctx)?}))?;
         self.say(&Hub::open(ctx)?, knock, &json!({"device": rec, "payload": payload}))?;
         crate::log::info(&format!("hub: {} was approved", rec["name"].as_str().unwrap_or("")));
         self.state = "approved";
@@ -170,7 +171,10 @@ impl Guest {
                 let p: Value = key.open(st["payload"].as_str().unwrap_or("")).context("the approval did not come from the computer that showed the code")?;
                 let rings: Vec<String> = serde_json::from_value(p["rings"].clone()).context("the approval has no recovery key")?;
                 hub::ring_take(ctx, &rings)?;
-                Ok(Step::Joined(Box::new(hub::joined(ctx, &self.hub.base, &st)?)))
+                let fresh = hub::joined(ctx, &self.hub.base, &st)?;
+                // it is on the hub by now: without the vault key only key sync waits, and that key can be typed
+                if let Some(v) = p["vault"].as_str() { if let Err(e) = vault::set_seed(&fresh, v) { crate::log::warn(&format!("key sync: the vault key of the approval: {e:#}")); } }
+                Ok(Step::Joined(Box::new(fresh)))
             }
             "wrong" => bail!("that code is wrong; check it and try again"),
             "refused" => bail!("the other computer rejected this one"),

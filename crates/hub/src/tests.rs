@@ -150,8 +150,7 @@ async fn a_knock_is_answered_and_admitted_by_the_door_s_computer_alone() {
     let end = json_of(get(at.clone())).await.1;
     assert_eq!((end["state"].as_str(), end["payload"].as_str(), end["devices"].as_array().unwrap().len()), (Some("approved"), Some("p"), 3));
     assert_eq!(as_token(Method::GET, &hub, end["token"].as_str().unwrap(), "/v1/devices").send().await.unwrap().status(), StatusCode::OK);
-    // closed, it takes no more knocks, and what ended is still told
-    assert_eq!(json_of(a.req(Method::DELETE, &hub, &format!("/v1/door/{door}"))).await.0, StatusCode::NO_CONTENT);
+    // the code let one computer in: the door takes no more knocks, and what ended is still told
     assert_eq!(json_of(post("/v1/join/knock".into(), json!({"device": "eeee", "msg": "m"}))).await.0, StatusCode::GONE);
     assert_eq!(json_of(get(at)).await.1["state"], "approved");
 }
@@ -819,6 +818,11 @@ async fn a_removed_computers_events_socket_closes() {
     macro_rules! next { ($ws:expr) => { tokio::time::timeout(std::time::Duration::from_secs(5), $ws.next()).await.expect("it neither spoke nor closed").and_then(|m| m.ok()).filter(|m| m.is_text()).map(|m| m.to_string()) } }
     assert_eq!(b.req(reqwest::Method::PUT, &hub, "/v1/devices/bbbb").json(&b.record_at(2)).send().await.unwrap().status(), StatusCode::NO_CONTENT);
     assert!(next!(wa).is_some() && next!(wb).is_some(), "its own record changed: still open");
+    // a computer's post for the others is told at once; a transcript is not
+    for key in ["claude", "hrm-mail"] {
+        assert_eq!(b.req(reqwest::Method::PUT, &hub, &format!("/v1/transcripts/bbbb/{key}")).header("X-Sha256", "x").header("X-Bytes", "1").body("x").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    }
+    for ws in [&mut wa, &mut wb] { assert!(next!(ws).is_some_and(|m| m.contains("post") && m.contains("bbbb"))); }
     assert_eq!(b.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
     assert!(next!(wa).is_some());
     assert_eq!(next!(wb), None, "its token was replaced");

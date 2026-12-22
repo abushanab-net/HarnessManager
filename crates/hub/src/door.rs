@@ -91,6 +91,8 @@ pub(super) async fn say(State(hub): St, headers: HeaderMap, Path((id, knock)): P
         let devices = hub.admit(&db, &rid, &record, &token).map_err(internal)?;
         drop(db);
         k.end = Some(json!({"state": "approved", "token": token, "devices": devices, "payload": payload}));
+        // a code lets one computer in: the next to try it is told so at once
+        d.closed = true;
         hub.emit("device", &rid);
     }
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -104,7 +106,7 @@ pub(super) async fn knock(State(hub): St, ConnectInfo(peer): ConnectInfo<SocketA
     hub.join_admit(&client(peer, &headers))?;
     if !safe_name(&b.device) || b.msg.len() > 256 { return Err(fail(StatusCode::BAD_REQUEST, "not a knock")); }
     let mut door = hub.door();
-    let d = door.as_mut().filter(|d| !d.closed && d.expires_at > now_ms()).ok_or_else(|| fail(StatusCode::GONE, "no computer is showing a code now; choose Invite a computer… on the other one"))?;
+    let d = door.as_mut().filter(|d| !d.closed && d.expires_at > now_ms()).ok_or_else(|| fail(StatusCode::GONE, "no computer is showing a code now; choose Add a computer… on the other one"))?;
     if d.knocks.len() >= KNOCKS { return Err(fail(StatusCode::TOO_MANY_REQUESTS, "too many computers tried this code; show a new one")); }
     let id = random_id()?;
     let said = json!({"knock": id, "expires_at": d.expires_at});

@@ -13,6 +13,7 @@ struct Computer { ctx: Ctx }
 impl Drop for Computer {
     fn drop(&mut self) {
         let _ = crate::secrets::delete(&crate::sync::peer::identity::target(&self.ctx.settings.device_id));
+        let _ = crate::secrets::delete(&vault::key_target(&self.ctx.settings.device_id));
         for t in keys_of(&self.ctx) { let _ = crate::secrets::delete(&t); }
     }
 }
@@ -69,6 +70,12 @@ fn an_approved_computer_reads_the_hub_at_once_and_a_rejected_one_gets_nothing() 
     approved(&a.ctx, &mut b, &url);
     assert_eq!(ring_key(&b.ctx).unwrap(), ring_key(&a.ctx).unwrap());
     assert!(ring_seeds(&b.ctx).contains(&own));
+    // the vault key came too, and key sync stays off until B's owner turns it on, with nothing to type or keep
+    assert_eq!(vault::status(&b.ctx)["kid"], vault::status(&a.ctx)["kid"]);
+    assert!(vault::has_key(&b.ctx) && !b.ctx.settings.sync_keys && !a.ctx.settings.sync_keys);
+    let (on, shown) = vault::turn_on(&b.ctx, None).unwrap();
+    assert!(on.settings.sync_keys && shown.is_none());
+    b.ctx = vault::turn_off(&on).unwrap();
     for x in [&a.ctx, &b.ctx, &a.ctx] { let st = journal::round(x).unwrap(); assert_eq!(st["error"], Value::Null, "{st}"); }
     assert_eq!((status(&a.ctx)["devices"].as_i64(), status(&b.ctx)["devices"].as_i64()), (Some(2), Some(2)));
     // C is rejected, by B: any computer on the hub can invite
