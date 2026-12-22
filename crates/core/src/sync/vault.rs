@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::registry::{Kind, Profile, Registry};
+use crate::registry::{Kind, McpServer, Profile, Registry};
 use crate::sync::hub;
 use crate::util::now_ms;
 use crate::{secrets, Ctx};
@@ -156,15 +156,28 @@ pub fn mcp_item(server: &str, kind: &str, key: &str) -> String { format!("mcp:{s
 
 /// The values of the MCP servers shared here, into the vault, as this computer has them. Run before each apply, so a
 /// change reaches the others at the next round. An empty value is never noted: a server brought here has its values
-/// empty until the vault fills them, and noting that would delete them everywhere.
-// shortcut: a value removed from a shared server is not removed on the other computers; add a deletion marker for a
-// key taken off the definition if that matters
+/// empty until the vault fills them, and noting that would delete them everywhere (`note_mcp_edit` notes a removal).
+/// Nor is a value whose item from another computer waits to be applied: the older one here would undo it everywhere.
 fn note_mcp(ctx: &Ctx) {
     if !ctx.settings.sync_keys { return; }
-    let Ok(reg) = ctx.registry() else { return };
+    let (Ok(reg), Ok(vault)) = (ctx.registry(), key(ctx).and_then(|k| load(ctx, &k))) else { return };
     for m in reg.mcp.iter().filter(|m| reg.item_shared("mcp", &m.name)) {
         for (kind, map) in [("env", &m.env), ("header", &m.headers)] {
-            for (k, v) in map.iter().filter(|(_, v)| !v.is_empty()) { note(ctx, &mcp_item(&m.name, kind, k), Some(v)); }
+            for (k, v) in map.iter().filter(|(_, v)| !v.is_empty()) {
+                let name = mcp_item(&m.name, kind, k);
+                if vault.items.get(&name).is_none_or(|it| is_applied(ctx, &name, it)) { note(ctx, &name, Some(v)); }
+            }
+        }
+    }
+}
+
+/// The owner's edit of a shared MCP server, at once: the values it set, and those it emptied or took off as removals.
+pub fn note_mcp_edit(ctx: &Ctx, old: &McpServer, new: &McpServer) {
+    for (kind, was, now) in [("env", &old.env, &new.env), ("header", &old.headers, &new.headers)] {
+        let set = |m: &BTreeMap<String, String>, k: &str| m.get(k).filter(|v| !v.is_empty()).cloned();
+        for k in was.keys().chain(now.keys().filter(|k| !was.contains_key(*k))) {
+            let v = set(now, k);
+            if set(was, k) != v { note(ctx, &mcp_item(&new.name, kind, k), v.as_deref()); }
         }
     }
 }
@@ -246,7 +259,7 @@ fn here(reg: &Registry, name: &str, deleted: bool) -> Here {
         if !matches!(kind, "env" | "header") { return Here::Skip; }
         // only into a server shared here too: one of this computer's own by that name keeps its own values
         let ours = reg.item_shared("mcp", server) && reg.mcp.iter().any(|m| m.name == server && (if kind == "env" { &m.env } else { &m.headers }).contains_key(key));
-        return if ours { Here::Apply(secrets::mcp_target(server, kind, key)) } else { Here::Wait };
+        return if ours { Here::Apply(secrets::mcp_target(server, kind, key)) } else if deleted { Here::Skip } else { Here::Wait };
     }
     if let Some(id) = name.strip_prefix("provider:") {
         return if deleted || reg.providers.iter().any(|p| p.id == id) { Here::Apply(secrets::provider_target(id)) } else { Here::Wait };
@@ -255,11 +268,11 @@ fn here(reg: &Registry, name: &str, deleted: bool) -> Here {
     Here::Skip
 }
 
-/// Items newer than what this computer applied, into its credential store: `(applied, waiting)`. A store that
-/// refuses one keeps it waiting with the reason (never the value), tried again next round.
-fn apply(ctx: &Ctx, s: &Snapshot) -> Result<(usize, usize)> {
+/// Items newer than what this computer applied, into its credential store: `(applied, waiting, the MCP items among the
+/// applied)`. A store that refuses one keeps it waiting with the reason (never the value), tried again next round.
+fn apply(ctx: &Ctx, s: &Snapshot) -> Result<(usize, usize, Vec<String>)> {
     let reg = ctx.registry()?;
-    let (mut done, mut waiting) = (0, 0);
+    let (mut done, mut waiting, mut mcp) = (0, 0, vec![]);
     for (name, it) in &s.items {
         if is_applied(ctx, name, it) { continue; }
         let target = match here(&reg, name, it.val.is_none()) {
@@ -273,11 +286,12 @@ fn apply(ctx: &Ctx, s: &Snapshot) -> Result<(usize, usize)> {
                 mark_applied(ctx, name, it)?;
                 ctx.db.with(|c| { c.execute("delete from kv where k = ?", [error_kv(name)])?; Ok(()) })?;
                 done += 1;
+                if name.starts_with("mcp:") { mcp.push(name.clone()); }
             }
             Err(e) => { waiting += 1; ctx.db.kv_set(&error_kv(name), &format!("{e:#}"))?; }
         }
     }
-    Ok((done, waiting))
+    Ok((done, waiting, mcp))
 }
 
 // ---------- the transports ----------
@@ -316,10 +330,16 @@ pub fn folder(ctx: &Ctx, root: &std::path::Path) {
 /// The end of a sync round: what the transports brought, into the credential store.
 pub fn round(ctx: &Ctx) {
     if !ctx.settings.sync_keys { return; }
+    // an edit of the list saves it and notes its values in two steps: never read between them
+    let _reg = ctx.lock_registry();
     note_mcp(ctx);
     let r = key(ctx).and_then(|key| { let _lock = crate::util::NamedLock::take("vault"); apply(ctx, &load(ctx, &key)?) });
     let last = match r {
-        Ok((done, waiting)) => {
+        Ok((done, waiting, mcp)) => {
+            // the tools keep these values in files of their own
+            if !mcp.is_empty() {
+                if let Err(e) = ctx.registry().and_then(|reg| crate::items::sync_cleared(ctx, &reg, |server, kind, k| mcp.contains(&mcp_item(server, kind, k)))) { crate::log::warn(&format!("key sync: the MCP values into the tools: {e:#}")); }
+            }
             if done > 0 { crate::log::info(&format!("key sync: {done} keys applied here")); }
             json!({"at": now_ms(), "applied": done, "waiting": waiting, "error": null})
         }
@@ -559,5 +579,71 @@ mod tests {
         assert_eq!(secrets::get_key(&secrets::key_target(&name)).as_deref(), Some("sk-there"), "the store holds what the vault says");
         assert_eq!(status(&ctx)["items"][0]["applied"], true);
         cleanup(&ctx, &[&name]);
+    }
+
+    /// A computer with one MCP server, shared, whose `TOKEN` is "old" in the store, the vault and Claude Code's file.
+    fn with_server(t: &std::path::Path) -> (Ctx, McpServer, String) {
+        let ctx = computer(t, "a");
+        let mut reg = ctx.registry().unwrap();
+        if !reg.profiles.iter().any(|p| p.harness == "claude" && p.main) {
+            reg.add_profile(Profile { name: "claude-main".into(), label: None, harness: "claude".into(), kind: Kind::Subscription, email: None, main: true, base_url: None, model: None,
+                route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 1 }).unwrap();
+        }
+        let mut m = McpServer { name: format!("gh-{}", crate::util::uuid4()), transport: "stdio".into(), command: Some("npx".into()), ..Default::default() };
+        m.env.insert("TOKEN".into(), "tok-old".into());
+        reg.mcp.push(m.clone());
+        crate::items::set_target(&mut reg, "mcp", &m.name, "claude", None, true).unwrap();
+        reg.library_shared.insert(format!("mcp:{}", m.name));
+        ctx.save_registry(&reg).unwrap();
+        crate::items::sync(&ctx, &reg).unwrap();
+        round(&ctx);
+        assert!(tool_file(&ctx).contains("tok-old"));
+        let item = mcp_item(&m.name, "env", "TOKEN");
+        assert_eq!(in_vault(&ctx, &item).val.as_deref(), Some("tok-old"));
+        (ctx, m, item)
+    }
+
+    fn tool_file(ctx: &Ctx) -> String { std::fs::read_to_string(ctx.home.join(".claude.json")).unwrap() }
+    fn in_vault(ctx: &Ctx, item: &str) -> Item { load(ctx, &key(ctx).unwrap()).unwrap().items[item].clone() }
+
+    #[test]
+    fn an_mcp_value_changed_or_removed_on_another_computer_is_changed_or_removed_here_and_in_the_tools() {
+        let t = tempfile::tempdir().unwrap();
+        let (ctx, m, item) = with_server(t.path());
+        let (k, target) = (key(&ctx).unwrap(), secrets::mcp_target(&m.name, "env", "TOKEN"));
+        let comes = |i: Item| { take(&ctx, "other", &seal(&k, "other", &snap(&[(&item, i)])).unwrap()).unwrap(); round(&ctx); round(&ctx); };
+        // the older value here is not noted over the newer one that came
+        comes(it(2, "other", Some("tok-new")));
+        assert_eq!((secrets::get_key(&target).as_deref(), in_vault(&ctx, &item)), (Some("tok-new"), it(2, "other", Some("tok-new"))));
+        assert!(tool_file(&ctx).contains("tok-new") && !tool_file(&ctx).contains("tok-old"));
+        comes(it(3, "other", None));
+        assert_eq!((secrets::get_key(&target), in_vault(&ctx, &item)), (None, it(3, "other", None)));
+        assert!(tool_file(&ctx).contains(&m.name) && !tool_file(&ctx).contains("tok-"), "{}", tool_file(&ctx));
+        // the removal of a value whose server is not here waits for nothing
+        let gone = mcp_item("not-here", "env", "TOKEN");
+        take(&ctx, "other", &seal(&k, "other", &snap(&[(&gone, it(1, "other", None))])).unwrap()).unwrap();
+        round(&ctx);
+        assert_eq!(status(&ctx)["waiting"], 0);
+        cleanup(&ctx, &[]);
+    }
+
+    #[test]
+    fn an_mcp_value_emptied_here_goes_to_the_other_computers_as_a_removal_and_leaves_the_tools() {
+        let t = tempfile::tempdir().unwrap();
+        let (ctx, mut m, item) = with_server(t.path());
+        m.env.insert("TOKEN".into(), String::new());
+        crate::service::mcp_save(&ctx, m.clone(), true, None).unwrap();
+        round(&ctx);
+        assert_eq!((in_vault(&ctx, &item).n, in_vault(&ctx, &item).val), (2, None));
+        assert!(tool_file(&ctx).contains(&m.name) && !tool_file(&ctx).contains("tok-old"), "{}", tool_file(&ctx));
+        // set again, then taken off the definition
+        m.env.insert("TOKEN".into(), "tok-again".into());
+        crate::service::mcp_save(&ctx, m.clone(), true, None).unwrap();
+        assert_eq!(in_vault(&ctx, &item).val.as_deref(), Some("tok-again"));
+        assert!(tool_file(&ctx).contains("tok-again"));
+        m.env.clear();
+        crate::service::mcp_save(&ctx, m, true, None).unwrap();
+        assert_eq!((in_vault(&ctx, &item).n, in_vault(&ctx, &item).val), (4, None));
+        cleanup(&ctx, &[]);
     }
 }

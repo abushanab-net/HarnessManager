@@ -1481,7 +1481,8 @@ pub fn mcp_save(ctx: &Ctx, mut server: McpServer, replace: bool, tools: Option<&
     let mut reg = ctx.registry()?;
     if !replace && reg.mcp.iter().any(|m| m.name == server.name) { bail!("a server named '{}' already exists", server.name); }
     if server.transport.is_empty() { server.transport = if server.url.is_some() { "http" } else { "stdio" }.into(); }
-    let name = server.name.clone();
+    let (name, new) = (server.name.clone(), server.clone());
+    let old = reg.mcp.iter().find(|m| m.name == name).cloned().unwrap_or_default();
     crate::items::add_mcp(&mut reg, server)?;
     if let Some(on) = tools {
         for h in harness::all().iter().filter(|h| h.caps().mcp) {
@@ -1489,7 +1490,9 @@ pub fn mcp_save(ctx: &Ctx, mut server: McpServer, replace: bool, tools: Option<&
         }
     }
     ctx.save_registry(&reg)?;
-    crate::items::sync(ctx, &reg)
+    if reg.item_shared("mcp", &name) { crate::sync::vault::note_mcp_edit(ctx, &old, &new); }
+    let had = |m: &std::collections::BTreeMap<String, String>, k: &str| m.get(k).is_some_and(|v| !v.is_empty());
+    crate::items::sync_cleared(ctx, &reg, |s, kind, k| s == name && had(if kind == "env" { &old.env } else { &old.headers }, k))
 }
 
 /// A tool's own skill folders (its main profile's) moved into the store and linked back, then every tool brought
