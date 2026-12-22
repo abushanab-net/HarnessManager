@@ -308,7 +308,7 @@ once its key is known, the signature, and applies them in order with a cursor pe
 
 | Kind | Carries |
 |---|---|
-| `usage` | One model response with its request id and the cost it was valued at; merged by id, so never counted twice |
+| `usage` | One model response with its request id and the cost it was valued at; merged by id, so never counted twice; a row this computer recorded itself is never replaced |
 | `session` | A session's index row, keyed `<tool>/<account>/<id>`; a session this computer holds as its own is never taken over |
 | `quota` | One limit reading |
 | `tag` | The tags of a session or a project |

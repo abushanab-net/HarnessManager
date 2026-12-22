@@ -261,6 +261,9 @@ fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::
     match e.op.as_str() {
         "usage" => {
             let r: UsageRow = serde_json::from_value(e.data.clone()).context("usage entry")?;
+            // a response this computer spent is its own row, however another one counts it (it may hold a copy of the
+            // session); between two other computers the fuller copy counts
+            if tx.prepare_cached("select 1 from usage where request_id = ? and device = ?")?.exists([r.request_id.as_str(), here])? { return Ok(true); }
             upsert_usage(tx, &r, device, e.data["cost_usd"].as_f64(), e.data["price_rev"].as_str())?;
         }
         "session" => {
@@ -1718,6 +1721,22 @@ mod tests {
         assert_eq!(keys_of(&ctx, "transcripts"), Vec::<String>::new());
         merge_from(&ctx, "peer-9", &[tr("transcripts/claude/work/s1.jsonl.zst")]);
         assert_eq!(keys_of(&ctx, "transcripts"), ["claude/work/s1"]);
+    }
+
+    #[test]
+    fn another_computers_entry_never_changes_what_this_computer_spent() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        ctx.db.insert_usage(&[row("claude:mine", 1_000)], &Prices::new()).unwrap();
+        ctx.db.with(|c| Ok(c.execute("update usage set cost_usd = 0.5", [])?)).unwrap();
+        let theirs = |id: &str, output: i64| { let mut v = serde_json::to_value(UsageRow { output, profile: "other".into(), ..row(id, 1_000) }).unwrap(); v["cost_usd"] = json!(99.0); v };
+        assert_eq!(merge_from(&ctx, "peer-1", &[entry(1, "usage", "claude:mine", theirs("claude:mine", 9_999)), entry(2, "usage", "claude:theirs", theirs("claude:theirs", 5))]), 2);
+        let read = |id: &str| ctx.db.with(|c| Ok(c.query_row("select device, profile, output, cost_usd from usage where request_id = ?", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, f64>(3)?)))?)).unwrap();
+        assert_eq!(read("claude:mine"), (ctx.db.device.clone(), "work".into(), 10, 0.5));
+        assert_eq!(read("claude:theirs"), ("peer-1".into(), "other".into(), 5, 99.0));
+        // two other computers that hold the same response: the fuller copy counts, whichever came first
+        merge_from(&ctx, "peer-2", &[entry(1, "usage", "claude:theirs", theirs("claude:theirs", 7))]);
+        assert_eq!((read("claude:theirs").0.as_str(), read("claude:theirs").2), ("peer-2", 7));
     }
 
     #[test]
