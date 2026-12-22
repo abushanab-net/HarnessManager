@@ -107,13 +107,18 @@ mod imp {
     pub fn delete(target: &str) -> Result<()> {
         let _lock = crate::util::NamedLock::take("credentials");
         let t = wide(target);
-        if unsafe { CredDeleteW(t.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
-            let e = unsafe { GetLastError() };
-            if e != ERROR_NOT_FOUND {
-                bail!("could not delete credential {target} (error {e})");
+        // as in write: a deletion can be lost too, so it counts once the credential no longer reads back
+        for _ in 0..5 {
+            if unsafe { CredDeleteW(t.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
+                let e = unsafe { GetLastError() };
+                if e != ERROR_NOT_FOUND {
+                    bail!("could not delete credential {target} (error {e})");
+                }
             }
+            if read(target).is_none() { return Ok(()); }
+            std::thread::sleep(std::time::Duration::from_millis(40));
         }
-        Ok(())
+        bail!("could not delete credential {target}: it still reads back")
     }
 }
 
@@ -364,6 +369,18 @@ mod tests {
     use super::*;
 
     fn own_prefix() { std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id())); }
+
+    /// Many threads at once, as the test suite and several Harness Manager processes are: a deleted credential is gone.
+    #[cfg(windows)]
+    #[test]
+    fn a_deleted_credential_stays_deleted_while_others_write() {
+        own_prefix();
+        let left: usize = std::thread::scope(|s| (0..8).map(|n| s.spawn(move || {
+            let t = format!("{}:gone-{n}-{}", prefix(), crate::util::uuid4());
+            (0..15).filter(|_| { write(&t, "hrm", b"x").unwrap(); delete(&t).unwrap(); let back = read(&t).is_some(); if back { let _ = delete(&t); } back }).count()
+        })).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).sum());
+        assert_eq!(left, 0, "deleted, and still read back");
+    }
 
     #[test]
     fn the_private_file_keeps_each_credential_and_goes_with_its_last_one() {
