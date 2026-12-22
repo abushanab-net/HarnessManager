@@ -192,8 +192,11 @@ async fn bad_auth_is_limited_across_wakes_and_deletes() {
     for _ in 0..AUTH_FAILURES_PER_MINUTE {
         assert_eq!(status(s.http.delete(format!("{}{path}", s.url))).await, StatusCode::UNAUTHORIZED);
     }
-    assert_eq!(status(s.wake(&r, "wake", now_ms())).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(status(s.wake(&r, "bad", now_ms() - WINDOW_MS)).await, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(s.sends.load(Ordering::SeqCst), 0);
+    // others' failures hold up no one who signs rightly
+    assert_eq!(status(s.wake(&r, "wake", now_ms())).await, StatusCode::NO_CONTENT);
+    assert_eq!(status(s.signed(&r, Method::DELETE, &path, now_ms(), "")).await, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
