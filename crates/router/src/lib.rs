@@ -89,8 +89,17 @@ impl AppState {
     }
 }
 
+/// Redirects within the provider's own host only (a path, or http to https): the key goes along with each, and no other
+/// host may have it.
+fn same_host() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|a| {
+        let same = a.previous().last().is_some_and(|from| from.host_str() == a.url().host_str() && (from.scheme() == a.url().scheme() || a.url().scheme() == "https"));
+        if same && a.previous().len() <= 5 { a.follow() } else { a.stop() }
+    })
+}
+
 pub fn router(ctx: Arc<Ctx>) -> Router {
-    let state = Arc::new(AppState { ctx, client: reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(300)).build().unwrap(), breakers: Mutex::new(HashMap::new()) });
+    let state = Arc::new(AppState { ctx, client: reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(300)).redirect(same_host()).build().unwrap(), breakers: Mutex::new(HashMap::new()) });
     Router::new()
         .route("/health", get(health))
         .route("/r/{route}/{profile}/v1/messages", post(messages))
@@ -322,7 +331,8 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
             if failover { st.report(&p.id, false); }
             tried.push(p.id.clone());
             last_error = format!("{} answered {code}: {}", p.id, hrm_core::util::truncate(&text, 200));
-            refused = Some(upstream_err(status, retry_after.as_ref(), last_error.clone()));
+            // a redirect not followed is the provider's fault, not something the tool can act on
+            refused = Some(upstream_err(if status.is_redirection() { StatusCode::BAD_GATEWAY } else { status }, retry_after.as_ref(), last_error.clone()));
             if failover { continue } else { break }
         }
         if stream {
