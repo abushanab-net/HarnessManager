@@ -186,6 +186,15 @@ impl Ctx {
         Ok(Ctx { data: data.to_path_buf(), home: home.to_path_buf(), settings, db })
     }
 
+    /// An empty folder for a tool that is run only to report (its limits, a renewed login). A tool takes its working
+    /// folder for its project and loads that project's settings: the system's temp folder, where every user of a
+    /// Linux computer can put some, is no place for it.
+    pub fn quiet_dir(&self) -> Result<PathBuf> {
+        let d = self.data.join("tool-reports");
+        crate::util::private_dir(&d)?;
+        Ok(d)
+    }
+
     pub fn registry_path(&self) -> PathBuf {
         if self.settings.registry_path.is_empty() { self.data.join("profiles.json") } else { PathBuf::from(&self.settings.registry_path) }
     }
