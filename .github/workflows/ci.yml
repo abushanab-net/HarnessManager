@@ -94,4 +94,5 @@ jobs:
       - run: command -v cc || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config; }
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with: { toolchain: stable }
+      - run: sh deploy/edge/hrm-update.test.sh
       - run: cargo test -p hrm-core -p hrm-hub --no-fail-fast

@@ -5,3 +5,4 @@ crates/core/tests/fixtures/** text eol=lf
 graphify-out/graph.json merge=graphify
 # runs on the Linux edge server, where sh fails on CRLF line endings
 deploy/edge/*.sh text eol=lf
+deploy/edge/hrm-update.* text eol=lf
