@@ -119,6 +119,11 @@ impl<P: Provider> Relay<P> {
     ) -> HttpResult<(u64, [u8; 32])> {
         let key = self.secret(handle);
         let now = now_ms();
+        // A right signature is let through whatever others sent: it cannot be guessed, so only failures are limited.
+        let refused = match self.check_signature(headers, method, path, &key, body, now) {
+            Ok(signed) => return Ok(signed),
+            Err(status) => status,
+        };
         let mut failures = self.failures.lock().map_err(internal)?;
         let bucket = &mut failures[key[0] as usize];
         if now.saturating_sub(bucket.0) >= WINDOW_MS {
@@ -127,11 +132,8 @@ impl<P: Provider> Relay<P> {
         if bucket.1 >= AUTH_FAILURES_PER_MINUTE {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
-        let result = self.check_signature(headers, method, path, &key, body, now);
-        if result.is_err() {
-            bucket.1 += 1;
-        }
-        result
+        bucket.1 += 1;
+        Err(refused)
     }
 
     fn check_signature(
