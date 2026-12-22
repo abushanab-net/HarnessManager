@@ -127,6 +127,47 @@ fn the_host_stores_the_joiners_address_from_the_sealed_payload() {
     assert_eq!(stored, "sealed.example:1");
 }
 
+/// Exchanges begun before the third wrong code are over with it, the right guess among them, while the port still
+/// answers its last requests.
+#[test]
+fn after_three_wrong_codes_an_exchange_begun_earlier_is_refused() {
+    use base64::Engine;
+    use spake2::{Ed25519Group, Identity, Password, Spake2};
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    let v = a.rt.pair_start(&a.ctx, Some("127.0.0.1")).unwrap();
+    let (base, b64) = (format!("http://127.0.0.1:{}/pair", v["port"]), base64::engine::general_purpose::STANDARD);
+    let code = v["code"].as_str().unwrap().to_string();
+    let wrong = format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000);
+    let begin = |id: &str, code: &str| {
+        let http = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let (st, msg) = Spake2::<Ed25519Group>::start_a(&Password::new(code.as_bytes()), &Identity::new(id.as_bytes()), &Identity::new(a.ctx.settings.device_id.as_bytes()));
+        let r: Value = http.post(format!("{base}/start")).json(&json!({"id": id, "msg": b64.encode(msg)})).send().unwrap().json().unwrap();
+        (id.to_string(), st.finish(&b64.decode(r["msg"].as_str().unwrap()).unwrap()).unwrap())
+    };
+    let me = b.ctx.settings.device_id.clone();
+    let mine = super::pairing::payload(&b.ctx).unwrap();
+    let guesses: Vec<_> = (0..3).map(|i| begin(&format!("g-{i}"), &wrong)).collect();
+    // the right guess is on its way when the third wrong one lands: its request is open, its body held back
+    use std::io::{Read, Write};
+    let (_, key) = begin(&me, &code);
+    let body = json!({"id": me, "payload": super::pairing::seal(&key, &mine).unwrap()}).to_string();
+    let mut held = std::net::TcpStream::connect(format!("127.0.0.1:{}", v["port"])).unwrap();
+    held.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    write!(held, "POST /pair/finish HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), &body[..10]).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    for (id, key) in &guesses {
+        let r = reqwest::blocking::Client::builder().no_proxy().build().unwrap().post(format!("{base}/finish"))
+            .json(&json!({"id": id, "payload": super::pairing::seal(key, &json!({"id": "x"})).unwrap()})).send().unwrap();
+        assert_eq!(r.status(), 403);
+    }
+    held.write_all(&body.as_bytes()[10..]).unwrap();
+    let mut said = String::new();
+    held.read_to_string(&mut said).unwrap();
+    assert!(said.starts_with("HTTP/1.1 410"), "{said}");
+    assert_eq!(count(&a.ctx, "select count(*) from peers"), 0);
+}
+
 #[test]
 fn a_wrong_code_fails_and_stores_nothing() {
     let t = tempfile::tempdir().unwrap();
