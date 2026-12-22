@@ -172,7 +172,9 @@ you are on. The **?** button replays the page's tour.
 - **Apps:** every copy of each tool on this computer and how it was installed (the vendor's installer, npm,
   winget, Homebrew, Scoop or Chocolatey), its version and the newest one from its vendor, and install, update
   or remove a duplicate copy in a terminal you can watch.
-- **API keys and a local router:** API-key accounts keep their key in the system credential store (see the
+- **API keys and a local router:** Add account takes a saved key, a new one or the address of your own server
+  (no key needed), reads its models, tests it, and can name backups. Keys saved this way are connections, listed
+  in Library › Connections with the accounts that use them. API-key accounts keep their key in the system credential store (see the
   FAQ), and only the launched process receives it. A local router on 127.0.0.1 sends routed accounts to
   providers, moves to the next one when a provider fails, and converts between the Anthropic Messages and
   OpenAI Chat Completions formats. Subscription logins never pass through it. DeepSeek is a built-in preset
@@ -307,7 +309,7 @@ shows each one's options.
 Accounts
   hrm list [--refresh]                       accounts with plan, limits, tokens and open consoles
   hrm show <account>                         one account in detail
-  hrm add <name> [--harness codex] [--email alex@example.com] [--api-key | --route <id>] [--no-login]
+  hrm add <name> [--harness codex] [--email alex@example.com] [--api-key | --connection <id> | --route <id>] [--no-login]
           [--base-url <url>] [--model <id>] [--intro <text>]   an API-key account's own endpoint (below)
   hrm login <account>                        sign an account in
   hrm remove <account> [--delete-home]       remove it, and with --delete-home its folder
@@ -350,7 +352,7 @@ Shared setup
   hrm prompts list|add|enable|show
 
 Router
-  hrm provider list|add|remove               endpoints and their keys
+  hrm provider list|add|test|remove          connections: endpoints and their keys (--no-key for your own server)
   hrm route list|add|remove                  failover or aggregate routes
   hrm router serve|status|stop|log|models    the local router
 

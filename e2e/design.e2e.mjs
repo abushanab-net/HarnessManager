@@ -16,7 +16,7 @@
  *  Library, which has ONE head for its five tabs) what the h1 says instead of the tab's name. */
 export const PAGES = [
   ['#home', 'Today'], ['#sessions', 'Sessions'], ['#sessions?list=projects', 'Projects', 'Projects'], ['#projects', 'Projects'], ['#accounts', 'Accounts'], ['#usage', 'Usage'], ['#computers', 'Computers'],
-  ['#library?tab=mcp', 'MCP servers', null, 'Library'], ['#library?tab=skills', 'Skills', null, 'Library'], ['#library?tab=prompts', 'System prompts', null, 'Library'], ['#library?tab=routes', 'API keys & routing', null, 'Library'], ['#library?tab=apps', 'Apps', null, 'Library'],
+  ['#library?tab=mcp', 'MCP servers', null, 'Library'], ['#library?tab=skills', 'Skills', null, 'Library'], ['#library?tab=prompts', 'System prompts', null, 'Library'], ['#library?tab=routes', 'Connections', null, 'Library'], ['#library?tab=apps', 'Apps', null, 'Library'],
   ['#cli', 'CLI reference'], ['#settings', 'Settings'],
   ['#account?name=claude-main', 'Accounts', 'claude-main'], ['#session?profile=claude-main&id=s-main-1', 'Sessions', 'Longhorn backup target for staging'],
 ];
@@ -172,13 +172,12 @@ export async function designTests({ test, exec, nav, $, click, waitFor, assert, 
     assert.deepEqual(d.panel, ['22px', 'rgb(240, 241, 247)'], 'panels: radius 22, the panel tone');
     // Add account is a dialog over the list
     await click('[data-testid=add-account]');
-    const dlg = await exec("const m = document.querySelector('.modal-card'), s = getComputedStyle(m); return { radius: s.borderTopLeftRadius, width: m.getBoundingClientRect().width, bg: s.backgroundColor, kind: getComputedStyle(document.querySelector('.kind-pick-card.active')).backgroundColor, tool: getComputedStyle(document.querySelector('.tool-pick-card.active')).backgroundColor, name: getComputedStyle(document.querySelector('.tool-pick-card.active :is(b, .tool-pick-name)')).color, field: getComputedStyle(document.querySelector('.modal-card .form-field input')).height };");
+    await click('[data-testid=add-tool-codex]');
+    const dlg = await exec("const m = document.querySelector('.modal-card'), s = getComputedStyle(m); return { radius: s.borderTopLeftRadius, width: m.getBoundingClientRect().width, bg: s.backgroundColor, how: getComputedStyle(document.querySelector('.aa-how.on')).backgroundColor, field: getComputedStyle(document.querySelector('.modal-card .form-field input')).height };");
     assert.equal(dlg.radius, '22px', 'a dialog: radius 22');
     assert.equal(dlg.width, 640, 'the dialog is 640 wide');
     assert.equal(dlg.bg, 'rgb(240, 241, 247)', 'a panel over the scrim');
-    assert.equal(dlg.kind, 'rgb(219, 220, 231)', 'the chosen kind pressed into a well');
-    assert.equal(dlg.tool, 'rgb(219, 220, 231)', 'the chosen tool pressed into a well');
-    assert.equal(dlg.name, 'rgb(58, 44, 163)', 'and its name in the accent ink');
+    assert.equal(dlg.how, 'rgb(238, 235, 251)', 'the chosen way in, on the accent tint');
     assert.equal(dlg.field, '36px', 'a field of a dialog: 36 px');
     await exec("document.querySelector('[data-act=dialog-close]').click()");
     // an account's page: the readout tiles, the tabs, the avatar

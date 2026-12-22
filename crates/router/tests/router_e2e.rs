@@ -114,7 +114,7 @@ async fn setup() -> Setup {
     tokio::spawn(async move { axum::serve(ml, mock).await.unwrap() });
 
     let mut reg = ctx.registry().unwrap();
-    let prov = |id: &str, path: &str, format: &str, models: &[&str]| Provider { id: id.into(), name: id.into(), base_url: format!("{up}/{path}"), format: format.into(), models: models.iter().map(|s| s.to_string()).collect() };
+    let prov = |id: &str, path: &str, format: &str, models: &[&str]| Provider { id: id.into(), name: id.into(), base_url: format!("{up}/{path}"), format: format.into(), models: models.iter().map(|s| s.to_string()).collect(), no_key: false };
     reg.providers = vec![
         prov("p-fail", "fail", "anthropic", &[]),
         prov("p-bad", "bad", "anthropic", &[]),
@@ -123,16 +123,21 @@ async fn setup() -> Setup {
         prov("p-limited", "limited", "anthropic", &[]),
         prov("p-denied", "denied", "anthropic", &[]),
         prov("p-oaierr", "oaierr", "openai", &[]),
+        // a server of the user's own that takes no key, and one whose key is not on this computer
+        Provider { no_key: true, ..prov("p-open", "own", "anthropic", &[]) },
+        prov("p-keyless", "own", "anthropic", &[]),
     ];
     reg.routes = vec![
-        Route { id: "fo".into(), mode: "failover".into(), providers: vec!["p-fail".into(), "p-anth".into()], default_provider: None },
-        Route { id: "bad".into(), mode: "failover".into(), providers: vec!["p-bad".into(), "p-anth".into()], default_provider: None },
-        Route { id: "oai".into(), mode: "failover".into(), providers: vec!["p-oai".into()], default_provider: None },
-        Route { id: "agg".into(), mode: "aggregate".into(), providers: vec!["p-anth".into(), "p-oai".into()], default_provider: Some("p-anth".into()) },
-        Route { id: "limited".into(), mode: "failover".into(), providers: vec!["p-fail".into(), "p-limited".into()], default_provider: None },
-        Route { id: "denied".into(), mode: "aggregate".into(), providers: vec!["p-denied".into()], default_provider: None },
-        Route { id: "oaierr".into(), mode: "failover".into(), providers: vec!["p-oaierr".into(), "p-anth".into()], default_provider: None },
-        Route { id: "oaierr1".into(), mode: "failover".into(), providers: vec!["p-oaierr".into()], default_provider: None },
+        Route { id: "fo".into(), mode: "failover".into(), providers: vec!["p-fail".into(), "p-anth".into()], default_provider: None, auto: false },
+        Route { id: "bad".into(), mode: "failover".into(), providers: vec!["p-bad".into(), "p-anth".into()], default_provider: None, auto: false },
+        Route { id: "oai".into(), mode: "failover".into(), providers: vec!["p-oai".into()], default_provider: None, auto: false },
+        Route { id: "agg".into(), mode: "aggregate".into(), providers: vec!["p-anth".into(), "p-oai".into()], default_provider: Some("p-anth".into()), auto: false },
+        Route { id: "limited".into(), mode: "failover".into(), providers: vec!["p-fail".into(), "p-limited".into()], default_provider: None, auto: false },
+        Route { id: "denied".into(), mode: "aggregate".into(), providers: vec!["p-denied".into()], default_provider: None, auto: false },
+        Route { id: "oaierr".into(), mode: "failover".into(), providers: vec!["p-oaierr".into(), "p-anth".into()], default_provider: None, auto: false },
+        Route { id: "open".into(), mode: "failover".into(), providers: vec!["p-open".into()], default_provider: None, auto: false },
+        Route { id: "keyless".into(), mode: "failover".into(), providers: vec!["p-keyless".into()], default_provider: None, auto: false },
+        Route { id: "oaierr1".into(), mode: "failover".into(), providers: vec!["p-oaierr".into()], default_provider: None, auto: false },
     ];
     ctx.save_registry(&reg).unwrap();
     hrm_core::secrets::set_key(&hrm_core::secrets::provider_target("p-anth"), "key-anth").unwrap();
@@ -194,6 +199,12 @@ async fn router_end_to_end() {
     assert_eq!(v["type"], "message");
     assert_eq!(v["content"][0]["text"], "from openai gpt-6");
     assert_eq!(v["usage"]["output_tokens"], 4);
+
+    // a server that takes no key is asked without one; a key that is only missing here is said to be missing
+    let v: Value = post_msg(&s, "open", &body("claude-sonnet-5-5", false), Some(&s.token)).await.json().await.unwrap();
+    assert_eq!((v["auth"].as_str(), v["x_api_key"].as_str()), (Some(""), Some("")), "{v}");
+    let said = post_msg(&s, "keyless", &body("claude-sonnet-5-5", false), Some(&s.token)).await.text().await.unwrap();
+    assert!(said.contains("no key for p-keyless is saved on this computer"), "{said}");
 
     // 6. streaming conversion produces Anthropic events
     let text = post_msg(&s, "oai", &body("claude-sonnet-5-5", true), Some(&s.token)).await.text().await.unwrap();
@@ -349,8 +360,8 @@ async fn streams_survive_split_chunks_and_report_a_dropped_provider() {
     let raw = raw_provider().await;
     let mut reg = s.ctx.registry().unwrap();
     for (id, path, format) in [("p-split", "split", "openai"), ("p-drop", "drop", "openai"), ("p-usage", "usage", "anthropic")] {
-        reg.providers.push(Provider { id: id.into(), name: id.into(), base_url: format!("{raw}/{path}"), format: format.into(), models: vec![] });
-        reg.routes.push(Route { id: path.into(), mode: "failover".into(), providers: vec![id.into()], default_provider: None });
+        reg.providers.push(Provider { id: id.into(), name: id.into(), base_url: format!("{raw}/{path}"), format: format.into(), models: vec![], no_key: false });
+        reg.routes.push(Route { id: path.into(), mode: "failover".into(), providers: vec![id.into()], default_provider: None, auto: false });
         hrm_core::secrets::set_key(&hrm_core::secrets::provider_target(id), "k").unwrap();
     }
     s.ctx.save_registry(&reg).unwrap();
@@ -384,8 +395,8 @@ async fn a_streamed_answer_counts_its_cached_tokens_toward_the_days_spend() {
     s.ctx.db.kv_set("pricing:catalog", &json!({"anthropic": {"models": {"claude-sonnet-5-5": {"cost": {"input": 1_000_000.0, "output": 1_000_000.0}}}}}).to_string()).unwrap();
     s.ctx.db.kv_set("pricing:at", &hrm_core::util::now_ms().to_string()).unwrap();
     let mut reg = s.ctx.registry().unwrap();
-    reg.providers.push(Provider { id: "p-cached".into(), name: "p-cached".into(), base_url: format!("{raw}/cached"), format: "anthropic".into(), models: vec![] });
-    reg.routes.push(Route { id: "cached".into(), mode: "failover".into(), providers: vec!["p-cached".into()], default_provider: None });
+    reg.providers.push(Provider { id: "p-cached".into(), name: "p-cached".into(), base_url: format!("{raw}/cached"), format: "anthropic".into(), models: vec![], no_key: false });
+    reg.routes.push(Route { id: "cached".into(), mode: "failover".into(), providers: vec!["p-cached".into()], default_provider: None, auto: false });
     hrm_core::secrets::set_key(&hrm_core::secrets::provider_target("p-cached"), "k").unwrap();
     s.ctx.save_registry(&reg).unwrap();
     post_msg(&s, "cached", &body("claude-sonnet-5-5", true), Some(&s.token)).await.text().await.unwrap();

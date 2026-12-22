@@ -222,18 +222,30 @@ pub fn routing(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
 pub fn provider_add(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let (id, format, base_url) = (s(a, "id")?, s(a, "format")?, s(a, "base_url")?);
     let models: Vec<String> = a["models"].as_str().unwrap_or("").split(',').map(String::from).collect();
-    service::provider_add(ctx, Provider { name: opt(a, "name").unwrap_or_else(|| id.clone()), id, base_url, format, models }, a["key"].as_str())?;
+    service::provider_add(ctx, Provider { name: opt(a, "name").unwrap_or_else(|| id.clone()), id, base_url, format, models, no_key: a["no_key"] == true }, a["key"].as_str())?;
     Ok(json!(true))
 }
 
 /// Try a provider before it is saved (its fields and the key typed), or a saved one by its id alone.
 pub fn provider_test(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let id = s(a, "id")?;
-    let p = match opt(a, "base_url") {
-        Some(base_url) => Provider { name: id.clone(), id, base_url, format: s(a, "format")?, models: a["models"].as_str().unwrap_or("").split(',').map(String::from).collect() },
+    let mut p = match opt(a, "base_url") {
+        Some(base_url) => Provider { name: id.clone(), id, base_url, format: s(a, "format")?, models: a["models"].as_str().unwrap_or("").split(',').map(String::from).collect(), no_key: a["no_key"] == true },
         None => ctx.registry()?.providers.into_iter().find(|p| p.id == id).context("no such provider")?,
     };
-    Ok(json!(service::provider_test(&p, a["key"].as_str())?))
+    // a saved one is tried with the model the new account will ask for
+    if let Some(m) = opt(a, "model") { p.models = vec![m]; }
+    Ok(json!(service::provider_test_for(&p, a["key"].as_str(), a["harness"].as_str().unwrap_or(""))?))
+}
+
+/// The models an address serves, with the key typed, or those of a saved provider by its id. Without a `format` it is found out.
+pub fn provider_models(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    if let Some(id) = opt(a, "id") {
+        let p = ctx.registry()?.providers.into_iter().find(|p| p.id == id).context("no such provider")?;
+        let key = service::provider_key(&p).with_context(|| format!("no key for {} is saved on this computer", p.name))?;
+        return Ok(json!(service::provider_models(&p.base_url, &p.format, &key)?));
+    }
+    Ok(json!(service::provider_models(&s(a, "base_url")?, a["format"].as_str().unwrap_or(""), a["key"].as_str().unwrap_or("").trim())?))
 }
 
 pub fn provider_remove(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { service::provider_remove(ctx, &s(a, "id")?)?; Ok(json!(true)) }
@@ -241,7 +253,7 @@ pub fn provider_remove(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { se
 pub fn route_add(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let (id, mode) = (s(a, "id")?, s(a, "mode")?);
     let providers: Vec<String> = a["providers"].as_array().map(|x| x.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-    service::route_add(ctx, Route { id, mode, providers, default_provider: opt(a, "default") })?;
+    service::route_add(ctx, Route { id, mode, providers, default_provider: opt(a, "default"), auto: false })?;
     Ok(json!(true))
 }
 
