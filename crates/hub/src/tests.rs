@@ -692,6 +692,29 @@ async fn a_short_admin_token_is_not_guessed_at_without_limit() {
     }
 }
 
+/// F40: a computer's transcripts have a quota by what they take on the hub: past it the oldest go, the newest stays.
+/// A hub from before the quota counts the ones it holds.
+#[tokio::test]
+async fn transcripts_have_a_quota_and_those_of_an_older_hub_count() {
+    let hub = start(1).await;
+    let (a, _b) = joined(&hub).await;
+    let put = |hub: &Hub, key: &str| a.req(reqwest::Method::PUT, hub, &format!("/v1/transcripts/aaaa/{key}")).header("X-Sha256", "s").header("X-Bytes", "1").body(vec![7u8; 5000]).send();
+    for key in ["one", "two"] { assert_eq!(put(&hub, key).await.unwrap().status(), StatusCode::NO_CONTENT); }
+    hub._handle.shutdown();
+    let db = rusqlite::Connection::open(hub._dir.path().join("hub.db")).unwrap();
+    db.execute_batch("alter table transcripts drop column stored").unwrap();
+    let cfg = Config { data_dir: hub._dir.path().to_path_buf(), admin_token: ADMIN.into(), bind: "127.0.0.1:0".parse().unwrap(), max_blob_mb: 4, retain_mb: 1 };
+    let (addr, handle) = super::serve(cfg).await.unwrap();
+    let hub = Hub { url: format!("http://{addr}"), _dir: hub._dir, _handle: handle };
+    let stored = |db: &rusqlite::Connection| -> Vec<(String, i64)> { db.prepare("select key, stored from transcripts order by key").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
+    assert_eq!(stored(&db), [("one".into(), 5000), ("two".into(), 5000)], "read from the files");
+    // the first takes the whole quota
+    db.execute("update transcripts set stored = ?, at = 1 where key = 'one'", [(super::TRANSCRIPTS_MIN_MB * super::MB) as i64]).unwrap();
+    assert_eq!(put(&hub, "three").await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(stored(&db), [("three".into(), 5000), ("two".into(), 5000)]);
+    assert_eq!(std::fs::read_dir(hub._dir.path().join("blobs/aaaa/transcripts")).unwrap().count(), 2, "its file went too");
+}
+
 /// F41: a chunk's or a transcript's bytes are written before the database is locked, so others are answered
 /// meanwhile; a computer deleted in that time leaves neither a row nor a file.
 #[tokio::test]

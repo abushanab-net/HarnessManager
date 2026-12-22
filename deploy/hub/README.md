@@ -27,7 +27,7 @@ records (names, ids, public keys, project roots), sizes and times.
 - `hrm-hub`: plain HTTP on 8787 inside the network, SQLite at `/data/hub.db`, blobs under `/data/blobs/<id>/`.
   Environment: `HUB_ADMIN_TOKEN` (needed), `HUB_DATA` (`/data`), `HUB_BIND` (`0.0.0.0:8787`),
   `HUB_MAX_BLOB_MB` (64: a bigger chunk or transcript is refused; the app itself carries no transcript over 20 MB, so raising this does not let bigger transcripts through), `HUB_RETAIN_MB` (2048 per computer:
-  the oldest chunks beyond it are dropped, never the newest).
+  the oldest chunks beyond it are dropped, never the newest; its transcripts get as much again, at least 256 MB).
 - `caddy`: TLS on 443 for `HUB_DOMAIN`, proxied to `hrm-hub:8787`.
 
 Tokens are per computer, minted at join and stored hashed; the admin token only joins and forgets
