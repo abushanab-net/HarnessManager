@@ -16,6 +16,8 @@ How it is kept:
 
 ## Unreleased
 
+## 1.28.0 - 2026-12-22
+
 ### Changes
 
 - Merging a project into another holds on all your computers, and covers the sessions of every one of them.
