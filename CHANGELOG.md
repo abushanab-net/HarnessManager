@@ -16,6 +16,13 @@ How it is kept:
 
 ## Unreleased
 
+### Changes
+
+- Adding a computer to your hub takes one code and one approval: the computer that shows the code tells you who wants to join, both show the same three words, and Approve or Reject decides. The recovery key goes over by itself. The hub and both computers need this version.
+- The first computer has its own window, Set up your hub, with the hub's setup key; joining with a code no longer shows it.
+- Start the hub over… empties your hub and makes a new recovery key, so you can add every computer again. Archive copies sealed with an earlier key still open.
+- A computer that your hub no longer knows says so, and offers Join with a code….
+
 ### Fixes
 
 - What the hub holds about a computer (what it is running, the accounts it offers, its messages) is taken only when it was sealed for that computer. Every computer on the hub needs 1.28.0 or later.

@@ -368,7 +368,9 @@ Chunks, presence and transcripts are sealed with the ring key (each bound to its
 1.28; one sealed without is read only as a chunk or a transcript, which its signature or the journal's hash checks), a 32-byte secret shared by the owner's computers
 (carried in the pairing payload, or typed as the recovery key), so the hub stores what it cannot read; the
 signed device records are plain. Each request carries a bearer token: the admin token for the first join, a
-per-computer token minted at join and stored hashed after that; it is checked before a request's body is read. While the app runs, `hub::watch` keeps the
+per-computer token minted at join and stored hashed after that. Every other computer comes in by the door
+(`sync/door.rs`, `crates/hub/src/door.rs`): SPAKE2 with a six-digit code only the two computers know, relayed by the
+hub, then the owner's approval, which carries the ring key sealed and tells the hub whose record to admit. The token is checked before a request's body is read. While the app runs, `hub::watch` keeps the
 hub's events socket open and runs a round on each change, with a round every 30 s as the fallback. The service
 keeps SQLite at `<data>/hub.db` and the bytes under `<data>/blobs/` (`crates/hub/src/lib.rs`); its settings come
 from `HUB_ADMIN_TOKEN`, `HUB_DATA`, `HUB_BIND`, `HUB_MAX_BLOB_MB` and `HUB_RETAIN_MB` (`main.rs`).

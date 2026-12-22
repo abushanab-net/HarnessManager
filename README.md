@@ -242,13 +242,16 @@ you are on. The **?** button replays the page's tour.
   **A hub you host:** the other choice beside the folder: a small service on a VPS behind Caddy, in Docker
   (`deploy/hub/`), that every computer pushes its journal to and pulls the others' from, with presence,
   transcripts and the addresses the direct connection meets at, from any network and without a VPN. The first
-  computer joins with the hub's admin token (Computers › A hub you host › Join with a code…) and makes the
+  computer sets it up with the hub's admin token, its setup key (Computers › A hub you host › Join with a code… ›
+  This is my first computer…), and makes the
   **ring key** that seals everything before it leaves: chunks, presence and transcripts reach the hub as
   ciphertext the hub cannot open, and only the signed device records (names, ids, keys, project roots) are
   plain. The key is shown once as the **recovery key**, 8 groups of 4 letters and digits for your password
-  manager; the hub's ⋯ menu shows it again. Every other computer joins with a one-time six-digit code from
-  Invite a computer… on a computer already there, and reads the hub either because it was paired directly (the
-  pairing carries the ring key) or after Enter the recovery key…. While the app runs it keeps the hub's events
+  manager; the hub's ⋯ menu shows it again. You need it only if you lose all your computers. To add another
+  computer, Invite a computer… on one already there shows a six-digit code, good once and for ten minutes; type it on
+  the new one, check that both show the same three words, and Approve or Reject. The hub never gets the code, and the
+  ring key goes over sealed with the approval. Start the hub over… (⋯) empties the hub and makes a new key; each
+  computer keeps its history and joins again. While the app runs it keeps the hub's events
   socket open and pulls on each change, falling back to a round every 30 s. What the hub can see: who the
   computers are, how much each sent and when. What it cannot: a single request, session, prompt or transcript.
   [deploy/hub/README.md](deploy/hub/README.md) sets one up.
@@ -365,7 +368,8 @@ Computers
   hrm transcripts                            transcripts carried and known from the other computers
   hrm resume-here <computer>/<tool>/<account>/<id> [--cwd <folder>]
   hrm hub join <url> --code <c> | --admin    --admin asks for the token (in a script: --admin <token>)
-  hrm hub invite|status|leave
+  hrm hub invite                             shows a code, then asks you to approve the computer that used it
+  hrm hub status|leave|start-over
   hrm ring show|enter [<key>]                the recovery key
   hrm computers keys on|enter|off|status|show|rotate   key sync: API keys between your computers
 

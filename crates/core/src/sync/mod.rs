@@ -2,6 +2,7 @@
 //! computers; the accounts each computer shares (`accounts`); and, for the computers that turn it on, the API keys (`vault`).
 
 pub mod accounts;
+pub mod door;
 pub mod folder;
 pub mod hub;
 pub mod library;

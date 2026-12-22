@@ -2,10 +2,9 @@
 //! crate's `hub::serve(Config) -> (SocketAddr, Handle)` with the contract's routes and shapes, in memory; when
 //! `crates/hub` is in the workspace, `start_hub` below is the one function to point at it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -28,7 +27,6 @@ mod fake {
     pub struct Hub {
         admin: String,
         tokens: Mutex<HashMap<String, String>>,
-        codes: Mutex<HashSet<String>>,
         pub devices: Mutex<BTreeMap<String, Value>>,
         pub chunks: Mutex<HashMap<String, Vec<Value>>>,
         pub blobs: Mutex<HashMap<String, Vec<u8>>>,
@@ -38,7 +36,6 @@ mod fake {
         pub transcripts: Mutex<HashMap<String, Vec<u8>>>,
         rendezvous: Mutex<HashMap<String, Value>>,
         pub events: tokio::sync::broadcast::Sender<String>,
-        next_code: AtomicU32,
         pub handle: axum_server::Handle<SocketAddr>,
     }
 
@@ -52,7 +49,7 @@ mod fake {
     fn emit(s: &Hub, kind: &str, id: &str) { let _ = s.events.send(json!({"kind": kind, "id": id}).to_string()); }
 
     async fn join(State(s): S, Json(a): Json<Value>) -> Response {
-        let ok = a["admin_token"].as_str() == Some(&s.admin) || a["code"].as_str().map(|c| s.codes.lock().unwrap().remove(c)).unwrap_or(false);
+        let ok = a["admin_token"].as_str() == Some(&s.admin);
         if !ok { return (StatusCode::FORBIDDEN, Json(json!({"error": "the code or token is not known"}))).into_response(); }
         let Some(id) = a["device"]["id"].as_str().map(String::from) else { return StatusCode::BAD_REQUEST.into_response() };
         let token = crate::util::uuid4();
@@ -60,13 +57,6 @@ mod fake {
         s.devices.lock().unwrap().insert(id.clone(), a["device"].clone());
         emit(&s, "device", &id);
         Json(json!({"token": token, "devices": s.devices.lock().unwrap().values().cloned().collect::<Vec<_>>()})).into_response()
-    }
-
-    async fn invite(State(s): S, h: HeaderMap) -> Response {
-        if who(&s, &h).is_err() { return StatusCode::UNAUTHORIZED.into_response(); }
-        let code = format!("{:06}", 100_000 + s.next_code.fetch_add(1, Ordering::SeqCst));
-        s.codes.lock().unwrap().insert(code.clone());
-        Json(json!({"code": code, "expires_at": crate::util::now_ms() + 600_000})).into_response()
     }
 
     async fn devices(State(s): S, h: HeaderMap) -> Response {
@@ -206,10 +196,10 @@ mod fake {
     /// The hub on loopback at a free port, with its admin token.
     pub fn start(rt: &tokio::runtime::Handle, admin: &str) -> (SocketAddr, Arc<Hub>) {
         let (tx, _) = tokio::sync::broadcast::channel(64);
-        let hub = Arc::new(Hub { admin: admin.into(), tokens: Mutex::new(HashMap::new()), codes: Mutex::new(HashSet::new()), devices: Mutex::new(BTreeMap::new()), chunks: Mutex::new(HashMap::new()),
-            blobs: Mutex::new(HashMap::new()), presence: Mutex::new(HashMap::new()), vaults: Mutex::new(HashMap::new()), accounts: Mutex::new(HashMap::new()), transcripts: Mutex::new(HashMap::new()), rendezvous: Mutex::new(HashMap::new()), events: tx, next_code: AtomicU32::new(0), handle: axum_server::Handle::new() });
+        let hub = Arc::new(Hub { admin: admin.into(), tokens: Mutex::new(HashMap::new()), devices: Mutex::new(BTreeMap::new()), chunks: Mutex::new(HashMap::new()),
+            blobs: Mutex::new(HashMap::new()), presence: Mutex::new(HashMap::new()), vaults: Mutex::new(HashMap::new()), accounts: Mutex::new(HashMap::new()), transcripts: Mutex::new(HashMap::new()), rendezvous: Mutex::new(HashMap::new()), events: tx, handle: axum_server::Handle::new() });
         let app = Router::new()
-            .route("/v1/join", post(join)).route("/v1/invite", post(invite))
+            .route("/v1/join", post(join))
             .route("/v1/devices", get(devices)).route("/v1/devices/{id}", axum::routing::put(put_device).delete(delete_device))
             .route("/v1/chunks/{origin}", get(chunks)).route("/v1/chunks/{origin}/{file}", axum::routing::put(put_chunk)).route("/v1/chunk/{origin}/{file}", get(chunk))
             .route("/v1/presence", get(presence).put(put_presence))
@@ -262,12 +252,12 @@ fn count(ctx: &Ctx, sql: &str) -> i64 { ctx.db.with(|c| Ok(c.query_row(sql, [], 
 
 fn peer<'a>(st: &'a Value, id: &str) -> &'a Value { st["peers"].as_array().unwrap().iter().find(|p| p["id"] == id).expect("peer in status") }
 
-/// A joins with the admin token (and makes the ring), B with a code from A's invite and A's recovery key typed in.
+/// A joins with the admin token and makes the ring, B after it, with A's recovery key typed in (`door_tests` has B
+/// approved by A).
 fn joined(dir: &Path, url: &str) -> (Computer, Computer) {
     let (mut a, mut b) = (computer(dir, "A"), computer(dir, "B"));
-    a.ctx = join(&a.ctx, url, None, Some("admin-secret")).unwrap();
-    let inv = invite(&a.ctx).unwrap();
-    b.ctx = join(&b.ctx, url, inv["code"].as_str(), None).unwrap();
+    a.ctx = join(&a.ctx, url, "admin-secret").unwrap();
+    b.ctx = join(&b.ctx, url, "admin-secret").unwrap();
     ring_enter(&b.ctx, &ring_show(&a.ctx).unwrap()).unwrap();
     (a, b)
 }
@@ -310,21 +300,17 @@ fn two_computers_join_a_pushes_and_b_pulls_and_applies_once() {
     let (url, _hub) = start_hub(rt.handle(), "admin-secret");
     let t = tempfile::tempdir().unwrap();
     let (mut a, mut b) = (computer(t.path(), "A"), computer(t.path(), "B"));
-    // a wrong code or token is refused; the right ones join and switch the settings to the hub
-    let e = join(&b.ctx, &url, Some("000000"), None).err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(e.contains("did not accept the code"), "{e}");
-    assert!(join(&a.ctx, &url, None, Some("wrong")).is_err());
-    assert!(join(&a.ctx, "hub.example.com", None, Some("admin-secret")).err().map(|e| e.to_string()).unwrap_or_default().contains("https://"));
-    a.ctx = join(&a.ctx, &url, None, Some("admin-secret")).unwrap();
+    // a wrong token is refused; the right one joins and switches the settings to the hub
+    assert!(join(&a.ctx, &url, "wrong").is_err());
+    assert_eq!(normalize_url(" hub.example.com/ ").unwrap(), "https://hub.example.com");
+    assert!(normalize_url("ftp://hub.example.com").is_err());
+    a.ctx = join(&a.ctx, &url, "admin-secret").unwrap();
     assert_eq!((a.ctx.settings.sync_mode.as_str(), a.ctx.settings.hub_url.as_str()), ("hub", url.as_str()));
     assert!(has_ring(&a.ctx), "the first computer makes the ring");
     let st = status(&a.ctx);
     assert_eq!((st["joined"].as_bool(), st["ring"].as_bool(), st["ring_shown"].as_bool(), st["devices"].as_i64()), (Some(true), Some(true), Some(false), Some(1)), "{st}");
-    let inv = invite(&a.ctx).unwrap();
-    assert_eq!(inv["code"].as_str().unwrap().len(), 6);
-    b.ctx = join(&b.ctx, &url, inv["code"].as_str(), None).unwrap();
-    assert!(!has_ring(&b.ctx), "a code does not carry the ring");
-    assert!(join(&computer(t.path(), "X").ctx, &url, inv["code"].as_str(), None).is_err(), "a code is one-time");
+    b.ctx = join(&b.ctx, &url, "admin-secret").unwrap();
+    assert!(!has_ring(&b.ctx), "a second computer makes no ring of its own");
     // A's rows go up sealed; B cannot read without the ring and is told so
     let prices: Prices = [("claude-opus-5-5".to_string(), crate::pricing::Price { input: 10.0, output: 10.0, cache_read: 1.0, cache_write: 1.0 })].into_iter().collect();
     assert_eq!(a.ctx.db.insert_usage(&[row("claude:1", 1_000), row("claude:2", 2_000)], &prices).unwrap(), 2, "hub mode: the journal records");
@@ -577,9 +563,9 @@ fn a_second_computer_with_the_admin_token_does_not_make_a_ring_of_its_own() {
     let (url, _hub) = start_hub(rt.handle(), "admin-secret");
     let t = tempfile::tempdir().unwrap();
     let (mut a, mut b) = (computer(t.path(), "A"), computer(t.path(), "B"));
-    a.ctx = join(&a.ctx, &url, None, Some("admin-secret")).unwrap();
+    a.ctx = join(&a.ctx, &url, "admin-secret").unwrap();
     assert_eq!(status(&a.ctx)["ring"], true, "the first computer makes it");
-    b.ctx = join(&b.ctx, &url, None, Some("admin-secret")).unwrap();
+    b.ctx = join(&b.ctx, &url, "admin-secret").unwrap();
     assert_eq!(status(&b.ctx)["ring"], false, "the second asks for it, and says so");
     let st = journal::round(&b.ctx).unwrap();
     assert!(st["error"].as_str().unwrap_or("").contains("enter the recovery key"), "{st}");
@@ -826,7 +812,7 @@ fn a_removal_owed_on_one_hub_stays_when_another_hub_is_left_or_joined() {
     let (off, owed_a) = leave(&b.ctx).unwrap();
     let owed_a = owed_a.unwrap();
     // B joins hub B, and leaves it for good
-    let on_b = join(&off, &url_b, None, Some("admin-b")).unwrap();
+    let on_b = join(&off, &url_b, "admin-b").unwrap();
     let (off_b, none) = leave(&on_b).unwrap();
     assert_eq!(none, None);
     assert_eq!(leave_owed(&off_b), None, "nothing owed on hub B");

@@ -55,7 +55,7 @@ fn world() -> World {
     // these tests are the hub mailbox's: switched on, as an owner trying it would
     ctx.settings.phones_via_hub = true;
     ctx.save_settings().unwrap();
-    let ctx = crate::sync::hub::join(&Ctx::open_at(&data, &home).unwrap(), &url, None, Some(ADMIN)).unwrap();
+    let ctx = crate::sync::hub::join(&Ctx::open_at(&data, &home).unwrap(), &url, ADMIN).unwrap();
     World { rt, _hub: handle, hub_dir, url, ctx: Arc::new(ctx), _dir: dir }
 }
 
@@ -423,7 +423,7 @@ fn a_revocation_is_settled_only_by_the_hub_the_phone_was_paired_through() {
     let me = PhoneIdentity::generate().unwrap();
     let (j, _desk, _m) = paired(&w, &me, Grants::default());
     let (url_b, _hb, _db) = second_hub(&w);
-    let ctx_b = Arc::new(crate::sync::hub::join(&w.ctx, &url_b, None, Some(ADMIN)).unwrap());
+    let ctx_b = Arc::new(crate::sync::hub::join(&w.ctx, &url_b, ADMIN).unwrap());
     let _forget = Forget(vec![crate::sync::hub::token_target_of(&ctx_b)]);
     let r = crate::phones::revoke(&ctx_b, &me.id).unwrap();
     assert_eq!(r["acks"]["hub"], false, "hub B cannot settle a mailbox on hub A");
@@ -624,10 +624,10 @@ fn proxy(w: &World, to: &str) -> (String, Arc<std::sync::Mutex<Vec<u8>>>) {
 fn a_hub_never_receives_another_hubs_token() {
     let w = world();
     let (url_a, seen) = proxy(&w, &w.url);
-    let ctx_a = Arc::new(crate::sync::hub::join(&w.ctx, &url_a, None, Some(ADMIN)).unwrap());
+    let ctx_a = Arc::new(crate::sync::hub::join(&w.ctx, &url_a, ADMIN).unwrap());
     let p = pair_start(ctx_a.clone(), Arc::new(|_: &str, _| {})).unwrap();
     let (url_b, _hb, _db) = second_hub(&w);
-    let ctx_b = crate::sync::hub::join(&ctx_a, &url_b, None, Some(ADMIN)).unwrap();
+    let ctx_b = crate::sync::hub::join(&ctx_a, &url_b, ADMIN).unwrap();
     let tok_b = crate::sync::hub::token(&ctx_b).unwrap();
     p.cancel();
     eventually("the pairing ends", || p.ended().then_some(()));
@@ -648,7 +648,7 @@ fn an_enrollment_of_unknown_hub_is_never_settled_by_another() {
     let (j, _desk, _m) = paired(&w, &me, Grants::default());
     w.ctx.db.with(|c| Ok(c.execute("update phones set hub_url = null where phone_id = ?", [&me.id])?)).unwrap();
     let (url_b, _hb, _db) = second_hub(&w);
-    let ctx_b = Arc::new(crate::sync::hub::join(&w.ctx, &url_b, None, Some(ADMIN)).unwrap());
+    let ctx_b = Arc::new(crate::sync::hub::join(&w.ctx, &url_b, ADMIN).unwrap());
     let _forget = Forget(vec![crate::sync::hub::token_target_of(&ctx_b)]);
     assert_eq!(crate::phones::revoke(&ctx_b, &me.id).unwrap()["acks"]["hub"], false);
     pass(&ctx_b).unwrap();
@@ -850,7 +850,7 @@ fn r4_two_drainers_publish_one_decision() {
 fn r4_each_hub_receives_only_its_own_token_through_a_switch() {
     let w = world();
     let (url_a, seen_a) = proxy(&w, &w.url);
-    let ctx_a = Arc::new(crate::sync::hub::join(&w.ctx, &url_a, None, Some(ADMIN)).unwrap());
+    let ctx_a = Arc::new(crate::sync::hub::join(&w.ctx, &url_a, ADMIN).unwrap());
     let tok_a = crate::sync::hub::token(&ctx_a).unwrap();
     let p = pair_start(ctx_a.clone(), Arc::new(|_: &str, _| {})).unwrap();
     let (url_b0, _hb, _db) = second_hub(&w);
@@ -860,7 +860,7 @@ fn r4_each_hub_receives_only_its_own_token_through_a_switch() {
         let until = Instant::now() + Duration::from_secs(15);
         while !p.ended() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
     })));
-    let ctx_b = crate::sync::hub::join(&ctx_a, &url_b, None, Some(ADMIN)).unwrap();
+    let ctx_b = crate::sync::hub::join(&ctx_a, &url_b, ADMIN).unwrap();
     let tok_b = crate::sync::hub::token(&ctx_b).unwrap();
     let _forget = Forget(vec![crate::sync::hub::token_target_of(&ctx_a), crate::sync::hub::token_target_of(&ctx_b)]);
     let (a, b) = (String::from_utf8_lossy(&seen_a.lock().unwrap()).to_string(), String::from_utf8_lossy(&seen_b.lock().unwrap()).to_string());
@@ -1016,7 +1016,7 @@ fn r5_the_published_outcome_is_what_reached_the_session() {
 fn r7_with_phones_via_hub_off_no_phone_call_reaches_the_hub_and_sync_goes_on() {
     let w = world();
     let (url_p, seen) = proxy(&w, &w.url);
-    let on = Arc::new(crate::sync::hub::join(&w.ctx, &url_p, None, Some(ADMIN)).unwrap());
+    let on = Arc::new(crate::sync::hub::join(&w.ctx, &url_p, ADMIN).unwrap());
     let _forget = Forget(vec![crate::sync::hub::token_target_of(&on)]);
     let me = PhoneIdentity::generate().unwrap();
     crate::phones::add_with(&on, &companion_proto::pairing::PhonePayload::of(&me, "Pixel 9", "android").unwrap(), Grants::default(), Some("ph-experiment"), None).unwrap();
