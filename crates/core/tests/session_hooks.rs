@@ -17,7 +17,7 @@ fn ctx() -> (tempfile::TempDir, Ctx) {
 
 fn add(ctx: &Ctx, name: &str, harness: &str, kind: Kind, key: Option<&str>) -> String {
     service::add_profile(ctx, AddRequest { name: name.into(), harness: harness.into(), kind, email: None, api_key: key.map(String::from),
-        base_url: None, model: None, route: None, intro: None, main: false }).unwrap().home
+        base_url: None, model: None, route: None, connections: vec![], new_connections: vec![], intro: None, main: false }).unwrap().home
 }
 
 /// Every file under `dir`, read as text.

@@ -22,7 +22,7 @@ export const TOURS = {
     ['[data-testid=latest-replies]', 'Latest replies', 'Newest first, with the account, model, tokens and the time to the first reply; the request log has every call with its cost.'],
   ],
   accounts: [
-    ['[data-testid=add-account]', 'Add an account', 'Each account gets its own folder and login. Sign in once; Harness Manager keeps the accounts apart.'],
+    ['[data-testid=add-account]', 'Add an account', 'Pick the tool, then how it connects: a sign-in, an API key or your own server. Each account keeps its own folder and login.'],
     ['[data-testid=tool-filter]', 'One tool or all', 'Shows the accounts of one tool, with how many each has. The search above narrows the list by name or email.'],
     ['[data-testid=accounts-table]', 'Your accounts, by tool', 'A band per tool, a row per account. "main" is the tool\'s own login on this computer. Click a row for its details beside the list; its name opens its page.'],
     ['[data-testid=accounts-table] .lims', 'Limits', 'What is left of the week, of a model\'s own limit and of the 5-hour window, each in its own column. Ten cells: solid has room, striped is under half, outlined is used up, hatched was not read. Point at one for its reset.'],
@@ -72,12 +72,12 @@ export const TOURS = {
   ],
   routing: [
     ['[data-testid=lib-tabs]', 'Library', 'What you set up once and share with every tool, a tab each. The line under "Library" reports the open tab, and its actions are at the right.'],
-    ['[data-testid=provider-add]', 'Providers', 'Add OpenRouter, Ollama or another provider with its key. Keys stay in {store}, never in the account list.'],
-    ['[data-testid=route-add]', 'Routes', 'A route lists providers: failover tries them in order, aggregate offers all their models. Add an account of kind Routed to use one.'],
+    ['[data-testid=provider-add]', 'Connections', 'A saved key or server that any tool can use: OpenRouter, Ollama or another service. Add account saves them here too. Keys stay in {store}, never in the account list.'],
+    ['[data-testid=route-add]', 'Routes', 'A named list of connections to share between accounts: failover tries them in order, aggregate offers all their models. Pick it in Add account, under Use an API key.'],
     ['[data-testid=router-state]', 'The router', 'Runs on this computer only (127.0.0.1) and starts by itself when a routed account starts.'],
   ],
   mcp: [
-    ['[data-testid=lib-tabs]', 'Library', 'What you set up once and share with every tool, a tab each: MCP servers, skills, system prompts, the apps themselves, and API keys with routing.'],
+    ['[data-testid=lib-tabs]', 'Library', 'What you set up once and share with every tool, a tab each: MCP servers, skills, system prompts, the apps themselves, and connections.'],
     ['[data-testid=mcp-add]', 'Add an MCP server', 'Then tick the tools that should have it: it is written into every account of those tools. Servers you added by hand in a tool are never overwritten.'],
     ['[data-testid=mcp-line]', 'Left alone', 'An entry written by hand in a tool\'s file is left alone and counted here. Edit and save the server to take it over.'],
   ],

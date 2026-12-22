@@ -25,6 +25,8 @@ pub fn state(state: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
         "app_updates": ctx.db.kv_get("apps:latest")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).and_then(|v| v["updates"].as_u64()).unwrap_or(0),
         "router": {"running": service::router_running(ctx), "port": ctx.settings.router_port},
         "routes": reg.routes,
+        // the names of the saved connections by id, for what an account is shown to go through
+        "connections": reg.providers.iter().map(|p| (p.id.clone(), json!(p.name))).collect::<serde_json::Map<_, _>>(),
         "registry_path": ctx.registry_path(),
         "computer": hrm_core::util::hostname(),
         "version": env!("CARGO_PKG_VERSION"),
