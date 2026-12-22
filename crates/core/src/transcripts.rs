@@ -171,12 +171,7 @@ pub fn roots_here(ctx: &Ctx) -> Result<HashMap<String, String>> {
         Ok(v)
     })?;
     let mut res = Resolver::of(ctx, &reg.projects);
-    let mut roots = HashMap::new();
-    for d in dirs {
-        let info = res.resolve(&d);
-        if !info.root.is_empty() && Path::new(&info.root).is_dir() { roots.entry(info.key).or_insert(info.root); }
-    }
-    Ok(roots)
+    Ok(crate::projects::roots_by_key(dirs.iter().map(|d| res.resolve(d)).filter(|i| !i.root.is_empty() && Path::new(&i.root).is_dir())))
 }
 
 /// `true`, or why a session from another computer cannot be resumed here, from what this computer knows.
