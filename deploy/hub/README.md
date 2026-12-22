@@ -42,4 +42,4 @@ characters or more is never held up by them; a shorter one still works, with a w
 
 From the repository root: `docker build -f deploy/hub/Dockerfile -t ghcr.io/abushanab-net/hrm-hub:dev .`,
 then `HUB_TAG=dev docker compose up -d`. A release tag `vX.Y.Z` publishes `ghcr.io/abushanab-net/hrm-hub:X.Y.Z`
-and `latest` from the release workflow.
+from the release workflow, and moves `latest` once the release is published.
