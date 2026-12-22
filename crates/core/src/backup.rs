@@ -480,6 +480,25 @@ pub fn auto(ctx: &Ctx) -> Result<Option<Backup>> {
     Ok(Some(b))
 }
 
+/// What a part of a backup that is there and does not read is called.
+pub(crate) fn damaged(name: &str) -> String { format!("{name} in this backup is damaged and does not read; use another backup") }
+
+/// An entry of a backup's zip; None when it has none of that name, which older versions' backups say of newer parts.
+pub(crate) fn entry<'a>(z: &'a mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<Option<impl Read + 'a>> {
+    match z.by_name(name) {
+        Ok(f) => Ok(Some(f)),
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(e) => Err(e).with_context(|| damaged(name)),
+    }
+}
+
+pub(crate) fn entry_text(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<Option<String>> {
+    let Some(mut f) = entry(z, name)? else { return Ok(None) };
+    let mut s = String::new();
+    f.read_to_string(&mut s).with_context(|| damaged(name))?;
+    Ok(Some(s))
+}
+
 fn checked(ctx: &Ctx, name: &str) -> Result<PathBuf> {
     if parse_name(name).is_none() || name.contains(['/', '\\']) { bail!("no backup named {name}"); }
     let p = dir(ctx).join(name);
@@ -505,17 +524,12 @@ pub fn rename(ctx: &Ctx, name: &str, label: &str) -> Result<String> {
 pub fn restore_file(ctx: &Ctx, zip_path: &Path) -> Result<Value> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path).with_context(|| format!("open {}", zip_path.display()))?)
         .context("not a Harness Manager backup (not a zip)")?;
-    let mut text = |name: &str| -> Result<Option<String>> {
-        match z.by_name(name) {
-            Ok(mut f) => { let mut s = String::new(); f.read_to_string(&mut s)?; Ok(Some(s)) }
-            Err(_) => Ok(None),
-        }
-    };
+    let mut text = |name: &str| entry_text(&mut z, name);
     let reg_text = text("profiles.json")?.context("not a Harness Manager backup: it has no profiles.json")?;
     // a list that does not parse is not written over the one in use
     let mut reg = crate::registry::Registry::from_text(&reg_text).context("the backup's account list is not valid")?;
     let settings = text("settings.json")?;
-    let state: Value = text("state.json")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}));
+    let state: Value = match text("state.json")? { Some(s) => serde_json::from_str(&s).with_context(|| damaged("state.json"))?, None => json!({}) };
     create(ctx, "Before restore")?;
     // a backup holds no env or header value (`null`, read as empty): this computer's value stays
     let here = ctx.registry()?;
