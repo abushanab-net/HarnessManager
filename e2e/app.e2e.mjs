@@ -4473,6 +4473,8 @@ description: Bulk skill ${i}
   });
 
   await test('a slow page does not hold the next one: from a session that is still being fetched, Today and another session open at once, and what comes late is not drawn over them', async () => {
+    // (right after the launch the first walk of the logs can hold Today back for a while)
+    await nav('#home'); await waitFor(async () => !!(await page.$('[data-testid=today-sessions]')), 'Today', 60000);
     await withOps(async () => {
       await nav('#session?profile=claude-main&id=slow-1&device=dev-asleep');
       await hasText('#sheet', 'Opening the session…');
@@ -4488,6 +4490,10 @@ description: Bulk skill ${i}
       await sleep(500);
       assert.equal(await text('#sheet'), before, 'the page on screen is untouched');
       assert.equal(await exec('return document.querySelectorAll("#sheet").length'), 1);
+      // a page that is still loading, left and opened again: the rail and the title say so at once, not when its first read ends
+      await exec("location.hash = '#usage'"); await sleep(100); await exec("location.hash = '#home'"); await sleep(100); await exec("location.hash = '#usage'"); await sleep(100);
+      assert.deepEqual(await exec("return [document.title, document.querySelector('.nav a.active').dataset.nav]"), ['Usage · Harness Manager', 'usage']);
+      await drawn();
       await nav('#sessions'); await drawn();
       await $('[data-tour=sessions]');
     }, '', `window.__late = window.__late || [];

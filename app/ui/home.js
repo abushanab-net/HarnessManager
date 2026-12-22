@@ -349,6 +349,7 @@ view('home', async (sheet) => {
     statep.then((s) => (s.profiles.some((p) => p.kind !== 'subscription') ? call('usage', { days: 1 }).catch(() => null) : null)),
     Promise.all([statep, pcsp]).then(([s, c]) => (s.profiles.some((p) => p.running.length) || (syncOn(c) && (c.peers || []).some((p) => (p.running || []).length)) ? call('sessions', { filter: { open: true, per: 60 }, group: 'project', scope: 'all' }).catch(() => null) : null)),
     call('projects', { days: 30 }).catch(() => []), call('sessions', { filter: { per: 12, page: 0 }, group: 'date', scope: scope() }).catch(() => null)]);
+  if (!sheet.isConnected) return; // the reader is on another page
   // the computer chosen was forgotten since: every computer again
   if (pcs && scopeOf(pcs, scope()) !== scope()) { setScope('all'); return render(); }
   st.rows = d.requests.rows; st.total = d.requests.total; st.preferExpiring = !!d.five_hour_first;

@@ -460,11 +460,18 @@ one running (`selfupdate::since`), and the window shows them once.
   account that needs attention.
 - Styles: `app.css` for the shell and shared parts, then one stylesheet per page group: `pages-overview.css`,
   `pages-sessions.css`, `pages-accounts.css`, `pages-setup.css`, `pages-system.css`, `pages-settings.css`, `pages-palette.css`.
-- **Redraw model.** Renders run one after another, and a burst of requests collapses into one. A page draws
+- **Redraw model.** Renders of one page run one after another, and a burst of requests collapses into one. Moving to
+  another page does not wait for one still loading: the new page gets a sheet of its own (`overtake` in `core.js`),
+  and the old run ends at its next `patch`. A view that draws other than through its `sheet` argument, or keeps
+  what it read, checks `sheet.isConnected` first. A page draws
   with `patch(sheet, html)`: the reconciler matches children by id, `data-key` or `data-testid` and keeps scroll
   positions, focus, the caret and fields the reader is editing. When the backend emits `refreshed`, `app.js`
   redraws Today, Accounts, Usage, the projects list and Sessions in the background, at most one redraw at a time and at
   least four seconds apart; a window hidden in the tray draws once when it is shown again.
+- **Links to a session** are `sessionHash` and `openAttrs`, and a row's button is `sessionAct` (`sessions.js`): they
+  carry the computer of a session that ran elsewhere, which the core refuses to read or resume as one of its own.
+- **An open session's log** is read on from where it was left (`Followed` in `harness/parse.rs`, Claude Code and
+  Codex); the page draws the last 60 turns and the earlier ones on request.
 - **Text size** (`text_size`: compact, comfortable, large) zooms the whole window to 0.92, 1 or 1.12
   (`applyTheme` in `core.js`); the tray popup keeps one size.
 

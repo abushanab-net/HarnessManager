@@ -166,11 +166,9 @@ function redirectOld() {
 
 // renders of one page run one after another. A page still loading when the reader moves to another is overtaken: the
 // new page starts at once on a sheet of its own, and what the old one still draws goes to the sheet taken off the
-// window (patch() ends such a run). `running` is the page being loaded; `busy` the last run of each view, which a
-// new run of the same view waits for, since a page's module keeps what it last read. A session's page checks for itself
-// whether it was overtaken, so one never waits for another (one from a computer that is asleep can take a minute).
+// window (patch() ends such a run). A view that keeps what it read, for later redraws, checks `sheet.isConnected`
+// first: an overtaken run must not put older data over what a newer one read. `running` is the page being loaded.
 let chain = Promise.resolve(), queued = null, quiet = true, keepEdits = false, turn = 0, running = null;
-const busy = {};
 function overtake(view, hash) {
   turn++; queued = null; quiet = true; keepEdits = false;
   const old = document.getElementById('sheet'), sheet = old.cloneNode(false);
@@ -178,7 +176,7 @@ function overtake(view, hash) {
   old.replaceWith(sheet);
   S.sheetWatched = false;
   running = { view, hash };
-  chain = (view !== 'session' && busy[view]) || Promise.resolve();
+  chain = Promise.resolve();
 }
 /** Draw the page. `background` is a redraw nobody asked for (a refresh, a poll): it keeps what the reader typed. */
 export function render(background = false) {
@@ -233,9 +231,7 @@ async function renderNow(background) {
   if (!sameHash) { delete sheet.dataset.warm; sheet.scrollTop = 0; }
   keepEdits = background && sameHash;
   try {
-    const read = fn(sheet, S.route.params), done = Promise.resolve(read).catch(() => {});
-    busy[view] = done; done.then(() => { if (busy[view] === done) delete busy[view]; });
-    await read;
+    await fn(sheet, S.route.params);
     if (mine !== turn) return; // the reader is on another page
     S.drawn = location.hash; // the page the sheet shows now
     // the notice of a read that failed goes when the page reads again

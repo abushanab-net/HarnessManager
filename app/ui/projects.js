@@ -248,6 +248,7 @@ view('projects', async (sheet, params) => {
   const days = pv.days;
   const [list, st, pcs, x, recent] = await Promise.all([call('projects', { days: days === 'all' ? null : +days }), loadState(), computersStatus().catch(() => null), call('limits_extra').catch(() => ({})), call('pinned_recent', { per: 3 }).catch(() => ({}))]);
   drawPins(list);
+  if (!sheet.isConnected) return; // the reader is on another page
   pv.last = { days, list, st, pcs, x, recent };
   if (S.route.view === 'projects' && pv.days === days) drawPinned(sheet, pv.last);
 });

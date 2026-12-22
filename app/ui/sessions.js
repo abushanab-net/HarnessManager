@@ -211,6 +211,7 @@ view('sessions', async (sheet, params) => {
     const full = r && r.groups.find((x) => x.key === g.key);
     if (full) g.sessions = full.sessions;
   }));
+  if (!sheet.isConnected) return; // the reader is on another page
   last = { key: listKey(params), params, ans, plist, tlist, pcs };
   draw(sheet);
 });
