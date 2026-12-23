@@ -142,6 +142,15 @@ pub fn start(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     Ok(json!(true))
 }
 
+pub fn vscode_status(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_core::vscode::status(ctx) }
+
+/// `{folder, claude?, codex?, closed?}`: accounts by name; `closed` when the owner says the folder's window is closed.
+pub fn vscode_open(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
+    hrm_core::vscode::open(ctx, std::path::Path::new(&s(a, "folder")?), opt(a, "claude"), opt(a, "codex"), a["closed"] == true)
+}
+
+pub fn vscode_dismiss(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { hrm_core::vscode::dismiss(ctx)?; Ok(json!(true)) }
+
 pub fn login_start(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { Ok(json!(service::login_start(ctx, &s(a, "name")?)?)) }
 
 pub fn login_submit(_: &AppState, _: &Ctx, a: &Value) -> Result<Value> { service::login_submit(&s(a, "id")?, &s(a, "code")?)?; Ok(json!(true)) }

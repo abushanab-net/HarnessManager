@@ -16,6 +16,11 @@ How it is kept:
 
 ## Unreleased
 
+### Changes
+
+- Open a folder in VS Code with the accounts you choose: one Claude account and one Codex account for the two extensions, while other windows keep theirs. Choose VS Code under Open in on Today, press Open in VS Code on a project, or run hrm code. The choice is remembered for the folder. Subscription accounts only for now.
+- After a restart, VS Code reopens its folders without the chosen accounts. Today says so and lists those folders, each with Reopen and Change account….
+
 ## 1.29.0 - 2026-12-22
 
 ### Changes

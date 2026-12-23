@@ -73,6 +73,17 @@ enum Cmd {
         #[arg(long)] wait: bool },
     /// Open a new terminal running the account
     Start { name: String, #[arg(long)] cwd: Option<PathBuf>, #[arg(last = true)] args: Vec<String> },
+    /// Open a folder in VS Code with chosen accounts, remembered for the folder; without accounts, the remembered ones
+    Code {
+        folder: PathBuf,
+        /// The account of the Claude Code extension; without it, the main account
+        #[arg(long)] claude: Option<String>,
+        /// The account of the Codex extension; without it, the main account
+        #[arg(long)] codex: Option<String>,
+        /// The folder's VS Code window is closed: open it without checking
+        #[arg(long)] closed: bool,
+        #[command(flatten)] j: Json,
+    },
     /// API keys for API-key accounts (kept in this computer's credential store: see `hrm secrets check`)
     Key { #[command(subcommand)] cmd: KeyCmd },
     /// Token usage per account and day
@@ -730,7 +741,7 @@ fn real_main(cli: Cli) -> Result<i32> {
     // commands that may change the registry hold its lock; ones that wait on the user or run long do not
     // (`add` takes the lock inside add_profile, before its sign-in; a skill's install takes it after its download;
     // the ones that only read can import usage first, minutes on a first run, and a change made meanwhile would be refused)
-    let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. } | Cmd::Tell { .. } | Cmd::Family { .. } | Cmd::Mail { .. } | Cmd::Skills { cmd: SkillCmd::Install { .. } | SkillCmd::Check }
+    let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Code { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. } | Cmd::Tell { .. } | Cmd::Family { .. } | Cmd::Mail { .. } | Cmd::Skills { cmd: SkillCmd::Install { .. } | SkillCmd::Check }
         | Cmd::List { .. } | Cmd::Show { .. } | Cmd::Usage { .. } | Cmd::Overview { .. } | Cmd::Requests { .. } | Cmd::Sessions { .. } | Cmd::Session { .. } | Cmd::Transcripts { .. } | Cmd::Index { .. } | Cmd::Archive { .. }))
         .then(|| ctx.lock_registry());
     if !matches!(cli.cmd, Cmd::Init { .. } | Cmd::Run { .. }) {
@@ -807,6 +818,16 @@ fn real_main(cli: Cli) -> Result<i32> {
         Cmd::Start { name, cwd, args } => {
             service::start(&ctx, &name, cwd, &args)?;
             println!("Opened a terminal for {name}");
+        }
+        Cmd::Code { folder, claude, codex, closed, j } => {
+            let r = hrm_core::vscode::open(&ctx, &folder, claude, codex, closed)?;
+            let opened = r["state"] == "opened";
+            if j.json { return print_json(&r).map(|_| if opened { 0 } else { 1 }); }
+            let dir = r["folder"].as_str().unwrap_or_default();
+            if r["state"] == "already_open" { anyhow::bail!("{dir} may already be open in VS Code, and an open window cannot change accounts. Close it, then add --closed"); }
+            if !opened { anyhow::bail!("no VS Code window with these accounts was seen for {dir}. If the folder was already open, close its window and try again"); }
+            let who = |tool: &str| r[tool].as_str().unwrap_or("the main account").to_string();
+            println!("Opened {dir} in VS Code (Claude Code: {}, Codex: {})", who("claude"), who("codex"));
         }
         Cmd::Key { cmd } => match cmd {
             KeyCmd::Set { name } => {

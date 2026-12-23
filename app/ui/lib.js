@@ -44,6 +44,7 @@ export const ic = {
 /** The Daybook icon set (design/variations/daybook): 24 px grid, one stroke, the colour of the text around it.
  * icon('plus') is 18 px; icon('plus', true) is the 14 px one that goes inside a pill or a small button. */
 const ICONS = {
+  vscode: '<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m9.5 9.5-2.7 2.6 2.7 2.6M14.5 9.5l2.7 2.6-2.7 2.6"/>',
   today: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>',
   chat: '<path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4 3v-3h-.5A1.5 1.5 0 0 1 4 15.5z"/>',
   accounts: '<circle cx="9" cy="9" r="3.2"/><path d="M3 19c.6-3 3-4.6 6-4.6s5.4 1.6 6 4.6M16 6.2a3 3 0 0 1 0 5.6M17.8 14.8c1.8.6 2.9 2 3.2 4.2"/>',

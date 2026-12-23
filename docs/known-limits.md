@@ -37,6 +37,7 @@ issue with the label `known-limit`.
 | KL-26 | Messages | A session of Antigravity or the main OpenCode account takes no message; DeepSeek Harness only while its web server runs from Harness Manager | Fixable | — |
 | KL-27 | Switch at a limit | A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal | Fixable | — |
 | KL-28 | Switch at a limit | A switch alerts the phone only while the app runs, and the window says it only while it is open | Fixable | — |
+| KL-31 | VS Code | A VS Code window cannot change accounts while it is open, and forgets them when VS Code restarts | Cannot; workaround | — |
 
 ## Sessions: sub-agents, forks and sessions started inside another
 
@@ -270,3 +271,17 @@ notification of its own.
 **What to do.** Update the push relay together with the desktop. Alert or not, the phone's Home and the session's
 page ("continued from account …") say what happened, and the first terminal says where the session went once its
 tool closes. A tray notice on the desktop is the fix that remains.
+
+## VS Code
+
+### KL-31. A VS Code window cannot change accounts while it is open, and forgets them when VS Code restarts
+
+**What happens.** A folder opened with Open in VS Code or `hrm code` keeps its accounts until its window closes, also
+over a window reload. Opening it with other accounts asks you to close it first. After VS Code itself restarts, it brings
+the folder back on the main accounts; Today says so and offers Reopen. Only subscription accounts can be chosen.
+
+**Why.** The Claude Code and Codex extensions read their account from the environment VS Code gave the window when it
+opened, and VS Code does not keep that environment. The way was checked on Windows with VS Code 1.151; on macOS and
+Linux it is built but not yet tried.
+
+**What to do.** Close the window in VS Code, then open the folder again from Harness Manager.
