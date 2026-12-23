@@ -3,7 +3,8 @@ mod providers;
 mod tests;
 
 use std::{
-    net::SocketAddr,
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -12,7 +13,7 @@ use std::{
 use anyhow::{Context, Result};
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post},
     Json, Router,
@@ -28,8 +29,9 @@ const WINDOW_MS: u64 = 60_000;
 const CLOCK_SKEW_MS: u64 = 5_000;
 const WAKES_PER_MINUTE: i64 = 10;
 const MAX_REGISTRATIONS: i64 = 10_000;
-/// When the table is full, a registration this old that no push ever reached gives its place to a new phone.
-const UNUSED_KEPT_MS: u64 = 7 * 24 * 3_600_000;
+/// Registrations a minute from one address, and from everyone together: a phone registers once per new token.
+const REGISTERS_PER_MINUTE: u32 = 10;
+const REGISTERS_PER_MINUTE_ALL: u32 = 60;
 const AUTH_FAILURES_PER_MINUTE: u32 = 30;
 type HttpResult<T> = Result<T, StatusCode>;
 
@@ -63,6 +65,8 @@ struct Relay<P> {
     replay_floor: u64,
     // Fixed buckets prevent guessed handles from allocating unbounded failure counters.
     failures: Mutex<[(u64, u32); 256]>,
+    /// This minute's registrations: when it began, how many in all, and how many from each address let in.
+    registers: Mutex<(u64, u32, HashMap<String, u32>)>,
     provider: P,
 }
 
@@ -98,7 +102,7 @@ impl<P: Provider> Relay<P> {
         let has_handles: bool = db.query_row("select exists(select 1 from registrations)", [], |r| r.get(0))?;
         // Cover even future-dated signatures the previous instance could have accepted.
         let replay_floor = if has_handles { now_ms() + CLOCK_SKEW_MS } else { 0 };
-        Ok(Arc::new(Self { db: Mutex::new(db), key, provider, replay_floor, failures: Mutex::new([(0, 0); 256]) }))
+        Ok(Arc::new(Self { db: Mutex::new(db), key, provider, replay_floor, failures: Mutex::new([(0, 0); 256]), registers: Mutex::default() }))
     }
 
     fn secret(&self, handle: &str) -> [u8; 32] {
@@ -147,6 +151,22 @@ impl<P: Provider> Relay<P> {
         Err(refused)
     }
 
+    /// A registration is let in while the minute's budget lasts, its own address's and everyone's; only addresses let in
+    /// are remembered.
+    fn register_admit(&self, from: String) -> HttpResult<()> {
+        let mut r = self.registers.lock().map_err(internal)?;
+        let now = now_ms();
+        if now.saturating_sub(r.0) >= WINDOW_MS {
+            *r = (now, 0, HashMap::new());
+        }
+        if r.1 >= REGISTERS_PER_MINUTE_ALL || r.2.get(&from).is_some_and(|n| *n >= REGISTERS_PER_MINUTE) {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        r.1 += 1;
+        *r.2.entry(from).or_default() += 1;
+        Ok(())
+    }
+
     fn check_signature(
         &self,
         headers: &HeaderMap,
@@ -177,8 +197,31 @@ fn fresh(timestamp: u64, now: u64) -> bool {
     timestamp <= now + CLOCK_SKEW_MS && now.saturating_sub(timestamp) < WINDOW_MS
 }
 
+/// Who a registration counts against, as the hub tells it: the address the proxy in front saw (the last it added to
+/// X-Forwarded-For), believed only from a private address, where that proxy is; else the connection's own. An IPv6
+/// host has a whole /64.
+fn client(peer: SocketAddr, headers: &HeaderMap) -> String {
+    let near = match peer.ip().to_canonical() {
+        IpAddr::V4(a) => a.is_loopback() || a.is_private(),
+        IpAddr::V6(a) => a.is_loopback() || (a.segments()[0] & 0xfe00) == 0xfc00,
+    };
+    let told = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok());
+    match told.filter(|_| near).unwrap_or(peer.ip()).to_canonical() {
+        IpAddr::V4(a) => a.to_string(),
+        IpAddr::V6(a) => hex::encode(&a.octets()[..8]),
+    }
+}
+
 async fn register<P: Provider>(
     State(relay): State<Arc<Relay<P>>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(mut r): Json<Register>,
 ) -> HttpResult<(StatusCode, Json<Registration>)> {
     if r.token.is_empty()
@@ -189,6 +232,7 @@ async fn register<P: Provider>(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
+    relay.register_admit(client(peer, &headers))?;
     let mut bytes = [0; 24];
     getrandom::fill(&mut bytes).map_err(internal)?;
     let handle = hex::encode(bytes);
@@ -203,11 +247,12 @@ async fn register<P: Provider>(
     relay
         .access(move |db| {
             let now = now_ms();
-            // Only when it is full, and only what no push ever reached: a phone in use is never dropped.
+            // Only when it is full, and only the oldest no push ever reached: a phone in use is never dropped, and a
+            // flood of made-up tokens cannot keep a new phone out.
             db.execute(
-                "delete from registrations where woken is null and created < ?1
-                and (select count(*) from registrations) >= ?2 and not exists(select 1 from registrations where token=?3)",
-                params![now.saturating_sub(UNUSED_KEPT_MS) as i64, MAX_REGISTRATIONS, r.token],
+                "delete from registrations where rowid=(select rowid from registrations where woken is null order by created, rowid limit 1)
+                and (select count(*) from registrations) >= ?1 and not exists(select 1 from registrations where token=?2)",
+                params![MAX_REGISTRATIONS, r.token],
             )
             .map_err(internal)?;
             let n = db
@@ -352,6 +397,6 @@ async fn main() -> Result<()> {
     let relay = Relay::new(Connection::open(config.database)?, key, provider)?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     eprintln!("Push relay listening on {}", listener.local_addr()?);
-    axum::serve(listener, router(relay)).await?;
+    axum::serve(listener, router(relay).into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
