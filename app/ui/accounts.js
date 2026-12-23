@@ -4,7 +4,7 @@
 // eligibility rule and the tray popup's lines are limits.js's (the Overview and the popup share them);
 // their names are still exported here.
 
-import { S, call, view, go, toast, attempt, mutate, changed, acctName, refreshText, shownTools, listedTools, openDialog, closeDialog, dlgHead, openMenu, action, loadState, render, pickFolder, saveFile, patch, keyStore, rectOf, windowSize, confirmDialog } from './core.js';
+import { S, call, view, go, toast, attempt, mutate, changed, acctName, refreshText, shownTools, listedTools, openDialog, closeDialog, dlgHead, openMenu, action, loadState, render, pickFolder, saveFile, patch, keyStore, rectOf, windowSize, confirmDialog, asSaved } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells, kb } from './lib.js';
 import { routeText, TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft, unpricedText, weekWin, resetLane, resetAt, laneAxis } from './limits.js';
 import { sessionHash, openAttrs } from './sessions.js';
@@ -19,7 +19,7 @@ const agoText = (t, now) => (t == null ? 'never' : now - t < 60000 ? 'just now' 
 // ---------- the Accounts page (1.10, Option A: docs/project-review-2026-11/mockups/a-accounts.html) ----------
 // usage drawn into the rows: the range and each account's breakdown
 // days: 7, 14 or 30, or 0 for all time; scope: whose usage ('all', 'here' or another computer's id; Usage picks it, Accounts reads every computer)
-const au = { days: 7, scope: 'all', by: {}, all: {}, accounts: [], today: {}, models: [], days_list: null };
+const au = { days: 7, of: '', scope: 'all', by: {}, all: {}, accounts: [], today: {}, models: [], days_list: null };
 /** The period in words: "7 days" or "all time", and "last 7 days" or "all time". */
 const spanText = () => (au.days ? `${au.days} days` : 'all time'), lastText = () => (au.days ? `last ${au.days} days` : 'all time');
 let acctTool = '';
@@ -110,8 +110,8 @@ function accountRow(a, c) {
   const openNow = a.openSessions ? plural(a.openSessions, 'session') + ' open' + (a.far.length ? ' · ' + [...new Set(a.far.map((r) => nameOf(pcs, r.device)))].join(', ') : '') : '';
   const [tone, ico, word] = acctState(a, m), [expect, why] = expectOf(a, now, today(a.id));
   const blocked = blockedWhy(a, now, (st.harnesses.find((h) => h.id === a.tool) || { installed: true }).installed);
-  const row = `<div class="acct-row ${paned ? 'paned' : ''} ${a.needsLogin || lockOf(a) ? 'is-off' : ''}" tabindex="0" role="button" ${rowAttrs(a.id, '#account?name=' + encodeURIComponent(a.id), a.id === sel)} data-name="${esc(a.id)}" data-key="${esc(a.id)}" data-testid="row-${esc(a.id)}">
-    <div class="who" title="${esc([a.folder, a.added ? 'added ' + a.added : ''].filter(Boolean).join(' · '))}"><span class="badge">${toolIcon(a.tool, 20)}</span><div class="grow"><div class="nm"><a class="a-name trunc" href="#account?name=${encodeURIComponent(a.id)}" title="Open ${esc(a.name)}: its limits, sessions and settings" data-testid="open-${esc(a.id)}">${esc(a.name)}</a>${openNow ? `<span class="dot live" role="img" title="${esc(openNow)}" aria-label="${esc(openNow)}"></span>` : ''}${a.isMain ? `<span class="a-main" title="Main tool profile (${esc(a.folder)}): can be hidden, not deleted">main</span>` : ''}${a.mismatch ? '<span class="pill bad" title="Logged in as a different email than you entered">email differs</span>' : ''}${syncMarks(a)}</div><div class="meta trunc" title="${esc(meta)}" data-testid="plan-${esc(a.id)}">${esc(meta)}</div></div></div>
+  const row = `<div class="acct-row ${paned ? 'paned' : ''} ${a.needsLogin || lockOf(a) ? 'is-off' : ''}" ${rowAttrs(a.id, '#account?name=' + encodeURIComponent(a.id), a.id === sel)} data-name="${esc(a.id)}" data-key="${esc(a.id)}" data-testid="row-${esc(a.id)}">
+    <div class="who" title="${esc([a.folder, a.added ? 'added ' + a.added : ''].filter(Boolean).join(' · '))}"><span class="badge">${toolIcon(a.tool, 20)}</span><div class="grow"><div class="nm"><a class="a-name trunc" data-sel-title href="#account?name=${encodeURIComponent(a.id)}" title="Open ${esc(a.name)}: its limits, sessions and settings" data-testid="open-${esc(a.id)}">${esc(a.name)}</a>${openNow ? `<span class="dot live" role="img" title="${esc(openNow)}" aria-label="${esc(openNow)}"></span>` : ''}${a.isMain ? `<span class="a-main" title="Main tool profile (${esc(a.folder)}): can be hidden, not deleted">main</span>` : ''}${a.mismatch ? '<span class="pill bad" title="Logged in as a different email than you entered">email differs</span>' : ''}${syncMarks(a)}</div><div class="meta trunc" title="${esc(meta)}" data-testid="plan-${esc(a.id)}">${esc(meta)}</div></div></div>
     ${limsCells(a, best, used, now, today(a.id))}${paned ? '' : resetCell(a, now)}
     <div class="state" title="${esc(why)}" data-testid="state-${esc(a.id)}"><span class="tags"><span class="pill ${tone}" data-testid="tag-${esc(a.id)}">${icon(ico, true)}${esc(word)}</span>${paned ? '' : staleTag(a, now)}</span><span class="v" data-testid="expect-${esc(a.id)}">${esc(expect)}</span></div>`;
   if (paned) return row + '</div>';
@@ -157,11 +157,12 @@ function resetCell(a, now) {
 /** What the meters' marks mean, under the roster: the state of a limit is never said by colour alone. */
 const LEGEND = () => `<div class="a-legend" data-testid="legend"><span>${blockCells(75, 'room', 4)}Has room</span><span>${blockCells(38, 'low', 4)}Running low, striped</span><span>${blockCells(0, 'out', 4)}0% left, used up</span><span>${blockCells(null, 'unread', 4)}Not read</span><span><span class="rail-line" aria-hidden="true"></span>No plan limit</span><span><span class="rail-line paid" aria-hidden="true"></span>Pay per use</span></div>`;
 
-/** Read the state, the range's usage (into `au`: the Accounts groups, the pane and the Usage page draw from it) and the
- * limits' extras. Beside them, today's list price per account, asked only when an account pays per use. */
+/** Read the state, the range's usage (into `au`: the Accounts groups, the pane and the Usage page draw from it; `of`
+ * says of which range and computers it is) and the limits' extras. Returns them with why the usage was not read. Beside them, today's list price per account, asked only when an account pays per use. */
 async function readUsage(sheet) {
-  const stp = loadState();
-  const [st, u, x, t] = await Promise.all([stp, call('usage', { days: au.days, scope: au.scope }).catch(() => null), call('limits_extra').catch(() => ({})),
+  const stp = loadState(), of = au.days + ' ' + au.scope;
+  let failed = null;
+  const [st, u, x, t] = await Promise.all([stp, call('usage', { days: au.days, scope: au.scope }).catch((e) => { failed = e; }), call('limits_extra').catch(() => ({})),
     stp.then((s) => (s.profiles.some((p) => p.kind !== 'subscription') ? call('usage', { days: 1 }).catch(() => null) : null))]);
   S.cache.extra = x;
   if (!sheet.isConnected) return [st, x]; // the reader is on another page, which reads its own range and computers
@@ -171,10 +172,11 @@ async function readUsage(sheet) {
     au.accounts = u.accounts;
     au.models = u.models || [];
     au.days_list = u.summary.days;
-  }
+    au.of = of;
+  } else if (au.of !== of) Object.assign(au, { of: '', by: {}, all: {}, accounts: [], models: [], days_list: null }); // not another range's numbers under this one's name
   // (null: not asked or not read; an account that spent nothing today is not in the answer, and is 0)
   au.today = t ? Object.fromEntries(t.accounts.map((b) => [b.key, b.cost])) : null;
-  return [st, x];
+  return [st, x, failed];
 }
 /** The range's choice, 7, 14 or 30 days or all time (0): Usage's period, which the Accounts groups' totals follow (acct-days reads again). */
 const rangeSeg = () => seg('Period', [[7, '7 d'], [14, '14 d'], [30, '30 d'], [0, 'All']], au.days, (d) => `data-act="acct-days" data-v="${d}" data-testid="u-days-${d}"`);
@@ -248,7 +250,8 @@ view('usage', async (sheet) => {
   // the projects come from the Sessions index (the same list the projects page draws), with every token of their requests per day
   // the computer chosen was forgotten since: every computer again
   if (S.cache.computers) au.scope = scopeOf(S.cache.computers, au.scope);
-  const [[st], projects] = await Promise.all([readUsage(sheet), call('projects', { days: au.days || null, scope: au.scope }).catch(() => [])]);
+  const [[st, , failed], projects] = await Promise.all([readUsage(sheet), call('projects', { days: au.days || null, scope: au.scope }).catch(() => [])]);
+  if (failed && sheet.isConnected) throw failed; // the page stays as it was drawn, and the notice says why
   const pcs = S.cache.computers, rows = au.accounts || [], days = au.days_list || [], listed = new Map(accountViews(st, {}, st.now, pcs).map((a) => [a.id, a]));
   const tok = rows.reduce((s, b) => s + b.tokens, 0), cst = rows.some((b) => b.cost != null) ? rows.reduce((s, b) => s + (b.cost || 0), 0) : null;
   // the share read from cache, of everything sent as a prompt: input, cache reads and cache writes (a breakdown's tokens are those and the output)
@@ -332,7 +335,7 @@ function draw(sheet) {
       const tok = list.reduce((s, a) => s + (au.by[a.id] ? au.by[a.id].tokens : 0), 0), cst = list.some((a) => au.by[a.id] && au.by[a.id].cost != null) ? list.reduce((s, a) => s + ((au.by[a.id] || {}).cost || 0), 0) : null;
       return `<section class="tool-group-card" data-key="g-${h.id}" data-testid="group-${h.id}"><button class="tool-group-header" data-act="acct-fold" data-h="${h.id}" aria-expanded="${open}" title="${open ? 'Hide' : 'Show'} the ${esc(h.label)} accounts">
         ${toolIcon(h.id, 18)}<h2>${esc(h.label)}</h2>${list.length ? `<span class="cnt" title="${esc(`${on} logged in · ${plural(consoles, 'console')} open`)}">${plural(list.length, 'account')}</span>` : ''}<span class="chev" aria-hidden="true">${icon(open ? 'chev' : 'right', true)}</span>
-        ${list.length ? `<span class="sum"><span ${isFinite(next) ? '' : 'title="No limit window is open"'}>${isFinite(next) ? 'Next reset in ' + fmtDuration(next) : list.some((a) => !a.noPlan) ? 'Next reset —' : 'No plan limits'}</span><span class="use" title="Tokens and their cost at API list prices; Usage has each account's share"><b>${fmtTrim(tok)}</b> tokens · ${cst == null ? '—' : '≈ ' + usd(cst)} ${au.days ? `in ${au.days} days` : 'all time'}</span></span>` : ''}</button>
+        ${list.length ? `<span class="sum"><span ${isFinite(next) ? '' : 'title="No limit window is open"'}>${isFinite(next) ? 'Next reset in ' + fmtDuration(next) : list.some((a) => !a.noPlan) ? 'Next reset —' : 'No plan limits'}</span><span class="use" title="Tokens and their cost at API list prices; Usage has each account's share"><b>${au.of ? fmtTrim(tok) : '—'}</b> tokens · ${cst == null ? '—' : '≈ ' + usd(cst)} ${au.days ? `in ${au.days} days` : 'all time'}</span></span>` : ''}</button>
         ${!open ? '' : list.length ? list.map((a) => accountRow(a, c)).join('') : `<div class="group-empty"><span>${q ? 'No account matches the search.' : `No ${esc(h.label)} account yet.`}</span>${q ? '' : `<button type="button" class="btn sm quiet" data-act="add-account-for" data-h="${h.id}" data-testid="add-for-${h.id}">${icon('plus', true)}Add one</button>`}</div>`}</section>`;
     }).join('')}
       ${LEGEND()}</section></div>${
@@ -422,7 +425,7 @@ function acctPane(a, c) {
     body = `<div class="pane-sec"><div class="pane-sub"><span>Limits, % ${used ? 'used' : 'left'}</span><span title="${a.readAt ? esc(new Date(a.readAt).toLocaleString()) : ''}">read ${agoText(a.readAt, now)}</span></div><div class="pn-limits" data-testid="pane-limits">${wins}</div></div>
       ${runway(a, now)}${sharingSec(a)}
       <div class="pane-sec"><div class="pane-sub"><span>${au.days ? `Last ${au.days} days` : 'All time'}</span>${latest && !latest.open ? `<span>last session ${esc(when(latest.last_active_at))}</span>` : ''}</div>
-        <div class="pane-tiles"><div class="pane-tile"><b>${fmtTrim(b ? b.tokens : 0)}</b><span class="label">tokens</span></div><div class="pane-tile"><b>${b && b.cost != null ? '≈ ' + usd(b.cost) : '—'}</b><span class="label">at API list prices</span></div></div></div>
+        <div class="pane-tiles"><div class="pane-tile"><b>${au.of ? fmtTrim(b ? b.tokens : 0) : '—'}</b><span class="label">tokens</span></div><div class="pane-tile"><b>${b && b.cost != null ? '≈ ' + usd(b.cost) : '—'}</b><span class="label">at API list prices</span></div></div></div>
       <div class="pane-sec" data-testid="pane-recent"><div class="pane-sub"><span>Recent sessions</span>${d && d.sessions.length ? '<button type="button" class="pane-more" data-act="pane-tab" data-v="sessions" data-testid="pane-all">All sessions</button>' : ''}</div>
         ${recent.map(mini).join('') || `<p class="pane-note">${d ? 'No sessions in the last 30 days.' : pa.busy ? 'Reading…' : 'Could not be read.'}</p>`}</div>
       <div class="pane-sec">${copyLine('Folder', a.folder, 'pane-folder-path')}${copyLine('CLI', (a.needsLogin ? 'hrm login ' : 'hrm run ') + a.id, 'pane-cli')}</div>`;
@@ -699,7 +702,8 @@ action('save-label', (el) => mutate(() => call('set_label', { name: el.dataset.n
 action('save-key', (el) => {
   const key = document.getElementById('pf-key').value;
   if (!key.trim()) return toast('Paste the new key first', true);
-  attempt(() => call('set_key', { name: el.dataset.name, key }), 'Key replaced').then(() => (document.getElementById('pf-key').value = ''));
+  const field = document.getElementById('pf-key');
+  attempt(() => call('set_key', { name: el.dataset.name, key }), 'Key replaced').then((r) => { if (r !== undefined && field.value === key) field.value = ''; });
 });
 action('save-intro', (el) => { const intro = introOf('pf-intro'); if (intro === undefined) return toast('Type the replacement line first.', true); mutate(() => call('update', { name: el.dataset.name, intro }), 'Saved'); });
 action('save-endpoint', (el) => mutate(() => call('update', { name: el.dataset.name, base_url: document.getElementById('pf-url')?.value, model: document.getElementById('pf-model').value }), 'Saved'));
@@ -785,8 +789,8 @@ function syncMarks(a) {
   const x = shareOf(a.id);
   return `${x.from ? `<span class="a-from" title="Brought from ${esc(x.from.name)}" data-testid="from-${esc(a.id)}">${icon('monitor', true)}${esc(x.from.name)}</span>` : ''}${x.shared ? `<span class="a-shared" title="Shared with your other computers" data-testid="shared-${esc(a.id)}">${icon('refresh', true)}<span class="b-sr">Shared</span></span>` : ''}`;
 }
-async function setShared(name, on) { if (await mutate(() => call('account_share', { name, on }), on ? 'Shared. Your other computers can bring it.' : 'No longer shared.')) render(); }
-action('acct-share', (el) => setShared(el.dataset.name, el.checked));
+async function setShared(name, on, el) { if (await mutate(() => call('account_share', { name, on }), on ? 'Shared. Your other computers can bring it.' : 'No longer shared.')) render(); else if (el) asSaved(el); }
+action('acct-share', (el) => setShared(el.dataset.name, el.checked, el));
 /** In the pane: the account on each of your computers (logged in there or not), and its Shared switch. */
 function sharingSec(a) {
   if (!syncHere()) return '';
@@ -854,6 +858,8 @@ export async function bringDialog() {
     const moved = list.filter((a) => names.includes(a.name) && moves(a));
     const addresses = Object.fromEntries(moved.map((a) => [a.name, a.base_url || '']));
     if (moved.length && !(await confirmDialog('Send its key to a new address?', `${moved.map((a) => `<p><b>${esc(a.label || a.name)}</b>: from <code>${esc(a.base_url_here || 'the default address')}</code> to <code>${esc(a.base_url || 'the default address')}</code></p>`).join('')}<p>The API key kept on this computer goes to the new address from the next request on. Go on only if you made this change yourself on ${esc([...new Set(moved.map((a) => a.from.name))].join(', '))}.</p>`, 'Use the new address'))) return bringDialog();
+    // what the dialog showed of each item: one that changed since is not brought unseen
+    for (const [k, , l] of lib) for (const x of l) { const v = k === 'prompts' ? x.id : x.name; if (more[k].includes(v)) addresses[`${{ mcp: 'mcp', prompts: 'prompt', skills: 'skill' }[k]}:${v}`] = x.fingerprint; }
     const res = await attempt(() => call('accounts_bring', { names, rename, addresses, ...more }));
     if (!res) return;
     closeDialog(); await changed();
@@ -870,6 +876,6 @@ function loginQueue(names, skipped, res = {}) {
   openDialog(`${dlgHead('Log in to each')}${ps.length ? `<p class="small">${plural(ps.length, 'account')} brought.${todo.length ? ' Log in to each here; the others are ready.' : ' Each is ready.'}</p>` : ''}
     <div class="a-queue" data-testid="login-queue">${ps.map((p) => { const need = todo.includes(p); return `<div class="a-qrow">${toolIcon(p.harness, 16)}<b class="grow">${esc(p.label || p.name)}</b>${need ? `<button class="btn sm tonal" data-act="login" data-name="${esc(p.name)}" data-testid="queue-login-${esc(p.name)}">${icon('key', true)}Log in</button>` : `<span class="ok small">${icon('check', true)}ready</span>`}</div>`; }).join('')}</div>
     ${libN ? `<p class="small">${plural(libN, 'Library item')} brought too.${(res.mcp_empty || []).length ? ` <span class="warnT">${esc(res.mcp_empty.map((m) => m.name).join(', '))}: fill in ${res.mcp_empty.length === 1 ? 'its' : 'their'} keys in Library › MCP servers; they did not travel.</span>` : ''}</p>` : ''}
-    ${skipped.length ? `<p class="small muted">Not brought: ${skipped.map((x) => `${esc(x.name)} (${esc(x.why === 'new_address' ? 'its address changed again: open the offer once more' : x.why)})`).join(', ')}.</p>` : ''}
+    ${skipped.length ? `<p class="small muted">Not brought: ${skipped.map((x) => `${esc(x.name)} (${esc(x.why === 'new_address' ? 'its address changed again: open the offer once more' : x.why === 'changed' ? 'it changed again: open the offer once more' : x.why)})`).join(', ')}.</p>` : ''}
     <div class="modal-foot"><span class="acts"><button class="btn primary" data-act="dialog-close" data-testid="queue-done">Done</button></span></div>`, { size: 'sm', label: 'Log in to each' });
 }

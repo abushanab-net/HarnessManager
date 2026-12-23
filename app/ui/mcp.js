@@ -3,7 +3,7 @@
 // dialog with its Form / JSON switch, Import from apps. The page draws from its last data, so the search and the pager
 // never wait on the backend. The helpers at the top are shared with Skills and System prompts.
 
-import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, openMenu, action, shownTools, notice, clearNotice, patch } from './core.js';
+import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, openMenu, action, shownTools, notice, clearNotice, patch, asSaved } from './core.js';
 import { esc, ic, icon, toolIcon, dur } from './lib.js';
 import { libHead, plural } from './parts.js';
 
@@ -54,7 +54,7 @@ export function syncReport(rep, item) {
 // a tick writes the item into that tool's file; the page then redraws from disk, so a refused tick shows unticked
 action('toggle-target', async (el) => {
   const rep = await mutate(() => call('target', { kind: el.dataset.kind, item: el.dataset.item, harness: el.dataset.h, on: el.checked }));
-  if (rep) syncReport(rep, el.dataset.item);
+  if (rep) syncReport(rep, el.dataset.item); else asSaved(el);
 });
 action('skill-takeover', async (el) => {
   const names = JSON.parse(el.dataset.names || '[]');

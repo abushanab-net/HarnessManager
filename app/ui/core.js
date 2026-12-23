@@ -128,6 +128,17 @@ export async function mutate(fn, okMsg) {
  * again by then; on macOS, where a click does not focus the box, that set it already, so flipping it here was wrong. */
 export const asSaved = (el) => { el.checked = el.defaultChecked; };
 
+/** Put `name` in a setting that is a list, or take it out. One save after another, each from the list as it is saved
+ * by then, so of two quick ticks the second does not undo the first. */
+let listSave = Promise.resolve();
+export function saveInList(key, name, on, okMsg) {
+  const save = () => mutate(async () => {
+    const rest = ((await loadState()).settings[key] || []).filter((n) => n !== name);
+    return call('settings_set', { key, value: on ? [...rest, name] : rest });
+  }, okMsg);
+  return (listSave = listSave.then(save, save));
+}
+
 // ---------- the router ----------
 const routes = {};
 export function view(name, render) { routes[name] = render; }
@@ -255,14 +266,18 @@ async function renderNow(background) {
 // existing elements: scroll positions, the focused control with its caret and selection, open folds, and the animated
 // nodes with their phase. A page draws with patch(sheet, html) instead of sheet.innerHTML = html.
 const nodeKey = (n) => (n.nodeType !== 1 ? null : n.id ? '#' + n.id : n.dataset.key ? 'k:' + n.dataset.key : n.dataset.testid ? 't:' + n.dataset.testid : null);
+const isBox = (el) => el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio');
+/** What the markup last gave a field. */
+const given = (el) => (isBox(el) ? el.defaultChecked : el instanceof HTMLSelectElement ? ([...el.options].find((o) => o.defaultSelected) || el.options[0] || {}).value ?? '' : el.defaultValue);
 /** A field that shows something other than the markup last gave it: the reader changed it and has not saved it yet. */
-const edited = (el) => (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio') ? el.checked !== el.defaultChecked
-  : el instanceof HTMLSelectElement ? el.value !== (([...el.options].find((o) => o.defaultSelected) || el.options[0] || {}).value ?? '')
-  : (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.value !== el.defaultValue);
+const edited = (el) => (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) && (isBox(el) ? el.checked : el.value) !== given(el);
+/** Whether a redraw the reader asked for leaves an edited field alone: not one that saves by itself (data-act) or is
+ * kept in its page's state (data-f), and not one whose saved value changed, which is the field just saved. */
+const unsaved = (cur, next) => !cur.dataset.act && !cur.dataset.f && given(cur) === given(next);
 function patchNode(cur, next, keep) {
   if (cur.nodeType !== next.nodeType || cur.nodeName !== next.nodeName) { const r = next.cloneNode(true); cur.replaceWith(r); return r; }
   if (cur.nodeType !== 1) { if (cur.nodeValue !== next.nodeValue) cur.nodeValue = next.nodeValue; return cur; }
-  const held = keep && edited(cur); // asked before the new markup is taken: that changes what "last gave it" means
+  const held = keep && edited(cur) && (keep === 'all' || unsaved(cur, next)); // asked before the new markup is taken: that changes what "last gave it" means
   for (const a of [...cur.attributes]) if (!next.hasAttribute(a.name)) cur.removeAttribute(a.name);
   for (const a of [...next.attributes]) if (cur.getAttribute(a.name) !== a.value) cur.setAttribute(a.name, a.value);
   const keyed = new Map();
@@ -289,8 +304,9 @@ const focusKey = (el) => (el && el !== document.body ? (el.id ? '#' + CSS.escape
 /** `hold`: this redraw only changes what is shown (a step unfolded), so what the reader typed or ticked stays. */
 export function patch(root, html, hold = false) {
   if (root.id === 'sheet' && !root.isConnected) throw new Error('the reader moved to another page');
-  // a background redraw of the page shown keeps what the reader typed, and waits for a name being typed in place
-  const quietly = keepEdits && root.id === 'sheet', keep = quietly || hold;
+  // a background redraw of the page shown keeps what the reader typed, and waits for a name being typed in place;
+  // one the reader asked for keeps the fields not saved yet
+  const quietly = keepEdits && root.id === 'sheet', keep = quietly || hold ? 'all' : root.id === 'sheet' && S.drawn === location.hash ? 'unsaved' : '';
   if (quietly && root.querySelector('input.a-rename')) { S.dirty = true; return; }
   const scrolls = [...root.querySelectorAll('*')].filter((el) => el.scrollTop || el.scrollLeft).map((el) => [el, el.scrollTop, el.scrollLeft]);
   const active = document.activeElement, sel = root.contains(active) ? focusKey(active) : null;
@@ -551,14 +567,20 @@ function run(fn, ...args) {
 // and a failure no one waited for
 window.addEventListener('unhandledrejection', (e) => failed(e.reason));
 
+let pressed = null;
+document.addEventListener('mousedown', (e) => { pressed = e.target; }, true);
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
-  // the backdrop closes the dialog only when the click is on it, not inside the card
-  if (el.classList.contains('modal-backdrop') && e.target !== el) return;
+  // the backdrop closes the dialog only when the click is on it, not inside the card; a drag that began in the card
+  // (a selection of text) and ended outside is a click on the backdrop to the browser
+  if (el.classList.contains('modal-backdrop') && (e.target !== el || pressed !== el)) return;
   const fn = actions[el.dataset.act];
   // a dropdown acts when its choice changes (below), not when it is clicked open
   if (el.tagName === 'SELECT') return;
+  // a plain link inside a row that acts goes where it says
+  const link = e.target.closest('a[href]');
+  if (link && link !== el && el.contains(link)) return;
   // checkboxes keep their default (toggling); everything else is handled here
   if (fn) { if (!(el.tagName === 'INPUT' && el.type === 'checkbox')) e.preventDefault(); run(fn, el, e); }
 });
@@ -620,7 +642,7 @@ export async function pickFile(filter) {
 // ---------- the pins ----------
 // the ✕ beside a pinned project on the shelf (shelf.js)
 action('pin-off', async (el) => {
-  await attempt(() => call('project_pin', { key: el.dataset.key, on: false }));
+  if (await attempt(() => call('project_pin', { key: el.dataset.key, on: false })) === undefined) return;
   call('projects', { days: 30 }).then(drawPins).catch(() => {});
   document.dispatchEvent(new CustomEvent('hm:unpinned', { detail: el.dataset.key }));
 });
