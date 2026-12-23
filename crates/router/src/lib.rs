@@ -119,17 +119,9 @@ impl AppState {
     }
 }
 
-/// Redirects within the provider's own host only (a path, or http to https): the key goes along with each, and no other
-/// host may have it.
-fn same_host() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|a| {
-        let same = a.previous().last().is_some_and(|from| from.host_str() == a.url().host_str() && (from.scheme() == a.url().scheme() || a.url().scheme() == "https"));
-        if same && a.previous().len() <= 5 { a.follow() } else { a.stop() }
-    })
-}
 
 pub fn router(ctx: Arc<Ctx>) -> Router {
-    let state = Arc::new(AppState { ctx, client: reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(300)).redirect(same_host()).build().unwrap(), breakers: Default::default(), saving: Default::default(), running: Default::default() });
+    let state = Arc::new(AppState { ctx, client: reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(300)).redirect(hrm_core::service::same_host()).build().unwrap(), breakers: Default::default(), saving: Default::default(), running: Default::default() });
     Router::new()
         .route("/r/{route}/{profile}/v1/messages", post(messages))
         .route("/r/{route}/{profile}/v1/responses", post(responses))
@@ -565,6 +557,8 @@ fn stream_back(st: Arc<AppState>, mut upstream: Upstream, ask: Ask, chat: bool, 
                 }
                 let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue };
                 if chat {
+                    // some servers keep the connection open after it, or drop it: nothing more is waited for
+                    ended |= data == "[DONE]";
                     events.extend(if data == "[DONE]" { conv.finish() } else { serde_json::from_str::<Value>(data).map(|v| conv.feed(&v)).unwrap_or_default() });
                     continue;
                 }
@@ -598,9 +592,10 @@ fn stream_back(st: Arc<AppState>, mut upstream: Upstream, ask: Ask, chat: bool, 
             }
         }
         // the connection may break after the last event, or after the provider's own error: nothing is missing then
-        if !chat && (stopped || told) { broken = None; }
+        let over = if chat { conv.stopped && conv.error.is_none() } else { stopped || told };
+        if over { broken = None; }
         // an end with neither a reason nor [DONE] is a cut-off (a proxy between closed it), not a finished answer
-        else if broken.is_none() && conv.error.is_none() && !(chat && conv.stopped) {
+        else if broken.is_none() && conv.error.is_none() {
             broken = Some("the stream ended before the answer did".to_string());
         }
         if broken.is_some() { tokens = cut_off(tokens, asked, unmetered); }
@@ -652,8 +647,8 @@ async fn count_tokens(State(st): State<Arc<AppState>>, Path((route_id, profile))
             }
         }
     }
-    // shortcut: rough estimate (4 characters a token) when the provider cannot count
-    Json(json!({"input_tokens": body.len() / 4})).into_response()
+    // shortcut: a rough estimate when the provider cannot count
+    Json(json!({"input_tokens": rough_tokens(&req)})).into_response()
 }
 
 async fn models(State(st): State<Arc<AppState>>, Path((route_id, profile)): Path<(String, String)>) -> Response {

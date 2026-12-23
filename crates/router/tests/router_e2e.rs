@@ -606,6 +606,12 @@ data: [DONE]
                     (vec![more; 40], true)
                 } else if path.starts_with("/failed") {
                     (vec![b"data: {\"type\":\"response.created\"}\n\n".to_vec(), b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"busy\"}}}\n\n".to_vec()], true)
+                } else if path.starts_with("/done") {
+                    // finished, then dropped (`/done`), or first held open for six seconds (`/done-held`)
+                    let end = if path.starts_with("/done-held") { "data: [DONE]\n\n" } else { "" };
+                    let mut parts = vec![format!("data: {{\"id\":\"c\",\"choices\":[{{\"delta\":{{\"content\":\"all\"}},\"finish_reason\":\"stop\"}}]}}\n\n{end}").into_bytes()];
+                    if !end.is_empty() { parts.extend(vec![b": still here\n\n".to_vec(); 40]); }
+                    (parts, false)
                 } else if path.starts_with("/usage") {
                     (vec![b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_t".to_vec(), b"okens\":42}}\n\n".to_vec(), STOP.to_vec()], true)
                 } else {
@@ -616,9 +622,9 @@ data: [DONE]
                 };
                 s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n").await.unwrap();
                 for p in parts {
-                    s.write_all(format!("{:x}\r\n", p.len()).as_bytes()).await.unwrap();
-                    s.write_all(&p).await.unwrap();
-                    s.write_all(b"\r\n").await.unwrap();
+                    let part = [format!("{:x}\r\n", p.len()).as_bytes(), &p, b"\r\n"].concat();
+                    // the router has heard enough
+                    if s.write_all(&part).await.is_err() { return; }
                     s.flush().await.unwrap();
                     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 }
@@ -663,6 +669,30 @@ async fn streams_survive_split_chunks_and_report_a_dropped_provider() {
     assert!(log.iter().any(|r| r["provider"] == "p-drop" && r["status"] == 502), "{log:?}");
     assert!(log.iter().any(|r| r["provider"] == "p-split" && r["output"] == 5 && r["status"] == 200), "{log:?}");
 
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_converted_answer_that_ended_is_whole_however_its_connection_ends() {
+    let s = setup().await;
+    let raw = raw_provider().await;
+    add(&s, &[("done", format!("{raw}/done"), "openai"), ("done-held", format!("{raw}/done-held"), "openai")]);
+    for route in ["done", "done-held"] {
+        let at = std::time::Instant::now();
+        let text = post_msg(&s, route, &body("m", true), Some(&s.token)).await.text().await.unwrap();
+        assert!(text.contains("message_stop") && !text.contains("event: error"), "{route}: {text}");
+        assert!(at.elapsed() < std::time::Duration::from_secs(4), "{route}: {:?}", at.elapsed());
+        assert_eq!(logged(&s, route).await["status"], 200, "{route}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_is_not_counted_by_its_size_when_the_provider_cannot_count() {
+    let s = setup().await;
+    let mut b = body("m", false);
+    b["messages"] = json!([{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A".repeat(1_400_000)}}]}]);
+    let r = reqwest::Client::new().post(format!("{}/r/oai/acct/v1/messages/count_tokens", s.base)).bearer_auth(&s.token).json(&b).send().await.unwrap();
+    let n = r.json::<Value>().await.unwrap()["input_tokens"].as_i64().unwrap();
+    assert!((1_000..3_000).contains(&n), "{n}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

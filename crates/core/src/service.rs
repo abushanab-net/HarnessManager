@@ -300,7 +300,7 @@ pub fn add_profile(ctx: &Ctx, req: AddRequest) -> Result<ProfileView> {
         Kind::Subscription if req.intro.is_some() => bail!("{}", NO_INTRO),
         _ => {}
     }
-    let _lock = ctx.lock_registry();
+    let _lock = ctx.lock_registry_to_change()?;
     let mut reg = ctx.registry()?;
     if let Some(r) = &req.route {
         if !reg.routes.iter().any(|x| &x.id == r) { bail!("no route named '{r}'"); }
@@ -348,13 +348,14 @@ pub fn add_profile(ctx: &Ctx, req: AddRequest) -> Result<ProfileView> {
     let own_key = req.api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
     let targets: Vec<(String, &str)> = keys.iter().map(|(id, k)| (crate::secrets::provider_target(id), k.as_str()))
         .chain(own_key.iter().map(|k| (crate::secrets::key_target(&p.name), k.as_str()))).collect();
+    let before: Vec<Option<String>> = targets.iter().map(|(target, _)| crate::secrets::get_key(target)).collect();
     let saved = (|| {
         for (target, k) in &targets { crate::secrets::set_key(target, k)?; }
         h.prepare(ctx, &p)?;
         ctx.save_registry(&reg)
     })();
     if let Err(e) = saved {
-        for (target, _) in &targets { let _ = crate::secrets::delete(target); }
+        for ((target, _), was) in targets.iter().zip(&before) { let _ = match was { Some(k) => crate::secrets::set_key(target, k), None => crate::secrets::delete(target) }; }
         return Err(e);
     }
     // as the list keeps it: `add_profile` stamps its creation time, which the vault item is named by
@@ -1662,9 +1663,18 @@ pub fn endpoint_context(p: &Profile) -> Option<u64> {
     context_at(&format!("{}{}/models", base.trim_end_matches('/'), if p.harness == "codex" { "" } else { "/v1" }), &key, model)
 }
 
+/// Redirects within the provider's own host only (a path, or http to https): the key goes along with each, and no other
+/// host may have it.
+pub fn same_host() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|a| {
+        let same = a.previous().last().is_some_and(|from| from.host_str() == a.url().host_str() && (from.scheme() == a.url().scheme() || a.url().scheme() == "https"));
+        if same && a.previous().len() <= 5 { a.follow() } else { a.stop() }
+    })
+}
+
 /// The context window a model list at `url` gives for `model`, when it answers in three seconds and says.
 fn context_at(url: &str, key: &str, model: &str) -> Option<u64> {
-    let v: serde_json::Value = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).build().ok()?
+    let v: serde_json::Value = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).redirect(same_host()).build().ok()?
         .get(url).headers(key_headers(key, true, true)).send().ok()?.error_for_status().ok()?.json().ok()?;
     let m = v["data"].as_array()?.iter().find(|m| m["id"] == model)?;
     ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m[*k].as_u64())
@@ -1783,13 +1793,23 @@ pub(crate) fn router_notes(ctx: &Ctx) -> Result<Vec<(u16, u32, i64)>> {
 /// Stop the background router, also one still on a port used before. Returns false when none was running.
 pub fn router_stop(ctx: &Ctx) -> Result<bool> { stop_routers(ctx, None) }
 
+/// Whether a process is an `hrm router serve`, by its command line. Linux counts a start time from the boot time, which
+/// moves when the clock is set, so a router's no longer is the noted one then.
+fn serves_router(pid: u32) -> bool {
+    if !cfg!(target_os = "linux") { return false; }
+    let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let mut args = line.split(|b| *b == 0);
+    let exe = args.next().unwrap_or_default().rsplit(|b| *b == b'/').next().unwrap_or_default();
+    exe.starts_with(b"hrm") && args.next() == Some(b"router") && args.next() == Some(b"serve")
+}
+
 /// Stop the routers noted, or the one on `port` alone. After a crash or a reboot another program may have a noted process
 /// id, so its start time must be the noted one too.
 fn stop_routers(ctx: &Ctx, port: Option<u16>) -> Result<bool> {
     let notes = router_notes(ctx)?;
     let mut stopped = false;
     for (at, pid, started) in notes.iter().filter(|(at, ..)| port.is_none_or(|p| p == *at)) {
-        if crate::procs::start_ms(*pid) == Some(*started) { crate::procs::kill(*pid)?; stopped = true; }
+        if crate::procs::start_ms(*pid) == Some(*started) || serves_router(*pid) { crate::procs::kill(*pid)?; stopped = true; }
         ctx.db.with(|c| Ok(c.execute("delete from kv where k = ?", [format!("router:pid:{at}")])?))?;
     }
     // an older version noted its process id alone: that must still be an `hrm` process
@@ -1884,7 +1904,7 @@ pub struct Served {
 pub fn provider_models(base_url: &str, format: &str, key: &str) -> Result<Served> {
     let base = base_url.trim().trim_end_matches('/');
     provider_check("x", if format.is_empty() { "openai" } else { format }, base)?;
-    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(4)).timeout(std::time::Duration::from_secs(15)).build()?;
+    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(4)).timeout(std::time::Duration::from_secs(15)).redirect(same_host()).build()?;
     let with_v1 = format!("{base}/v1");
     let bases: Vec<&str> = if format.is_empty() && !base.ends_with("/v1") { vec![&with_v1, base] } else { vec![base] };
     let mut why = String::new();
@@ -1946,7 +1966,7 @@ fn provider_try(p: &Provider, key: Option<&str>) -> Result<(String, Option<bool>
     let (base, anthropic) = (p.base_url.trim_end_matches('/'), p.format == "anthropic");
     let model = p.models.iter().map(|m| m.trim()).find(|m| !m.is_empty());
     // a local server may load the model on the first request, so the answer is given time; the connection is not
-    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(60)).build()?;
+    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(60)).redirect(same_host()).build()?;
     let url = format!("{base}{}", match (anthropic, model.is_some()) { (true, true) => "/v1/messages", (true, false) => "/v1/models", (false, true) => "/chat/completions", (false, false) => "/models" });
     let ask = |limit: &str| {
         let mut req = match model {
@@ -2524,6 +2544,20 @@ mod tests {
     }
 
     #[test]
+    fn a_check_of_a_provider_takes_its_key_to_no_other_host() {
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        other.set_nonblocking(true).unwrap();
+        let away: &'static str = Box::leak(format!("307 Temporary Redirect\r\nlocation: http://localhost:{}/v1/models", other.local_addr().unwrap().port()).into_boxed_str());
+        let (at, t) = answers(vec![(away, "{}"); 3]);
+        assert_eq!(context_at(&format!("{at}/v1/models"), "k", "m"), None);
+        assert!(provider_models(&at, "anthropic", "k").is_err());
+        let p = Provider { id: "x".into(), name: "x".into(), base_url: at, format: "anthropic".into(), models: vec!["m".into()], no_key: false };
+        assert!(provider_try(&p, Some("k")).is_err());
+        assert!(t.join().unwrap().iter().all(|r| r.contains("x-api-key: k")));
+        assert!(other.accept().is_err(), "nothing was sent there");
+    }
+
+    #[test]
     fn an_address_is_asked_for_its_models_and_says_whether_it_wants_a_key() {
         let list = r#"{"data": [{"id": "qwen"}, {"id": "llama"}]}"#;
         let (at, t) = answers(vec![("200 OK", list)]);
@@ -2568,6 +2602,11 @@ mod tests {
         std::fs::write(&home, "a file in the way").unwrap();
         assert!(add_profile(&ctx, req("one", "m1", &[&a], vec![new(&a, Some("k"), false)])).is_err());
         assert!(clean(&ctx) && key(&a).is_none(), "a failed account leaves nothing");
+        // a key that was under that name before is there again
+        crate::secrets::set_key(&crate::secrets::provider_target(&a), "older").unwrap();
+        assert!(add_profile(&ctx, req("one", "m1", &[&a], vec![new(&a, Some("k"), false)])).is_err());
+        assert_eq!(key(&a).as_deref(), Some("older"));
+        crate::secrets::delete(&crate::secrets::provider_target(&a)).unwrap();
         std::fs::remove_file(&home).unwrap();
 
         add_profile(&ctx, req("one", "m1", &[&a, &b], vec![new(&a, Some(" k "), false), new(&b, None, true)])).unwrap();
