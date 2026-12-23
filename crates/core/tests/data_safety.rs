@@ -203,6 +203,45 @@ fn router_stop_never_kills_a_process_that_is_not_the_router() {
     assert_eq!(ctx.db.kv_get("router:pid").unwrap().as_deref(), Some(""));
 }
 
+/// A program that runs for a while, standing in for a router.
+fn sleeper() -> std::process::Child {
+    let mut c = if cfg!(windows) { let mut c = std::process::Command::new("ping"); c.args(["-n", "60", "127.0.0.1"]); c } else { let mut c = std::process::Command::new("sleep"); c.arg("60"); c };
+    c.stdout(std::process::Stdio::null()).spawn().unwrap()
+}
+
+#[test]
+fn router_stop_ends_the_routers_of_every_port_and_no_process_that_got_an_old_id() {
+    let (_dir, ctx) = ctx();
+    let (mut now, mut before, mut other) = (sleeper(), sleeper(), sleeper());
+    let started = |c: &std::process::Child| hrm_core::procs::start_ms(c.id()).unwrap();
+    for (port, c, at) in [(15731, &now, started(&now)), (15800, &before, started(&before)), (15900, &other, started(&other) - 60_000)] {
+        ctx.db.kv_set(&format!("router:pid:{port}"), &format!("{}:{at}", c.id())).unwrap();
+    }
+    ctx.db.kv_set("router:pid", &other.id().to_string()).unwrap();
+    assert!(hrm_core::service::router_stop(&ctx).unwrap());
+    now.wait().unwrap();
+    before.wait().unwrap();
+    assert!(other.try_wait().unwrap().is_none(), "its process id was a router's once, its start time was not");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(!hrm_core::service::router_stop(&ctx).unwrap(), "nothing is noted any more");
+}
+
+#[test]
+fn processes_that_ask_for_the_first_router_token_together_get_the_same_one() {
+    let (dir, first) = ctx();
+    let all: Vec<Ctx> = (0..4).map(|_| Ctx::open_at(&dir.path().join("data"), &dir.path().join("home")).unwrap()).collect();
+    for _ in 0..20 {
+        first.db.with(|c| Ok(c.execute("delete from kv where k = 'router:token'", [])?)).unwrap();
+        let gate = std::sync::Barrier::new(all.len());
+        let got: Vec<String> = std::thread::scope(|s| {
+            let jobs: Vec<_> = all.iter().map(|c| { let gate = &gate; s.spawn(move || { gate.wait(); hrm_core::service::router_token(c).unwrap() }) }).collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        assert!(got.iter().all(|t| *t == got[0]), "{got:?}");
+    }
+}
+
 #[test]
 fn a_broken_settings_file_is_an_error_not_silent_defaults() {
     let dir = tempfile::tempdir().unwrap();
@@ -307,6 +346,33 @@ fn a_router_from_another_build_is_not_kept() {
     assert!(hrm_core::service::router_running(&ctx), "it is a router");
     let err = hrm_core::service::ensure_router(&ctx).unwrap_err();
     assert!(format!("{err:#}").contains("from another build"), "{err:#}");
+}
+
+#[test]
+fn a_router_of_an_older_version_at_the_same_path_is_replaced_and_one_of_this_version_kept() {
+    use std::io::{Read, Write};
+    // the file only has to exist: both sides name it
+    let exe = std::env::current_exe().unwrap();
+    std::env::set_var("HRM_EXE", &exe);
+    let serve = |version: Option<&'static str>| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let body = format!("ok\n{}", exe.display());
+        std::thread::spawn(move || for mut s in l.incoming().flatten().take(200) {
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf);
+            let named = version.map(|v| format!("x-hrm-version: {v}\r\n")).unwrap_or_default();
+            // the bare "ok" first: only the token's holder is told the program
+            let body = if String::from_utf8_lossy(&buf).contains("Bearer") { &body } else { "ok" };
+            let _ = write!(s, "HTTP/1.1 200 OK\r\n{named}content-length: {}\r\n\r\n{body}", body.len());
+        });
+        port
+    };
+    let (_dir, mut ctx) = ctx();
+    for (version, kept) in [(None, false), (Some("1.0.0"), false), (Some(env!("CARGO_PKG_VERSION")), true), (Some("999.0.0"), true)] {
+        ctx.settings.router_port = serve(version);
+        assert_eq!(hrm_core::service::ensure_router(&ctx).is_ok(), kept, "{version:?}");
+    }
 }
 
 #[test]

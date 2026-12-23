@@ -88,6 +88,30 @@ data: {done}
     Json(json!({"usage": usage, "got": req, "auth": h("authorization"), "x_api_key": h("x-api-key"), "beta": h("anthropic-beta"), "agent": h("user-agent")})).into_response()
 }
 
+/// A server whose models want `max_completion_tokens`, and the reasoning of every earlier answer: it says so, one at a time.
+async fn picky(Json(req): Json<Value>) -> Response {
+    let no = |why: &str| (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": why}}))).into_response();
+    if req.get("max_tokens").is_some() { return no("Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."); }
+    if req["messages"].as_array().unwrap().iter().any(|m| m["role"] == "assistant" && !m["reasoning_content"].is_string()) { return no("The reasoning_content in the thinking mode must be passed back to the API."); }
+    Json(json!({"choices": [{"finish_reason": "stop", "message": {"content": format!("limit {}, thought {}", req["max_completion_tokens"], req["messages"][2]["reasoning_content"])}}]})).into_response()
+}
+
+/// An Anthropic-format server that refuses thinking it did not sign.
+async fn signer(Json(req): Json<Value>) -> Response {
+    if req.to_string().contains("signature") { return (StatusCode::BAD_REQUEST, "messages.1.content.0: Invalid `signature` in `thinking` block").into_response(); }
+    Json(json!({"type": "message", "content": [], "usage": {"input_tokens": 1, "output_tokens": 1}})).into_response()
+}
+
+/// An answer that takes its time.
+async fn slow(State(h): State<Arc<Hits>>) -> Response {
+    h.anth.fetch_add(1, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    Json(json!({"type": "message", "content": [], "usage": {"input_tokens": 11, "output_tokens": 3}})).into_response()
+}
+
+/// An Anthropic-format error with status 200.
+async fn anth_err() -> Response { Json(json!({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})).into_response() }
+
 /// The tests share one credential namespace (an environment variable) and clear it when done: one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -124,6 +148,10 @@ async fn setup() -> Setup {
         .route("/broken/v1/messages", post(anth_broken))
         .route("/anth/v1/messages", post(anth))
         .route("/oai/chat/completions", post(oai))
+        .route("/picky/chat/completions", post(picky))
+        .route("/signer/v1/messages", post(signer))
+        .route("/slow/v1/messages", post(slow))
+        .route("/antherr/v1/messages", post(anth_err))
         .route("/own/v1/messages", post(echo))
         .route("/own/responses", post(echo))
         .with_state(hits.clone());
@@ -145,6 +173,8 @@ async fn setup() -> Setup {
         Provider { no_key: true, ..prov("p-open", "own", "anthropic", &[]) },
         prov("p-keyless", "own", "anthropic", &[]),
     ];
+    reg.profiles = vec![hrm_core::registry::Profile { name: "acct".into(), label: None, harness: "claude".into(), kind: hrm_core::registry::Kind::Routed, email: None, main: false,
+        base_url: None, model: None, route: Some("fo".into()), daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }];
     reg.routes = vec![
         Route { id: "fo".into(), mode: "failover".into(), providers: vec!["p-fail".into(), "p-anth".into()], default_provider: None, auto: false },
         Route { id: "bad".into(), mode: "failover".into(), providers: vec!["p-bad".into(), "p-anth".into()], default_provider: None, auto: false },
@@ -359,15 +389,171 @@ async fn a_providers_error_keeps_its_status_its_type_and_its_retry_after() {
     assert!(!log.iter().any(|r| r["provider"] == "p-oaierr" && r["status"] == 200), "a failure is not logged as an answer: {log:?}");
 }
 
+/// Providers that need no key, each with a route of its own name to it: (id, address, format).
+fn add(s: &Setup, list: &[(&str, String, &str)]) {
+    let mut reg = s.ctx.registry().unwrap();
+    for (id, base_url, format) in list {
+        reg.providers.push(Provider { id: id.to_string(), name: id.to_string(), base_url: base_url.clone(), format: format.to_string(), models: vec![], no_key: true });
+        reg.routes.push(Route { id: id.to_string(), mode: "failover".into(), providers: vec![id.to_string()], default_provider: None, auto: false });
+    }
+    s.ctx.save_registry(&reg).unwrap();
+}
+
+/// The address of the mock providers.
+fn up(s: &Setup) -> String { s.ctx.registry().unwrap().providers.iter().find(|p| p.id == "p-oai").unwrap().base_url.trim_end_matches("/oai").to_string() }
+
+/// The newest log row of a provider, once there is one.
+async fn logged(s: &Setup, provider: &str) -> Value {
+    for _ in 0..50 {
+        if let Some(r) = s.ctx.db.route_log(100).unwrap().into_iter().find(|r| r["provider"] == provider) { return json!(r); }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("{provider} is not in the log");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_names_what_it_misses_is_asked_again_the_way_it_wants() {
+    let s = setup().await;
+    add(&s, &[("picky", format!("{}/picky", up(&s)), "openai"), ("signer", format!("{}/signer", up(&s)), "anthropic")]);
+    let mut b = body("m", false);
+    b["messages"] = json!([{"role": "user", "content": "go"},
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "list first", "signature": "theirs"}, {"type": "tool_use", "id": "t", "name": "ls", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "a"}]}]);
+    let v: Value = post_msg(&s, "picky", &b, Some(&s.token)).await.json().await.unwrap();
+    assert_eq!(v["content"][0]["text"], "limit 50, thought \"list first\"", "{v}");
+    assert_eq!(post_msg(&s, "signer", &b, Some(&s.token)).await.status(), 200);
+    assert_eq!(s.ctx.db.route_log(10).unwrap().len(), 2, "one row for each request");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_breaks_off_is_a_failure_in_every_format() {
+    let s = setup().await;
+    let raw = raw_provider().await;
+    add(&s, &[("halfway", format!("{raw}/halfway"), "anthropic"), ("failed", format!("{raw}/failed"), "openai"), ("antherr", format!("{}/antherr", up(&s)), "anthropic"), ("late", format!("{raw}/late"), "anthropic")]);
+    let text = post_msg(&s, "halfway", &body("m", true), Some(&s.token)).await.text().await.unwrap();
+    assert!(text.contains("as it happens\"}}\n\nevent: error\ndata: ") && !text.contains("content_bl\"") && !text.contains("content_blevent"), "the half line is dropped: {text}");
+    let row = logged(&s, "halfway").await;
+    assert_eq!((&row["status"], &row["input"], &row["output"]), (&json!(502), &json!(10), &json!(10)), "{row}");
+
+    let ask = || reqwest::Client::new().post(format!("{}/r/failed/acct/v1/responses", s.base)).bearer_auth(&s.token).json(&json!({"model": "m", "stream": true, "input": "hi"})).send();
+    for _ in 0..3 {
+        let text = ask().await.unwrap().text().await.unwrap();
+        assert!(text.contains("response.failed") && !text.contains("event: error"), "told in the provider's own words: {text}");
+    }
+    assert_eq!(logged(&s, "failed").await["status"], 502);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(s.ctx.db.kv_get("breaker:failed").unwrap().is_some_and(|b| b.contains("\"open\"")));
+
+    let r = post_msg(&s, "antherr", &body("m", false), Some(&s.token)).await;
+    assert_eq!(r.status(), 502);
+    assert!(r.text().await.unwrap().contains("busy"));
+
+    // a finished answer whose input is known only at the end
+    let text = post_msg(&s, "late", &body("m", true), Some(&s.token)).await.text().await.unwrap();
+    assert!(text.contains("message_stop") && !text.contains("event: error"), "{text}");
+    let row = logged(&s, "late").await;
+    assert_eq!((&row["status"], &row["input"], &row["output"]), (&json!(200), &json!(100), &json!(8)), "{row}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_whose_client_leaves_is_logged_with_about_what_it_used() {
+    let s = setup().await;
+    let raw = raw_provider().await;
+    add(&s, &[("slow", format!("{}/slow", up(&s)), "anthropic"), ("endless", format!("{raw}/endless"), "openai")]);
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_millis(300)).build().unwrap();
+    let post = |route: &str, b: Value| http.post(format!("{}/r/{route}/acct/v1/messages", s.base)).bearer_auth(&s.token).json(&b).send();
+    assert!(post("slow", body("m", false)).await.is_err(), "the client gave up");
+    let row = logged(&s, "slow").await;
+    assert_eq!((&row["status"], &row["input"], &row["output"]), (&json!(499), &json!(11), &json!(3)), "{row}");
+
+    let mut b = body("m", true);
+    b["messages"][0]["content"] = json!("x".repeat(4000));
+    let r = post("endless", b).await.unwrap();
+    assert!(r.text().await.is_err(), "the client gave up");
+    let row = logged(&s, "endless").await;
+    assert!(row["status"] == 499 && (1000..1100).contains(&row["input"].as_i64().unwrap()) && row["output"].as_i64().unwrap() >= 10, "{row}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cap_counts_running_requests_and_never_guesses_a_spend() {
+    let s = setup().await;
+    s.ctx.db.kv_set("pricing:catalog", &json!({"anthropic": {"models": {"claude-sonnet-5-5": {"cost": {"input": 1_000_000.0, "output": 1_000_000.0}}}}}).to_string()).unwrap();
+    s.ctx.db.kv_set("pricing:at", &hrm_core::util::now_ms().to_string()).unwrap();
+    add(&s, &[("slow", format!("{}/slow", up(&s)), "anthropic")]);
+    let mut reg = s.ctx.registry().unwrap();
+    reg.profiles[0].daily_cap_usd = Some(15.0);
+    s.ctx.save_registry(&reg).unwrap();
+    // each asks for more than $15 of input by itself: one goes out, those beside it wait for their turn
+    let b = body("claude-sonnet-5-5", false);
+    let all = futures_util::future::join_all((0..5).map(|_| post_msg(&s, "slow", &b, Some(&s.token)))).await;
+    let mut codes: Vec<u16> = all.iter().map(|r| r.status().as_u16()).collect();
+    codes.sort();
+    assert_eq!(codes, vec![200, 429, 429, 429, 429]);
+    assert_eq!(s.hits.anth.load(Ordering::SeqCst), 1);
+    // it is over, and cost $14 of the $15: the next one goes out
+    assert_eq!(post_msg(&s, "slow", &b, Some(&s.token)).await.status(), 200);
+
+    // a model without a list price is said not to be counted
+    reg.profiles[0].daily_cap_usd = Some(1000.0);
+    s.ctx.save_registry(&reg).unwrap();
+    assert_eq!(post_msg(&s, "slow", &body("gateway-model", false), Some(&s.token)).await.status(), 200);
+    assert!(s.ctx.db.events(5).unwrap().iter().any(|e| e["text"].as_str().unwrap().contains("gateway-model has no list price")));
+
+    // a spend that cannot be read is not nothing
+    s.ctx.db.with(|c| Ok(c.execute_batch("alter table router_log rename to gone")?)).unwrap();
+    let before = s.hits.anth.load(Ordering::SeqCst);
+    assert_eq!(post_msg(&s, "slow", &b, Some(&s.token)).await.status(), 503);
+    assert_eq!(s.hits.anth.load(Ordering::SeqCst), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_is_no_account_is_refused_and_no_body_is_read_without_the_token() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = setup().await;
+    for path in ["v1/messages", "v1/messages/count_tokens"] {
+        let r = reqwest::Client::new().post(format!("{}/r/oai/removed/{path}", s.base)).bearer_auth(&s.token).json(&body("m", false)).send().await.unwrap();
+        assert_eq!(r.status(), 404, "{path}");
+    }
+    assert_eq!(s.hits.oai.load(Ordering::SeqCst), 0);
+    // a body that never comes: the answer does not wait for it
+    let mut c = tokio::net::TcpStream::connect(s.base.trim_start_matches("http://")).await.unwrap();
+    c.write_all(b"POST /r/oai/acct/v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: 60000000\r\n\r\n{").await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(5), c.read(&mut buf)).await.expect("answered at once").unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 401"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_router_answers_while_another_program_holds_the_database() {
+    let s = setup().await;
+    let other = Ctx::open_at(&s._dir.path().join("data"), &s._dir.path().join("home")).unwrap();
+    other.db.with(|c| Ok(c.execute_batch("begin immediate")?)).unwrap();
+    // more requests to write about than there are async threads
+    let (base, token) = (s.base.clone(), s.token.clone());
+    let jobs: Vec<_> = (0..200).map(|_| tokio::spawn(reqwest::Client::new().post(format!("{base}/r/denied/acct/v1/messages")).bearer_auth(&token).json(&body("m", false)).send())).collect();
+    let end = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs(4)); other.db.with(|c| Ok(c.execute_batch("commit")?)).unwrap(); });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let t = std::time::Instant::now();
+    assert_eq!(reqwest::Client::new().get(format!("{}/health", s.base)).send().await.unwrap().text().await.unwrap(), "ok");
+    assert!(t.elapsed() < std::time::Duration::from_secs(1), "{:?}", t.elapsed());
+    for j in jobs { assert_eq!(j.await.unwrap().unwrap().status(), 401); }
+    end.join().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn health_names_the_program_only_to_the_tokens_holder() {
     let s = setup().await;
     let get = |token: Option<&str>| { let mut r = reqwest::Client::new().get(format!("{}/health", s.base)); if let Some(t) = token { r = r.bearer_auth(t); } r.send() };
     assert_eq!(get(None).await.unwrap().text().await.unwrap(), "ok");
     assert_eq!(get(Some("wrong")).await.unwrap().text().await.unwrap(), "ok");
-    let named = get(Some(&s.token)).await.unwrap().text().await.unwrap();
+    let named = get(Some(&s.token)).await.unwrap();
+    assert_eq!(named.headers().get("x-hrm-version").unwrap(), env!("CARGO_PKG_VERSION"));
+    assert!(get(Some("wrong")).await.unwrap().headers().get("x-hrm-version").is_none());
+    let named = named.text().await.unwrap();
     assert!(named.strip_prefix("ok\n").is_some_and(|exe| !exe.is_empty()), "the program file follows for the caller with the token");
 }
+
+const STOP: &[u8] = b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
 /// A provider that answers with a chunked stream cut exactly where the test says, by request path:
 /// `/split/...` and `/usage/...` split a line (and a character) across two chunks, `/drop/...` closes mid-answer.
@@ -406,9 +592,22 @@ data: [DONE]
                     (vec![a, b], true)
                 } else if path.starts_with("/cached") {
                     (vec![b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":1000,\"cache_creation_input_tokens\":100,\"output_tokens\":1}}}\n\n".to_vec(),
-                        b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n".to_vec()], true)
+                        b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n".to_vec(), STOP.to_vec()], true)
+                } else if path.starts_with("/late") {
+                    // a gateway that knows the input only at the end
+                    (vec![b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n".to_vec(),
+                        b"data: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":30,\"cache_read_input_tokens\":70,\"output_tokens\":8}}\n\n".to_vec(), STOP.to_vec()], true)
+                } else if path.starts_with("/halfway") {
+                    // closed cleanly in the middle of a line
+                    (vec![b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n".to_vec(),
+                        b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"a line of forty characters, as it happens\"}}\n\ndata: {\"type\":\"content_bl".to_vec()], true)
+                } else if path.starts_with("/endless") {
+                    let more = b"data: {\"id\":\"c\",\"choices\":[{\"delta\":{\"content\":\"forty characters of an answer, every time\"}}]}\n\n".to_vec();
+                    (vec![more; 40], true)
+                } else if path.starts_with("/failed") {
+                    (vec![b"data: {\"type\":\"response.created\"}\n\n".to_vec(), b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"busy\"}}}\n\n".to_vec()], true)
                 } else if path.starts_with("/usage") {
-                    (vec![b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_t".to_vec(), b"okens\":42}}\n\n".to_vec()], true)
+                    (vec![b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_t".to_vec(), b"okens\":42}}\n\n".to_vec(), STOP.to_vec()], true)
                 } else {
                     // `/drop` vanishes, `/cut` ends cleanly: neither finished its answer
                     (vec![br#"data: {"id":"c","choices":[{"delta":{"content":"half"}}]}
@@ -494,8 +693,7 @@ async fn a_daily_cap_stops_a_routed_account_for_the_day() {
     s.ctx.db.kv_set("pricing:catalog", &json!({"anthropic": {"models": {"claude-sonnet-5-5": {"cost": {"input": 1_000_000.0, "output": 1_000_000.0}}}}}).to_string()).unwrap();
     s.ctx.db.kv_set("pricing:at", &hrm_core::util::now_ms().to_string()).unwrap();
     let mut reg = s.ctx.registry().unwrap();
-    reg.profiles.push(hrm_core::registry::Profile { name: "acct".into(), label: None, harness: "claude".into(), kind: hrm_core::registry::Kind::Routed, email: None, main: false,
-        base_url: None, model: None, route: Some("fo".into()), daily_cap_usd: Some(10.0), intro: None, remote_control: false, chrome: false, created_at: 0 });
+    reg.profiles[0].daily_cap_usd = Some(10.0);
     s.ctx.save_registry(&reg).unwrap();
     // under the cap: it goes through
     assert_eq!(post_msg(&s, "fo", &body("claude-sonnet-5-5", false), Some(&s.token)).await.status(), 200);

@@ -202,7 +202,15 @@ pub fn now_ms() -> i64 { chrono::Utc::now().timestamp_millis() }
 /// The start of a window `hours` long ending now; 0 hours is today, since this computer's local midnight.
 pub fn since_hours(hours: i64) -> i64 {
     if hours > 0 { return now_ms() - hours * 3_600_000; }
-    chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).and_then(|d| d.and_local_timezone(chrono::Local).single()).map(|d| d.timestamp_millis()).unwrap_or_else(now_ms)
+    today_start()
+}
+
+/// When today began on this computer's clock.
+pub fn today_start() -> i64 { day_start(chrono::Local::now().date_naive(), |t| t.and_local_timezone(chrono::Local)).unwrap_or_else(now_ms) }
+
+/// The first moment of `day`: where the clocks go forward at midnight there is no 00:00, and the day begins later.
+fn day_start<T: chrono::TimeZone>(day: chrono::NaiveDate, local: impl Fn(chrono::NaiveDateTime) -> chrono::LocalResult<chrono::DateTime<T>>) -> Option<i64> {
+    (0..=12).find_map(|q| local(day.and_hms_opt(q / 4, q % 4 * 15, 0)?).earliest()).map(|t| t.timestamp_millis())
 }
 
 
@@ -423,6 +431,16 @@ mod tests {
         // the tests run in the crate's folder, where Cargo.toml is a file
         let sep = if cfg!(windows) { ";" } else { ":" };
         assert_eq!(which_on("Cargo.toml", std::ffi::OsStr::new(&format!("{sep}.{sep}"))), None);
+    }
+
+    #[test]
+    fn a_day_without_a_midnight_begins_at_its_first_moment() {
+        use chrono::{FixedOffset, LocalResult, NaiveDate, Timelike};
+        let zone = FixedOffset::east_opt(3 * 3600).unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 4, 24).unwrap();
+        let at = |h| day.and_hms_opt(h, 0, 0).unwrap().and_local_timezone(zone).unwrap().timestamp_millis();
+        assert_eq!(day_start(day, |t| if t.hour() < 1 { LocalResult::None } else { t.and_local_timezone(zone) }), Some(at(1)), "the clocks went from 00:00 to 01:00");
+        assert_eq!(day_start(day, |t| LocalResult::Ambiguous(t.and_local_timezone(zone).unwrap(), (t + chrono::Duration::hours(1)).and_local_timezone(zone).unwrap())), Some(at(0)), "the first of two midnights");
     }
 
     #[test]

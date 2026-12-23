@@ -82,7 +82,7 @@ export function acctView(p, x = {}, now = Date.now(), pcs = null) {
   const [plan, planTone] = planOf(p);
   return { p, id: p.name, name: p.label, tool: p.harness, kind: p.kind, plan, planTone, email: emailOf(p), folder: p.home, isMain: !!p.main, needsLogin, measured: windows.length > 0,
     added: p.created_at ? new Date(p.created_at).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '', readAt: (p.quota && p.quota.fetched_at) || null, windows, far,
-    cap: c ? { limitUsd: c.cap, spentUsd: c.spent, resetMs: mid - now } : null, route: routeText(p), openSessions: p.running.length + far.length, computers: on,
+    cap: c ? { limitUsd: c.cap, spentUsd: c.spent, resetMs: mid - now, unpriced: c.unpriced || [] } : null, route: routeText(p), openSessions: p.running.length + far.length, computers: on,
     noPlan: !PLAN_TOOLS.includes(p.harness) || p.kind !== 'subscription', mismatch: !!p.email_mismatch };
 }
 /** Every shown account, as acctView draws it. */
@@ -124,6 +124,8 @@ export function acctState(a, m) {
 const limitLabel = (w) => (w.kind === '5h' ? '5 h' : w.kind === 'week' ? 'Week' : modelName(w));
 export const limitMeter = (w, used = showUsed(), row = false) => blockMeter({ label: limitLabel(w), left: w.left, row, text: used ? `${w.used}%<small> used</small>` : '' });
 /** What is left of a routed account's daily cap, 0 to 100. */
+/** What a cap does not hold, said behind its amount: the models used today that have no list price. */
+export const unpricedText = (a) => (a.cap.unpriced.length ? `, without ${a.cap.unpriced.join(', ')} (no list price)` : '');
 export const capLeft = (a) => Math.max(0, Math.round(100 - (a.cap.spentUsd / a.cap.limitUsd) * 100));
 
 /** Most room, resets soonest, and every window running out: the Overview's deck, the Accounts finding and the tray share these. */

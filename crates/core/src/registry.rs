@@ -290,6 +290,9 @@ impl Registry {
     /// refused it) is used as it is.
     pub fn load(path: &Path) -> Result<Registry> { Self::read(path, |t| secrets::get_key(t).unwrap_or_default()) }
 
+    /// The list for a reader that needs no MCP value: none is looked up in the credential store, each is empty. Never saved.
+    pub fn load_bare(path: &Path) -> Result<Registry> { Self::read(path, |_| String::new()) }
+
     /// The list from its file's text, as a backup carries it: a value the file does not hold is empty.
     pub fn from_text(text: &str) -> serde_json::Result<Registry> { Self::parse(text, |_| String::new()) }
 
