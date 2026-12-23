@@ -216,12 +216,15 @@ function sealRow(c) {
   const f = c.folder_sealed || {}, old = f.waiting_for || [], names = esc(old.join(', '));
   const text = f.on && !f.key ? '<span class="b-danger" data-testid="seal-no-key">This folder is encrypted. Enter the recovery key shown on another computer.</span>'
     : f.on && old.length ? `<span class="b-warn" data-testid="seal-old">Update Harness Manager on ${names}: what it writes there can be read, and is not taken.</span>`
+    : f.on && (c.hub || {}).ring_shown === false ? '<span class="b-warn" data-testid="seal-save">Save your recovery key in your password manager. Your other computers ask for it.</span>'
     : f.on ? (f.left ? `Encrypting: ${plural(f.left, 'file')} to go.` : 'Only your computers can read the files in it.')
     : old.length ? `<span data-testid="seal-wait">Update Harness Manager on ${names} first, then let it sync once.</span>`
-    : 'Off: anyone who can open the folder can read your sessions.';
-  return row('seal', 'Encrypt the sync folder', info('seal', `Everything Harness Manager writes to the folder is sealed with your recovery key: sessions, usage, messages, backups and archived sessions. What is there now is encrypted too, a file at a time. Names of files and folders stay readable, and an archived session's folder is named after its project. It cannot be turned off for a folder; your cloud service may keep earlier versions of the files.<br><b>Default: on for a new folder.</b>`), text,
-    f.on && !f.key ? '<button class="btn sm" data-act="ring-enter" data-testid="seal-key">Enter the recovery key…</button>' : toggle('', !!f.on, 'Encrypt the sync folder', 'st-seal', 'folder-seal', f.on || old.length ? 'disabled' : ''));
+    : 'Off: anyone who can open the folder can read your sessions. It turns on by itself once all your computers are seen here.';
+  return row('seal', 'Encrypt the sync folder', info('seal', `Everything Harness Manager writes to the folder is sealed with your recovery key: sessions, usage, messages, backups and archived sessions. What is there now is encrypted too, a file at a time. Names of files and folders stay readable, and an archived session's folder is named after its project. It cannot be turned off for a folder; your cloud service may keep earlier versions of the files.<br><b>Default: on, as soon as every computer in the folder runs a version that can.</b>`), text,
+    f.on && !f.key ? '<button class="btn sm" data-act="ring-enter" data-testid="seal-key">Enter the recovery key…</button>'
+      : (f.on && (c.hub || {}).ring_shown === false ? '<button class="btn sm" data-act="seal-show" data-testid="seal-show">Show the recovery key…</button>' : '') + toggle('', !!f.on, 'Encrypt the sync folder', 'st-seal', 'folder-seal', f.on || old.length ? 'disabled' : ''));
 }
+action('seal-show', ringShowAgain);
 action('folder-seal', async (el) => {
   const ok = await confirmDialog('Encrypt the sync folder', 'Seal everything in the folder with your recovery key? Each of your other computers needs that key to go on syncing. This cannot be turned off for this folder.', 'Encrypt', false);
   const st = ok && await mutate(() => call('folder_seal'), 'The sync folder is encrypted');
