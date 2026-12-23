@@ -3,6 +3,6 @@
 # the Oh My Pi fixture starts with a title slot of exactly 256 bytes, newline included
 crates/core/tests/fixtures/** text eol=lf
 graphify-out/graph.json merge=graphify
-# runs on the Linux edge server, where sh fails on CRLF line endings
-deploy/edge/*.sh text eol=lf
+# bash and sh fail on CRLF line endings: the edge server's scripts, and scripts/*.sh in Git Bash on Windows
+*.sh text eol=lf
 deploy/edge/hrm-update.* text eol=lf

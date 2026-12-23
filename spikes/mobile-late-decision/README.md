@@ -23,7 +23,7 @@ while nothing happens.
 - A second hook on `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `UserPromptSubmit`, `Stop` and
   `SessionEnd` logs every event, to see what Claude Code reports after each terminal answer.
 - The terminal "No" is **Esc**, the prompt's "No (esc)". Selecting the numbered "No" entry was not tried.
-- `late.py` runs everything; `results.json` and `results-idle.json` hold every run.
+- `results.json` and `results-idle.json` hold every run.
 
 ## Results (each case 3 times, all runs alike)
 
@@ -72,11 +72,5 @@ What the receipt contract (`POST /c1/actions`) should take from this:
 
 ## Run it
 
-```
-cargo build --manifest-path spikes/conpty-probe/Cargo.toml --locked
-python spikes/mobile-late-decision/late.py run --repeat 3
-LATE_WAIT=75 python spikes/mobile-late-decision/late.py run --repeat 3 --cases A,B --out results-idle.json
-```
-
-Defaults: `claude.exe` from `%USERPROFILE%\.local\bin`, `hrm.exe` from `%LOCALAPPDATA%\Harness Manager`; override
-with `--tool-exe`, `--hrm`, `--probe`. Under a minute per run, 75 s more with `LATE_WAIT=75`.
+It cannot be run again from this repository: the ConPTY probe it ran in (`spikes/conpty-probe`) was removed, and the
+script that drove it went with it. The results above are the record.

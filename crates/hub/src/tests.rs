@@ -524,6 +524,19 @@ fn an_invite_code_is_unique() {
     db.execute("insert into phones(id, device, code, expires_at) values('ph-1', 'aaaa', '222222', ?)", [later]).unwrap();
     let mut draws = vec![123456u32, 222222, 333333].into_iter();
     assert_eq!(super::fresh_code(&db, || Ok(draws.next().unwrap())).unwrap(), "333333");
+    // every draw taken: an answer in bounded time, not a loop under the lock
+    assert_eq!(super::fresh_code(&db, || Ok(123456)).unwrap_err().status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A computer holds only a handful of phone invites open at once.
+#[tokio::test]
+async fn a_computer_holds_few_phone_invites_open() {
+    let hub = start(2048).await;
+    let (a, b) = joined(&hub).await;
+    let invite = |d: &Dev| d.req(reqwest::Method::POST, &hub, "/v1/phones/invite").send();
+    for _ in 0..super::INVITES_OPEN { assert_eq!(invite(&a).await.unwrap().status(), StatusCode::OK); }
+    assert_eq!(invite(&a).await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(invite(&b).await.unwrap().status(), StatusCode::OK, "another computer's are its own");
 }
 
 /// #12: wrong joins at once, all released together by a barrier on several threads, are counted as they are let in:

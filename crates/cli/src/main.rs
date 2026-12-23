@@ -1456,7 +1456,14 @@ fn ask_yes(prompt: &str, default: bool) -> Result<bool> {
 fn ack(v: &serde_json::Value) -> &'static str { match v.as_bool() { Some(true) => "confirmed", Some(false) => "not confirmed", None => "not used yet" } }
 
 /// "481920" -> "481 920", as the dialog shows it.
-fn fmt_code(c: &str) -> String { if c.len() == 6 && c.is_ascii() { format!("{} {}", &c[..3], &c[3..]) } else { c.into() } }
+fn fmt_code(c: &str) -> String {
+    match c.len() {
+        6 if c.is_ascii() => format!("{} {}", &c[..3], &c[3..]),
+        // a hub invite: the hub's six digits, then the computer's secret
+        14 if c.is_ascii() => format!("{} {}  {} {}", &c[..3], &c[3..6], &c[6..10], &c[10..]),
+        _ => c.into(),
+    }
+}
 
 fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
     match cmd {
@@ -1565,7 +1572,7 @@ fn phones_pair_hub(ctx: Ctx) -> Result<i32> {
     println!("{}", qrcode::QrCode::new(v["qr"].as_str().unwrap_or(""))?.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build());
     println!("code     {}", fmt_code(v["code"].as_str().unwrap_or("")));
     println!("hub      {}", v["hub_url"].as_str().unwrap_or(""));
-    println!("On the phone: Harness Manager > Connect through my hub, then scan the code, or type the six digits and the hub's address.");
+    println!("On the phone: Harness Manager > Connect through my hub, then scan the code, or type its fourteen digits and the hub's address.");
     println!("waiting ten minutes for the phone");
     let code = loop {
         let st = h.status();

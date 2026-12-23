@@ -1,8 +1,8 @@
 //! The phones paired through the owner's hub, from this computer's side (docs/plans/mobile/PLAN.md, "the hub, for
 //! phones"). Pairing: this computer invites a phone on the hub (a one-use code and the phone's mailbox there), the
-//! phone runs the same SPAKE2 exchange as on the LAN through its mailbox, the owner sees its name and the three words
-//! and approves or refuses here; nothing is sealed back before the approval, and the approval is the one direct
-//! pairing makes (the phone stored with its grants as a new enrollment), signed by this computer's identity over the
+//! phone runs the same SPAKE2 exchange as on the LAN through its mailbox, with a secret this computer drew and the hub
+//! never sees, the owner sees its name and the three words and approves or refuses here; nothing is sealed back
+//! before the approval, and the approval is the one direct pairing makes (the phone stored with its grants as a new enrollment), signed by this computer's identity over the
 //! exchange, the mailbox, both ends' keys and the grants, and kept with the enrollment until it is on the hub. Slots
 //! 1 and 2 down are the pairing's; nothing else goes down before the decision is there.
 //!
@@ -518,7 +518,8 @@ struct PairSt {
 
 struct Shared {
     ctx: Arc<Ctx>,
-    code: String,
+    /// The exchange's password: drawn here and shown, never given to the hub (whose code only opens the mailbox).
+    secret: String,
     mailbox: String,
     expires_at: i64,
     /// `{attempt, route: "hub", code, expires_at, hub_url, qr}`.
@@ -574,7 +575,12 @@ impl Shared {
             let Some(up1) = hub.get_opt_bytes(&self.mail("up", 1), MAIL_MAX)? else { return Ok(()) };
             let v: Value = serde_json::from_slice(&up1)?;
             let phone_id = v["id"].as_str().filter(|s| !s.is_empty()).context("the phone's first message names no phone")?.to_string();
-            let (key, back) = pairing::answer(&self.code, &phone_id, &self.ctx.settings.device_id, v["msg"].as_str().unwrap_or(""))?;
+            // a phone that pairs with the hub's code as the password could be the hub itself
+            if v["v"] != 2 {
+                self.set(&["waiting"], |st| { st.state = "failed"; st.error = Some("the phone paired with the hub's six digits alone; type all fourteen, or update the app if it takes only six, then show a new invite".into()); });
+                return Ok(());
+            }
+            let (key, back) = pairing::answer(&self.secret, &phone_id, &self.ctx.settings.device_id, v["msg"].as_str().unwrap_or(""))?;
             let down1 = json!({"kind": "pair-start", "msg": back}).to_string().into_bytes();
             hub.put(&self.mail("down", 1), down1.clone(), &[])?;
             let mut st = self.lock();
@@ -658,7 +664,8 @@ impl Shared {
 }
 
 /// Invite a phone through the hub for ten minutes: `{attempt, route: "hub", code, expires_at, hub_url, qr, state}`; the
-/// QR code says `hm-hub:1?c=<code>&f=<this computer's certificate fingerprint>&u=<hub url>`. Every change of state is
+/// QR code says `hm-hub:1?c=<the hub's code>&s=<secret>&f=<this computer's certificate fingerprint>&u=<hub url>`, and
+/// `code` is what is typed instead: the hub's six digits, then the secret's eight. Every change of state is
 /// told as `phones-pairing`, as a direct pairing's.
 pub fn pair_start(ctx: Arc<Ctx>, on_event: OnEvent) -> Result<HubPairing> {
     let id = identity::load(&ctx)?;
@@ -667,11 +674,12 @@ pub fn pair_start(ctx: Arc<Ctx>, on_event: OnEvent) -> Result<HubPairing> {
     let (code, mailbox) = (inv["code"].as_str().unwrap_or("").to_string(), inv["phone_id"].as_str().unwrap_or("").to_string());
     let expires_at = inv["expires_at"].as_i64().unwrap_or(0).clamp(now, now + LONGEST_INVITE_MS);
     if code.len() != 6 || mailbox.is_empty() { bail!("the hub answered without an invite"); }
+    let secret = format!("{:08}", getrandom::u32().map_err(|e| anyhow::anyhow!("random bytes: {e}"))? % 100_000_000);
     // kept from now: a computer that stops before the pairing ends still owes the hub this invite's deletion
     ctx.db.with(|c| Ok(c.execute("insert or replace into phone_hub_invites(hub_url, mailbox, expires_at) values(?, ?, ?)", params![ctx.settings.hub_url, mailbox, expires_at])?))?;
-    let qr = hub_qr(&ctx.settings.hub_url, &code, &pairing::fingerprint(&id.cert_der));
-    let shown = json!({"attempt": crate::util::uuid4(), "route": "hub", "code": code, "expires_at": expires_at, "hub_url": ctx.settings.hub_url, "qr": qr});
-    let shared = Arc::new(Shared { ctx, code, mailbox, expires_at, shown, st: Mutex::new(PairSt { state: "waiting", ..Default::default() }), on_event, ended: AtomicBool::new(false),
+    let qr = hub_qr(&ctx.settings.hub_url, &code, &secret, &pairing::fingerprint(&id.cert_der));
+    let shown = json!({"attempt": crate::util::uuid4(), "route": "hub", "code": format!("{code}{secret}"), "expires_at": expires_at, "hub_url": ctx.settings.hub_url, "qr": qr});
+    let shared = Arc::new(Shared { ctx, secret, mailbox, expires_at, shown, st: Mutex::new(PairSt { state: "waiting", ..Default::default() }), on_event, ended: AtomicBool::new(false),
         #[cfg(test)]
         hold: AtomicBool::new(false),
         #[cfg(test)]

@@ -43,6 +43,8 @@ mod door;
 
 const MB: u64 = 1024 * 1024;
 const INVITE_MS: i64 = 10 * 60 * 1000;
+/// Phone invites one computer holds open at once: an owner shows one at a time.
+const INVITES_OPEN: i64 = 5;
 /// Wrong join attempts a minute from one address, and from everyone together: at this pace a phone's six-digit code
 /// holds for its ten minutes (at most 600 tries of a million). Past it a code waits for the minute's end; a flood can delay a
 /// join by code, not guess one, and never delays a join with a strong admin token.
@@ -513,15 +515,16 @@ const UPDATE: &str = "computers now join with an approval: update Harness Manage
 /// What versions up to 1.28 call for a code.
 async fn old_invite() -> Response { fail(StatusCode::GONE, UPDATE) }
 
-/// Six digits no live phone invite holds.
+/// Six digits no live phone invite holds, in a bounded number of draws: the database lock is held meanwhile.
 fn fresh_code(db: &Connection, mut draw: impl FnMut() -> Result<u32, Response>) -> Result<String, Response> {
     let now = now_ms();
-    loop {
+    for _ in 0..100 {
         let c = format!("{:06}", draw()? % 1_000_000);
         let taken = db.query_row("select exists(select 1 from phones where code = ?1 and token_hash is null and expires_at > ?2)",
             params![c, now], |r| r.get::<_, bool>(0)).map_err(internal)?;
         if !taken { return Ok(c); }
     }
+    Err(fail(StatusCode::SERVICE_UNAVAILABLE, "too many phone invites are open; try again in a few minutes"))
 }
 
 fn draw() -> Result<u32, Response> { getrandom::u32().map_err(internal) }
@@ -799,6 +802,8 @@ async fn phone_invite(State(hub): St, headers: HeaderMap) -> Reply {
     let db = hub.lock();
     db.execute("delete from phones where token_hash is null and expires_at < ?", [now_ms()]).map_err(internal)?;
     db.execute("delete from mail where phone not in (select id from phones)", []).map_err(internal)?;
+    let open: i64 = db.query_row("select count(*) from phones where device = ? and token_hash is null", [&device], |r| r.get(0)).map_err(internal)?;
+    if open >= INVITES_OPEN { return Err(fail(StatusCode::TOO_MANY_REQUESTS, "this computer has too many phone invites open; wait for one to end")); }
     let code = fresh_code(&db, draw)?;
     let mut raw = [0u8; 16];
     getrandom::fill(&mut raw).map_err(internal)?;

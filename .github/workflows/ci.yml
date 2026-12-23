@@ -1,6 +1,6 @@
 name: ci
-# Windows: build once, then the Rust tests and the desktop UI tests run at the same time. macOS and Linux: the tests
-# of hrm-core and the hub. The release workflow calls this one and waits for it, so a tag never publishes untested code.
+# Windows: build once, then the Rust tests and the desktop UI tests run at the same time. macOS: the tests of hrm-core
+# and the hub; Linux: those and the push relay's. The release workflow calls this one and waits for it, so a tag never publishes untested code.
 on:
   pull_request:
     paths-ignore: ['**.md', 'docs/**']
@@ -18,13 +18,14 @@ env:
 jobs:
   test:
     # the self-hosted Windows runner (variable RUNNER_WIN); with the variable missing the job fails instead of
-    # moving to a hosted runner. The one exception: a pull request from a fork runs on GitHub's runner. That is a
-    # convenience, not the guard: a pull request runs its own copy of this file and can change the line. What keeps
-    # outside code off our machines is in GitHub's settings (docs/architecture.md, CI and releases)
-    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'windows-latest') || vars.RUNNER_WIN }}
-    # one at a time on the Windows computer: the push to develop and the release tag arrive together, and two
-    # suites side by side made the timed checks (the watcher's two seconds, the first page) run out of time
-    concurrency: { group: ci-windows-suite, cancel-in-progress: false }
+    # moving to a hosted runner. The exceptions run on GitHub's runner: a pull request from a fork, and one Dependabot
+    # opened, whose new crate and npm versions run their build scripts before anyone has read them. The self-hosted
+    # runners cannot take that code: they are not wiped after a job, and the same machines build and sign releases.
+    # This is a convenience, not the guard: a pull request runs its own copy of this file and can change the line.
+    # What keeps outside code off our machines is in GitHub's settings (docs/architecture.md, CI and releases).
+    # One suite at a time on the Windows computer (two side by side ran the timed checks out of time) comes from its
+    # one runner: a concurrency group would keep only one waiting job, and a newer one would cancel a release's
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]') && 'windows-latest' || vars.RUNNER_WIN }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
@@ -64,8 +65,8 @@ jobs:
   macos:
     # the app compiles on macOS, and hrm-core and the hub pass their tests there. The self-hosted Mac (variable
     # RUNNER_MAC, or RUNNER_MAC_RELEASE while there is only the one Mac), or a failed job when both are missing; a
-    # fork's pull request runs on GitHub's Mac, as the Windows job does on GitHub's Windows
-    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-latest') || vars.RUNNER_MAC || vars.RUNNER_MAC_RELEASE }}
+    # fork's or Dependabot's pull request runs on GitHub's Mac, for the reason the Windows job gives
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]') && 'macos-latest' || vars.RUNNER_MAC || vars.RUNNER_MAC_RELEASE }}
     timeout-minutes: 30
     # the tests' credential names: under them a test keeps its credentials in a private file, never in this Mac's
     # Keychain (the tests set their own; this covers one that forgets)
@@ -80,11 +81,11 @@ jobs:
       - run: cargo test -p hrm-core -p hrm-hub --no-fail-fast
 
   linux:
-    # hrm-core and the hub pass their tests on Linux. The self-hosted Linux runners (variable RUNNER_LINUX), or a
-    # failed job when the variable is missing; a fork's pull request runs on GitHub's runner for the same reason as
-    # the Windows job. The runner is a container without a desktop, so it has no Secret Service: the credential store
+    # hrm-core, the hub and the push relay (which runs only on Linux) pass their tests there. The self-hosted Linux
+    # runners (variable RUNNER_LINUX), or a failed job when the variable is missing; a fork's or Dependabot's pull
+    # request runs on GitHub's runner for the reason the Windows job gives. The runner is a container without a desktop, so it has no Secret Service: the credential store
     # that runs here is the private file
-    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'ubuntu-latest') || vars.RUNNER_LINUX }}
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event.pull_request.user.login == 'dependabot[bot]') && 'ubuntu-latest' || vars.RUNNER_LINUX }}
     timeout-minutes: 30
     env: { HRM_CRED_PREFIX: HRMTEST-ci }
     steps:
@@ -97,4 +98,4 @@ jobs:
         with: { toolchain: stable }
       - run: sh deploy/edge/hrm-update.test.sh
       - run: sh deploy/edge/hrm-deploy.test.sh
-      - run: cargo test -p hrm-core -p hrm-hub --no-fail-fast
+      - run: cargo test -p hrm-core -p hrm-hub -p hrm-push-relay --no-fail-fast

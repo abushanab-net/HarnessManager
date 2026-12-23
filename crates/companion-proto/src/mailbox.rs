@@ -1,9 +1,10 @@
 //! The phone away from home: the owner's hub carries numbered messages between the phone and one computer
 //! (`/v1/mail/{phone}/up|down/{seq}`, docs/plans/mobile/PLAN.md, "the hub, for phones"). A computer on the hub
 //! invites the phone with a one-use code; the phone redeems it for a token that reaches only its own mailbox and
-//! pairs through it as it would on the LAN: SPAKE2 with the code, the three words, and nothing sealed back before the
-//! owner approves on the computer. The approval is signed by the computer's own identity (the one the invite's
-//! fingerprint pins) over the exchange, the mailbox, both ends' keys and the grants. From then on every message is
+//! pairs through it as it would on the LAN: SPAKE2 with the secret the invite carries beside the code (the computer
+//! drew it, the hub never sees it), the three words, and nothing sealed back before the owner approves on the
+//! computer. The approval is signed by the computer's own identity (the one the invite's fingerprint pins) over the
+//! exchange, the mailbox, both ends' keys and the grants. From then on every message is
 //! sealed to its recipient and signed by its sender (`seal`), and names its mailbox, direction and number, so the hub
 //! sees only sizes and times and cannot replay or move one; each side reads numbers only upwards. The computer posts
 //! snapshots (hello, overview, accounts, requests) after each change; the phone posts the same action bodies as
@@ -197,18 +198,31 @@ impl HubHttp {
 
 // ---------- pairing through the hub ----------
 
-/// What the computer's invite shows: `hm-hub:1?c=<code>&f=<fingerprint>&u=<hub url>` (the URL last: it may hold
-/// anything but a newline).
-pub fn hub_qr(hub_url: &str, code: &str, fingerprint: &str) -> String { format!("hm-hub:1?c={code}&f={fingerprint}&u={hub_url}") }
+/// What the computer's invite shows: `hm-hub:1?c=<code>&s=<secret>&f=<fingerprint>&u=<hub url>` (the URL last: it may
+/// hold anything but a newline). The code is the hub's: it opens the mailbox. The secret is eight digits the computer
+/// drew itself and the hub never sees: the exchange's password, so the hub cannot run either half.
+pub fn hub_qr(hub_url: &str, code: &str, secret: &str, fingerprint: &str) -> String { format!("hm-hub:1?c={code}&s={secret}&f={fingerprint}&u={hub_url}") }
 
-/// An invite read back: `(hub url, code, fingerprint)`.
+/// An invite read back: `(hub url, code as it is typed, fingerprint)`. The code typed is the hub's six digits, then the
+/// secret's eight; an invite from a computer up to 1.31 has no secret, and its code is the six alone.
 pub fn parse_hub_qr(s: &str) -> Result<(String, String, String)> {
     let q = s.trim().strip_prefix("hm-hub:1?").context("not a Harness Manager hub invite")?;
     let (head, url) = q.split_once("&u=").context("the invite has no hub address")?;
-    let get = |k: &str| head.split('&').find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('='))).map(String::from).with_context(|| format!("the invite has no {k}"));
+    let find = |k: &str| head.split('&').find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('='))).map(String::from);
+    let get = |k: &str| find(k).with_context(|| format!("the invite has no {k}"));
     let (c, f) = (get("c")?, get("f")?);
-    if c.len() != 6 || !c.bytes().all(|b| b.is_ascii_digit()) { bail!("the code is six digits"); }
-    Ok((url.to_string(), c, f))
+    let code = format!("{c}{}", find("s").unwrap_or_default());
+    split_invite(&code)?;
+    Ok((url.to_string(), code, f))
+}
+
+/// The invite code typed, spaces left out: `(the hub's six digits, the computer's secret)`, the secret empty for a
+/// computer up to 1.31.
+fn split_invite(typed: &str) -> Result<(String, String)> {
+    let t: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
+    if !matches!(t.len(), 6 | 14) || !t.bytes().all(|b| b.is_ascii_digit()) { bail!("the invite code is fourteen digits"); }
+    let (code, secret) = t.split_at(6);
+    Ok((code.into(), secret.into()))
 }
 
 /// How long the phone waits for the computer's half of the exchange: it answers within seconds while it shows the
@@ -247,9 +261,12 @@ pub async fn join_hub_qr(qr: &str, me: &PhoneIdentity, name: &str, platform: &st
 }
 
 /// The same with the hub's address and the code typed; without a fingerprint the computer's certificate is the one the
-/// sealed answer names, which only the holder of the code could seal (and the owner compared the words).
+/// sealed answer names, which only the holder of the secret could seal (and the owner compared the words). Only the
+/// code's first six digits go to the hub. Six alone pair with a computer up to 1.31 the way it knows, with the hub's
+/// code as the password; a newer computer refuses that.
 pub async fn join_hub(hub_url: &str, code: &str, fingerprint: Option<&str>, me: &PhoneIdentity, name: &str, platform: &str) -> Result<HubJoining> {
-    let r = match HubHttp::new(hub_url, "")?.json("POST", "/v1/phones/join", Some(json!({"code": code.trim()}))).await {
+    let (code, secret) = split_invite(code)?;
+    let r = match HubHttp::new(hub_url, "")?.json("POST", "/v1/phones/join", Some(json!({"code": code}))).await {
         Ok(r) => r,
         Err(e) if e.downcast_ref::<Refused>().is_some_and(|r| r.status == 401) => bail!("the hub did not take the code: it is wrong, used or expired"),
         Err(e) => return Err(e),
@@ -258,8 +275,11 @@ pub async fn join_hub(hub_url: &str, code: &str, fingerprint: Option<&str>, me: 
     let (desktop_id, desktop_name) = (r["computer"]["id"].as_str().unwrap_or("").to_string(), r["computer"]["name"].as_str().unwrap_or("").to_string());
     if token.is_empty() || mailbox.is_empty() || desktop_id.is_empty() { bail!("the hub answered without a token"); }
     let hub = HubHttp::new(hub_url, &token)?;
-    let (p, msg) = Pairing::start(code, &me.id, &desktop_id)?;
-    let up1 = json!({"kind": "pair-start", "id": me.id, "msg": msg}).to_string().into_bytes();
+    let (p, msg) = Pairing::start(if secret.is_empty() { &code } else { &secret }, &me.id, &desktop_id)?;
+    let mut up1 = json!({"kind": "pair-start", "id": me.id, "msg": msg});
+    // says the password is the computer's secret: a computer newer than 1.31 pairs no phone without it
+    if !secret.is_empty() { up1["v"] = json!(2); }
+    let up1 = up1.to_string().into_bytes();
     hub.put_mail(&mailbox, "up", 1, up1.clone()).await?;
     let until = Instant::now() + PAIR_ANSWER;
     let down1 = loop {
@@ -651,9 +671,13 @@ mod tests {
 
     #[test]
     fn the_hub_invite_reads_back_and_the_address_splits() {
-        let s = hub_qr("https://hub.example.net/hm", "012345", "ab12");
-        assert_eq!(parse_hub_qr(&s).unwrap(), ("https://hub.example.net/hm".into(), "012345".into(), "ab12".into()));
+        let s = hub_qr("https://hub.example.net/hm", "012345", "98765432", "ab12");
+        assert_eq!(parse_hub_qr(&s).unwrap(), ("https://hub.example.net/hm".into(), "01234598765432".into(), "ab12".into()));
+        // a computer up to 1.31 puts no secret in its invite
+        assert_eq!(parse_hub_qr("hm-hub:1?c=012345&f=ab12&u=http://h").unwrap().1, "012345");
         assert!(parse_hub_qr("hm-hub:1?c=1&f=x&u=http://h").is_err());
+        assert!(parse_hub_qr("hm-hub:1?c=012345&s=123&f=x&u=http://h").is_err());
+        assert_eq!(split_invite("012 345 9876 5432").unwrap(), ("012345".into(), "98765432".into()));
         let h = HubHttp::new("https://hub.example.net/hm/", "t").unwrap();
         assert_eq!((h.host.as_str(), h.port, h.prefix.as_str(), h.tls.is_some()), ("hub.example.net", 443, "/hm", true));
         let h = HubHttp::new("http://[::1]:8787", "").unwrap();
