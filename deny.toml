@@ -6,8 +6,6 @@ yanked = "warn"
 ignore = [
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no known hole. Moving to jiff is its own change" },
   { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek: only its AVX-512 backend, which no build here turns on; spake2 0.4 pins version 4" },
-  { id = "RUSTSEC-2024-0429", reason = "glib VariantStrIter: Linux only, brought by Tauri's GTK 3, not called here" },
-  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained: build time only, brought by Tauri's GTK 3" },
   { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained, merged into zbus 6: brought by the Linux keyring" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names, as zvariant" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, as zvariant" },

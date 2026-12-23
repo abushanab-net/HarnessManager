@@ -16,6 +16,10 @@ How it is kept:
 
 ## Unreleased
 
+### Fixes
+
+- The window library under the app (Tauri, and GTK on Linux) is up to date, which closes a known fault in one of its Linux parts. Harness Manager never used the faulty function.
+
 ## 1.30.0 - 2026-12-23
 
 ### Changes
