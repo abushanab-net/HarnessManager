@@ -103,11 +103,13 @@ pub fn discover(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
 /// The repository named by `owner/repository` or a GitHub link. A `tree` link's rest is kept whole: which part of it is
 /// the branch shows when it is downloaded (`items::repo_skills`).
 fn repo_of(raw: &str) -> Result<hrm_core::registry::SkillRepo> {
-    let mut rest = raw.trim();
+    // what a browser adds after the path (`?tab=readme-ov-file`, `#readme`) is no part of the repository
+    let mut rest = raw.trim().split(['?', '#']).next().unwrap_or("");
     for p in ["https://", "http://", "www.", "github.com/"] { rest = rest.strip_prefix(p).unwrap_or(rest); }
     let parts: Vec<&str> = rest.trim_end_matches('/').trim_end_matches(".git").split('/').collect();
+    let name_ok = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     // a GitHub owner has no dot: with one it is another site's address
-    if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() || parts[0].contains('.') { bail!("enter owner/repository or a GitHub link"); }
+    if parts.len() < 2 || !name_ok(parts[0]) || !name_ok(parts[1]) || parts[0].contains('.') { bail!("enter owner/repository or a GitHub link"); }
     let branch = if parts.len() >= 4 && parts[2] == "tree" { parts[3..].join("/") } else { "HEAD".into() };
     Ok(hrm_core::registry::SkillRepo { owner: parts[0].into(), name: parts[1].into(), branch })
 }
@@ -117,7 +119,12 @@ pub fn skill_repo_add(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let r = repo_of(&s(a, "repo")?)?;
     // the defaults become the user's list the first time it is changed
     reg.skill_repos = items::skill_repos(&reg);
-    if !reg.skill_repos.iter().any(|x| x.owner.eq_ignore_ascii_case(&r.owner) && x.name.eq_ignore_ascii_case(&r.name)) { reg.skill_repos.push(r); }
+    match reg.skill_repos.iter_mut().find(|x| x.owner.eq_ignore_ascii_case(&r.owner) && x.name.eq_ignore_ascii_case(&r.name)) {
+        Some(x) if x.branch == r.branch => bail!("{}/{} is listed already", x.owner, x.name),
+        // another branch of a listed one: that one is now read from this branch
+        Some(x) => x.branch = r.branch,
+        None => reg.skill_repos.push(r),
+    }
     ctx.save_registry(&reg)?;
     Ok(json!(true))
 }
@@ -291,6 +298,8 @@ mod tests {
             assert_eq!(of(s).as_deref(), Some("acme/skills@HEAD"), "{s}");
         }
         assert_eq!(of("https://github.com/acme/skills/tree/release/v2").as_deref(), Some("acme/skills@release/v2"));
-        for s in ["acme", "github.com/acme", "https://gitlab.com/acme/skills"] { assert_eq!(of(s), None, "{s}"); }
+        for s in ["https://github.com/acme/skills?tab=readme-ov-file", "github.com/acme/skills#readme", "acme/skills/?tab=x#y"] { assert_eq!(of(s).as_deref(), Some("acme/skills@HEAD"), "{s}"); }
+        assert_eq!(of("https://github.com/acme/skills/tree/main/x?plain=1").as_deref(), Some("acme/skills@main/x"));
+        for s in ["acme", "github.com/acme", "https://gitlab.com/acme/skills", "acme/sk ills", "acme/skills%20x"] { assert_eq!(of(s), None, "{s}"); }
     }
 }
