@@ -65,6 +65,8 @@ const env = {
   HRM_HOME: data, HRM_PROFILES_HOME: home, HRM_CRED_PREFIX: prefix, HRM_AGY_CRED: `${prefix}-agylive`,
   HRM_TERMINAL_LOG: termLog, HRM_URL_LOG: urlLog, HRM_PRICING_FILE: pricing, FAKE_RUN_LOG: runLog, FAKE_WAIT_CODE: '1', FAKE_EMAIL: 'alex@example.com',
   ...(process.env.HRM_E2E_APP_DIR ? {} : { HRM_EXE: path.join(target, 'hrm.exe') }),
+  // not there, so no test depends on whether this computer has VS Code; the test of it puts a file here
+  HRM_BIN_CODE: path.join(bin, 'code.cmd'),
   HRM_BIN_CLAUDE: path.join(bin, 'claude.exe'), HRM_BIN_CODEX: path.join(bin, 'codex.exe'), HRM_BIN_OPENCODE: path.join(bin, 'opencode.exe'), HRM_BIN_AGY: path.join(bin, 'agy.exe'), HRM_BIN_PI: path.join(bin, 'pi.exe'), HRM_BIN_OMP: path.join(bin, 'omp.exe'),
 };
 delete env.CLAUDE_CONFIG_DIR; delete env.ANTHROPIC_API_KEY; delete env.CODEX_HOME;
@@ -2584,6 +2586,32 @@ try {
     await hasText('[data-testid=session-title]', rows[1][1]);
     await exec('history.back()');
     await waitFor(async () => { const g = await inspFacts(); return g.current.length === 1 && g.current[0] === rows[1][0] && g.label === rows[1][1]; }, 'Back returns to the list with the same row selected and shown');
+  });
+
+  await test('Open in VS Code: a project\'s card opens its folder with the account picked, and remembers it', async () => {
+    const list = await exec("return import('./core.js').then((c) => c.call('projects', { days: null }))");
+    const p = list.find((x) => x.root && fs.existsSync(x.root)), wasPinned = p && p.pinned, code = path.join(bin, 'code.cmd');
+    assert.ok(p, 'a project whose folder is here');
+    const pin = (on) => exec("return import('./core.js').then((c) => c.call('project_pin', { key: arguments[0], on: arguments[1] }))", [p.key, on]);
+    const ext = path.join(home, '.vscode', 'extensions', 'extensions.json'), opened = () => readLines(termLog).filter((l) => l.vscode);
+    try {
+      await pin(true);
+      await nav('#projects');
+      await $(`[data-testid="pcard-${p.key}"]`);
+      assert.ok(!(await exec("return !!document.querySelector('.vs-line')")), 'without VS Code the card says nothing of it');
+      write(code, '@exit /b 0');
+      write(ext, JSON.stringify([{ identifier: { id: 'anthropic.claude-code' } }]));
+      await exec("return import('./core.js').then((c) => c.render())");
+      await click(`[data-testid="vs-open-${p.key}"]`);
+      await click('[data-testid=vs-acct-claude-main]');
+      await click('[data-testid=vs-ok]');
+      await waitFor(async () => opened().length === 1, 'opened');
+      assert.deepEqual([opened()[0].env.CLAUDE_CONFIG_DIR, opened()[0].env.CODEX_HOME], [undefined, undefined], 'the main account needs no folder of its own');
+      await hasText(`[data-testid="vs-${p.key}"]`, 'claude-main');
+      await click(`[data-testid="vs-open-${p.key}"]`);
+      await waitFor(async () => opened().length === 2, 'one click opens it again');
+      await shot('projects-vscode');
+    } finally { fs.rmSync(code, { force: true }); fs.rmSync(ext, { force: true }); if (!wasPinned) await pin(false); }
   });
 
   await test('Projects in the rail: #projects is the pinned projects as cards, All projects is the list of every project, a link that chose the old list\'s sorting is that list, and a project\'s page has Start here', async () => {

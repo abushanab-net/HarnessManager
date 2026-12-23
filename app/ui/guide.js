@@ -17,7 +17,7 @@ export const TOURS = {
     ['[data-testid=attention]', 'Needs attention', 'One entry per account: a limit used up or on pace to run out before its reset, a login to renew; then a provider the router paused, a Claude account whose own cleanup would delete history nothing has saved, and a tool with an update. Each has the one button that deals with it.'],
     ['[data-testid=running-now]', 'Running now', 'Every session open, on which computer and for how long; Follow opens it as it writes.'],
     ['[data-testid=pick-up]', 'Pick up where you left off', 'The latest sessions that ended. Resume continues one in a terminal here; one from another computer says which, and Resume here brings it over.'],
-    ['[data-testid=use-next]', 'New session', 'The folder to start in, then every account with its state in words and what is left of its week and its 5-hour window. One is recommended, of any tool or of the one you pick: the most room, or with "5h first" the 5-hour window that resets soonest; the box under the list says why. Pick another and Start is for that one; Start in folder… has the other ways to start.'],
+    ['[data-testid=use-next]', 'New session', 'The folder to start in, then every account with its state in words and what is left of its week and its 5-hour window. One is recommended, of any tool or of the one you pick: the most room, or with "5h first" the 5-hour window that resets soonest; the box under the list says why. Pick another and Start is for that one; Start in folder… has the other ways to start. Open in VS Code opens the folder there instead, with one Claude and one Codex account for its extensions.'],
     ['[data-testid=activity]', 'Activity, 53 weeks', 'A year clock of daily tokens: 53 weeks around, Monday inside, the busiest day in the centre.'],
     ['[data-testid=latest-replies]', 'Latest replies', 'Newest first, with the account, model, tokens and the time to the first reply; the request log has every call with its cost.'],
   ],
@@ -47,7 +47,7 @@ export const TOURS = {
   ],
   pinned: [
     ['[data-testid=pj-tabs]', 'Pinned, or every project', 'Pinned shows the projects you keep on your shelf as cards; All projects is every project with its tokens and cost.'],
-    ['[data-testid=pinned-projects]', 'A card per pinned project', 'Its sessions, tokens and cost in the range, its accounts with their next reset, and its latest sessions. New session starts the account best placed for it in its folder; the arrow picks another.'],
+    ['[data-testid=pinned-projects]', 'A card per pinned project', 'Its sessions, tokens and cost in the range, its accounts with their next reset, and its latest sessions. New session starts the account best placed for it in its folder; the arrow picks another. Open in VS Code opens the folder there with the accounts you chose for it.'],
   ],
   projects: [
     ['[data-testid=pj-tabs]', 'Pinned, or every project', 'Pinned shows the projects you keep on your shelf as cards; All projects is every project with its tokens and cost.'],

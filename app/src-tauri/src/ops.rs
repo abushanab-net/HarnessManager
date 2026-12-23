@@ -51,6 +51,10 @@ pub static OPS: &[Op] = &[
     op("set_label", accounts::set_label, 0),
     op("set_key", accounts::set_key, 0),
     op("start", accounts::start, NO_LOCK),
+    // a folder in VS Code with chosen accounts; opening waits for the window, up to 50 s
+    op("vscode_status", accounts::vscode_status, NO_LOCK | NO_CHANGE),
+    op("vscode_open", accounts::vscode_open, NO_LOCK),
+    op("vscode_dismiss", accounts::vscode_dismiss, NO_LOCK),
     op("login_start", accounts::login_start, NO_LOCK),
     op("login_submit", accounts::login_submit, NO_LOCK),
     op("login_poll", accounts::login_poll, NO_LOCK),

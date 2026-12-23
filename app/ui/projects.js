@@ -11,6 +11,7 @@ import { pinBtn as pinOf } from './shelf.js';
 import { computersStatus, syncOn, computers, nameOf, cdot, isRemote } from './computers.js';
 import { tagsHtml, href, money, sessionHash, sessionAct } from './sessions.js';
 import { detailHead, pageHead, seg, plural } from './parts.js';
+import { vsDialog, vsLine, readVs } from './vscode.js';
 
 const pj = { list: null, fetched: '', days: '7', sort: 'active', metric: 'tokens', per: 10, page: 0, tiles: {}, q: '' };
 /** The list is a view of Sessions (#sessions?list=projects): whether it is the page shown. */
@@ -197,6 +198,7 @@ document.addEventListener('dblclick', (e) => { const n = e.target.closest('.a-pn
 action('project-menu', (el) => openMenu(el, [
   ...(S.route.view !== 'sessions' || S.route.params.project !== el.dataset.key ? [{ label: 'Open its sessions', run: () => go('sessions', { project: el.dataset.key }) }] : []),
   { label: el.dataset.pinned ? 'Unpin project' : 'Pin project', run: async () => { if (await attempt(() => call('project_pin', { key: el.dataset.key, on: !el.dataset.pinned }), el.dataset.pinned ? 'Unpinned' : 'Pinned. It is on your shelf.')) { if (el.dataset.pinned) S.pins = (S.pins || []).filter((x) => x.key !== el.dataset.key); if (onList()) refreshProjects(); else changed(); } } },
+  ...(el.dataset.root ? [{ label: 'Open in VS Code…', testid: 'project-vscode', run: () => vsDialog(el.dataset.root) }] : []),
   { label: 'Rename project', run: () => (document.querySelector(`.a-pname[data-name="${CSS.escape(el.dataset.key)}"]`) ? renameProject(el.dataset.key) : projectDialog(el.dataset.key, el.dataset.name, 'rename')) },
   { label: 'Merge into another project', run: () => projectDialog(el.dataset.key, el.dataset.name, 'merge') },
   // (the Tags dialog is Sessions' own; the event keeps this module from calling into it while both are loading)
@@ -246,7 +248,7 @@ view('projects', async (sheet, params) => {
   // one read each, side by side: the projects, the state, the computers, the limits, and every card's latest three
   // sessions of every computer (one call for all the cards)
   const days = pv.days;
-  const [list, st, pcs, x, recent] = await Promise.all([call('projects', { days: days === 'all' ? null : +days }), loadState(), computersStatus().catch(() => null), call('limits_extra').catch(() => ({})), call('pinned_recent', { per: 3 }).catch(() => ({}))]);
+  const [list, st, pcs, x, recent] = await Promise.all([call('projects', { days: days === 'all' ? null : +days }), loadState(), computersStatus().catch(() => null), call('limits_extra').catch(() => ({})), call('pinned_recent', { per: 3 }).catch(() => ({})), readVs()]);
   drawPins(list);
   if (!sheet.isConnected) return; // the reader is on another page
   pv.last = { days, list, st, pcs, x, recent };
@@ -275,6 +277,7 @@ function drawPinned(sheet, { list, st, pcs, x, recent: byKey }) {
       <div class="pc-stats well"><div><b>${p.sessions}</b><span>sessions · ${esc(range)}</span></div><div><b>${p.live || 0}</b><span>running now</span></div><div><b>${fmt(p.tokens)}</b><span>tokens</span></div><div><b>${money(p.cost)}</b><span>≈ list prices</span></div></div>
       <div class="pc-mid"><div><span class="small muted">Tokens a day · ${esc(range)}</span>${area(p.series || [])}</div><div><span class="small muted">Accounts in it</span><div class="pc-accts">${names.map((a) => `<span class="pc-acct" title="${esc(a.name)}">${toolIcon(a.tool, 14)}${esc(a.name)}${resetChip(a, now)}</span>`).join('') || '<span class="muted small">none yet</span>'}</div></div></div>
       ${recent[i].length ? `<ul class="pc-list">${recent[i].map(row).join('')}</ul>` : '<p class="muted small">No session in it yet.</p>'}
+      ${vsLine(p.root, p.key)}
       <div class="pc-foot">${start}<a class="btn" href="#sessions?project=${encodeURIComponent(p.key)}" data-testid="pc-sessions-${esc(p.key)}">Sessions ${p.sessions}${icon('right', true)}</a><span class="grow"></span><button class="btn sm quiet" data-act="pin-off" data-key="${esc(p.key)}" title="Unpin ${esc(p.name)}. It leaves the shelf; its sessions stay." data-testid="pc-unpin-${esc(p.key)}">${icon('pin', true)}Unpin</button></div></article>`;
   };
   const quick = !pins.length && rest.length ? `<div class="pj-quick">${rest.slice(0, 5).map((p) => `<button class="btn sm" data-act="pj-pin-one" data-key="${esc(p.key)}" title="${esc(p.root || p.key)}" data-testid="pj-pin-${esc(p.key)}">${icon('pin', true)}${esc(p.name)}</button>`).join('')}</div><p class="small muted">A pinned project also stands on the shelf of Today and Sessions, ready for a new session in its folder.</p><p class="small muted">All projects lists every project with its tokens and cost.</p>` : '';

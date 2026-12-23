@@ -27,7 +27,7 @@ pub(crate) const CONFLICTING: &[&str] = &[
 ];
 /// Set by a running Claude Code for its own children. Inherited (Harness Manager started from a Claude Code
 /// terminal), they make the account a child of that session: transcripts off, its messaging token visible.
-const SESSION_MARKERS: &[&str] = &[
+pub(crate) const SESSION_MARKERS: &[&str] = &[
     "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID",
     "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_EXECPATH",
     "CLAUDE_CODE_SSE_PORT", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_PLUGIN_DATA",

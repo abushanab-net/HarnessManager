@@ -13,6 +13,7 @@ import { computersStatus, syncOn, computers, nameOf, isRemote, scope, setScope, 
 import { plural, askBody } from './parts.js';
 import { resumeData, canResume, reasonShort } from './resume.js';
 import { sendAnswer, sessionHash } from './sessions.js';
+import { readVs, vsHere, vsBlocked, vsPicks, vsToggle, vsAny, vsSay, vsOpen, vsNotice } from './vscode.js';
 import { pinBtn as pinOf, pinMark as markOf, shelfHtml } from './shelf.js';
 
 const RANGES = [['today', 0], ['7d', 168], ['30d', 720], ['all', 24 * 400]], RANGE_LABEL = { today: 'Today', '7d': '7 d', '30d': '30 d', all: 'All' };
@@ -21,9 +22,9 @@ const RANGE_WORD = { today: 'today', '7d': 'in 7 days', '30d': 'in 30 days', all
 const USE_KEY = 'hm.usenext';
 // the page's own choices: the tool the replies are of, the tool the recommendation is for (remembered), which
 // computer's sessions, the range of the totals, the year clock's computer, the 5-hour preference, the account picked in
-// the roster (none: the recommended one), the folder a new session starts in (none: where the tool starts), and the
-// loaded replies.
-const st = { harness: '', useTool: (() => { try { return localStorage.getItem(USE_KEY) || ''; } catch { return ''; } })(), livePc: 'all', range: 'today', device: '', preferExpiring: false, selected: null, dir: '', rows: [], total: 0 };
+// the roster (none: the recommended one), the folder a new session starts in (none: where the tool starts), whether it
+// opens in VS Code and with which accounts (none picked: the folder's remembered ones), and the loaded replies.
+const st = { harness: '', useTool: (() => { try { return localStorage.getItem(USE_KEY) || ''; } catch { return ''; } })(), livePc: 'all', range: 'today', device: '', preferExpiring: false, selected: null, dir: '', code: false, picks: null, rows: [], total: 0 };
 const H = 3600e3, DAY = 24 * H;
 const ago = (ms) => (ms < 60000 ? 'just now' : dur(ms) + ' ago');
 const TIMING = 'Approximate: worked out from the times each tool wrote the parts of the answer to its log';
@@ -292,6 +293,8 @@ function launchPanel({ state, accts, tools, m, used, now, today, pcl }) {
   } else if (useTool && (next = pool.find((a) => a.noPlan && !a.needsLogin))) why = next.kind === 'subscription' ? 'It has no plan limits to run out.' : 'Pay per use, with no plan limits.';
   const runner = next && next.measured ? metricsOf(pool.filter((a) => a !== next)).bestRoomAcct : null, rw = runner && wkof(runner);
   const picked = accts.find((a) => a.id === st.selected) || next || accts[0] || null;
+  // in VS Code: one Claude and one Codex account; the folder's remembered ones, else the recommended one
+  const code = st.code && vsHere(), vsUse = code ? codePicks(next) : {};
   const planOf = (a) => (a.needsLogin ? '' : a.kind === 'api_key' ? 'API key' : a.kind === 'routed' ? 'Routed' : a.p.identity.plan || '');
   /** What an account's limits come to, in the runway's words: the verdict, what a hover added, and a reset still unused. */
   const said = (a) => { const w = governing(a), [, text, tip] = verdictOf(a, w, now, today[a.id]); return [text, tip].filter((x) => x && x !== '—'); };
@@ -299,11 +302,11 @@ function launchPanel({ state, accts, tools, m, used, now, today, pcl }) {
   const hintOf = (a) => resetHint(a, governing(a)) || '';
   const hintSaid = (a) => { const h = hintOf(a); return h ? ` <span data-testid="reset-hint">${esc(h).replace(/\.?$/, '.')}</span>` : ''; };
   const unit = (a) => {
-    const sel = a === picked, rec = a === next, [tone, ico, word] = stateOf(a, m), plan = planOf(a), lock = lockOf(a);
+    const off = code ? vsBlocked(a.p) : '', sel = code ? vsUse[a.tool] === a.id : a === picked, rec = !code && a === next, [tone, ico, word] = stateOf(a, m), plan = planOf(a), lock = lockOf(a);
     // (its open sessions, and the computers they run on: the row has no other place for where an account is in use)
     const open = a.openSessions ? `${plural(a.openSessions, 'session')} open${a.computers.length ? ' on ' + a.computers.map((id) => (pcl.find((c) => c.id === id) || {}).name || id).join(', ') : ''}` : '';
-    const title = [`${a.name}: ${TOOL[a.tool] || a.tool}${plan ? ', ' + plan : ''}${a.isMain ? ', the main profile' : ''}`, ...said(a), hintOf(a), open, a.measured ? a.windows.map((w) => `${w.label} ${w.left}% left`).join(', ') : ''].filter(Boolean).join('. ');
-    return `<button type="button" class="td-unit ${a.needsLogin || lock ? 'is-off' : ''}" data-act="home-select" data-name="${esc(a.id)}" aria-pressed="${sel}" title="${esc(title)}" data-key="lane-${esc(a.id)}" data-testid="lane-${esc(a.id)}">${toolIcon(a.tool, 18)}
+    const title = [off, `${a.name}: ${TOOL[a.tool] || a.tool}${plan ? ', ' + plan : ''}${a.isMain ? ', the main profile' : ''}`, ...said(a), hintOf(a), open, a.measured ? a.windows.map((w) => `${w.label} ${w.left}% left`).join(', ') : ''].filter(Boolean).join('. ');
+    return `<button type="button" class="td-unit ${a.needsLogin || lock || off ? 'is-off' : ''}" ${off ? 'disabled' : ''} data-act="${code ? 'home-code-select' : 'home-select'}" data-name="${esc(a.id)}" aria-pressed="${sel}" title="${esc(title)}" data-key="lane-${esc(a.id)}" data-testid="lane-${esc(a.id)}">${toolIcon(a.tool, 18)}
       <span class="u-name"><span class="nm">${esc(a.name)}</span>${sel ? `${rec ? '' : icon('check', true)}<span class="b-sr">selected</span>` : ''}${rec ? `<span class="tag-rec" title="Recommended" data-testid="use-rec">${icon('spark', true)}<span class="lbl">Recommended</span></span>` : ''}${a.isMain ? '<span class="tag-main">main</span>' : ''}${resetChip(a, now)}</span>
       <span class="u-state ${tone}" data-testid="verdict-${esc(a.id)}">${icon(ico, true)}${esc(word)}</span><span class="u-meters">${unitMeters(a, used, today[a.id])}</span></button>`;
   };
@@ -327,9 +330,10 @@ function launchPanel({ state, accts, tools, m, used, now, today, pcl }) {
   return `<section class="card td-launch" aria-label="New session" data-key="hero" data-testid="use-next">
     <div class="td-lhead"><h2>New session</h2>${accts.length ? `${pick('home-use-menu', 'Recommend an account of', toolName || 'Any tool', 'use-pick', 'quiet')}<button type="button" class="btn sm quiet ov-prefer ${st.preferExpiring ? 'on' : ''}" data-act="home-prefer" aria-pressed="${st.preferExpiring}" title="Prefer the account whose 5-hour window resets soonest and still has at least half its room" data-testid="use-prefer">${st.preferExpiring ? icon('check', true) : ''}5h first</button>` : ''}</div>
     <div class="td-dest well">${icon('folder')}<span class="mono trunc ${st.dir ? '' : 'none'}" title="${esc(st.dir || 'No folder chosen: the session starts where the tool starts')}" data-testid="new-dir">${esc(st.dir || 'No folder chosen')}</span><button type="button" class="btn sm quiet" data-act="home-dir-menu" aria-haspopup="menu" title="The folder the session starts in" data-testid="new-dir-change">Change</button></div>
+    ${vsHere() ? `<div class="vs-where"><span class="small muted">Open in</span>${segOf('Open in', [['', icon('terminal', true) + 'Terminal', '', 'in-terminal'], ['1', icon('vscode', true) + 'VS Code', '', 'in-vscode']], code ? '1' : '', 'home-code')}</div>` : ''}
     <div class="td-units" role="group" aria-label="Account to start with; limits show % ${used ? 'used' : 'left'}" data-testid="roster">${accts.map(unit).join('')}</div>
-    ${whyBox}<div class="td-gorow">${go}${more}</div>
-    <div class="td-foot"><span class="trunc" title="Opens a terminal on ${esc(state.computer || 'this computer')}.">Opens a terminal on ${esc(state.computer || 'this computer')}.</span>${pick('home-used-menu', 'Limits shown as', used ? '% used' : '% left', 'used-pick', 'quiet')}<a class="td-lnk" href="#accounts" data-testid="all-accounts">All accounts</a></div></section>`;
+    ${code ? `<div class="td-why well" aria-live="polite" data-testid="why"><p>${vsSay(vsUse)}</p></div><div class="td-gorow"><button type="button" class="btn primary lg td-go" data-act="home-code-open" ${st.dir && vsAny(vsUse) ? '' : 'disabled'} data-testid="start-best">${icon('vscode')}<span class="trunc">${dirName ? `Open ${esc(dirName)} in VS Code` : 'Choose a folder first'}</span></button></div>` : `${whyBox}<div class="td-gorow">${go}${more}</div>`}
+    <div class="td-foot"><span class="trunc" title="Opens ${code ? 'VS Code' : 'a terminal'} on ${esc(state.computer || 'this computer')}.">Opens ${code ? 'VS Code' : 'a terminal'} on ${esc(state.computer || 'this computer')}.</span>${pick('home-used-menu', 'Limits shown as', used ? '% used' : '% left', 'used-pick', 'quiet')}<a class="td-lnk" href="#accounts" data-testid="all-accounts">All accounts</a></div></section>`;
 }
 
 // ---------- the page ----------
@@ -348,7 +352,7 @@ view('home', async (sheet) => {
   const [state, d, pcs, cost, open, projects, recent] = await Promise.all([statep, call('home', { days, hours, harness: st.harness, limit: 50, scope: scope() }), pcsp,
     statep.then((s) => (s.profiles.some((p) => p.kind !== 'subscription') ? call('usage', { days: 1 }).catch(() => null) : null)),
     Promise.all([statep, pcsp]).then(([s, c]) => (s.profiles.some((p) => p.running.length) || (syncOn(c) && (c.peers || []).some((p) => (p.running || []).length)) ? call('sessions', { filter: { open: true, per: 60 }, group: 'project', scope: 'all' }).catch(() => null) : null)),
-    call('projects', { days: 30 }).catch(() => []), call('sessions', { filter: { per: 12, page: 0 }, group: 'date', scope: scope() }).catch(() => null)]);
+    call('projects', { days: 30 }).catch(() => []), call('sessions', { filter: { per: 12, page: 0 }, group: 'date', scope: scope() }).catch(() => null), readVs()]);
   if (!sheet.isConnected) return; // the reader is on another page
   // the computer chosen was forgotten since: every computer again
   if (pcs && scopeOf(pcs, scope()) !== scope()) { setScope('all'); return render(); }
@@ -432,7 +436,7 @@ function draw(sheet) {
   const byDev = pcl.map((c) => ({ ...c, tokens: heatmap.reduce((s, dd) => s + (dd.by_device[c.id] || 0), 0) }));
   const toolSeg = segOf('Replies of', [['', 'All', '', 'tool-all'], ...tools.map((h) => [h.id, toolIcon(h.id, 14), h.label, 'tool-' + h.id])], st.harness, 'home-tool', 'tight');
   patch(sheet, `<div class="page-body ov td">${hello(status, say, figures(k, o.heatmap, waiting.length, sessions.length, pcl.length, peers))}
-    <div class="td-grid"><div class="td-left">${askPanel(waiting, titles, pinBtn)}${shelf}<div class="card td-recent" data-testid="today-sessions">${attention(m, accts, d, now)}${resetsCard(accts, now)}${running}${pickUp}</div></div>
+    ${vsNotice()}<div class="td-grid"><div class="td-left">${askPanel(waiting, titles, pinBtn)}${shelf}<div class="card td-recent" data-testid="today-sessions">${attention(m, accts, d, now)}${resetsCard(accts, now)}${running}${pickUp}</div></div>
       ${launchPanel({ state, accts, tools, m, used, now, today, pcl })}</div>
     <div class="ov-lower"><section class="panel-card" data-testid="activity"><div class="panel-head"><h2 class="panel-title">Activity, 53 weeks</h2>${peers ? `<span data-testid="activity-pc">${segOf('Year clock computer', [['', 'All', '', 'activity-pc-all'], ...pcl.map((c) => [c.id, `<i class="pc-dot c${c.ci}"></i><span class="pc-name">${esc(c.name)}</span>`, c.name, 'activity-pc-' + c.id])], pcl.some((c) => c.id === st.device) ? st.device : '', 'home-device')}</span>` : ''}</div>
         <div class="year-clock-wrap">${yc.svg}<div class="year-clock-facts"><div><b class="ink">Monday inside</b> · daily tokens</div><div class="muted">Busiest: <b class="ink">${yc.bv ? new Date(yc.best.day + 'T12:00').toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' (' + fmt(yc.bv) + ')' : '—'}</b></div><div class="muted">53-wk total: <b class="ac">${fmt(yc.total)}</b></div>${peers ? `<div class="year-clock-pcs">${byDev.map((c) => `<span><i class="pc-dot c${c.ci} mr"></i>${esc(c.name)}: ${fmt(c.tokens)} (53w)</span>`).join('')}</div>` : ''}</div></div></section>
@@ -454,9 +458,20 @@ const setUseTool = (v) => { st.useTool = v; try { localStorage.setItem(USE_KEY, 
 action('home-use-menu', (el) => openMenu(el, [{ head: 'Recommend an account of' }, { label: 'Any tool', on: !useToolsNow.some((h) => h.id === st.useTool), testid: 'use-any', run: () => setUseTool('') },
   ...useToolsNow.map((h) => ({ html: `${toolIcon(h.id, 14)} ${esc(h.label)}`, on: st.useTool === h.id, testid: 'use-' + h.id, run: () => setUseTool(h.id) }))]));
 // the folder a new session starts in: a pinned project's, any folder, or none (where the tool starts)
-action('home-dir-menu', (el) => { const set = (v) => { st.dir = v; show(); }, pins = ((last && last.pins) || []).filter((p) => p.root);
+action('home-dir-menu', (el) => { const set = (v) => { st.dir = v; st.picks = null; show(); }, pins = ((last && last.pins) || []).filter((p) => p.root);
   openMenu(el, [...(pins.length ? [{ head: 'Pinned projects' }, ...pins.map((p) => ({ label: p.name, hint: p.root.length > 36 ? '…' + p.root.slice(-35) : p.root, on: st.dir === p.root, testid: 'dir-pin-' + p.key, run: () => set(p.root) })), { sep: true }] : []),
     { label: 'Choose folder…', testid: 'dir-choose', run: async () => { const v = await pickFolder(); if (v) set(v); } }, { label: 'No folder', hint: 'where the tool starts', on: !st.dir, testid: 'dir-none', run: () => set('') }]); });
+// VS Code instead of a terminal: its accounts are picked in the same roster
+let recNow = null;
+function codePicks(next) {
+  recNow = next;
+  if (st.picks) return st.picks;
+  const kept = vsPicks(st.dir);
+  return vsAny(kept) || !next || vsBlocked(next.p) ? kept : { [next.tool]: next.id };
+}
+action('home-code', (el) => { st.code = !!el.dataset.v; show(); });
+action('home-code-select', (el) => { st.picks = vsToggle(codePicks(recNow), el.dataset.name); show(); });
+action('home-code-open', () => vsOpen(st.dir, codePicks(recNow)));
 // Start, for the account picked, in the folder chosen: the same start as every Start button's
 action('home-start', (el) => { const name = el.dataset.name, dir = st.dir; return attempt(() => call('start', { name, ...(dir ? { cwd: dir } : {}) }), dir ? `Opened ${acctName(name)} in ${dir}` : `Opened a terminal for ${acctName(name)}`); });
 // a question with one set of options, answered by pressing one: the same answer the form on the session's page sends
