@@ -58,10 +58,18 @@ impl Host {
 
     fn say(&self, hub: &Hub, knock: &str, v: &Value) -> Result<()> { hub.post(&format!("/v1/door/{}/{knock}", self.door), v) }
 
-    /// Look at the door once: answer who knocked, and open what the new computer sealed.
+    /// Look at the door once: answer who knocked, and open what the new computer sealed. A request that got no answer
+    /// is made again at the next step.
     pub fn step(&mut self, ctx: &Ctx) -> Result<Value> {
         if !matches!(self.state, "waiting" | "confirm") { return Ok(self.status()); }
         if now_ms() >= self.expires_at { self.fail("the code expired"); return Ok(self.status()); }
+        match self.look(ctx) {
+            Err(e) if e.chain().any(|c| c.is::<reqwest::Error>()) => Ok(self.status()),
+            r => r,
+        }
+    }
+
+    fn look(&mut self, ctx: &Ctx) -> Result<Value> {
         let hub = Hub::open(ctx)?;
         // a door the hub no longer has: another computer shows a newer code, or the hub restarted
         let Some(list) = hub.get_live(&format!("/v1/door/{}", self.door))? else { self.fail("this code is no longer good; show a new one"); return Ok(self.status()) };
@@ -74,8 +82,10 @@ impl Host {
             if k["ended"] == true { continue; }
             if k["answered"] == false {
                 let Ok((key, msg)) = answer(&self.code, device, HOST, k["msg"].as_str().unwrap_or("")) else { let _ = self.say(&hub, id, &json!({"refuse": "wrong"})); continue };
-                self.say(&hub, id, &json!({"answer": msg}))?;
+                // kept before the answer is sent: the hub can have it although its own reply got lost
+                self.keys.retain(|(kid, _)| kid != id);
                 self.keys.push((id.into(), key));
+                self.say(&hub, id, &json!({"answer": msg}))?;
             } else if let (Some(sealed), Some(i)) = (k["payload"].as_str(), self.keys.iter().position(|(kid, _)| kid == id)) {
                 let key = self.keys.remove(i).1;
                 match key.open::<Value>(sealed) {
@@ -84,7 +94,7 @@ impl Host {
                     _ => {
                         self.failures += 1;
                         crate::log::warn(&format!("hub: a computer tried a wrong code ({} of {FAILURES})", self.failures));
-                        self.say(&hub, id, &json!({"refuse": "wrong"}))?;
+                        let _ = self.say(&hub, id, &json!({"refuse": "wrong"}));
                         if self.failures >= FAILURES { self.fail("three wrong codes; show a new one"); self.close(ctx); break; }
                     }
                 }

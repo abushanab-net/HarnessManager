@@ -193,7 +193,8 @@ pub static OPS: &[Op] = &[
     op("import_ps", settings::import_ps, 0),
     op("detect", settings::detect, 0),
     op("backups", settings::backups, NO_LOCK | NO_CHANGE),
-    op("backup_create", settings::backup_create, 0),
+    // only reads the list, and compresses every transcript when they are asked for
+    op("backup_create", settings::backup_create, NO_LOCK),
     op("backup_delete", settings::backup_delete, 0),
     op("backup_rename", settings::backup_rename, 0),
     op("backup_export", settings::backup_export, NO_LOCK),
@@ -264,7 +265,7 @@ mod tests {
 
     #[test]
     fn slow_operations_that_only_read_the_registry_run_without_its_lock() {
-        for name in ["quota_live", "computers_set", "computers_now", "hub_join", "folder_seal", "ring_key_enter", "keys_on", "refresh", "provider_test"] {
+        for name in ["quota_live", "computers_set", "computers_now", "hub_join", "folder_seal", "ring_key_enter", "keys_on", "refresh", "provider_test", "backup_create"] {
             assert!(flags(name) & NO_LOCK != 0, "{name} would hold the registry lock through a web request or a sync round");
         }
     }

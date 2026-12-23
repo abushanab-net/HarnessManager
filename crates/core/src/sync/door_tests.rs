@@ -100,6 +100,19 @@ fn an_approved_computer_reads_the_hub_at_once_and_a_rejected_one_gets_nothing() 
 }
 
 #[test]
+fn an_invitation_outlives_a_request_that_got_no_answer() {
+    let rt = runtime();
+    let t = tempfile::tempdir().unwrap();
+    let mut a = computer(t.path(), "A");
+    a.ctx = join(&a.ctx, &serve(&rt, t.path()), ADMIN).unwrap();
+    let mut host = Host::start(&a.ctx).unwrap();
+    // the hub goes away for a moment
+    rt.shutdown_timeout(std::time::Duration::from_secs(5));
+    let v = host.step(&a.ctx).unwrap();
+    assert_eq!((v["state"].as_str(), &v["error"]), (Some("waiting"), &Value::Null));
+}
+
+#[test]
 fn three_wrong_codes_end_the_invitation() {
     let rt = runtime();
     let t = tempfile::tempdir().unwrap();

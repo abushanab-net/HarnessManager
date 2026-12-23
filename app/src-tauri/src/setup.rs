@@ -100,14 +100,21 @@ pub fn discover(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     Ok(json!(out))
 }
 
+/// The repository named by `owner/repository` or a GitHub link. A `tree` link's rest is kept whole: which part of it is
+/// the branch shows when it is downloaded (`items::repo_skills`).
+fn repo_of(raw: &str) -> Result<hrm_core::registry::SkillRepo> {
+    let mut rest = raw.trim();
+    for p in ["https://", "http://", "www.", "github.com/"] { rest = rest.strip_prefix(p).unwrap_or(rest); }
+    let parts: Vec<&str> = rest.trim_end_matches('/').trim_end_matches(".git").split('/').collect();
+    // a GitHub owner has no dot: with one it is another site's address
+    if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() || parts[0].contains('.') { bail!("enter owner/repository or a GitHub link"); }
+    let branch = if parts.len() >= 4 && parts[2] == "tree" { parts[3..].join("/") } else { "HEAD".into() };
+    Ok(hrm_core::registry::SkillRepo { owner: parts[0].into(), name: parts[1].into(), branch })
+}
+
 pub fn skill_repo_add(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let mut reg = ctx.registry()?;
-    let raw = s(a, "repo")?;
-    let rest = raw.trim().trim_start_matches("https://github.com/").trim_end_matches('/').trim_end_matches(".git").to_string();
-    let parts: Vec<&str> = rest.split('/').collect();
-    if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() { bail!("enter owner/repository or a GitHub link"); }
-    let branch = if parts.len() >= 4 && parts[2] == "tree" { parts[3].to_string() } else { "HEAD".into() };
-    let r = hrm_core::registry::SkillRepo { owner: parts[0].into(), name: parts[1].into(), branch };
+    let r = repo_of(&s(a, "repo")?)?;
     // the defaults become the user's list the first time it is changed
     reg.skill_repos = items::skill_repos(&reg);
     if !reg.skill_repos.iter().any(|x| x.owner.eq_ignore_ascii_case(&r.owner) && x.name.eq_ignore_ascii_case(&r.name)) { reg.skill_repos.push(r); }
@@ -274,3 +281,16 @@ pub fn app_install(_: &AppState, _: &Ctx, a: &Value) -> Result<Value> { Ok(json!
 pub fn app_remove_copy(_: &AppState, _: &Ctx, a: &Value) -> Result<Value> { Ok(json!(hrm_core::apps::remove_copy(&s(a, "id")?, &s(a, "path")?)?)) }
 
 pub fn app_uninstall(_: &AppState, _: &Ctx, a: &Value) -> Result<Value> { Ok(json!(hrm_core::apps::uninstall(&s(a, "id")?)?)) }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_repository_is_named_by_owner_and_name_or_by_any_form_of_its_address() {
+        let of = |s: &str| super::repo_of(s).ok().map(|r| format!("{}/{}@{}", r.owner, r.name, r.branch));
+        for s in ["acme/skills", "github.com/acme/skills", "https://github.com/acme/skills/", "http://www.github.com/acme/skills", " https://github.com/acme/skills.git "] {
+            assert_eq!(of(s).as_deref(), Some("acme/skills@HEAD"), "{s}");
+        }
+        assert_eq!(of("https://github.com/acme/skills/tree/release/v2").as_deref(), Some("acme/skills@release/v2"));
+        for s in ["acme", "github.com/acme", "https://gitlab.com/acme/skills"] { assert_eq!(of(s), None, "{s}"); }
+    }
+}
