@@ -549,6 +549,36 @@ fn a_second_computer_with_the_admin_token_does_not_make_a_ring_of_its_own() {
     assert_eq!(journal::round(&b.ctx).unwrap()["error"], Value::Null);
 }
 
+/// Joining beside others with a recovery key of its own, an earlier one, or the right one.
+#[test]
+fn a_computer_that_joins_with_another_recovery_key_asks_for_the_one_in_use_there() {
+    let rt = runtime();
+    let (url, _hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (mut a, mut b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    a.ctx.db.insert_usage(&[row("claude:1", 1_000)], &Prices::new()).unwrap();
+    a.ctx = join(&a.ctx, &url, "admin-secret").unwrap();
+    // presence off: a chunk tells as well
+    crate::ctx::change_settings(&a.ctx.data, |s| { s.sync_presence = false; Ok(()) }).unwrap();
+    a.ctx = Ctx::open_at(&a.ctx.data, &a.ctx.home).unwrap();
+    journal::round(&a.ctx).unwrap();
+    let theirs = ring_show(&a.ctx).unwrap();
+    ring_make(&b.ctx).unwrap();
+    b.ctx = join(&b.ctx, &url, "admin-secret").unwrap();
+    assert_eq!(status(&b.ctx)["ring"], false, "the window asks for the recovery key");
+    let st = journal::round(&b.ctx).unwrap();
+    assert!(st["error"].as_str().unwrap_or("").contains("another recovery key"), "{st}");
+    journal::round(&a.ctx).unwrap();
+    assert_eq!(count(&a.ctx, "select count(*) from cursors2"), 0, "nothing was sent that nobody can open");
+    ring_enter(&b.ctx, &theirs).unwrap();
+    assert_eq!(journal::round(&b.ctx).unwrap()["error"], Value::Null);
+    assert_eq!((status(&b.ctx)["ring"].as_bool(), count(&b.ctx, "select count(*) from usage")), (Some(true), 1));
+    // it was started over, or paired, meanwhile: the key of the others is among its earlier ones
+    ring_make(&b.ctx).unwrap();
+    b.ctx = join(&b.ctx, &url, "admin-secret").unwrap();
+    assert_eq!((status(&b.ctx)["ring"].as_bool(), ring_show(&b.ctx).unwrap()), (Some(true), theirs));
+}
+
 #[test]
 fn an_event_from_the_hub_runs_a_round_on_the_other_computer() {
     let rt = runtime();

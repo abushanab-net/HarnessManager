@@ -486,6 +486,77 @@ mod tests {
     }
 
     #[test]
+    fn a_move_to_another_folder_takes_the_carried_transcripts_along() {
+        let t = tempfile::tempdir().unwrap();
+        let (x, y) = (t.path().join("x"), t.path().join("y"));
+        for d in [&x, &y] { std::fs::create_dir_all(d).unwrap(); }
+        let (mut a, mut b) = (computer(t.path(), "A", &x, true), computer(t.path(), "B", &x, true));
+        add_profile(&a, "claude-main", "claude");
+        claude_session(&a, "s1", &repo(t.path(), "app-on-a"), "github.com/example/app", 0);
+        for c in [&a, &b] { crate::journal::round(c).unwrap(); }
+        for c in [&mut a, &mut b] { c.settings.sync_folder = y.display().to_string(); c.save_settings().unwrap(); }
+        for c in [&a, &b] { crate::journal::round(c).unwrap(); }
+        let carried = y.join("devices").join(&a.settings.device_id).join("transcripts/claude/claude-main/s1.jsonl.zst");
+        assert!(carried.exists(), "a session that did not change is in the new folder too");
+        crate::journal::round(&a).unwrap();
+        assert_eq!(count(&a, "select count(*) from outbox where op='transcript'"), 2, "once more, not every round");
+    }
+
+    #[test]
+    fn a_folder_restore_takes_transcripts_ties_and_removals_and_a_second_one_changes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let shared = t.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let a = computer(t.path(), "A", &shared, true);
+        add_profile(&a, "claude-main", "claude");
+        let cwd = repo(t.path(), "app-on-a");
+        for id in ["s1", "s2", "gone"] { claude_session(&a, id, &cwd, "github.com/example/app", 0); }
+        a.db.tag_set("project", "p-gone", &["old".into()]).unwrap();
+        a.db.tag_set("project", "p-kept", &["yes".into()]).unwrap();
+        crate::journal::round(&a).unwrap();
+        // the backup knows the tag and the session that go after it
+        crate::backup::create(&a, "Automatic").unwrap();
+        a.db.tag_set("project", "p-gone", &[]).unwrap();
+        crate::links::put_yours(&a, "claude/claude-main/s2", "claude/claude-main/s1").unwrap();
+        a.db.with(|c| { crate::journal::record(c, "tombstone", "session/claude/claude-main/gone", &json!({}))?; crate::journal::record(c, "tombstone", "transcript/claude/claude-main/gone", &json!({}))?; Ok(()) }).unwrap();
+        // a session of the same key on another computer, which removed only its own
+        let c = computer(t.path(), "C", &shared, true);
+        c.db.with(|x| { crate::journal::record(x, "tombstone", "session/claude/claude-main/s1", &json!({}))?; Ok(()) }).unwrap();
+        for x in [&a, &c] { crate::journal::publish(x).unwrap(); crate::journal::round(x).unwrap(); }
+
+        let b = computer(t.path(), "B", &shared, true);
+        let src = crate::restore::Source::Folder(shared.clone());
+        crate::restore::run(&b, &src, false).unwrap();
+        let state = || -> Vec<String> {
+            b.db.with(|c| Ok(["select key || device from sessions order by 1", "select kind || key || tag from tags order by 1", "select child || parent || at || device from session_link order by 1",
+                "select device || key || sha256 || coalesce(fetched_at, '') from transcripts order by 1", "select device_id || incarnation || seq from cursors2 order by 1"].iter()
+                .map(|q| Ok(c.prepare(q)?.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"))).collect::<rusqlite::Result<_>>()?)).unwrap()
+        };
+        let me = &a.settings.device_id;
+        assert_eq!(state()[0], format!("claude/claude-main/s1{me}\nclaude/claude-main/s2{me}"));
+        assert_eq!(state()[1], "projectp-keptyes", "a tag taken off stays off, whatever the backup says");
+        assert!(state()[2].starts_with("claude/claude-main/s2claude/claude-main/s1"), "{:?}", state());
+        assert_eq!(count(&b, "select count(*) from transcripts"), 2);
+        fetch(&b, me, "claude", "claude-main", "s1").unwrap();
+        let before = state();
+        let again = crate::restore::run(&b, &src, false).unwrap();
+        assert_eq!((again["sessions"].as_i64(), again["tags"].as_i64()), (Some(0), Some(0)), "{again}");
+        assert_eq!(state(), before, "and the fetched copy is kept");
+        crate::journal::round(&b).unwrap();
+        assert_eq!(state(), before, "nothing was left for the merge");
+
+        // a kind of a newer version is left for the merge of one, with what follows it
+        a.db.with(|c| { crate::journal::record(c, "from-the-future", "x", &json!({}))?; Ok(()) }).unwrap();
+        a.db.tag_set("project", "p-late", &["late".into()]).unwrap();
+        crate::journal::round(&a).unwrap();
+        let d = computer(t.path(), "D", &shared, true);
+        crate::restore::run(&d, &src, false).unwrap();
+        let (at, future): (i64, i64) = (d.db.with(|c| Ok(c.query_row("select seq from cursors2 where device_id=?", [me], |r| r.get(0))?)).unwrap(),
+            a.db.with(|c| Ok(c.query_row("select seq from outbox where op='from-the-future'", [], |r| r.get(0))?)).unwrap());
+        assert_eq!(at, future - 1);
+    }
+
+    #[test]
     fn a_transcript_over_the_cap_is_skipped_and_the_folder_is_pruned_at_the_cap_with_tombstones() {
         let t = tempfile::tempdir().unwrap();
         let shared = t.path().join("shared");

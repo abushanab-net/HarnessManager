@@ -329,6 +329,9 @@ impl Db {
             ("run_ask", "push_claimed", "integer not null default 0"),
             // the computer a tie or untie of yours was made on: it decides between two made at the same moment (links.rs)
             ("session_link", "device", "text not null default ''"),
+            // the key a forgotten computer signed with, and the time on its last record, by its own clock (journal.rs `back_on_hub`)
+            ("forgotten", "pubkey", "text not null default ''"),
+            ("forgotten", "signed", "integer not null default 0"),
         ] {
             if !conn.prepare("select 1 from pragma_table_info(?1) where name = ?2")?.exists([table, col])? {
                 add_column(&conn, table, col, ty)?;

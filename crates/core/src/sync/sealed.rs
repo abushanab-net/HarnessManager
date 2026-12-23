@@ -108,8 +108,7 @@ fn seal_to(key: &[u8; 32], name: &str, r: &mut dyn Read, w: &mut dyn Write) -> R
     blocks(r, BLOCK, |n, last, b| Ok(w.write_all(&hub::seal(key, b, &bound(&head, n, last))?)?))
 }
 
-/// `name`: the place it must have been sealed for; None for a file taken out of the folder (a backup, chosen by hand).
-fn open_to(keys: &[[u8; 32]], name: Option<&str>, r: &mut dyn Read, w: &mut dyn Write) -> Result<()> {
+fn header(r: &mut dyn Read) -> Result<Vec<u8>> {
     let mut start = [0u8; MAGIC.len() + 4];
     r.read_exact(&mut start).context("the encrypted file is cut short")?;
     if !is_sealed(&start) { bail!("not an encrypted file"); }
@@ -117,6 +116,21 @@ fn open_to(keys: &[[u8; 32]], name: Option<&str>, r: &mut dyn Read, w: &mut dyn 
     if len > 4096 { bail!("the encrypted file is damaged"); }
     let mut head = vec![0u8; len];
     r.read_exact(&mut head).context("the encrypted file is cut short")?;
+    Ok(head)
+}
+
+/// Whether the sealed file at `p` was sealed with `key`: its first block says so.
+fn opens_with(key: &[u8; 32], p: &Path) -> Result<bool> {
+    let mut r = std::fs::File::open(p)?;
+    let head = header(&mut r)?;
+    let b = block(&mut r, BLOCK + EXTRA)?;
+    let last = block(&mut r, 1)?.is_empty();
+    Ok(hub::decrypt(key, &b, &bound(&head, 0, last)).is_ok())
+}
+
+/// `name`: the place it must have been sealed for; None for a file taken out of the folder (a backup, chosen by hand).
+fn open_to(keys: &[[u8; 32]], name: Option<&str>, r: &mut dyn Read, w: &mut dyn Write) -> Result<()> {
+    let head = header(r)?;
     if let Some(name) = name {
         let of = serde_json::from_slice::<Value>(&head).context("the encrypted file is damaged")?;
         if of["name"] != name { bail!("the file at {name} was written for another place in the folder; not taken"); }
@@ -271,14 +285,17 @@ pub fn status(ctx: &Ctx) -> Value {
     json!({"on": on, "key": k.is_ok_and(|k| k.is_some()), "left": if on { pass["left"].clone() } else { Value::Null }, "waiting_for": waiting_for(ctx, &root)})
 }
 
-/// What is readable in an encrypted folder, sealed in place: this computer's own files, and, on the computer that
-/// turned it on, those of computers that are gone. A pass that found nothing left is made again a day later.
+/// What is readable in an encrypted folder, or sealed with an earlier key than the folder's, sealed in place: this
+/// computer's own files, and, on the computer that turned it on, those of computers that are gone. A pass that found
+/// nothing left is made again a day later, and at once when the folder's key changed.
 pub(crate) fn seal_old(f: &Folder) -> Result<()> { seal_old_within(f, BUDGET) }
 
 fn seal_old_within(f: &Folder, budget: Duration) -> Result<()> {
     let (Some(key), ctx) = (&f.key, f.ctx) else { return Ok(()) };
     let pass: Value = ctx.db.kv_get(PASS)?.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    if pass["left"] == 0 && now_ms() - pass["at"].as_i64().unwrap_or(0) < 86_400_000 { return Ok(()); }
+    // the key every sealed file was last seen to open with
+    let (now, checked) = (json!(kid(key)), &pass["kid"]);
+    if pass["left"] == 0 && *checked == now && now_ms() - pass["at"].as_i64().unwrap_or(0) < 86_400_000 { return Ok(()); }
     let by_me = read_json(&f.root.join(MARKER)).is_some_and(|m| m["by"] == ctx.settings.device_id);
     let mut files: Vec<PathBuf> = vec![];
     for part in ["devices", "archive", "backups"] {
@@ -297,16 +314,21 @@ fn seal_old_within(f: &Folder, budget: Duration) -> Result<()> {
     for p in files {
         let Some(rel) = p.strip_prefix(f.root).ok().and_then(|r| r.to_str()).map(|r| r.replace('\\', "/")) else { continue };
         let archive = rel.starts_with("archive/");
-        if if archive { crate::archive::is_sealed(&p) } else { sealed_file(&p) } { continue; }
+        let sealed = if archive { crate::archive::is_sealed(&p) } else { sealed_file(&p) };
+        if sealed && *checked == now { continue; }
         if start.elapsed() > budget { left += 1; continue; }
-        let r = if archive { crate::archive::seal_in_place(ctx, &p, key) } else { f.put_file(&p, &rel) };
+        if sealed && (if archive { crate::archive::opens_with(&p, key) } else { opens_with(key, &p) }).unwrap_or(false) { continue; }
+        let r = if archive { crate::archive::seal_in_place(ctx, &p, key) } else {
+            open_backup(ctx, &p, sealed.then_some(&rel)).and_then(|o| f.put_file(o.as_ref().map_or(&p, |o| &o.0), &rel))
+        };
         match r {
             Ok(()) => done += 1,
+            Err(e) if sealed => crate::log::warn(&format!("sync folder: {rel} stays sealed with another recovery key: {e:#}")),
             Err(e) => { left += 1; crate::log::warn(&format!("sync folder: {rel} is still readable: {e:#}")); }
         }
     }
     if done > 0 || left > 0 { crate::log::info(&format!("sync folder: {done} files encrypted, {left} still to do")); }
-    ctx.db.kv_set(PASS, &json!({"at": now_ms(), "left": left}).to_string())
+    ctx.db.kv_set(PASS, &json!({"at": now_ms(), "left": left, "kid": if left == 0 { &now } else { checked }}).to_string())
 }
 
 #[cfg(test)]
@@ -423,6 +445,39 @@ mod tests {
             assert!(p["unreadable"].as_array().is_none_or(|u| u.is_empty()), "{p}");
         }
         assert_eq!(files(&b.data.join("restore-open")).len(), 0, "the opened copy goes with the read");
+    }
+
+    /// Two computers each made a key for the same folder; the one that goes on with the other's brings its files along.
+    #[test]
+    fn files_sealed_with_an_earlier_key_are_sealed_again_with_the_folders() {
+        let t = tempfile::tempdir().unwrap();
+        let (shared, a, b, _k) = two(t.path());
+        turn_on(&a).unwrap();
+        round(&a).unwrap();
+        let zip = crate::backup::create(&a, "Manual").unwrap();
+        let me = &a.settings.device_id;
+        let copy = shared.join("archive").join(me).join("r").join("2026-01").join("s.jsonl.zst");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, zstd::encode_all(PROMPT.as_bytes(), 3).unwrap()).unwrap();
+        let side = crate::archive::sidecar(&copy);
+        crate::archive::write_sidecar(&a, &side, &json!({"source_sha256": crate::util::sha256_hex(PROMPT.as_bytes())})).unwrap();
+        crate::archive::seal_in_place(&a, &copy, &hub::ring_key(&a).unwrap()).unwrap();
+        // the sync service keeps the marker of B, which found the folder empty
+        let made = hub::ring_make(&b).unwrap();
+        write_marker(&shared, &kid(&hub::ring_key(&b).unwrap()), &b.settings.device_id).unwrap();
+        assert!(round(&a).unwrap()["error"].as_str().unwrap().contains("another recovery key"));
+        hub::ring_enter(&a, &made).unwrap();
+        let st = round(&a).unwrap();
+        assert_eq!((&st["error"], &st["folder_sealed"]["left"]), (&Value::Null, &json!(0)), "{st}");
+        round(&b).unwrap();
+        assert_eq!(tags(&b), 1, "the history of A arrives");
+        // B holds the folder's key alone
+        let key = hub::ring_key(&b).unwrap();
+        for f in files(&shared.join("devices").join(me)) { assert!(opens_with(&key, &f).unwrap(), "{}", f.display()); }
+        open_backup(&b, &shared.join("backups").join(me).join(&zip.name), None).unwrap().unwrap();
+        let info = crate::archive::read_sidecar(&b, &side).unwrap();
+        assert_eq!(info["sha256"], crate::util::sha256_hex(&std::fs::read(&copy).unwrap()));
+        assert_eq!(zstd::decode_all(&crate::archive::unseal_copy(&b, std::fs::read(&copy).unwrap()).unwrap()[..]).unwrap(), PROMPT.as_bytes());
     }
 
     #[test]

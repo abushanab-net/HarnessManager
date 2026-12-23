@@ -6,7 +6,9 @@
 //! hub, `devices/<id>/vault.bin` in the shared folder. A computer without the vault key sees ciphertext.
 //!
 //! Items merge by counter, not by clock: the higher `(n, by)` wins, and a deleted key stays as a marker (`val`
-//! None), so a computer that was away deletes it too and an older snapshot cannot bring it back. Each computer
+//! None), so a computer that was away deletes it too and an older snapshot cannot bring it back. A key that a computer
+//! only had when it turned key sync on counts 0: it gives way to every key set since, and of two such the first to
+//! join holds. Each computer
 //! publishes what it merged, so keys also reach a computer through any other one. Received keys go into this
 //! computer's credential store, where the router and the tools read them as before. Logins stay out. An MCP server's
 //! env and header values come in only for a server the owner shares (`sync::accounts`), as `mcp:<server>:<env|header>:<key>`,
@@ -155,10 +157,17 @@ fn applied(ctx: &Ctx, name: &str) -> (u64, String) {
 fn mark_applied(ctx: &Ctx, name: &str, it: &Item) -> Result<()> { ctx.db.kv_set(&applied_kv(name), &format!("{} {}", it.n, it.by)) }
 /// The item, or one that wins over it, is already in this computer's store. The counter alone would miss a tie that
 /// another computer's item won: its value would never be written here.
-fn is_applied(ctx: &Ctx, name: &str, it: &Item) -> bool { let (n, by) = applied(ctx, name); (it.n, &it.by) <= (n, &by) }
+fn is_applied(ctx: &Ctx, name: &str, it: &Item) -> bool {
+    let (n, by) = applied(ctx, name);
+    // two that count 0 are decided by their time, which the marker does not hold
+    if (it.n, n) == (0, 0) { it.by == by } else { (it.n, &it.by) <= (n, &by) }
+}
 
-/// The higher counter wins; of two equal ones, the higher computer id, so every computer picks the same.
-fn wins(a: &Item, b: &Item) -> bool { (a.n, &a.by) > (b.n, &b.by) }
+/// The higher counter wins; of two equal ones, the higher computer id, so every computer picks the same. Of two that
+/// count 0, the one that joined the vault first.
+fn wins(a: &Item, b: &Item) -> bool {
+    if (a.n, b.n) == (0, 0) { (a.at, &a.by) < (b.at, &b.by) } else { (a.n, &a.by) > (b.n, &b.by) }
+}
 
 /// `theirs` into `mine`: how many items changed. Items of kinds this version does not apply are kept, so they
 /// travel on to computers that do.
@@ -184,7 +193,7 @@ fn note_mcp(ctx: &Ctx) {
         for (kind, map) in [("env", &m.env), ("header", &m.headers)] {
             for (k, v) in map.iter().filter(|(_, v)| !v.is_empty()) {
                 let name = mcp_item(&m.name, kind, k);
-                if vault.items.get(&name).is_none_or(|it| is_applied(ctx, &name, it)) { note(ctx, &name, Some(v)); }
+                if vault.items.get(&name).is_none_or(|it| is_applied(ctx, &name, it)) { note_from(ctx, &name, Some(v), 0); }
             }
         }
     }
@@ -204,14 +213,17 @@ pub fn provider_item(id: &str) -> String { format!("provider:{id}") }
 
 /// A key set (`Some`) or deleted (`None`) on this computer, into the vault when key sync is on. Never fails the
 /// change it follows: a vault that cannot take it says so in the log, and the next turn-on seeds it.
-fn note(ctx: &Ctx, name: &str, val: Option<&str>) {
+fn note(ctx: &Ctx, name: &str, val: Option<&str>) { note_from(ctx, name, val, 1) }
+
+/// `first`: the count of an item the vault does not know yet, 0 for a value that was only found here.
+fn note_from(ctx: &Ctx, name: &str, val: Option<&str>, first: u64) {
     if !ctx.settings.sync_keys { return; }
     let r = key(ctx).and_then(|key| change(ctx, &key, |s| {
         let n = match s.items.get(name) {
             Some(i) if i.val.as_deref() == val => return Ok(false),
             Some(i) => i.n + 1,
             None if val.is_none() => return Ok(false),
-            None => 1,
+            None => first,
         };
         let it = Item { n, by: ctx.settings.device_id.clone(), at: now_ms(), val: val.map(String::from) };
         // this computer's store holds it already
@@ -225,8 +237,8 @@ fn note(ctx: &Ctx, name: &str, val: Option<&str>) {
 pub fn note_account(ctx: &Ctx, p: &Profile, val: Option<&str>) { note(ctx, &account_item(p), val) }
 pub fn note_provider(ctx: &Ctx, id: &str, val: Option<&str>) { note(ctx, &provider_item(id), val) }
 
-/// The keys this computer holds that the vault does not know yet, added as its own: run at each turn-on, so a key
-/// another computer already set keeps its value.
+/// The keys this computer holds that the vault does not know yet, added as its own: run at each turn-on, before the
+/// other computers' vaults came in, so they count 0 and a key another computer already set keeps its value.
 fn seed_here(ctx: &Ctx, key: &[u8; 32]) -> Result<usize> {
     let reg = ctx.registry()?;
     let mut found: Vec<(String, String)> = reg.profiles.iter().filter(|p| p.kind == Kind::ApiKey)
@@ -236,7 +248,7 @@ fn seed_here(ctx: &Ctx, key: &[u8; 32]) -> Result<usize> {
     change(ctx, key, |s| {
         for (name, val) in found {
             if s.items.contains_key(&name) { continue; }
-            let it = Item { n: 1, by: ctx.settings.device_id.clone(), at: now_ms(), val: Some(val) };
+            let it = Item { n: 0, by: ctx.settings.device_id.clone(), at: now_ms(), val: Some(val) };
             mark_applied(ctx, &name, &it)?;
             s.items.insert(name.clone(), it);
             added += 1;
@@ -623,6 +635,46 @@ mod tests {
         cleanup(&ctx, &[&name]);
     }
 
+    #[test]
+    fn a_computer_that_turns_key_sync_on_later_takes_the_keys_of_the_others_and_brings_only_those_they_lack() {
+        std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id()));
+        // whichever of the two ids is the higher one
+        for (late, by) in [("m-late", "a-first"), ("m-late", "z-first")] {
+            for n in [0, 1] {
+                let t = tempfile::tempdir().unwrap();
+                let mut ctx = Ctx::open_at(&t.path().join("late"), &t.path().join("home")).unwrap();
+                ctx.settings.device_id = late.into();
+                ctx.save_settings().unwrap();
+                let ctx = Ctx::open_at(&t.path().join("late"), &t.path().join("home")).unwrap();
+                let (both, only) = (format!("both{}", crate::util::uuid4()), format!("only{}", crate::util::uuid4()));
+                let (p, q) = (account(&ctx, &both, 7), account(&ctx, &only, 8));
+                secrets::set_key(&secrets::key_target(&both), "sk-old").unwrap();
+                secrets::set_key(&secrets::key_target(&only), "sk-only").unwrap();
+                let mut reg = ctx.registry().unwrap();
+                let mut m = McpServer { name: format!("gh-{}", crate::util::uuid4()), transport: "stdio".into(), command: Some("npx".into()), ..Default::default() };
+                m.env.insert("TOKEN".into(), "tok-old".into());
+                reg.mcp.push(m.clone());
+                reg.library_shared.insert(format!("mcp:{}", m.name));
+                ctx.save_registry(&reg).unwrap();
+                let ctx = turn_on(&ctx, None).unwrap().0;
+                let (k, tok) = (key(&ctx).unwrap(), mcp_item(&m.name, "env", "TOKEN"));
+                // on the other computer since before this one: set there (1), or there when it turned key sync on (0)
+                let theirs = snap(&[(&account_item(&p), it(n, by, Some("sk-new"))), (&tok, it(n, by, Some("tok-new")))]);
+                take(&ctx, by, &seal(&k, by, &theirs).unwrap()).unwrap();
+                round(&ctx);
+                round(&ctx);
+                assert_eq!((in_vault(&ctx, &account_item(&p)).val.as_deref(), secrets::get_key(&secrets::key_target(&both)).as_deref()), (Some("sk-new"), Some("sk-new")), "{by} {n}");
+                assert_eq!((in_vault(&ctx, &tok).val.as_deref(), secrets::get_key(&secrets::mcp_target(&m.name, "env", "TOKEN")).as_deref()), (Some("tok-new"), Some("tok-new")), "{by} {n}");
+                // the other computer: its own stays, and the key it never had comes in
+                let mut other = theirs;
+                assert_eq!(merge(&mut other, load(&ctx, &k).unwrap()), 1, "{by} {n}");
+                assert_eq!((other.items[&account_item(&p)].val.as_deref(), other.items[&account_item(&q)].val.as_deref()), (Some("sk-new"), Some("sk-only")));
+                let _ = secrets::delete(&secrets::mcp_target(&m.name, "env", "TOKEN"));
+                cleanup(&ctx, &[&both, &only]);
+            }
+        }
+    }
+
     /// A computer with one MCP server, shared, whose `TOKEN` is "old" in the store, the vault and Claude Code's file.
     fn with_server(t: &std::path::Path) -> (Ctx, McpServer, String) {
         let ctx = computer(t, "a");
@@ -676,7 +728,7 @@ mod tests {
         m.env.insert("TOKEN".into(), String::new());
         crate::service::mcp_save(&ctx, m.clone(), true, None).unwrap();
         round(&ctx);
-        assert_eq!((in_vault(&ctx, &item).n, in_vault(&ctx, &item).val), (2, None));
+        assert_eq!((in_vault(&ctx, &item).n, in_vault(&ctx, &item).val), (1, None));
         assert!(tool_file(&ctx).contains(&m.name) && !tool_file(&ctx).contains("tok-old"), "{}", tool_file(&ctx));
         // set again, then taken off the definition
         m.env.insert("TOKEN".into(), "tok-again".into());
@@ -685,7 +737,7 @@ mod tests {
         assert!(tool_file(&ctx).contains("tok-again"));
         m.env.clear();
         crate::service::mcp_save(&ctx, m, true, None).unwrap();
-        assert_eq!((in_vault(&ctx, &item).n, in_vault(&ctx, &item).val), (4, None));
+        assert_eq!((in_vault(&ctx, &item).n, in_vault(&ctx, &item).val), (3, None));
         cleanup(&ctx, &[]);
     }
 }

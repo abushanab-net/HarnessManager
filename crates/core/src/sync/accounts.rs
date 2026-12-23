@@ -94,7 +94,7 @@ pub fn take(ctx: &Ctx, origin: &str, bytes: &[u8]) -> Result<bool> {
     if known.is_empty() || v["pubkey"].as_str() != Some(&known) { bail!("the accounts offered as {origin}'s are not signed by the key this computer knows for it"); }
     let at = v["at"].as_i64().unwrap_or(0);
     let kept = ctx.db.kv_get(&offer_kv(origin))?.and_then(|k| serde_json::from_str::<Value>(&k).ok());
-    if kept.as_ref().is_some_and(|k| k["doc"]["at"].as_i64().unwrap_or(0) > at) { return Ok(false); }
+    if kept.as_ref().is_some_and(|k| journal::stamp(k["doc"]["at"].as_i64().unwrap_or(0)) > journal::stamp(at)) { return Ok(false); }
     ctx.db.kv_set(&offer_kv(origin), &json!({"doc": v, "seen_at": now_ms()}).to_string())?;
     Ok(true)
 }

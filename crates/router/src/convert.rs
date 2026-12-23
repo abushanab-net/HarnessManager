@@ -168,10 +168,15 @@ pub fn drop_thinking(req: &mut Value, unsigned: bool) -> bool {
         });
         if blocks.len() == n { continue; }
         any = true;
-        open |= Some(i) == last && blocks[..].first().is_some_and(|b| b["type"] != "thinking") && blocks.iter().any(|b| b["type"] == "tool_use");
+        open |= Some(i) == last && unthinking(&m["content"]) && calls(&m["content"]);
     }
     // a turn that only thought is empty now, which is refused too
     msgs.retain(|m| m["role"] != "assistant" || m["content"].as_array().is_none_or(|b| !b.is_empty()));
+    // nor may the answers since the user last spoke begin without: a provider that never thinks wrote the first of them.
+    // One of its own later ones may, when the first began with thinking
+    let spoke = msgs.iter().rposition(|m| m["role"] == "user" && !m["content"].as_array().is_some_and(|b| b.iter().any(|b| b["type"] == "tool_result")));
+    let mut turn = msgs[spoke.map_or(0, |i| i + 1)..].iter().filter(|m| m["role"] == "assistant").map(|m| &m["content"]);
+    open |= turn.next().is_some_and(|first| unthinking(first) && calls(turn.last().unwrap_or(first)));
     // with a thinking budget, a turn still waiting for its tool results must begin with thinking: this request goes
     // without, and without the context edits, which may name thinking
     if open && req["thinking"]["type"] == "enabled" {
@@ -179,6 +184,17 @@ pub fn drop_thinking(req: &mut Value, unsigned: bool) -> bool {
         if let Some(o) = req.as_object_mut() { o.remove("context_management"); }
     }
     any
+}
+
+fn unthinking(content: &Value) -> bool { !matches!(content[0]["type"].as_str(), Some("thinking" | "redacted_thinking")) }
+fn calls(content: &Value) -> bool { content.as_array().into_iter().flatten().any(|b| b["type"] == "tool_use") }
+
+/// A tool call's id as every provider takes it, and no two calls of a conversation the same: one made up when the
+/// provider gave none, and one with other characters than Anthropic allows replaced, the same way each time.
+fn tool_id(id: &str) -> String {
+    if id.is_empty() { return format!("toolu_hrm_{}", &hrm_core::service::random_token()[..24]); }
+    if id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) { return id.into(); }
+    format!("toolu_hrm_{}", &hrm_core::util::sha256_hex(id.as_bytes())[..24])
 }
 
 pub fn stop_reason(finish: &str) -> &'static str {
@@ -226,8 +242,7 @@ pub fn openai_to_anthropic(resp: &Value, model: &str) -> Value {
     }
     for tc in msg["tool_calls"].as_array().into_iter().flatten() {
         let Some(input) = arguments(tc) else { continue };
-        let id = tc["id"].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| format!("toolu_hrm_{}", content.len()));
-        content.push(json!({"type": "tool_use", "id": id, "name": tc["function"]["name"], "input": input}));
+        content.push(json!({"type": "tool_use", "id": tool_id(tc["id"].as_str().unwrap_or("")), "name": tc["function"]["name"], "input": input}));
     }
     json!({
         "id": format!("msg_{}", resp["id"].as_str().unwrap_or("hrm")),
@@ -323,8 +338,7 @@ impl StreamConv {
         for (_, id, name, args) in std::mem::take(&mut self.tools) {
             let i = self.next;
             self.next += 1;
-            let id = if id.is_empty() { format!("toolu_hrm_{i}") } else { id };
-            out.push(sse("content_block_start", json!({"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}})));
+            out.push(sse("content_block_start", json!({"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": tool_id(&id), "name": name, "input": {}}})));
             if !args.is_empty() {
                 out.push(sse("content_block_delta", json!({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": args}})));
             }
@@ -575,7 +589,7 @@ mod tests {
         ev.extend(c.finish());
         let starts: Vec<&String> = ev.iter().filter(|e| e.starts_with("event: content_block_start")).collect();
         assert_eq!(starts.len(), 2);
-        assert!(starts[0].contains("\"name\":\"ls\"") && starts[0].contains("toolu_hrm_0"));
+        assert!(starts[0].contains("\"name\":\"ls\"") && starts[0].contains("toolu_hrm_"));
         assert!(starts[1].contains("\"name\":\"cat\"") && starts[1].contains("call_b"));
         let deltas: Vec<&String> = ev.iter().filter(|e| e.starts_with("event: content_block_delta")).collect();
         assert!(deltas[0].contains(r#"{\"p\":1}"#) && deltas[1].contains(r#"{\"q\":2}"#));
@@ -621,6 +635,28 @@ mod tests {
         let mut r = req.clone();
         r["thinking"] = json!({"type": "adaptive"});
         assert!(drop_thinking(&mut r, true) && r["thinking"]["type"] == "adaptive" && r["context_management"].is_object());
+        // a provider that never thinks left nothing to take out, and its open call begins without thinking all the same
+        let result = json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]});
+        let budget = |turn: &[Value]| {
+            let mut m = vec![json!({"role": "user", "content": "go"})];
+            for t in turn { m.extend([json!({"role": "assistant", "content": t}), result.clone()]); }
+            let mut r = json!({"thinking": {"type": "enabled"}, "messages": m});
+            assert!(!drop_thinking(&mut r, true));
+            r["thinking"]["type"].clone()
+        };
+        assert_eq!(budget(&[json!([call])]), "disabled");
+        // Anthropic's own turn thinks once, before its first call
+        for t in [think("sig"), json!({"type": "redacted_thinking", "data": "x"})] { assert_eq!(budget(&[json!([t, call]), json!([call])]), "enabled"); }
+    }
+
+    #[test]
+    fn a_tool_calls_id_is_one_every_provider_takes_and_no_two_made_up_are_the_same() {
+        let of = |id: Value| openai_to_anthropic(&json!({"choices": [{"message": {"tool_calls": [{"id": id, "function": {"name": "ls", "arguments": "{}"}}]}}]}), "m")["content"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(of(json!("call_A-1")), "call_A-1");
+        assert_ne!(of(Value::Null), of(json!("")));
+        let odd = of(json!("functions.ls:0"));
+        assert_eq!(odd, of(json!("functions.ls:0")));
+        assert!(odd != of(json!("functions.ls:1")) && odd.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "{odd}");
     }
 
     #[test]

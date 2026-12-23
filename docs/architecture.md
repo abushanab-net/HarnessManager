@@ -373,7 +373,7 @@ Four rules sit on top of the entries:
 - **Forgotten computers:** the `forgotten` table keeps the id of each computer the owner forgot. Its journal, record,
   accounts and keys are refused on every transport, relays included, until the owner pairs with it again, lets it back
   (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`: listed again
-  with a record it signed after it was forgotten; a hub that only lists it again, put back from a backup, does not).
+  with a record it signed after it was forgotten, with the key it had then; a hub that only lists it again, put back from a backup, does not).
 
 This computer's own chunk files are kept whole. Chunks older than the newest 100 are joined into files of up to
 1 MB, one run per publish; a reader skips the entries its cursor is past, so a reader of any version takes a
@@ -385,7 +385,9 @@ once a later one of the same session is published, and keeps its number in `outb
 chunks and manifest, `device.json`, `presence.json` and `mail.json`; `archive/<id>/` and `backups/<id>/` beside them.
 Once the owner encrypts it (a new folder is from the start), `encrypted.json` names the recovery (ring) key, without
 giving it away, and `sync/sealed.rs` seals every file: in blocks of 1 MiB, each bound to the file's place in the folder,
-its number and whether it is the last, so no file passes for another computer's or for a shorter one. Archive copies
+its number and whether it is the last, so no file passes for another computer's or for a shorter one. When the folder's
+key changes (two computers each began the same empty folder, and one took the other's key), a computer seals its own
+files again with the one in use (`seal_old`). Archive copies
 keep the archive's own seal; their sealed sidecar holds the copy's hash. A computer without the key stops there, and an
 unsealed file of another computer is not taken. It is turned on once every computer's `device.json` says
 `folder_seal`, by the app of the computer with the lowest id (`sealed::by_default`), or by the owner; the rounds then seal what is there, each file read back before it counts. `mail.json` (messages between computers) is signed: its messages are taken only from the key known for that
@@ -407,7 +409,9 @@ Chunks, presence and transcripts are sealed with the ring key (each bound to its
 signed device records are plain. Each request carries a bearer token: the admin token for the first join, a
 per-computer token minted at join and stored hashed after that. Every other computer comes in by the door
 (`sync/door.rs`, `crates/hub/src/door.rs`): SPAKE2 with a six-digit code only the two computers know, relayed by the
-hub, then the owner's approval, which carries the ring key and the vault key sealed and tells the hub whose record to admit. The token is checked before a request's body is read. While the app runs, `hub::watch` keeps the
+hub, then the owner's approval, which carries the ring key and the vault key sealed and tells the hub whose record to admit. A computer
+that joins beside others with the admin token was given no ring key: it sends nothing until one it holds opens what they
+sealed there, and asks for the recovery key when none does (`hub::sealing_key`). The token is checked before a request's body is read. While the app runs, `hub::watch` keeps the
 hub's events socket open and runs a round on each change, with a round every 30 s as the fallback. The service
 keeps SQLite at `<data>/hub.db` and the bytes under `<data>/blobs/` (`crates/hub/src/lib.rs`); its settings come
 from `HUB_ADMIN_TOKEN`, `HUB_DATA`, `HUB_BIND`, `HUB_MAX_BLOB_MB` and `HUB_RETAIN_MB` (`main.rs`).
@@ -431,7 +435,8 @@ direct connection, one slot per computer on the hub (`GET`/`PUT /v1/vault`, writ
 
 Items are named `key:<account>#<created_at>` or `provider:<id>`; the account's creation time keeps two accounts
 of one name on computers without a shared list apart. Each item carries a counter, and the higher `(counter,
-computer id)` wins, so clocks do not matter and every computer ends the same. A deleted key stays as a marker, so a
+computer id)` wins, so clocks do not matter and every computer ends the same. A key a computer only brings along when it
+turns sync on counts 0: any change made anywhere is above it, and of two such the one noted first stays. A deleted key stays as a marker, so a
 computer that was away deletes it too and an older snapshot cannot bring it back. Every computer publishes what it
 merged, which carries keys on through any computer. `vault::note` records each change made here (`service.rs`:
 adding and removing accounts and providers, `key set`, `key delete`, the PowerShell import); turning sync on adds
