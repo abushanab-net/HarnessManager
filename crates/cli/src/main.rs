@@ -291,6 +291,8 @@ enum ComputersCmd {
         #[arg(long)] port: Option<u16>,
         #[command(flatten)] j: Json,
     },
+    /// Encrypt the shared folder with your recovery key: what is in it now, and all that is written from now on
+    Encrypt { #[command(flatten)] j: Json },
     /// Show a six-digit code and wait up to two minutes for another computer to join with it
     Pair {
         /// Print the host form (name:port) for `join --host`; a value replaces this computer's name in it (a VPN name, an IP)
@@ -1087,7 +1089,21 @@ fn real_main(cli: Cli) -> Result<i32> {
                 ComputersCmd::Set { name, mode, folder, transcripts, presence, direct, port, j } => {
                     let args = serde_json::json!({"device_name": name, "sync_mode": mode, "sync_folder": folder.map(|f| f.display().to_string()),
                         "sync_transcripts": on_off(&transcripts)?, "sync_presence": on_off(&presence)?, "direct_connection": on_off(&direct)?, "listen_port": port});
-                    (service::computers_round(&service::computers_set(&ctx, &args)?)?, j)
+                    let st = service::computers_round(&service::computers_set(&ctx, &args)?)?;
+                    if !j.json && st["folder_sealed"]["on"] == true { new_ring(&ctx, &st)?; }
+                    (st, j)
+                }
+                ComputersCmd::Encrypt { j } => {
+                    hrm_core::sync::sealed::turn_on(&ctx)?;
+                    let st = hrm_core::journal::round(&ctx)?;
+                    if !j.json {
+                        match st["folder_sealed"]["left"].as_i64() {
+                            Some(0) => println!("the sync folder is encrypted"),
+                            n => println!("the sync folder is encrypted from now on; {} files are still to do, by the next rounds", n.unwrap_or(0)),
+                        }
+                        new_ring(&ctx, &st)?;
+                    }
+                    (st, j)
                 }
                 ComputersCmd::Forget { id } => (hrm_core::sync::peer::forget(&ctx, &id)?, Json { json: false }),
                 ComputersCmd::Remember { id } => (hrm_core::sync::peer::remember(&ctx, &id)?, Json { json: false }),
@@ -1250,7 +1266,7 @@ fn real_main(cli: Cli) -> Result<i32> {
             RingCmd::Enter { key } => {
                 let key = match key { Some(k) => k, None => secret_line("recovery key: ")? };
                 hrm_core::sync::hub::ring_enter(&ctx, &key)?;
-                println!("the ring key is set{}", if ctx.settings.sync_mode == "hub" { "; the next round reads the hub" } else { "" });
+                println!("the ring key is set{}", match ctx.settings.sync_mode.as_str() { "hub" => "; the next round reads the hub", "folder" => "; the next round reads the folder", _ => "" });
             }
         },
         Cmd::Secrets { cmd: SecretsCmd::Check { j } } => {
@@ -1376,8 +1392,13 @@ fn hub_joined(fresh: &hrm_core::Ctx) -> Result<()> {
     let n = st["hub"]["devices"].as_i64().unwrap_or(1);
     println!("joined {} ({n} {})", fresh.settings.hub_url, if n == 1 { "computer" } else { "computers" });
     if let Some(e) = st["error"].as_str() { println!("  {e}"); }
+    new_ring(fresh, &st)
+}
+
+/// The recovery key, once, on the computer that made it.
+fn new_ring(ctx: &hrm_core::Ctx, st: &serde_json::Value) -> Result<()> {
     if st["hub"]["ring"] == true && st["hub"]["ring_shown"] == false {
-        println!("recovery key   {}\nKeep it in your password manager: you need it if you lose all your computers.", hrm_core::sync::hub::ring_show(fresh)?);
+        println!("recovery key   {}\nKeep it in your password manager: you need it if you lose all your computers.", hrm_core::sync::hub::ring_show(ctx)?);
     }
     Ok(())
 }

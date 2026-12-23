@@ -3792,7 +3792,9 @@ description: Bulk skill ${i}
     await nav('#computers');
     await $('[data-testid=st-keys]');
     assert.deepEqual(await exec(`return [[...document.querySelectorAll('[data-testid=ways] .way')].map((w) => w.dataset.testid), [...document.querySelectorAll('[data-testid=computers] .srow .what .row > b')].map((b) => b.textContent), document.querySelectorAll('[data-testid=pair-head], [data-testid=add-head]').length]`),
-      [['sync-folder'], ['Carry transcripts', 'Share what runs here', 'Take messages from your other computers', 'Sync API keys'], 0], 'only the way in use, its four switches, and nothing to pair or invite on a folder');
+      [['sync-folder'], ['Encrypt the sync folder', 'Carry transcripts', 'Share what runs here', 'Take messages from your other computers', 'Sync API keys'], 0], 'only the way in use, its five switches, and nothing to pair or invite on a folder');
+    assert.deepEqual(await exec("return ((e) => [e.checked, e.disabled])(document.querySelector('[data-testid=st-seal]'))"), [true, true], 'a new folder is encrypted from the start, for good');
+    assert.ok(fs.existsSync(path.join(sb, 'sync-keys', 'encrypted.json')), 'the folder says so');
     assert.deepEqual(await exec("return ['st-transcripts', 'st-presence'].map((id) => document.querySelector(`[data-testid=${id}]`).checked)"), [true, true], 'transcripts and presence default to on');
     // a row's ⓘ says what its line of help leaves out, like every row of Settings
     await page.hover('[data-testid=tip-transcripts]');
@@ -5231,8 +5233,8 @@ description: Bulk skill ${i}
     assert.deepEqual(lay.ways, ['sync-folder,true,true,true'], 'only the way in use, with its mark and a tick');
     assert.ok(lay.order, 'the computers, then how they sync: the ways over the switches');
     assert.deepEqual(await exec("const g = (s) => getComputedStyle(document.querySelector('[data-testid=computers] ' + s)); return [g('.srow').minHeight, g('.sw > i').width]"), ['58px', '44px'], 'the switch rows measure as drawn');
-    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 4, 'four switches in one column, at the right: ' + lay.ctl);
-    assert.deepEqual(lay.sw, ['Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Take messages from your other computers,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
+    assert.ok(new Set(lay.ctl).size === 1 && lay.ctl.length === 5, 'five switches in one column, at the right: ' + lay.ctl);
+    assert.deepEqual(lay.sw, ['Encrypt the sync folder,switch,true', 'Carry transcripts,switch,true', 'Share what runs here,switch,true', 'Take messages from your other computers,switch,true', 'Sync API keys,switch,true'], 'each switch is named and says On or Off');
     assert.deepEqual([lay.primary, lay.tonal], [[], []], 'on a folder the other computer chooses it too: nothing to add here');
     assert.deepEqual(lay.low, [], 'every control at least 28 px tall');
     assert.ok(lay.wide, 'nothing wider than the page');
@@ -5884,6 +5886,8 @@ description: Bulk skill ${i}
     const hrm4 = (...args) => execFileSync(path.join(appDir, 'hrm.exe'), args, { env: env4, encoding: 'utf8' });
     const was = await exec("return import('./core.js').then((c) => c.call('state')).then((s) => ({ mode: s.settings.sync_mode, folder: s.settings.sync_folder }))");
     hrm4('computers', 'set', '--mode', 'folder', '--folder', folder);
+    // the folder is new, so it is encrypted: this computer gets the notebook's recovery key, as its owner types it
+    await exec("return window.__TAURI__.core.invoke('call', { op: 'ring_key_enter', args: { key: arguments[0] } })", [hrm4('ring', 'show').trim()]);
     hrm4('add', 'notebook-work', '--no-login');
     hrm4('add', 'notebook-solo', '--no-login');
     hrm4('computers', 'accounts', 'choose', 'notebook-work');

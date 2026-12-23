@@ -7,7 +7,7 @@
 
 import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, loadState, patch, dialogOpen, keyStore, openMenu, asSaved } from './core.js';
 import { esc, dur, icon } from './lib.js';
-import { computersStatus, syncOn, directOn, addWay, pairDialog, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, hubLeave, hubStartOverDialog, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
+import { computersStatus, syncOn, directOn, addWay, pairDialog, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, afterJoin, hubLeave, hubStartOverDialog, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
 import { info, row, toggle } from './settings.js';
 import { crumbHead, plural, pill } from './parts.js';
 
@@ -183,7 +183,7 @@ function syncCard(c, s, ts) {
     <p class="ways-note muted">One way at a time. Every computer must use the same one. You can change it later.</p>
     <div class="ways" data-testid="ways">
       ${pick('sync-hub', 'shield', 'A hub you host', 'Works from any network. The hub cannot read your history.', hubButton(hub), true)}
-      ${pick('sync-folder', 'folder', 'A shared folder', 'OneDrive, Google Drive or a NAS. The files in it can be read.', '<button class="btn sm" data-act="sync-folder-pick" data-testid="sync-folder-pick">Choose a folder…</button>')}
+      ${pick('sync-folder', 'folder', 'A shared folder', 'OneDrive, Google Drive or a NAS. The files in it are encrypted.', '<button class="btn sm" data-act="sync-folder-pick" data-testid="sync-folder-pick">Choose a folder…</button>')}
       ${pick('sync-direct', 'monitor', 'Directly', 'Only while both computers are on and can reach each other.', '<button class="btn sm" data-act="pair" data-testid="pair-way">Pair a computer…</button>')}
     </div>${owed}</section>`;
   }
@@ -193,7 +193,7 @@ function syncCard(c, s, ts) {
     <div class="ways" data-testid="ways">
       ${folderOn ? way('sync-folder', 'folder', 'A shared folder', info('way-folder', WAYS.folder), inUse,
         `<div class="pathv mono trunc" title="${esc(c.folder)}" data-testid="sync-folder-path">${esc(c.folder)}</div>`,
-        `<button class="btn sm" data-act="sync-folder-pick" data-testid="sync-folder-pick">Change…</button>${dots('More actions: Stop syncing…', 'way-menu', 'data-way="folder"', 'sync-folder-menu')}`)
+        `<button class="btn sm" data-act="sync-folder-pick" data-testid="sync-folder-pick">Change…</button>${dots('More actions: Stop syncing…', 'way-menu', `data-way="folder" ${(c.folder_sealed || {}).key ? 'data-ring="1"' : ''}`, 'sync-folder-menu')}`)
     : useHub ? way('sync-hub', 'shield', 'A hub you host', info('way-hub', `${WAYS.hub}<br><b>The recovery key</b> is the ring key that seals every chunk, presence report and transcript before it goes to the hub, so the hub stores what it cannot read. It is made on the first computer that joins the hub, kept in ${esc(keyStore())}, given to each computer you approve, and shown once: 8 groups of 4 letters and digits for your password manager. You need it only if you lose all your computers.`),
         hubOn ? (hub.ring ? inUse : `<span class="pill bad" title="This computer cannot read or write the hub. Enter the recovery key shown on the computer that first joined." data-testid="no-ring">${icon('alert', true)}No recovery key</span>`) : '',
         hubOn ? `<div class="row"><span class="pathv mono trunc" title="${esc(hub.url || '')}" data-testid="hub-url">${esc(hub.url || '')}</span><span class="muted" data-testid="hub-line">· ${plural(hub.devices || 0, 'computer')} · ${hub.ws ? 'live' : 'polling'}</span></div>` : hub.rejoin ? `<div class="b-warn" data-testid="hub-rejoin">${esc(hub.rejoin_text)}</div>` : '<div class="muted" data-testid="hub-url">Not joined</div>',
@@ -202,6 +202,7 @@ function syncCard(c, s, ts) {
         '<div class="muted">Paired computers, while they are on and can reach each other.</div>',
         `<button class="btn sm" data-act="pair" data-testid="pair-way">Pair a computer…</button>${dots('More actions: Listen port…', 'way-menu', 'data-way="direct"', 'sync-direct-menu')}`)}
     </div>${owed}
+    ${folderOn ? sealRow(c) : ''}
     ${row('transcripts', 'Carry transcripts', info('transcripts', `Also share this computer's session transcripts, so they can be read and resumed on another computer. A transcript over 20 MB is not carried; the folder holds up to 200 MB of this computer's transcripts, the oldest going first.${ts ? `<br>Carried ${ts.carried} · ${(ts.bytes / 1048576).toFixed(1)} MB${ts.skipped && ts.skipped.length ? ` · ${ts.skipped.length} skipped` : ''}` : ''}<br><b>Default: on.</b>`), 'Read and resume your sessions on any computer. Over 20 MB is skipped.', toggle('sync_transcripts', s.sync_transcripts !== false, 'Carry transcripts', 'st-transcripts', 'computers-set'))}
     ${row('presence', 'Share what runs here', info('presence', 'Writes what is running here every minute while the app is open, so the other computers show it in Running now.<br><b>Default: on.</b>'), "Your other computers see this one's sessions, every minute.", toggle('sync_presence', s.sync_presence !== false, 'Share what runs here', 'st-presence', 'computers-set'))}
     ${row('messages', 'Take messages from your other computers', info('messages', "Lets your other computers tell this computer's sessions something, whichever way they sync: you with Tell, or a session of the same family. A message can never approve a permission, but it can ask a session to do work, so it is off until you turn it on.<br><b>Default: off.</b>"), 'A message never approves anything.', toggle('messages_from_computers', !!s.messages_from_computers, 'Take messages from your other computers', 'st-messages', 'computers-set'))}
@@ -210,6 +211,26 @@ function syncCard(c, s, ts) {
 }
 /** The hub's own button while it is not in use: a computer that joined it before goes back without a new code. */
 const hubButton = (hub) => (hub.joined && !hub.rejoin ? '<button class="btn sm" data-act="hub-use" data-testid="hub-use">Use the hub</button>' : '<button class="btn sm" data-act="hub-join" data-testid="hub-join">Join with a code…</button>');
+// the folder's encryption: on for good, so the switch only turns it on; a computer without the key is asked for it
+function sealRow(c) {
+  const f = c.folder_sealed || {}, old = f.waiting_for || [], names = esc(old.join(', '));
+  const text = f.on && !f.key ? '<span class="b-danger" data-testid="seal-no-key">This folder is encrypted. Enter the recovery key shown on another computer.</span>'
+    : f.on && old.length ? `<span class="b-warn" data-testid="seal-old">Update Harness Manager on ${names}: what it writes there can be read, and is not taken.</span>`
+    : f.on && (c.hub || {}).ring_shown === false ? '<span class="b-warn" data-testid="seal-save">Save your recovery key in your password manager. Your other computers ask for it.</span>'
+    : f.on ? (f.left ? `Encrypting: ${plural(f.left, 'file')} to go.` : 'Only your computers can read the files in it.')
+    : old.length ? `<span data-testid="seal-wait">Update Harness Manager on ${names} first, then let it sync once.</span>`
+    : 'Off: anyone who can open the folder can read your sessions. It turns on by itself once all your computers are seen here.';
+  return row('seal', 'Encrypt the sync folder', info('seal', `Everything Harness Manager writes to the folder is sealed with your recovery key: sessions, usage, messages, backups and archived sessions. What is there now is encrypted too, a file at a time. Names of files and folders stay readable, and an archived session's folder is named after its project. It cannot be turned off for a folder; your cloud service may keep earlier versions of the files.<br><b>Default: on, as soon as every computer in the folder runs a version that can.</b>`), text,
+    f.on && !f.key ? '<button class="btn sm" data-act="ring-enter" data-testid="seal-key">Enter the recovery key…</button>'
+      : (f.on && (c.hub || {}).ring_shown === false ? '<button class="btn sm" data-act="seal-show" data-testid="seal-show">Show the recovery key…</button>' : '') + toggle('', !!f.on, 'Encrypt the sync folder', 'st-seal', 'folder-seal', f.on || old.length ? 'disabled' : ''));
+}
+action('seal-show', ringShowAgain);
+action('folder-seal', async (el) => {
+  const ok = await confirmDialog('Encrypt the sync folder', 'Seal everything in the folder with your recovery key? Each of your other computers needs that key to go on syncing. This cannot be turned off for this folder.', 'Encrypt', false);
+  const st = ok && await mutate(() => call('folder_seal'), 'The sync folder is encrypted');
+  if (!st) { el.checked = false; return; }
+  afterJoin(st);
+});
 // key sync: its switch, what the vault holds, and the vault key behind the ⋯
 function keysRow(c) {
   const k = c.keys || {}, held = (k.items || []).filter((i) => !i.deleted).length, other = (k.other_keys || []).map((id) => nameOf(c, id));
@@ -240,10 +261,11 @@ action('keys-menu', (el) => openMenu(el, [
 // the ⋯ of the way in use: Stop syncing… for the folder; the port and Stop… for the direct connection; the recovery key, Add and Leave… for the hub
 action('way-menu', (el) => {
   const { way, on, ring, leave } = el.dataset;
-  openMenu(el, way === 'folder' ? [{ label: 'Stop syncing…', testid: 'sync-off', danger: true, run: syncOff }]
+  const key = ring ? [{ label: 'Show the recovery key…', testid: 'ring-show', run: ringShowAgain }, { label: 'Enter the recovery key…', testid: 'ring-enter', run: ringEnterDialog }] : [];
+  openMenu(el, way === 'folder' ? [...key, { label: 'Stop syncing…', testid: 'sync-off', danger: true, run: syncOff }]
     : way === 'direct' ? [{ label: 'Listen port…', testid: 'listen-port', run: listenPort }, { label: 'Stop syncing…', testid: 'direct-off', danger: true, run: directOff }] : [
     ...(on && !ring ? [{ label: 'Add a computer…', testid: 'hub-invite', run: inviteDialog }] : []),
-    ...(ring ? [{ label: 'Show the recovery key…', testid: 'ring-show', run: ringShowAgain }, { label: 'Enter the recovery key…', testid: 'ring-enter', run: ringEnterDialog }] : []),
+    ...key,
     // also with a token of unknown hub (an earlier version's): leaving says the hub still lists this computer
     ...(on ? [{ label: 'Start the hub over…', testid: 'hub-start-over', danger: true, run: hubStartOverDialog }] : []),
     ...(leave ? [{ label: 'Leave the hub…', testid: 'hub-leave', danger: true, run: hubLeave }] : []),
@@ -258,7 +280,9 @@ action('hub-use', () => { closeDialog(); mutate(() => call('computers_set', { sy
 action('sync-folder-pick', async () => {
   closeDialog();
   const p = await pickFolder();
-  if (p && await mutate(() => call('computers_set', { sync_mode: 'folder', sync_folder: p }), 'Syncing through ' + p) !== undefined) (await import('./restore.js')).welcomeBack(p);
+  const st = p && await mutate(() => call('computers_set', { sync_mode: 'folder', sync_folder: p }), 'Syncing through ' + p);
+  // a new folder has nothing to restore, and one this computer cannot open yet is asked about after its key
+  if (st && !afterJoin(st)) (await import('./restore.js')).welcomeBack(p);
 });
 async function syncOff() { if (await confirmDialog('Stop syncing', 'Leave the folder? Merged history stays on this computer, and the folder keeps what was written.', 'Leave')) mutate(() => call('computers_set', { sync_mode: 'off' }), 'Sync is off; the folder keeps what was written'); }
 const directOff = async () => { if (await confirmDialog('Stop syncing', 'Stop connecting directly? Merged history stays on this computer. Phones that connect to this computer directly stop reaching it too.', 'Stop')) mutate(() => call('computers_set', { direct_connection: false }), 'Sync is off'); };
