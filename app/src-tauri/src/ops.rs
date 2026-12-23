@@ -139,6 +139,7 @@ pub static OPS: &[Op] = &[
     op("hub_invite_approve", computers::hub_invite_approve, NO_LOCK),
     op("hub_invite_refuse", computers::hub_invite_refuse, NO_LOCK),
     op("hub_invite_cancel", computers::hub_invite_cancel, NO_LOCK),
+    op("folder_seal", computers::folder_seal, NO_LOCK),
     op("ring_key_show", computers::ring_key_show, NO_LOCK),
     op("ring_key_enter", computers::ring_key_enter, NO_LOCK),
     // ends with a whole sync round when this computer syncs
@@ -263,7 +264,7 @@ mod tests {
 
     #[test]
     fn slow_operations_that_only_read_the_registry_run_without_its_lock() {
-        for name in ["quota_live", "computers_set", "computers_now", "hub_join", "ring_key_enter", "keys_on", "refresh", "provider_test"] {
+        for name in ["quota_live", "computers_set", "computers_now", "hub_join", "folder_seal", "ring_key_enter", "keys_on", "refresh", "provider_test"] {
             assert!(flags(name) & NO_LOCK != 0, "{name} would hold the registry lock through a web request or a sync round");
         }
     }

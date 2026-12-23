@@ -479,9 +479,8 @@ fn folder_dir(ctx: &Ctx) -> Option<PathBuf> {
 /// The zip into the sync folder, keeping `backup_keep` of this computer's there.
 fn copy_to_folder(ctx: &Ctx, name: &str) -> Result<()> {
     let Some(d) = folder_dir(ctx) else { return Ok(()) };
-    std::fs::create_dir_all(&d)?;
-    let tmp = d.join(format!("{name}.part"));
-    if let Err(e) = std::fs::copy(dir(ctx).join(name), &tmp).and_then(|_| std::fs::rename(&tmp, d.join(name))) { let _ = std::fs::remove_file(&tmp); return Err(e.into()); }
+    let root = Path::new(&ctx.settings.sync_folder);
+    crate::sync::folder::Folder::open(ctx, root)?.put_file(&dir(ctx).join(name), &format!("backups/{}/{name}", ctx.settings.device_id))?;
     for b in list_in(&d).into_iter().skip((ctx.settings.backup_keep as usize).max(1)) { std::fs::remove_file(d.join(&b.name))?; }
     Ok(())
 }

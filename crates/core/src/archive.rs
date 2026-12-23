@@ -77,8 +77,61 @@ const AAD: &[u8] = b"hrm-archive-copy";
 /// `archive_seal` is on.
 pub(crate) fn seal_copy(ctx: &Ctx, packed: Vec<u8>) -> Result<Vec<u8>> {
     if !ctx.settings.archive_seal { return Ok(packed); }
-    let key = crate::sync::hub::ring_key(ctx).context("sealing archive copies needs the ring key")?;
-    Ok([SEALED, &crate::sync::hub::seal(&key, &packed, AAD)?].concat())
+    seal_with(&crate::sync::hub::ring_key(ctx).context("sealing archive copies needs the ring key")?, &packed)
+}
+
+fn seal_with(key: &[u8; 32], packed: &[u8]) -> Result<Vec<u8>> { Ok([SEALED, &crate::sync::hub::seal(key, packed, AAD)?].concat()) }
+
+/// What a copy at `path` is sealed with: the key of an encrypted sync folder it is in, else the ring key when
+/// `archive_seal` is on.
+fn seal_key(ctx: &Ctx, path: &Path) -> Result<Option<[u8; 32]>> {
+    let s = &ctx.settings;
+    if s.sync_mode == "folder" && !s.sync_folder.is_empty() && path.starts_with(&s.sync_folder) {
+        if let Some(k) = crate::sync::sealed::key(ctx, Path::new(&s.sync_folder))? { return Ok(Some(k)); }
+    }
+    s.archive_seal.then(|| crate::sync::hub::ring_key(ctx).context("sealing archive copies needs the ring key")).transpose()
+}
+
+/// Whether an archive copy or a sidecar is sealed.
+pub(crate) fn is_sealed(path: &Path) -> bool {
+    if path.extension().is_some_and(|x| x == "json") { return crate::util::read_json(path).is_some_and(|v| v["sealed"].is_string()); }
+    let mut b = [0u8; SEALED.len()];
+    std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_ok() && b == SEALED
+}
+
+/// A readable copy in an encrypted sync folder sealed where it is, then its sidecar with the sealed copy's hash; or a
+/// sidecar alone. Stopped between the two, the copy still opens to what the sidecar says it was made from.
+pub(crate) fn seal_in_place(ctx: &Ctx, path: &Path, key: &[u8; 32]) -> Result<()> {
+    if path.extension().is_some_and(|x| x == "json") {
+        let copy = path.with_extension("jsonl.zst");
+        let mut info = crate::util::read_json(path).context("it does not read")?;
+        if copy.is_file() {
+            // the copy first: a sealed sidecar beside a readable copy would never be looked at again
+            if !is_sealed(&copy) { bail!("its copy is not encrypted yet"); }
+            let stored = std::fs::read(&copy)?;
+            let plain = zstd::decode_all(&unseal_copy(ctx, stored.clone())?[..])?;
+            if info["source_sha256"].as_str().is_some_and(|sha| sha256_hex(&plain) != sha) { bail!("its copy is not what was archived"); }
+            (info["sha256"], info["bytes"], info["sealed"]) = (json!(sha256_hex(&stored)), json!(stored.len()), json!(true));
+        }
+        return write_sidecar_with(Some(key), path, &info);
+    }
+    let raw = std::fs::read(path)?;
+    let side = sidecar(path);
+    if side.is_file() && read_sidecar(ctx, &side).context("its sidecar does not read")?["sha256"].as_str().is_some_and(|sha| sha256_hex(&raw) != sha) { bail!("it is not what was archived (a partial sync?)"); }
+    // it may be the only copy of the session: the sealed one is read back and opened before it takes its place
+    let tmp = path.with_extension("zst.part");
+    let done = (|| -> Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, &seal_with(key, &raw)?)?;
+        f.sync_all()?;
+        drop(f);
+        if unseal_copy(ctx, std::fs::read(&tmp)?)? != raw { bail!("the encrypted copy does not read back as written"); }
+        Ok(std::fs::rename(&tmp, path)?)
+    })();
+    if done.is_err() { let _ = std::fs::remove_file(&tmp); }
+    done?;
+    if side.is_file() && !is_sealed(&side) { seal_in_place(ctx, &side, key)?; }
+    Ok(())
 }
 
 /// A stored copy opened to its compressed bytes: a sealed one with this computer's ring key.
@@ -95,10 +148,14 @@ pub(crate) fn unseal_copy(ctx: &Ctx, stored: Vec<u8>) -> Result<Vec<u8>> {
 
 /// A sidecar written as the setting says: plain JSON, or `{"sealed": "<base64 of the sealed JSON>"}`.
 pub(crate) fn write_sidecar(ctx: &Ctx, path: &Path, info: &Value) -> Result<()> {
+    write_sidecar_with(seal_key(ctx, path)?.as_ref(), path, info)
+}
+
+fn write_sidecar_with(key: Option<&[u8; 32]>, path: &Path, info: &Value) -> Result<()> {
     let text = serde_json::to_string_pretty(info)?;
-    if !ctx.settings.archive_seal { return write_atomic(path, text.as_bytes()); }
+    let Some(key) = key else { return write_atomic(path, text.as_bytes()) };
     use base64::Engine;
-    let sealed = seal_copy(ctx, text.into_bytes())?;
+    let sealed = seal_with(key, text.as_bytes())?;
     write_atomic(path, serde_json::to_string(&json!({"sealed": base64::engine::general_purpose::STANDARD.encode(sealed)}))?.as_bytes())
 }
 
@@ -132,26 +189,27 @@ fn archive_one(ctx: &Ctx, s: &SessionMeta, roots: &[PathBuf]) -> Result<i64> {
     let source_sha = sha256_hex(&plain);
     let packed = zstd::encode_all(&plain[..], 3).context("compress the transcript")?;
     if zstd::decode_all(&packed[..]).map(|b| sha256_hex(&b) != source_sha).unwrap_or(true) { bail!("the compressed copy does not open to the session file"); }
-    let stored = seal_copy(ctx, packed)?;
-    let sha = sha256_hex(&stored);
     let rel = rel_path(s);
     let mut meta = s.clone();
     meta.archived = true;
     meta.open = false;
     meta.open_elsewhere = false;
     if let Some(root) = roots.iter().find(|r| !may_replace(ctx, &r.join(&rel), &plain, &s.source_path)) { bail!("another session with this id is archived at {}", root.join(&rel).display()); }
-    let mut first: Option<PathBuf> = None;
+    let mut first: Option<(PathBuf, i64)> = None;
     for root in roots {
         let out = root.join(&rel);
+        let key = seal_key(ctx, &out)?;
+        let stored = match &key { Some(k) => seal_with(k, &packed)?, None => packed.clone() };
+        let sha = sha256_hex(&stored);
         write_atomic(&out, &stored)?;
         // read back before anything is deleted: a copy that does not match is not a copy
         if sha256_hex(&std::fs::read(&out)?) != sha { bail!("the copy at {} does not read back as written", out.display()); }
-        let info = json!({"session": meta, "sha256": sha, "source_sha256": source_sha, "source_bytes": plain.len(), "bytes": stored.len(), "sealed": ctx.settings.archive_seal, "archived_at": now_ms(),
+        let info = json!({"session": meta, "sha256": sha, "source_sha256": source_sha, "source_bytes": plain.len(), "bytes": stored.len(), "sealed": key.is_some(), "archived_at": now_ms(),
             "device": ctx.db.device, "device_name": ctx.settings.device_name, "original": s.source_path});
         write_sidecar(ctx, &sidecar(&out), &info)?;
-        first.get_or_insert(out);
+        first.get_or_insert((out, stored.len() as i64));
     }
-    let first = first.context("no archive location")?;
+    let (first, size) = first.context("no archive location")?;
     meta.source_path = first.display().to_string();
     let key = crate::db::session_key(s);
     // the tool wrote to it while it was copied: the copies stay, the file stays, the next run tries again
@@ -160,7 +218,7 @@ fn archive_one(ctx: &Ctx, s: &SessionMeta, roots: &[PathBuf]) -> Result<i64> {
     ctx.db.with(|c| {
         tables(c)?;
         c.execute("insert or replace into archived(key, harness, profile, id, device, json, path, bytes, at) values(?,?,?,?,?,?,?,?,?)",
-            params![key, s.harness, s.profile, s.id, ctx.db.device, serde_json::to_string(&meta)?, meta.source_path, stored.len() as i64, now_ms()])?;
+            params![key, s.harness, s.profile, s.id, ctx.db.device, serde_json::to_string(&meta)?, meta.source_path, size, now_ms()])?;
         Ok(())
     })?;
     if let Err(e) = std::fs::remove_file(&src) {

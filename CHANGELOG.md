@@ -16,6 +16,12 @@ How it is kept:
 
 ## Unreleased
 
+## 1.31.0 - 2026-12-23
+
+### Changes
+
+- A shared sync folder is now encrypted with your recovery key: sessions, usage, messages, backups and archived sessions, those already there too. A new folder is encrypted from the start; one in use as soon as every computer in it is updated. Then enter the recovery key once on each of your other computers: Computers shows it on the first and asks for it on the others.
+
 ### Fixes
 
 - The window library under the app (Tauri, and GTK on Linux) is up to date, which closes a known fault in one of its Linux parts. Harness Manager never used the faulty function.

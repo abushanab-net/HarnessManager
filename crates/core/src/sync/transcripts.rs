@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::harness::{self, Harness};
 use crate::journal::{record, Entry};
 use crate::transcripts::{tables, unpack, CAP_BYTES, MAX_FETCH_BYTES, MAX_PLAIN_BYTES, MAX_TRANSCRIPT_BYTES};
-use crate::util::{now_ms, read_capped, sha256_hex, write_atomic};
+use crate::util::{now_ms, read_capped, sha256_hex};
 use crate::Ctx;
 
 /// The source of one session's transcript: its bytes, where the tool keeps it, and a stamp that changes
@@ -63,11 +63,10 @@ fn source(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile, meta: &Value
 
 /// This computer's changed transcripts into the folder, each with its journal entry, then the oldest out
 /// when the folder holds more than the cap.
-pub fn carry(ctx: &Ctx, root: &Path) -> Result<()> { carry_with_cap(ctx, root, CAP_BYTES) }
+pub fn carry(f: &super::folder::Folder) -> Result<()> { carry_with_cap(f, CAP_BYTES) }
 
-pub fn carry_with_cap(ctx: &Ctx, root: &Path, cap: i64) -> Result<()> {
-    let dir = super::folder::mine(ctx, root);
-    carry_to(ctx, cap, &|_, file, bytes| write_atomic(&dir.join(file), bytes), &|_, file| Ok(std::fs::remove_file(dir.join(file))?))
+pub fn carry_with_cap(f: &super::folder::Folder, cap: i64) -> Result<()> {
+    carry_to(f.ctx, cap, &|_, file, bytes| f.put(&f.own(file), bytes), &|_, file| Ok(std::fs::remove_file(f.root.join(f.own(file)))?))
 }
 
 /// The compressed bytes of one of this computer's own transcripts, as it is carried (the same zstd level, so

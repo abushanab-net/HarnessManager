@@ -267,20 +267,21 @@ pub fn publish(ctx: &Ctx) -> Result<()> {
 }
 
 /// The local store into this computer's folder in the sync folder: chunks the folder lacks, then the manifest.
-fn mirror(ctx: &Ctx, root: &Path) -> Result<()> {
+fn mirror(f: &folder::Folder) -> Result<()> {
+    let ctx = f.ctx;
     let me = &ctx.settings.device_id;
     let Some(man) = store::manifest(ctx, me) else { return Ok(()) };
-    let dir = folder::mine(ctx, root);
-    let there = folder::read_manifest(&dir);
+    let dir = folder::mine(ctx, f.root);
+    let there = f.get_json(&f.own("manifest.json"));
     if there.as_ref().map(|t| t["incarnation"] == man["incarnation"] && t["last_seq"] == man["last_seq"] && t["chunks"] == man["chunks"]).unwrap_or(false) { return Ok(()); }
     // a file there counts as this chunk unless the list there gives that name another content (a chunk cut again)
     let other = |ch: &Value| there.iter().flat_map(|t| t["chunks"].as_array().into_iter().flatten()).any(|c| c["file"] == ch["file"] && c["sha256"] != ch["sha256"]);
     for ch in man["chunks"].as_array().into_iter().flatten() {
         let file = ch["file"].as_str().unwrap_or("");
         if dir.join("journal").join(file).is_file() && !other(ch) { continue; }
-        folder::write_chunk(&dir, file, &store::chunk(ctx, me, file)?)?;
+        f.put(&f.own(&format!("journal/{file}")), &store::chunk(ctx, me, file)?)?;
     }
-    folder::write_manifest(&dir, &man)?;
+    f.put(&f.own("manifest.json"), serde_json::to_string_pretty(&man)?.as_bytes())?;
     // what the folder's list named and this one no longer does: chunks joined since, or of an earlier incarnation
     let listed = |m: &Value, f: &Value| m["chunks"].as_array().into_iter().flatten().any(|c| c["file"] == *f);
     for f in there.iter().flat_map(|t| t["chunks"].as_array().into_iter().flatten()).map(|c| &c["file"]).filter(|f| !listed(&man, f)) {
@@ -611,11 +612,11 @@ fn take_merges(ctx: &Ctx, id: &str, dev: &Value) {
 
 /// Every other computer's journal, and what each says about itself, into this database. Per computer: an
 /// error is logged and the next one is tried.
-fn merge(ctx: &Ctx, root: &Path) -> Result<()> {
-    let src = folder::Folder { ctx, root };
-    for (id, dir) in folder::others(ctx, root) {
+fn merge(src: &folder::Folder) -> Result<()> {
+    let ctx = src.ctx;
+    for (id, _) in folder::others(ctx, src.root) {
         if forgotten(ctx, &id)? { continue; }
-        let mut dev = crate::util::read_json(&dir.join("device.json")).unwrap_or(Value::Null);
+        let mut dev = src.get_json(&format!("devices/{id}/device.json")).unwrap_or(Value::Null);
         let learned = dev.is_object() && learn_device(ctx, &id, &dev).unwrap_or_else(|e| { crate::log::warn(&format!("journal: the record of {id}: {e:#}")); false });
         // the folder is the owner's own: its records' merges need no proof under the ring key
         if learned { take_merges(ctx, &id, &dev); }
@@ -623,7 +624,7 @@ fn merge(ctx: &Ctx, root: &Path) -> Result<()> {
         // key (a version before keys) is still read for a computer that has shown none
         let keyed = !pubkey_of(ctx, &id)?.is_empty();
         if keyed { dev = if learned { json!({"updated_at": dev["updated_at"]}) } else { Value::Null }; }
-        let pulled = pull(ctx, &src, &id).unwrap_or_else(|e| { crate::log::warn(&format!("journal: merging {id}: {e:#}")); None });
+        let pulled = pull(ctx, src, &id).unwrap_or_else(|e| { crate::log::warn(&format!("journal: merging {id}: {e:#}")); None });
         let (man, applied) = (pulled.as_ref().map(|p| &p.0), pulled.as_ref().map(|p| p.1));
         ctx.db.with(|c| {
             c.execute("insert into peers(device_id, name, os, app_version, incarnation, last_seen, last_seq, applied_seq, roots, transport, last_pull) select ?1,?2,?3,?4,?5,?6,?7,?8,?9,'folder',?10 where not exists (select 1 from forgotten where device_id=?1)
@@ -634,7 +635,7 @@ fn merge(ctx: &Ctx, root: &Path) -> Result<()> {
             Ok(())
         })?;
     }
-    take_presence(ctx, &src)
+    take_presence(ctx, src)
 }
 
 /// Sync in any form: through the folder or straight to paired computers.
@@ -645,6 +646,9 @@ pub fn on(ctx: &Ctx) -> bool { ctx.settings.sync_mode != "off" || ctx.settings.d
 pub fn round(ctx: &Ctx) -> Result<Value> {
     let r = (|| -> Result<()> {
         if !on(ctx) { bail!("sync is off"); }
+        // first of all: a folder this computer cannot open stops the round before anything counts as published
+        let root = if ctx.settings.sync_mode == "folder" { Some(folder::root(ctx)?) } else { None };
+        let shared = root.as_deref().map(|r| folder::Folder::open(ctx, r)).transpose()?;
         backfill_if_needed(ctx)?;
         // and, now and then, rows that reached the database without being recorded (the backfill adds nothing twice)
         let last: i64 = ctx.db.kv_get("journal:catchup_at")?.and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -653,20 +657,20 @@ pub fn round(ctx: &Ctx) -> Result<Value> {
             if n > 0 { crate::log::info(&format!("journal: {n} entries caught up")); }
             ctx.db.kv_set("journal:catchup_at", &now_ms().to_string())?;
         }
-        let root = if ctx.settings.sync_mode == "folder" { Some(folder::root(ctx)?) } else { None };
         // phase 3: changed transcripts go into the folder with their entries, in this round's chunks
-        if let Some(root) = &root { if let Err(e) = crate::sync::transcripts::carry(ctx, root) { crate::log::warn(&format!("transcripts: {e:#}")); } }
+        if let Some(f) = &shared { if let Err(e) = crate::sync::transcripts::carry(f) { crate::log::warn(&format!("transcripts: {e:#}")); } }
         // phase 5: the same carry, to the hub
         if ctx.settings.sync_mode == "hub" { if let Err(e) = crate::sync::hub::carry(ctx) { crate::log::warn(&format!("transcripts: {e:#}")); } }
         publish(ctx)?;
-        if let Some(root) = &root {
-            mirror(ctx, root)?;
-            folder::write_device(ctx, root)?;
-            folder::write_presence(ctx, root)?;
-            merge(ctx, root)?;
-            crate::sync::vault::folder(ctx, root);
-            crate::sync::accounts::folder(ctx, root);
-            if let Err(e) = folder::mail(ctx, root) { crate::log::warn(&format!("mail: the folder: {e:#}")); }
+        if let Some(f) = &shared {
+            mirror(f)?;
+            folder::write_device(f)?;
+            folder::write_presence(f)?;
+            merge(f)?;
+            crate::sync::vault::folder(ctx, f.root);
+            crate::sync::accounts::folder(f);
+            if let Err(e) = folder::mail(f) { crate::log::warn(&format!("mail: the folder: {e:#}")); }
+            if let Err(e) = crate::sync::sealed::seal_old(f) { crate::log::warn(&format!("sync folder: {e:#}")); }
         }
         if ctx.settings.sync_mode == "hub" { crate::sync::hub::round(ctx)?; }
         if ctx.settings.direct_connection { peer::pull_all(ctx); }
@@ -686,8 +690,9 @@ pub fn presence_tick(ctx: &Ctx) -> Result<()> {
         // and the messages between computers the direct connection does not carry, within the minute
         "folder" => {
             let root = folder::root(ctx)?;
-            if let Err(e) = folder::mail(ctx, &root) { crate::log::warn(&format!("mail: the folder: {e:#}")); }
-            folder::write_presence(ctx, &root)
+            let f = folder::Folder::open(ctx, &root)?;
+            if let Err(e) = folder::mail(&f) { crate::log::warn(&format!("mail: the folder: {e:#}")); }
+            folder::write_presence(&f)
         }
         "hub" => {
             if let Err(e) = crate::sync::hub::mail_tick(ctx) { crate::log::warn(&format!("mail: the hub: {e:#}")); }
@@ -744,7 +749,7 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
     let gone: Vec<Value> = ctx.db.read(|c| { let v = c.prepare("select device_id, name, at from forgotten order by name, device_id")?.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)?})))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
     Ok(json!({"forgotten": gone, "mode": s.sync_mode, "folder": s.sync_folder, "direct_connection": s.direct_connection,
         "this": {"id": s.device_id, "name": s.device_name, "incarnation": s.incarnation, "last_seq": last_seq, "published_seq": published, "port": s.listen_port, "pubkey": identity::pubkey(ctx), "pairing": pairing},
-        "last_run": last["at"], "error": last["error"], "peers": peers, "hub": crate::sync::hub::status(ctx), "keys": crate::sync::vault::status(ctx)}))
+        "last_run": last["at"], "error": last["error"], "peers": peers, "folder_sealed": crate::sync::sealed::status(ctx), "hub": crate::sync::hub::status(ctx), "keys": crate::sync::vault::status(ctx)}))
 }
 
 /// Change the Computers settings from `{device_name?, sync_mode?, sync_folder?, sync_transcripts?, sync_presence?,
@@ -929,7 +934,7 @@ mod tests {
         std::fs::write(&file, dev.to_string()).unwrap();
         a.db.insert_usage(&[row("claude:2", 2_000)], &Prices::new()).unwrap();
         publish(&a).unwrap();
-        mirror(&a, &shared).unwrap();
+        mirror(&folder::Folder::open(&a, &shared).unwrap()).unwrap();
         round(&b).unwrap();
         let p = peers(&b).unwrap().remove(0);
         assert_eq!((p.name.as_str(), p.incarnation.as_str()), ("A", a.settings.incarnation.as_str()));
@@ -937,7 +942,7 @@ mod tests {
         // signed by it, a new name is taken
         let mut a = a;
         a.settings.device_name = "A2".into();
-        folder::write_device(&a, &shared).unwrap();
+        folder::write_device(&folder::Folder::open(&a, &shared).unwrap()).unwrap();
         round(&b).unwrap();
         assert_eq!(peers(&b).unwrap()[0].name, "A2");
     }
@@ -1388,16 +1393,16 @@ mod tests {
         a.db.insert_usage(&[row("claude:1", 1_000)], &Prices::new()).unwrap();
         round(&a).unwrap();
         let dir = shared.join("devices").join(&a.settings.device_id);
-        let mut man = folder::read_manifest(&dir).unwrap();
+        let mut man = crate::util::read_json(&dir.join("manifest.json")).unwrap();
         let good = man["chunks"][0]["sha256"].clone();
         man["chunks"][0]["sha256"] = json!("0000");
-        folder::write_manifest(&dir, &man).unwrap();
+        crate::util::write_atomic(&dir.join("manifest.json"), man.to_string().as_bytes()).unwrap();
         let st = round(&b).unwrap();
         assert_eq!(st["error"], Value::Null, "a bad chunk is not an error, it is retried: {st}");
         assert_eq!(count(&b, "select count(*) from usage"), 0);
         assert_eq!(st["peers"][0]["applied_seq"], 0);
         man["chunks"][0]["sha256"] = good;
-        folder::write_manifest(&dir, &man).unwrap();
+        crate::util::write_atomic(&dir.join("manifest.json"), man.to_string().as_bytes()).unwrap();
         round(&b).unwrap();
         assert_eq!(count(&b, "select count(*) from usage"), 1);
         round(&b).unwrap();

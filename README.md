@@ -229,7 +229,10 @@ you are on. The **?** button replays the page's tour.
   per computer with how it is reached and when it was last heard from; Sync now runs a round at once. With sync
   on, Today adds every computer up and gets an "All computers · This computer" switch, Sessions gain a
   Computer filter (a session open elsewhere says "running on <name>"), and the computer switcher in the top
-  bar shows which computers were heard from recently. With sync off, nothing changes.
+  bar shows which computers were heard from recently. With sync off, nothing changes. **Encrypt the sync folder**
+  (on by default) seals everything in it with your recovery key, backups and archived sessions too, so whoever can
+  open the folder reads only file names. Each computer needs that key once: Computers asks for it. A folder already in use
+  is encrypted by the app once every computer in it runs a version that can.
 
   **One way at a time:** a computer syncs through a hub you host, through a shared folder, or directly, and every
   computer must use the same one. The Computers page offers the three until you choose, then shows only the one in
@@ -373,7 +376,7 @@ Router
   hrm router serve|status|stop|log|models    the local router
 
 Computers
-  hrm computers status|now|set|pair|join|peers|forget|remember|serve
+  hrm computers status|now|set|encrypt|pair|join|peers|forget|remember|serve
   hrm transcripts                            transcripts carried and known from the other computers
   hrm resume-here <computer>/<tool>/<account>/<id> [--cwd <folder>]
   hrm hub join <url> --code <c> | --admin    --admin asks for the token (in a script: --admin <token>)

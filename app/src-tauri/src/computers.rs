@@ -103,6 +103,12 @@ pub fn hub_invite_refuse(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value
 
 pub fn hub_invite_cancel(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hub_host(state, a, |h| { h.close(ctx); Ok(Value::Null) }) }
 
+/// Encrypt the sync folder; the recovery key, when it is made here, is shown by `ring_key_show`.
+pub fn folder_seal(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> {
+    hrm_core::sync::sealed::turn_on(ctx)?;
+    hrm_core::journal::round(ctx)
+}
+
 pub fn ring_key_show(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { Ok(json!({"key": hrm_core::sync::hub::ring_show(ctx)?})) }
 
 // key sync: API keys and provider keys between the computers that turn it on, sealed with the vault key
@@ -129,7 +135,7 @@ pub fn keys_rotate(_: &AppState, ctx: &Ctx, _: &Value) -> Result<Value> { Ok(jso
 
 pub fn ring_key_enter(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     hrm_core::sync::hub::ring_enter(ctx, &s(a, "key")?)?;
-    Ok(if ctx.settings.sync_mode == "hub" { hrm_core::journal::round(ctx)? } else { hrm_core::journal::status(ctx)? })
+    Ok(if matches!(ctx.settings.sync_mode.as_str(), "hub" | "folder") { hrm_core::journal::round(ctx)? } else { hrm_core::journal::status(ctx)? })
 }
 
 // phones: paired with a QR code (or its six digits) and approved here with the three words and the grants

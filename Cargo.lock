@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "companion-proto"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1443,7 +1443,7 @@ dependencies = [
 
 [[package]]
 name = "fakeharness"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "hrm"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "hrm-app"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "hrm-core"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2155,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "hrm-hub"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "hrm-push-relay"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2198,7 +2198,7 @@ dependencies = [
 
 [[package]]
 name = "hrm-router"
-version = "1.30.0"
+version = "1.31.0"
 dependencies = [
  "anyhow",
  "axum",
