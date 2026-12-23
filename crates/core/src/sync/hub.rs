@@ -39,7 +39,7 @@ const NO_FILE: &str = "hub.token.per-hub";
 
 /// `file`: where a version before the credential store on macOS and Linux kept this secret, in the data folder.
 fn read_secret(ctx: &Ctx, target: &str, file: &str) -> Option<String> {
-    secrets::read_moving(target, &ctx.data.join(file)).map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty())
+    secrets::read_moving(target, &ctx.data.join(file)).ok().flatten().map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// The store takes the new value, and the file an earlier version kept the one before it in goes.

@@ -51,13 +51,14 @@ fn make_cert(key_der: &[u8], device_id: &str) -> Result<(String, Vec<u8>)> {
 pub fn load(ctx: &Ctx) -> Result<Identity> {
     let t = target(&ctx.settings.device_id);
     // `device.key`: where a version before the credential store on macOS and Linux kept the seed
-    let mut stored = secrets::read_moving(&t, &ctx.data.join("device.key"));
-    // a computer that already has a key and reads none just now asks again before it makes another: one failed
-    // read must not replace the key every pairing and every signed chunk depends on
+    // a store that cannot answer just now may hold the key every pairing and every signed chunk depends on
+    const AWAY: &str = "this computer's device key cannot be read just now: unlock its credential store and restart Harness Manager";
+    let mut stored = secrets::read_moving(&t, &ctx.data.join("device.key")).context(AWAY)?;
+    // a computer that already has a key and reads none just now asks again before it makes another
     if stored.is_none() && ctx.db.kv_get("device:pubkey").ok().flatten().is_some() {
         for _ in 0..5 {
             std::thread::sleep(std::time::Duration::from_millis(300));
-            stored = secrets::read_moving(&t, &ctx.data.join("device.key"));
+            stored = secrets::read_moving(&t, &ctx.data.join("device.key")).context(AWAY)?;
             if stored.is_some() { break; }
         }
         if stored.is_none() { crate::log::warn("computers: this computer's device key is gone from the credential store; a new one is made and its pairings must be made again"); }
@@ -123,4 +124,21 @@ pub fn record_ok(v: &Value) -> bool {
     let mut c = v.clone();
     c.as_object_mut().map(|o| o.remove("sig"));
     verify(pk, c.to_string().as_bytes(), sig)
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    #[test]
+    fn a_device_key_the_store_cannot_give_just_now_is_never_replaced() {
+        std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id()));
+        let t = tempfile::tempdir().unwrap();
+        let ctx = crate::Ctx::open_at(&t.path().join("A"), &t.path().join("home")).unwrap();
+        crate::secrets::fake_store(Some(false));
+        let was = super::load(&ctx).unwrap().pubkey();
+        crate::secrets::fake_store(Some(true));
+        assert!(super::load(&ctx).err().unwrap().to_string().contains("cannot be read just now"));
+        crate::secrets::fake_store(Some(false));
+        assert_eq!(super::load(&ctx).unwrap().pubkey(), was, "the same key once the store answers");
+        crate::secrets::fake_store(None);
+    }
 }

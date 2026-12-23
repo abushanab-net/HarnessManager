@@ -153,6 +153,11 @@ values), `HarnessManager:agy:<account>` (saved Antigravity logins, `harness/agy.
   secrets go into `secrets.json` in the data folder, written with owner-only permissions, values base64-encoded
   and not encrypted. A value found in the file is moved into the store when a process that reaches the store
   reads it. Under a test prefix the file is used alone, never the real Keychain or Secret Service.
+- **Keys made once** (device, ring and vault keys): `secrets::lookup` tells found, not there, and a store that
+  answered the probe and fails now; on the last no new key is made (it may be the store's own that is not read
+  just now), nor saved to the file. A copy the file holds never replaces another value the store holds for
+  these keys: the store's stays and the file's is dropped. The ring key is also never made again once shown
+  (`hub::ring_first`), nor the vault key while `vault.bin` is there.
 - `hrm secrets check` writes, reads back and deletes a probe credential and names the store in use.
 - **MCP values** (`registry.rs`, `Registry::write`): on save each env and header value goes to the store and
   the list keeps the key with `null`. A value the store refuses stays in `profiles.json`, with a warning in the
