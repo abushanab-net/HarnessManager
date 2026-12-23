@@ -62,11 +62,12 @@ pub fn run(ctx: &Ctx, cmd: RouterCmd) -> Result<i32> {
         RouterCmd::Cap { account, usd } => {
             if let Some(c) = usd { hrm_core::service::set_daily_cap(ctx, &account, Some(c))?; }
             let cap = ctx.registry()?.profiles.into_iter().find(|p| p.name == account).ok_or_else(|| anyhow::anyhow!("no account {account}"))?.daily_cap_usd;
-            let spent = hrm_core::dash::spent_today(ctx, &account)?;
+            let (spent, unpriced) = hrm_core::dash::spend_today(ctx, &account)?;
             match cap {
                 Some(c) => println!("{account}: ${spent:.2} of ${c:.2} spent today; the router stops for it at the cap until midnight"),
                 None => println!("{account}: no daily cap; ${spent:.2} spent today"),
             }
+            if !unpriced.is_empty() { println!("not counted, as they have no list price: {}", unpriced.join(", ")); }
             Ok(0)
         }
     }

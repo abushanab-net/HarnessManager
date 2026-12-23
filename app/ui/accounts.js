@@ -6,7 +6,7 @@
 
 import { S, call, view, go, toast, attempt, mutate, changed, acctName, refreshText, shownTools, listedTools, openDialog, closeDialog, dlgHead, openMenu, action, loadState, render, pickFolder, saveFile, patch, keyStore, rectOf, windowSize, confirmDialog } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, icon, blockMeter, blockCells, kb } from './lib.js';
-import { routeText, TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft, weekWin, resetLane, resetAt, laneAxis } from './limits.js';
+import { routeText, TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, showUsed, acctView, accountViews, eligible, w5of, wkof, metricsOf, winTrack, orderedWindows, limitSlots, quotaSource, creditText, freshCredits, freshReset, resetHint, lockOf, modelName, acctState, limitMeter, capLeft, unpricedText, weekWin, resetLane, resetAt, laneAxis } from './limits.js';
 import { sessionHash, openAttrs } from './sessions.js';
 import { syncOn, nameOf, isRemote, scopeOf, scopeName, scopeItems } from './computers.js';
 import { pageHead, detailHead, seg, plural } from './parts.js';
@@ -61,7 +61,7 @@ const usedWhy = (a, now) => { const lock = lockOf(a); return lock ? `${lock.labe
  * or it has no plan limits. Estimates carry ≈. `today` is the list price of today's tokens (pay-per-use accounts). */
 function expectOf(a, now, today) {
   if (a.needsLogin) return [a.p.identity.logged_in ? 'Log in again to read its limits' : 'Log in to read its plan and limits', noLimits(a)[1]];
-  if (a.cap) return [`≈ ${money(a.cap.spentUsd)} of ${money(a.cap.limitUsd)} today, the cap resets in ${fmtDuration(a.cap.resetMs)}`, `Routed through ${a.route || 'the local router'}: at the cap it stops answering until midnight`];
+  if (a.cap) return [`≈ ${money(a.cap.spentUsd)} of ${money(a.cap.limitUsd)} today${unpricedText(a)}, the cap resets in ${fmtDuration(a.cap.resetMs)}`, `Routed through ${a.route || 'the local router'}: at the cap it stops answering until midnight`];
   if (a.kind !== 'subscription') { const spent = today != null ? `≈ ${money(today)} today, ` : '';
     return [a.kind === 'routed' ? `${spent || 'Routed, '}through ${a.route || 'the local router'}, no daily cap` : `${spent || 'Pay per use, '}billed per token`, noLimits(a)[1]]; }
   if (!a.measured) return [a.noPlan ? 'Usage only, nothing to run out of' : 'Limits show after it runs here, or after a refresh', noLimits(a)[1]];
@@ -85,7 +85,7 @@ function limsCells(a, best, used, now, today) {
   const rail = (paid) => `<span class="rail-line${paid ? ' paid' : ''}" aria-hidden="true"></span>`;
   if (a.cap) {
     const left = capLeft(a);
-    return `<div class="lims"><span class="lim cap" title="${esc(`Daily spend cap: ${money(a.cap.limitUsd - a.cap.spentUsd)} left of ${money(a.cap.limitUsd)} (${money(a.cap.spentUsd)} spent today), resets in ${fmtDuration(a.cap.resetMs)}`)}">${blockMeter({ label: `${money(a.cap.limitUsd)} daily cap`, left, text: used ? `${100 - left}%<small> used</small>` : '' })}</span></div>`;
+    return `<div class="lims"><span class="lim cap" title="${esc(`Daily spend cap: ${money(a.cap.limitUsd - a.cap.spentUsd)} left of ${money(a.cap.limitUsd)} (${money(a.cap.spentUsd)} spent today${unpricedText(a)}), resets in ${fmtDuration(a.cap.resetMs)}`)}">${blockMeter({ label: `${money(a.cap.limitUsd)} daily cap`, left, text: used ? `${100 - left}%<small> used</small>` : '' })}</span></div>`;
   }
   if (a.needsLogin) return wide(blockCells(null, 'unread'), `<b>Not read</b> ${a.p.identity.logged_in ? 'since the login expired' : 'until it is logged in'}`);
   if (a.kind !== 'subscription') return wide(rail(true), today != null ? `<b>≈ ${esc(money(today))} today</b> pay per use, no plan limit` : '<b>Pay per use</b> no plan limit');
