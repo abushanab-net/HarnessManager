@@ -80,7 +80,9 @@ a file keeps its mode, a file that is a symbolic link stays one and its target i
 hold a login or an MCP value is made with mode 0600 (`write_atomic_config`). Code that loads,
 changes and saves the account list holds a named lock across the three (`Ctx::lock_registry`), so the app and
 `hrm` never lose each other's change. A skill is downloaded before the lock is taken, and a writer that waited 10 s
-for it in vain is refused at its save, since the list it read may be old. The skill store is `~/.agents/skills` (`items::skill_store`).
+for it in vain is refused at its save, since the list it read may be old. An operation that also changes a file or a
+saved key takes it with `Ctx::lock_registry_to_change`, which refuses before anything is changed; nothing holds it
+while it waits for the user or a server. The skill store is `~/.agents/skills` (`items::skill_store`).
 
 ## Tool adapters
 
