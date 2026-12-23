@@ -583,7 +583,7 @@ fn secret_input(prompt: &str) -> Result<String> {
 fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
     use hrm_core::sync::accounts;
     // the commands that change the list hold its lock, as every other one does (`bring` takes it itself, after its downloads)
-    let _l = (!matches!(cmd, AccountsCmd::Status { .. } | AccountsCmd::Offered { .. } | AccountsCmd::Dismiss { .. } | AccountsCmd::Bring { .. })).then(|| ctx.lock_registry());
+    let _l = (!matches!(cmd, AccountsCmd::Status { .. } | AccountsCmd::Offered { .. } | AccountsCmd::Dismiss { .. } | AccountsCmd::Bring { .. })).then(|| ctx.lock_registry_to_change()).transpose()?;
     let shown = |v: &serde_json::Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     match cmd {
         AccountsCmd::Status { j } => {
@@ -723,10 +723,13 @@ fn parse_pairs(items: &[String], sep: char) -> Result<std::collections::BTreeMap
     }).collect()
 }
 
+/// The `hrm run` this command was typed under: by the process tree, else by `HRM_RUN` (a program between them ended).
+fn caller(ctx: &Ctx) -> Option<String> { hrm_core::links::run_above(ctx).or_else(|| std::env::var(hrm_core::hooks::RUN_VAR).ok()) }
+
 fn real_main(cli: Cli) -> Result<i32> {
     match &cli.cmd {
-        Cmd::Reply { run, text } => return hrm_core::terminal::reply(&hrm_core::ctx::data_dir(), run, text).map(|_| 0),
-        Cmd::Stop { run } => return hrm_core::terminal::stop(&hrm_core::ctx::data_dir(), run).map(|_| 0),
+        Cmd::Reply { run, text } => { let ctx = Ctx::open()?; hrm_core::mail::mcp::own_terminal_only(&ctx, caller(&ctx).as_deref(), run)?; return hrm_core::terminal::reply(&hrm_core::ctx::data_dir(), run, text).map(|_| 0) }
+        Cmd::Stop { run } => { let ctx = Ctx::open()?; hrm_core::mail::mcp::own_terminal_only(&ctx, caller(&ctx).as_deref(), run)?; return hrm_core::terminal::stop(&hrm_core::ctx::data_dir(), run).map(|_| 0) }
         #[cfg(windows)]
         Cmd::TerminalShim { argv } => return hrm_core::terminal::run_shim(argv),
         _ => {}
@@ -745,7 +748,10 @@ fn real_main(cli: Cli) -> Result<i32> {
     // the ones that only read can import usage first, minutes on a first run, and a change made meanwhile would be refused)
     let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Code { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. } | Cmd::Tell { .. } | Cmd::Family { .. } | Cmd::Mail { .. } | Cmd::Skills { cmd: SkillCmd::Install { .. } | SkillCmd::Check }
         | Cmd::List { .. } | Cmd::Show { .. } | Cmd::Usage { .. } | Cmd::Overview { .. } | Cmd::Requests { .. } | Cmd::Sessions { .. } | Cmd::Session { .. } | Cmd::Transcripts { .. } | Cmd::Index { .. } | Cmd::Archive { .. }))
-        .then(|| ctx.lock_registry());
+        // these change the tools' files, a login or a key too: refused before they start, not at their save
+        .then(|| if matches!(cli.cmd, Cmd::Remove { .. } | Cmd::Import { .. } | Cmd::Mcp { .. } | Cmd::Skills { .. } | Cmd::Prompts { .. } | Cmd::Provider { .. } | Cmd::Route { .. })
+            && !matches!(cli.cmd, Cmd::Mcp { cmd: McpCmd::List { .. } } | Cmd::Skills { cmd: SkillCmd::List { .. } } | Cmd::Prompts { cmd: PromptCmd::List { .. } | PromptCmd::Show { .. } } | Cmd::Provider { cmd: ProviderCmd::List { .. } } | Cmd::Route { cmd: RouteCmd::List { .. } })
+            { ctx.lock_registry_to_change() } else { Ok(ctx.lock_registry()) }).transpose()?;
     if !matches!(cli.cmd, Cmd::Init { .. } | Cmd::Run { .. }) {
         let _l = ctx.lock_registry();
         if let Err(e) = hrm_core::import::first_run(&ctx) { eprintln!("first-run setup: {e:#}"); }
@@ -813,7 +819,7 @@ fn real_main(cli: Cli) -> Result<i32> {
             for line in switched.iter().flat_map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone()) { eprintln!("Harness Manager: {line}"); }
             return code;
         }
-        Cmd::Reply { .. } | Cmd::Stop { .. } => unreachable!("answered before opening the context"),
+        Cmd::Reply { .. } | Cmd::Stop { .. } => unreachable!("answered before the first-run setup"),
         #[cfg(windows)]
         Cmd::TerminalShim { .. } => unreachable!("answered before opening the context"),
         Cmd::Hook { .. } => unreachable!("answered in main"),
@@ -960,7 +966,7 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Cmd::Tell { session, text, j } => {
             // in the shell of a session Harness Manager runs, it is that session's message
-            let m = hrm_core::mail::mcp::tell(&ctx, std::env::var(hrm_core::hooks::RUN_VAR).ok().as_deref(), &session, &text)?;
+            let m = hrm_core::mail::mcp::tell(&ctx, caller(&ctx).as_deref(), &session, &text)?;
             if j.json { return print_json(&m).map(|_| 0); }
             println!("{} {}{}{}", m.id, m.state, if m.route.is_empty() { String::new() } else { format!(" ({})", m.route) }, if m.note.is_empty() { String::new() } else { format!(": {}", m.note) });
             if m.state == "failed" { return Ok(1); }
@@ -1079,7 +1085,12 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Cmd::Open => {
             let app = hrm_core::cli_path::desktop_exe(&ctx)?;
-            std::process::Command::new(&app).spawn().with_context(|| format!("start {}", app.display()))?;
+            let mut c = std::process::Command::new(&app);
+            #[cfg(windows)]
+            let started = hrm_core::launch::spawn_apart(&mut c, 0);
+            #[cfg(not(windows))]
+            let started = c.spawn();
+            started.with_context(|| format!("start {}", app.display()))?;
         }
         Cmd::Phones { cmd } => return phones(ctx, cmd),
         Cmd::Computers { cmd } => {

@@ -87,6 +87,9 @@ pub(crate) fn run(ctx: &Ctx, id: &str, spec: &LaunchSpec) -> Result<i32> {
             let console = input.is_some();
             thread::Builder::new().spawn(move || relay_input(&relay, console))?
         });
+        // the end of this loop closes the job, and with it the tool: only the tool's own end, or a terminal that shows
+        // nothing any more, is one. A remote line or a new size that fails waits for the next round
+        let mut told = false;
         loop {
             match unsafe { WaitForSingleObject(child.as_raw_handle(), TICK.as_millis() as u32) } {
                 WAIT_OBJECT_0 => {
@@ -102,12 +105,12 @@ pub(crate) fn run(ctx: &Ctx, id: &str, spec: &LaunchSpec) -> Result<i32> {
                 "terminal output closed before the tool exited"
             );
             let input = relay.clone();
-            control.accept(move |action| input.remote(action))?;
-            if let Some(output) = &output {
-                let next = output.size()?;
-                if (size.X, size.Y) != (next.X, next.Y) {
-                    let code = unsafe { ResizePseudoConsole(pty.0, next) };
-                    ensure!(code >= 0, "ResizePseudoConsole failed ({code:#x})");
+            if let Err(e) = control.accept(move |action| input.remote(action)) {
+                if !told { crate::log::warn(&format!("own terminal: a remote reply or Stop could not be taken: {e}")); }
+                told = true;
+            }
+            if let Some(next) = output.as_ref().and_then(|o| o.size().ok()) {
+                if (size.X, size.Y) != (next.X, next.Y) && unsafe { ResizePseudoConsole(pty.0, next) } >= 0 {
                     size = next;
                 }
             }
@@ -486,7 +489,8 @@ fn cleanup_job() -> io::Result<OwnedHandle> {
     win_ok(i32::from(!raw.is_null()))?;
     let job = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // a terminal opened from inside the session asks to be outside the job (`launch::spawn_apart`): it outlives this run
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
     unsafe {
         win_ok(SetInformationJobObject(
             job.as_raw_handle(),
@@ -634,5 +638,40 @@ mod tests {
         let mut received = Vec::new();
         reader.read_to_end(&mut received).unwrap();
         assert_eq!(received, [3]);
+    }
+
+    #[test]
+    fn a_terminal_opened_inside_a_session_outlives_it_and_the_rest_ends_with_it() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        const INSIDE: &str = "HRM_TEST_INSIDE_JOB";
+        let ping = || {
+            let mut c = Command::new("ping");
+            c.args(["-n", "60", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null());
+            c
+        };
+        if std::env::var_os(INSIDE).is_some() {
+            // the session: it waits to be in the job, then starts both
+            io::stdin().lock().read_line(&mut String::new()).unwrap();
+            let apart = crate::launch::spawn_apart(&mut ping(), 0x0800_0000).unwrap().id();
+            let child = ping().spawn().unwrap().id();
+            println!("\npids {apart} {child}");
+            thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let job = cleanup_job().unwrap();
+        let mut session = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "terminal::windows::tests::a_terminal_opened_inside_a_session_outlives_it_and_the_rest_ends_with_it", "--nocapture"])
+            .env(INSIDE, "1").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        unsafe { win_ok(AssignProcessToJobObject(job.as_raw_handle(), session.as_raw_handle())).unwrap() };
+        session.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let line = io::BufReader::new(session.stdout.take().unwrap()).lines().map_while(Result::ok).find(|l| l.starts_with("pids ")).unwrap();
+        let pids: Vec<u32> = line.split(' ').skip(1).map(|p| p.parse().unwrap()).collect();
+        drop(job);
+        session.wait().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let alive = [crate::procs::alive(pids[0]), crate::procs::alive(pids[1])];
+        let _ = crate::procs::kill(pids[0]);
+        assert_eq!(alive, [true, false]);
     }
 }

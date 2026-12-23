@@ -1954,3 +1954,18 @@ fn a_codex_session_whose_newest_reading_has_a_window_used_up_continues_as_the_ot
     assert!(e.home.join(".codex-cy").join("sessions").join("2026").join("12").join("17").join("rollout-2026-12-17T10-00-00-c9.jsonl").exists());
     assert!(said.contains("). Session c9 continues as cy in a new terminal. Most room: 70% of its week left."), "{said}");
 }
+
+/// A command typed in a session is that session's, also when it hides the variable that names it.
+#[test]
+fn a_command_inside_a_session_without_its_variable_is_still_the_sessions() {
+    let mut e = Env::new();
+    e.ok(&["add", "work", "--no-login"]);
+    let shim = e.bin.join("agent.cmd");
+    std::fs::write(&shim, "@echo off\r\nset HRM_RUN=\r\n\"%HRM_EXE%\" tell work/x hi\r\n\"%HRM_EXE%\" reply other hi\r\n\"%HRM_EXE%\" stop other\r\n").unwrap();
+    e.extra.push(("HRM_BIN_CLAUDE".into(), shim.display().to_string()));
+    let out = e.cmd(&["run", "work"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("which session this is yet"), "not sent as yours: {err}");
+    assert_eq!(err.matches("typed inside a session").count(), 2, "{err}");
+    assert!(!e.fail(&["reply", "other", "hi"]).contains("typed inside a session"));
+}

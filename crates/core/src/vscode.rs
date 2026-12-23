@@ -177,11 +177,13 @@ fn spec(program: PathBuf, args: &[&str]) -> LaunchSpec {
 
 fn run(spec: &LaunchSpec) -> Result<()> {
     let mut c = spec.command();
-    #[cfg(windows)]
-    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
     // no pipes, of ours or of whoever reads our output: VS Code would hold them for as long as it runs
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    let s = crate::service::without_inherited_std(|| c.spawn()).and_then(|mut p| p.wait()).context("start VS Code")?;
+    #[cfg(windows)]
+    let started = crate::service::without_inherited_std(|| crate::launch::spawn_apart(&mut c, 0x0800_0000)); // CREATE_NO_WINDOW
+    #[cfg(not(windows))]
+    let started = crate::service::without_inherited_std(|| c.spawn());
+    let s = started.and_then(|mut p| p.wait()).context("start VS Code")?;
     if !s.success() { bail!("VS Code's code command failed ({s})"); }
     Ok(())
 }
