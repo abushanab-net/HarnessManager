@@ -127,6 +127,14 @@ pub fn ring_make(ctx: &Ctx) -> Result<String> {
     Ok(ring_display(&seed))
 }
 
+/// A ring key where there was never one; its recovery form when it was made now. One that was here and does not read
+/// (a locked keychain) is never replaced: what it sealed would open no more.
+pub fn ring_first(ctx: &Ctx) -> Result<Option<String>> {
+    if has_ring(ctx) { return Ok(None); }
+    if ctx.db.kv_get("ring:shown")?.is_some() { bail!("this computer's recovery key cannot be read just now: unlock its credential store and restart Harness Manager, or enter the recovery key (hrm ring enter)"); }
+    ring_make(ctx).map(Some)
+}
+
 /// The recovery key as typed: spaces, dashes and case do not matter.
 pub fn ring_enter(ctx: &Ctx, key: &str) -> Result<()> {
     let seed = parse_seed(key)?;
@@ -335,7 +343,7 @@ pub fn join(ctx: &Ctx, url: &str, admin_token: &str) -> Result<Ctx> {
     // with a ring of its own beside computers already there it could read nothing of theirs, nor they of it
     let others = r["devices"].as_array().into_iter().flatten().any(|d| split_device(d).0["id"].as_str().is_some_and(|i| i != ctx.settings.device_id));
     let fresh = joined(ctx, &base, &r)?;
-    if !others && !has_ring(ctx) { ring_make(ctx)?; }
+    if !others { ring_first(ctx)?; }
     Ok(fresh)
 }
 

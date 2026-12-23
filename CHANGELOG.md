@@ -24,6 +24,7 @@ How it is kept:
 
 ### Fixes
 
+- A recovery key that cannot be read for a moment, such as while the keychain on a Mac or Linux computer is locked, is no longer replaced by a new one: Harness Manager asks you to unlock it or to enter the key.
 - The window library under the app (Tauri, and GTK on Linux) is up to date, which closes a known fault in one of its Linux parts. Harness Manager never used the faulty function.
 
 ## 1.30.0 - 2026-12-23
