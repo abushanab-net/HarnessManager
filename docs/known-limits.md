@@ -29,6 +29,7 @@ issue with the label `known-limit`.
 | KL-20 | Sessions | A computer on an older version stops reading the sync journal at a link you set by hand | Workaround | — |
 | KL-29 | Sessions | A computer on an older version keeps listing sessions under their former project | Workaround | — |
 | KL-30 | Sync | The journal of a computer that syncs keeps each request once more in full | Fixable | — |
+| KL-32 | Sync | An encrypted sync folder still shows file names, and cannot be made readable again | By design | — |
 | KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
 | KL-22 | Messages | Through a shared folder, a message for another computer takes up to a minute | Workaround | — |
 | KL-23 | Messages | A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn | Fixable; workaround | — |
@@ -164,6 +165,21 @@ computer without key sync cannot open it, so it is offered nothing from that com
 
 **Workaround today.** Turn key sync on there too (Computers › Sync API keys, with the recovery key), or turn it off on
 the computer that shares.
+
+### KL-32. An encrypted sync folder still shows file names, and cannot be made readable again
+
+**What happens.** With Encrypt the sync folder on, the content of every file is sealed with your recovery key. Names stay
+readable: the computers' ids, the tool and account in a transcript's path, and in an archived session's path also the
+project and the month. A computer on 1.30 or earlier that is pointed at the folder afterwards still writes readable
+files there; the others name it and do not take them. The cloud service may keep earlier, readable versions of files that
+were there before.
+
+**Why.** The names let each computer find and prune its files without opening them all. A switch back would put
+everything in the clear again on one computer's word.
+
+**What to do.** Update every computer first. Delete the earlier versions at the cloud service (its version history and
+recycle bin), or start with a new folder. Keep the recovery key: without it, and without a computer that has it, the
+folder cannot be read.
 
 ## Messages between sessions
 

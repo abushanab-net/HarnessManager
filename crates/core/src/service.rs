@@ -2039,7 +2039,16 @@ pub fn computers_set(ctx: &Ctx, a: &serde_json::Value) -> Result<Ctx> {
         };
         if !fits { bail!("that value does not fit {k}"); }
     }
-    crate::journal::configure(&ctx.data, &ctx.home, a)
+    let new = crate::journal::configure(&ctx.data, &ctx.home, a)?;
+    let moved = new.settings.sync_mode == "folder" && (ctx.settings.sync_mode != "folder" || ctx.settings.sync_folder != new.settings.sync_folder);
+    if moved && crate::sync::sealed::fresh(std::path::Path::new(&new.settings.sync_folder)) {
+        // never on to a readable folder instead
+        if let Err(e) = crate::sync::sealed::turn_on(&new) {
+            crate::journal::configure(&ctx.data, &ctx.home, &serde_json::json!({"sync_mode": "off"}))?;
+            return Err(e.context("the new sync folder could not be encrypted, so syncing stays off"));
+        }
+    }
+    Ok(new)
 }
 
 /// What a change of the Computers settings ends with and answers: a round now while anything syncs (a folder, a

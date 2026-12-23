@@ -105,7 +105,8 @@ fn seals(ctx: &Ctx) -> bool { ctx.settings.sync_keys && crate::sync::vault::has_
 /// The shared folder: this computer's offer out when it changed, the others' in. Nothing here fails the round.
 /// With key sync on the offer goes sealed with the vault key (`accounts.bin`), and the readable one is taken away;
 /// with it off, readable and signed (`accounts.json`). Another computer's is read in either form.
-pub fn folder(ctx: &Ctx, root: &std::path::Path) {
+pub fn folder(f: &crate::sync::folder::Folder) {
+    let (ctx, root) = (f.ctx, f.root);
     let r = offer_bytes(ctx).and_then(|mine| {
         let dir = crate::sync::folder::mine(ctx, root);
         let (plain, sealed) = (dir.join(FILE), dir.join(SEALED));
@@ -118,16 +119,16 @@ pub fn folder(ctx: &Ctx, root: &std::path::Path) {
             }
             if plain.exists() { std::fs::remove_file(&plain)?; }
         } else {
-            if std::fs::read(&plain).ok().as_deref() != Some(&mine[..]) { crate::util::write_atomic(&plain, &mine)?; }
+            if f.get(&f.own(FILE), MAX_BYTES).ok().as_deref() != Some(&mine[..]) { f.put(&f.own(FILE), &mine)?; }
             if sealed.exists() { std::fs::remove_file(&sealed)?; }
         }
         Ok(())
     });
     if let Err(e) = r { crate::log::warn(&format!("accounts: the folder: {e:#}")); }
     for (id, dir) in crate::sync::folder::others(ctx, root) {
-        let read = |name: &str| std::fs::File::open(dir.join(name)).ok().map(|f| crate::util::read_capped(f, None, MAX_BYTES, name));
         let got: Result<()> = (|| {
-            if let Some(b) = read(SEALED) {
+            if let Ok(file) = std::fs::File::open(dir.join(SEALED)) {
+                let b = crate::util::read_capped(file, None, MAX_BYTES, SEALED);
                 if !seals(ctx) { crate::log::info(&format!("accounts: {id} seals its offer with the vault key; turn key sync on here to see it")); return Ok(()); }
                 match crate::sync::vault::open_for(ctx, "accounts", &id, &b?)? {
                     Some(plain) => { take(ctx, &id, &plain)?; }
@@ -135,7 +136,7 @@ pub fn folder(ctx: &Ctx, root: &std::path::Path) {
                 }
                 return Ok(());
             }
-            if let Some(b) = read(FILE) { take(ctx, &id, &b?)?; }
+            if dir.join(FILE).exists() { take(ctx, &id, &f.get(&format!("devices/{id}/{FILE}"), MAX_BYTES)?)?; }
             Ok(())
         })();
         if let Err(e) = got { crate::log::warn(&format!("accounts: {id} in the folder: {e:#}")); }

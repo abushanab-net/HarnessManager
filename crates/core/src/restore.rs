@@ -63,6 +63,8 @@ struct History {
     skipped: usize,
     /// What did not read and was passed over (a backup in a sync folder, a transcript), each with why.
     unreadable: Vec<String>,
+    /// Encrypted backups opened for this read, removed with it.
+    opened: Vec<crate::sync::sealed::Opened>,
 }
 
 impl History {
@@ -98,6 +100,7 @@ impl History {
         self.cursors.extend(o.cursors);
         self.transcripts.extend(o.transcripts);
         self.unreadable.extend(o.unreadable);
+        self.opened.extend(o.opened);
         self.skipped += o.skipped;
     }
     fn device(&mut self, id: &str, name: &str) {
@@ -124,8 +127,13 @@ fn rows(z: &mut Zip, name: &str, mut f: impl FnMut(Value)) -> Result<usize> {
     }
 }
 
-/// A backup zip's `history/*` and its account list.
-fn read_zip(path: &Path, h: &mut History) -> Result<()> {
+/// A backup zip's `history/*` and its account list. `sealed_as`: its place in an encrypted sync folder, where only one
+/// sealed for that place counts.
+fn read_zip(ctx: &Ctx, path: &Path, sealed_as: Option<&str>, h: &mut History) -> Result<()> {
+    let opened = crate::sync::sealed::open_backup(ctx, path, sealed_as)?;
+    let zip = opened.as_ref().map(|o| o.0.clone());
+    h.opened.extend(opened);
+    let path = zip.as_deref().unwrap_or(path);
     let mut z = zip::ZipArchive::new(std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?).context("not a Harness Manager backup (not a zip)")?;
     let json = |z: &mut Zip, name: &str| -> Result<Value> {
         match crate::backup::entry_text(z, name)?.filter(|s| !s.trim().is_empty()) { Some(s) => serde_json::from_str(&s).with_context(|| crate::backup::damaged(name)), None => Ok(Value::Null) }
@@ -223,12 +231,13 @@ fn restore_transcripts(ctx: &Ctx, h: &History) -> Result<(usize, Vec<String>)> {
 /// A sync folder: every computer's journal in manifest order, the newest backup of each, and the archive's metas.
 fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
     let devices = root.join("devices");
+    let f = crate::sync::folder::Folder::open(ctx, root)?;
     if !devices.is_dir() && !root.join("backups").is_dir() && !root.join("archive").is_dir() { bail!("{} is not a sync folder (no devices, backups or archive in it)", root.display()); }
     for e in std::fs::read_dir(&devices).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
-        let (id, dir) = (e.file_name().to_string_lossy().to_string(), e.path());
-        let dev = crate::util::read_json(&dir.join("device.json")).unwrap_or(Value::Null);
+        let id = e.file_name().to_string_lossy().to_string();
+        let dev = f.get_json(&format!("devices/{id}/device.json")).unwrap_or(Value::Null);
         h.device(&id, dev["name"].as_str().unwrap_or(""));
-        let Some(man) = crate::sync::folder::read_manifest(&dir) else { continue };
+        let Some(man) = f.get_json(&format!("devices/{id}/manifest.json")) else { continue };
         let inc = man["incarnation"].as_str().unwrap_or("").to_string();
         // how far the sync merge need not go again: up to the first chunk not read here, which it must still fetch
         let (mut last, mut gap) = (0, false);
@@ -236,7 +245,7 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
             let file = ch["file"].as_str().unwrap_or("");
             if file.is_empty() || file.contains(['/', '\\']) { continue; }
             // a OneDrive placeholder, a half-copied file: not this chunk, by what its manifest says of it
-            let bytes = std::fs::read(dir.join("journal").join(file)).ok().filter(|b| crate::util::sha256_hex(b) == ch["sha256"].as_str().unwrap_or(""));
+            let bytes = f.get(&format!("devices/{id}/journal/{file}"), crate::journal::MAX_CHUNK_READ).ok().filter(|b| crate::util::sha256_hex(b) == ch["sha256"].as_str().unwrap_or(""));
             let Some(text) = bytes.and_then(|b| String::from_utf8(b).ok()) else {
                 crate::log::warn(&format!("restore: {file} of {id} could not be read yet; the next sync rounds bring it"));
                 gap = true;
@@ -264,7 +273,8 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
         // one that does not read gives way to the one made before it
         for z in zips.iter().rev() {
             let mut one = History::default();
-            match read_zip(z, &mut one) {
+            let place = f.key.map(|_| format!("backups/{}/{}", e.file_name().to_string_lossy(), z.file_name().unwrap_or_default().to_string_lossy()));
+            match read_zip(ctx, z, place.as_deref(), &mut one) {
                 Ok(()) => { h.add(one); break; }
                 Err(err) => {
                     crate::log::warn(&format!("restore: {}: {err:#}", z.display()));
@@ -275,11 +285,13 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
     }
     let mut metas = vec![];
     walk_files(&root.join("archive"), &|f| f.extension().map(|e| e == "json").unwrap_or(false), &mut metas);
-    for f in metas {
+    for m in metas {
+        // in an encrypted folder a readable one is not the owner's word
+        if f.key.is_some() && !crate::archive::is_sealed(&m) { continue; }
         // a sealed one opens with the ring key; without it, the session is not listed from here
-        let Some(v) = crate::archive::read_sidecar(ctx, &f) else { continue };
+        let Some(v) = crate::archive::read_sidecar(ctx, &m) else { continue };
+        let copy = m.with_extension("jsonl.zst");
         let Ok(mut m) = serde_json::from_value::<SessionMeta>(v["session"].clone()) else { continue };
-        let copy = f.with_extension("jsonl.zst");
         // put back in the tool since: not archived any more (until it is archived again, after that)
         if v["restored_at"].as_i64().unwrap_or(0) > v["archived_at"].as_i64().unwrap_or(0) { continue; }
         if m.id.is_empty() || !copy.is_file() { continue; }
@@ -295,7 +307,7 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
 fn read(ctx: &Ctx, src: &Source) -> Result<History> {
     let mut h = History::default();
     match src {
-        Source::Zip(p) => read_zip(p, &mut h)?,
+        Source::Zip(p) => read_zip(ctx, p, None, &mut h)?,
         Source::Folder(p) => read_folder(ctx, p, &mut h)?,
     }
     Ok(h)
@@ -468,6 +480,8 @@ pub fn welcome(ctx: &Ctx) -> Result<Value> {
     let s = &ctx.settings;
     if s.sync_mode != "folder" || s.sync_folder.is_empty() || !Path::new(&s.sync_folder).is_dir() { return Ok(Value::Null); }
     if ctx.db.kv_get("journal:backfilled")?.is_some() || ctx.db.kv_get("welcome:done")?.is_some() { return Ok(Value::Null); }
+    // encrypted, and the recovery key is not here yet: the round says so, and this is asked once it is
+    if crate::sync::sealed::key(ctx, Path::new(&s.sync_folder)).is_err() { return Ok(Value::Null); }
     let p = preview(ctx, &Source::Folder(PathBuf::from(&s.sync_folder)))?;
     Ok(if p["empty"] == true { Value::Null } else { p })
 }
@@ -763,7 +777,7 @@ mod tests {
         a.db.insert_usage(&[row("claude:3", 3_000)], &Prices::new()).unwrap();
         crate::journal::round(&a).unwrap();
         let dir = shared.join("devices").join(&a.settings.device_id);
-        let man = crate::sync::folder::read_manifest(&dir).unwrap();
+        let man = crate::util::read_json(&dir.join("manifest.json")).unwrap();
         let (first, second) = (man["chunks"][0].clone(), man["chunks"][1].clone());
         let path = dir.join("journal").join(first["file"].as_str().unwrap());
         let good = std::fs::read(&path).unwrap();
