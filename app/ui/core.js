@@ -578,7 +578,7 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   // the backdrop closes the dialog only when the click is on it, not inside the card; a drag that began in the card
   // (a selection of text) and ended outside is a click on the backdrop to the browser
-  if (el.classList.contains('modal-backdrop') && (e.target !== el || pressed !== el)) return;
+  if (el.classList.contains('modal-backdrop') && (e.target !== el || (pressed !== el && el.contains(pressed)))) return;
   const fn = actions[el.dataset.act];
   // a dropdown acts when its choice changes (below), not when it is clicked open
   if (el.tagName === 'SELECT') return;

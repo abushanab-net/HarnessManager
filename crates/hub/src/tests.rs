@@ -178,7 +178,7 @@ async fn starting_over_empties_the_hub() {
 async fn forgetting_a_computer_takes_only_an_id() {
     let hub = start(2048).await;
     let outside = tempfile::tempdir().unwrap();
-    let id = outside.path().to_str().unwrap().replace('/', "%2F");
+    let id = outside.path().to_str().unwrap().replace('/', "%2F").replace('\\', "%5C");
     assert_eq!(as_token(reqwest::Method::DELETE, &hub, ADMIN, &format!("/v1/devices/{id}")).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
     assert!(outside.path().exists());
 }

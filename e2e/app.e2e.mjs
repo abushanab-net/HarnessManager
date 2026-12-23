@@ -5366,8 +5366,8 @@ description: Bulk skill ${i}
     const name = await exec("return document.querySelector('.acct-row [data-act=start]').dataset.name");
     const launches = () => readLines(termLog).filter((t) => JSON.stringify(t.args) === JSON.stringify(['run', name])).length;
     const before = launches();
-    // the keyboard's way there: the row, then Tab to its Start
-    await page.focus(`[data-testid="row-${name}"]`);
+    // the keyboard's way there: the name, the row's link, then Tab to its Start
+    await page.focus(`[data-testid="open-${name}"]`);
     for (let i = 0; i < 4 && (await exec('return document.activeElement.dataset.act')) !== 'start'; i++) await page.keyboard.press('Tab');
     assert.equal(await exec('return document.activeElement.dataset.testid'), 'start-' + name, 'Tab reached the row\'s Start');
     await page.keyboard.press('Enter');
@@ -5545,6 +5545,8 @@ description: Bulk skill ${i}
     } finally { for (const f of files) fs.rmSync(f, { force: true }); if (key) hrm('projects', 'reset', key); hrm('index', 'refresh'); }
   });
 
+  /** The top bar's search emptied: what an earlier test typed into it stays in it from page to page. */
+  const clearFind = () => exec("const f = document.getElementById('find'); if (f.value) { f.value = ''; f.dispatchEvent(new Event('input')); }");
   // (last: its two folders are projects of every later list)
   await test('two projects of one name are told apart: in the Sessions groups, the Project picker and the Projects rows', async () => {
     // two folders named api, neither a repository: nothing but their paths tells them apart
@@ -5578,6 +5580,7 @@ description: Bulk skill ${i}
       await page.keyboard.press('Escape');
       // Projects: each on its own row, the folders beside the name and its own path under it
       await nav('#projects?days=all&per=50');
+      await clearFind();
       const rows = () => exec("return [...document.querySelectorAll('.a-pcard')].filter((r) => r.querySelector('.a-pname').textContent === 'api').map((r) => [(r.querySelector('[data-testid=dup-hint]') || {}).textContent || '', r.querySelector('.a-path').textContent])");
       await waitFor(async () => (await rows()).length === 2, 'two rows named api');
       const r = await rows();
@@ -5597,8 +5600,6 @@ description: Bulk skill ${i}
   const palChosen = () => exec("return [...document.querySelectorAll('[data-testid=pal-row]')].findIndex((r) => r.classList.contains('on'))");
   const palType = (t) => page.fill('[data-testid=pal-q]', t);
   const addressIs = (h) => waitFor(async () => (await exec('return location.hash')) === h, 'the address ' + h);
-  /** The top bar's search emptied: what an earlier test typed into it stays in it from page to page. */
-  const clearFind = () => exec("const f = document.getElementById('find'); if (f.value) { f.value = ''; f.dispatchEvent(new Event('input')); }");
 
   await test('command palette: Ctrl K opens it, also from a field, as a dialog with a listbox; arrows move, a resting pointer does not; Esc returns the focus; / moves to the page filter and is a character in a field', async () => {
     await nav('#accounts');
