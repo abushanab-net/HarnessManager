@@ -40,7 +40,7 @@ Download the installer from the [latest release](https://github.com/abushanab-ne
 | System | File | Notes |
 |---|---|---|
 | **Windows 10/11** | `Harness.Manager_<version>_x64-setup.exe` | The primary platform, tested on every change. Installs `HarnessManager.exe` and `hrm.exe` for the current user. |
-| Windows on ARM | `Harness.Manager_<version>_arm64-setup.exe` | Cross-compiled on the x64 release runner, as an experimental build: when it fails, the release goes out without it. Not tested on an ARM device. |
+| Windows on ARM | `Harness.Manager_<version>_arm64-setup.exe` | Experimental, and missing from recent releases: the x64 release runner it is cross-compiled on lacks the MSVC ARM64 build tools, and a release goes out without it. A computer with an earlier ARM64 build gets no update until an ARM64 build is published again. Windows 11 on ARM can also run the x64 installer under its x64 emulation. Neither is tested on an ARM device. |
 | macOS | `Harness.Manager_<version>_<arch>.dmg` | Built on the release Mac; the core passes its tests on macOS, the app is not tested there. Signed with a Developer ID and notarized when the release has the Apple signing secrets, otherwise signed ad hoc (macOS then asks for Open Anyway at the first start). |
 | Linux | `.AppImage` or `.deb` | Built on the release Linux runner; the core passes its tests on Linux, the app is not tested there. |
 
@@ -422,7 +422,8 @@ hrm run mirbad-codex
 ## FAQ
 
 **Where are my logins and keys?** Logins stay where each tool saved them, in that account's folder.
-Harness Manager never refreshes a subscription login or sends it anywhere. Antigravity is the one exception to
+Harness Manager never refreshes a subscription login. It sends one nowhere, except that with live Claude limits on, a
+Claude account's access token goes to Anthropic to read that account's limits. Antigravity is the one exception to
 "never copies": it has a single login for the whole computer, so on Windows a copy per account is kept in the
 credential store and put in place when that account starts; on macOS and Linux Antigravity runs as its one
 account.
@@ -431,7 +432,8 @@ API keys, router provider keys, the env and header values of your MCP servers, a
 ring key and hub token are in the system credential store: Windows Credential Manager, the Keychain on macOS,
 the Secret Service on Linux (GNOME Keyring, KWallet). They are not in command-line arguments, logs or backups.
 The account list keeps each MCP value's name with `null` in place of the value. One exception: a value the
-store refuses (too large for it, for example) stays in the account list, and the log says so.
+store refuses (too large for it, for example) stays in the account list, and the log says so. Each tool you tick
+for an MCP server also gets its real values in that tool's own config file, since the tool reads them there.
 
 What happens on a macOS or Linux computer where that store cannot be reached, for example a Linux server
 without a desktop session? There the same secrets go into one file, `secrets.json` in the data folder, which
@@ -541,16 +543,18 @@ data, set `HRM_HOME` and `HRM_PROFILES_HOME` to empty folders and `HRM_CRED_PREF
 **CI and releases.** `.github/workflows/ci.yml` runs on every pull request and every push to `develop` that
 changes more than documentation. On Windows it builds once, then runs the Rust tests and the UI tests (with the
 three across-computers switches) at the same time; on macOS and Linux it runs the tests of `hrm-core` and the
-hub. The jobs run on the project's self-hosted runners, named by the `RUNNER_*` repository variables; a missing
-variable fails the job. Pull requests from forks run on GitHub's own runners, and wait for the owner's approval.
+hub (and on Linux the push relay's too). The jobs run on the project's self-hosted runners, named by the
+`RUNNER_*` repository variables; a missing variable fails the job. Pull requests from forks and from Dependabot
+run on GitHub's own runners, and those from forks wait for the owner's approval.
 Before a release, the commit that sets the version gives it an entry in
 [CHANGELOG.md](CHANGELOG.md) (the file says how): the app shows those entries after the update, and a test
-fails when the version has none. To release, tag a commit on `develop` (`git tag v1.0.1; git push origin v1.0.1`):
+fails when the version has none. To release, tag the commit on `develop` whose `Cargo.toml` and `tauri.conf.json` have that version
+(`git tag v1.0.1; git push origin v1.0.1`); a tag that differs builds nothing.
 `.github/workflows/release.yml` runs `ci.yml` first and builds nothing unless it passes. It then builds
 Windows (x64, and ARM64 as an experimental build), macOS and Linux into a draft release, signs the update
 files, pushes the hub's image to `ghcr.io`, publishes the release with the `latest.json` that installed copies
 check, and keeps only the newest two releases (their tags stay). A failed or cancelled build discards the
-draft. Only maintainers can push release tags.
+draft: run the release again with Re-run all jobs, since Re-run failed jobs would build for the deleted draft. Only maintainers can push release tags.
 
 The phone app lives in a private repository and shares the desktop's version. Each release also carries its signed
 Android APKs (`harness-manager-android-<version>-<abi>.apk`) and `android.json`, which the phone app reads to update

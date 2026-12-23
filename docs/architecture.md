@@ -42,7 +42,7 @@ own launch environment.
 
 ## The crates
 
-The workspace (`Cargo.toml`) has six members.
+The workspace (`Cargo.toml`) has eight members.
 
 | Crate | Package | What it owns |
 |---|---|---|
@@ -50,6 +50,8 @@ The workspace (`Cargo.toml`) has six members.
 | `crates/cli` | `hrm` | The command line over hrm-core (`main.rs` holds the clap definitions; `router_cmd.rs` the `router` subcommands) |
 | `crates/router` | `hrm-router` | The local router; it runs inside `hrm` as `hrm router serve` |
 | `crates/hub` | `hrm-hub` | The hub service a computer can sync through (`lib.rs`, `main.rs`); `deploy/hub/` runs it in Docker behind Caddy |
+| `crates/companion-proto` | `companion-proto` | What the phone app and the computer share: pairing, the `/c1` API types, the hub mailbox and its sealed messages, relay signing; the phone app pins it by git revision |
+| `crates/push-relay` | `hrm-push-relay` | The push relay that wakes phones through FCM and APNs; `deploy/push-relay/` runs it in Docker |
 | `crates/fakeharness` | `fakeharness` | The test stand-in, copied under each tool's name; it performs a tool's login and records how it was launched |
 | `app/src-tauri` | `hrm-app` | The Tauri 2 desktop app: window, tray, limits popup, updater, background loops |
 
@@ -220,8 +222,8 @@ an answer for a request that is no longer open is dropped by its id. Closing the
 its own.
 
 `hrm run` deletes its rows when the tool exits, and the rows of an `hrm run` that is gone are deleted the next time
-the states are read. Codex's events have the same names and the mapping reads them, but Codex is not started with
-hooks yet, so its requests are not held.
+the states are read. Codex's events have the same names and the mapping reads them: Codex is started with
+`hrm hook` on `PermissionRequest` too (`crates/core/src/mail/codex.rs`), so its requests are held the same way.
 
 The app reads the table every second and emits `needs` when it changes: Today leads with the sessions that wait,
 one card each, their rows (and a folded group's head) get an amber mark, the rail counts them, a toast says when
@@ -526,7 +528,8 @@ one running (`selfupdate::since`), and the window shows them once.
 The Windows job builds once and runs the Rust tests and the UI suite in parallel; the macOS job checks the
 workspace builds and runs the tests of `hrm-core` and `hrm-hub`; the Linux job runs the same tests. Each job runs
 on a self-hosted runner named by a `RUNNER_*` repository variable and fails when the variable is missing; a pull
-request from a fork runs on GitHub-hosted runners instead. A pull request can change that line of its own copy of the
+request from a fork or from Dependabot runs on GitHub-hosted runners instead, since the self-hosted ones are not
+wiped between jobs and also build releases. The Linux job also runs the push relay's tests. A pull request can change that line of its own copy of the
 workflow, so what keeps outside code off the project's machines is set on GitHub: every run of an outside contributor
 waits for approval (read a change to `.github/` before approving it), and the runner groups should admit only this
 repository's own workflows. `RUNNER_MAC` can name another Mac for these jobs than the one that signs releases.
@@ -534,12 +537,17 @@ repository's own workflows. `RUNNER_MAC` can name another Mac for these jobs tha
 `.github/workflows/release.yml` starts on a `vX.Y.Z` tag. It calls `ci.yml` first; only when that passes does it
 create a draft release and build Windows x64, Windows ARM64 (cross-compiled, allowed to fail), macOS (`.app`,
 then a `.dmg` made with `hdiutil`) and Linux (AppImage and deb) one after the other, because each build rewrites
-the release's `latest.json`. The version is taken from the tag and the updater files are signed. `CHANGELOG.md`
+the release's `latest.json`. The draft job first checks that the tag is the version in `Cargo.toml` and
+`tauri.conf.json`, and the updater files are signed. The Windows x64 build also runs
+`scripts/installer-hooks-test.ps1` against the `hrm.exe` it bundles. When the release runner lacks the MSVC ARM64
+build tools, the ARM64 build fails with that message and `publish` warns that the release has no ARM64 installer.
+Every job's token can only read, except in the jobs that write the release (`draft`, `build`, `android`,
+`publish`, `discard`, `images`), and checkouts keep no token in `.git/config`. `CHANGELOG.md`
 must hold that version's entry before the tag: `the_changelog_has_the_version_being_built` fails in `ci.yml`
 otherwise, and nothing is built. The builds start from a clean checkout. The Docker images of the hub and the
 push relay go to `ghcr.io` from the `homek8-general` runner under the version only. The release is then
 published with its `latest.json`, and all but the newest 2 releases are deleted (their tags stay). When a build
-fails or is cancelled, the draft is deleted. After the release is out, the `images` job puts the digest of each
+fails or is cancelled, the draft is deleted, so a failed release is run again with Re-run all jobs. After the release is out, the `images` job puts the digest of each
 image on it (`image-hub.digest`, `image-relay.digest`) and moves `latest` to them; the edge server runs only the
 image a release names (`deploy/edge/hrm-deploy.sh`).
 
@@ -560,7 +568,6 @@ image a release names (`deploy/edge/hrm-deploy.sh`).
 - macOS and Linux builds are made by every release, but only the core and the hub are tested there. Launch at
   sign-in and the Antigravity account swap are Windows only, and on Linux the terminal launcher tries only
   `x-terminal-emulator`.
-- OpenCode, Pi and Oh My Pi show no limits; Antigravity shows no usage. GitHub Copilot shows no limits, usage or
-  sessions yet: its accounts, MCP servers, skills and prompt file are managed.
+- OpenCode, Pi and Oh My Pi show no limits; Antigravity shows no usage.
 - Logins do not travel between computers: each computer signs in on its own. Whether a copied login survives
   the other computer renewing it is still to be measured per tool (issue #3); key sync covers API keys only.
