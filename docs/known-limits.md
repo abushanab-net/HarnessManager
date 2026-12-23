@@ -163,7 +163,7 @@ computer without key sync cannot open it, so it is offered nothing from that com
 
 **Verdict.** By design.
 
-**Workaround today.** Turn key sync on there too (Computers › Sync API keys, with the recovery key), or turn it off on
+**Workaround today.** Turn key sync on there too (Computers › Sync API keys, with the vault key from the other computer), or turn it off on
 the computer that shares.
 
 ### KL-32. An encrypted sync folder still shows file names, and cannot be made readable again

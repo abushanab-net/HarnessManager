@@ -157,8 +157,10 @@ you are on. The **?** button replays the page's tour.
   last asked and answered while it is open, what it reported, and the day's messages; `hrm family <session>` prints the same.
   **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
   Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
-  each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). A session of
-  another tool takes no message yet, and one sent to it is refused at once. `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours; `hrm reply` and `hrm stop` typed there reach that session alone. Sessions Harness Manager starts also get its
+  each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). GitHub Copilot,
+  OpenCode, Pi and Oh My Pi sessions take one too, and DeepSeek Harness while its web server runs from Harness
+  Manager. A session of Antigravity or of the main OpenCode account takes none, and one sent to it is refused at once
+  (known limit KL-26). `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours; `hrm reply` and `hrm stop` typed there reach that session alone. Sessions Harness Manager starts also get its
   `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
   unless `hrm settings messages_any_session true`, and at most 30 messages an hour from one session), `inbox` and
   `report`. A message always reads as coming
@@ -447,13 +449,18 @@ and deletes a probe credential and tells you which of the two a computer uses.
 `~/Library/Application Support/HarnessManager` on macOS and `~/.local/share/HarnessManager` on Linux. It holds
 `profiles.json` (the account list), `settings.json` (this computer's settings), `hm.db` (usage, sessions, the
 ledger, the journal), `backups/`, `logs/`, and with sync on `device.crt`, `journal-cache/` and `transcripts/`.
-In Settings you can point the account list at a OneDrive folder to share accounts between computers. Logins never
-leave the computer, and API keys only with Sync API keys on, sealed.
+In Settings you can point the account list at a OneDrive folder to share accounts between computers. Logins are
+not synced, and API keys only with Sync API keys on, sealed. With live Claude limits on, a Claude account's access
+token goes to Anthropic to read its limits.
 
 **What goes over the network?** Update checks for Harness Manager (GitHub releases, every hour) and for the tools
 on the Apps page, the model price list (models.dev, once a day), and the skill repositories you browse in
-Discover. Live Claude limits are off unless you turn them on. The router only sends what an API-key account
-asks it to send. The shared folder, the direct connection and the hub carry data only when you turn them on.
+Discover. Live Claude limits are off unless you turn them on. A DeepSeek API-key account's balance is read from
+DeepSeek with that account's key. An API-key account or router provider with its own address has that endpoint's
+model list read when a session starts (for the model's context window) and when you test the provider. With phone
+alerts on, the computer asks the push relay to wake the phone: the relay gets the phone's handle and the kind of
+alert, nothing of what happened. The router only sends what an API-key account asks it to send. The shared folder,
+the direct connection and the hub carry data only when you turn them on.
 
 **Does it change my existing setup?** It adds its own entries and records them in a ledger. It never removes
 your own MCP servers, skills or settings.
