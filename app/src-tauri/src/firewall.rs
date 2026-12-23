@@ -115,6 +115,8 @@ try {{
         let script = if elevated {
             format!("try {{ $p = Start-Process -FilePath powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}'; exit $p.ExitCode }} catch {{ exit 1223 }}", encoded(script))
         } else { script.to_string() };
+        // Windows PowerShell writes to a pipe in the computer's old code page, which has no letter for many a network's name
+        let script = format!("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n{script}");
         let out = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(&script)]).creation_flags(0x0800_0000).output()?;
         match out.status.code() {
             Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
@@ -151,6 +153,12 @@ mod tests {
         assert_eq!(verdict(&q(json!([{"action": "Allow", "profile": 2}, {"action": "Block", "profile": 3}])), Some("Ethernet 2"))["reason"], "block_rule");
         // no rule at all on a Public network: blocked, and the button is not offered (it never allows Public)
         assert_eq!(verdict(&q(json!([])), Some("Pangolin")), json!({"blocked": true, "profile": "Public", "reason": "no_rule", "fixable": false}));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_networks_name_arrives_in_any_script() {
+        assert_eq!(super::win::run("'B\u{fc}ro \u{634}\u{628}\u{643}\u{629}'", false).unwrap().trim(), "B\u{fc}ro \u{634}\u{628}\u{643}\u{629}");
     }
 
     #[test]

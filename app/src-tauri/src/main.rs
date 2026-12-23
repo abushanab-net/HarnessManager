@@ -385,8 +385,11 @@ async fn call(app: tauri::AppHandle, state: tauri::State<'_, Arc<AppState>>, op:
         let flags = ops::flags(&op);
         // a change in progress: an automatic update waits for it
         let _working = (flags & ops::NO_CHANGE == 0).then(Working::start);
-        if flags & ops::NO_CHANGE == 0 { st.epoch.fetch_add(1, Ordering::SeqCst); st.pages.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+        let drop_pages = || if flags & ops::NO_CHANGE == 0 { st.epoch.fetch_add(1, Ordering::SeqCst); st.pages.lock().unwrap_or_else(|e| e.into_inner()).clear(); };
+        drop_pages();
         let r = if flags & ops::PAGE != 0 { cached(&st, &op, &args) } else { dispatch(&st, &op, &args) };
+        // and what was computed while it ran, from before the change
+        drop_pages();
         r.map_err(|e| format!("{e:#}"))
     })
         .await
@@ -436,25 +439,29 @@ fn limits_popup(app: &tauri::AppHandle, at: tauri::PhysicalPosition<f64>, icon: 
             w
         }
     };
-    // by the icon: above a tray at the foot of the screen (Windows), under one at the top (macOS), and within the screen
-    let m = app.monitor_from_point(at.x, at.y).ok().flatten();
-    let scale = m.as_ref().map_or(1.0, |m| m.scale_factor());
-    // sized at every open, by the accounts shown now: an account to a line (app.css .tray-rings-grid: 42 px and a
-    // gap of 4), under the title and the two lines of "Use next", all of it scaled as Text size zooms the page
-    let (n, z) = { let ctx = app.state::<Arc<AppState>>().ctx(); let hidden = &ctx.settings.hidden_tools;
-        let tools: Vec<String> = service::harnesses().into_iter().filter(|h| h.installed && !hidden.contains(&h.id)).map(|h| h.id).collect();
-        (ctx.registry().map(|r| r.profiles.iter().filter(|p| tools.contains(&p.harness)).count()).unwrap_or(0), match ctx.settings.text_size.as_str() { "compact" => 0.92, "large" => 1.12, _ => 1.0 }) };
-    let (lw, lh) = (372.0 * z, (90.0 + n.max(1) as f64 * 46.0) * z);
-    let _ = w.set_size(tauri::LogicalSize::new(lw, lh));
-    let (sw, sh) = (lw * scale, lh * scale);
-    let (mx, my, mw, mh) = m.map(|m| (m.position().x as f64, m.position().y as f64, m.size().width as f64, m.size().height as f64)).unwrap_or((0.0, 0.0, at.x + sw, at.y + sh));
-    let top = match icon.position { tauri::Position::Physical(p) => p.y as f64, tauri::Position::Logical(p) => p.y * scale };
-    let bottom = top + match icon.size { tauri::Size::Physical(s) => s.height as f64, tauri::Size::Logical(s) => s.height * scale };
-    let x = (at.x - sw / 2.0).clamp(mx, (mx + mw - sw).max(mx));
-    let y = (if at.y > my + mh / 2.0 { top - sh - 6.0 } else { bottom + 6.0 }).clamp(my, (my + mh - sh).max(my));
-    let _ = w.set_position(PhysicalPosition::new(x, y));
-    let _ = w.show();
-    let _ = w.set_focus();
+    // off the window's thread: the account list may be in a slow folder, and reading it asks the credential store
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // by the icon: above a tray at the foot of the screen (Windows), under one at the top (macOS), and within the screen
+        let m = app.monitor_from_point(at.x, at.y).ok().flatten();
+        let scale = m.as_ref().map_or(1.0, |m| m.scale_factor());
+        // sized at every open, by the accounts shown now: an account to a line (app.css .tray-rings-grid: 42 px and a
+        // gap of 4), under the title and the two lines of "Use next", all of it scaled as Text size zooms the page
+        let (n, z) = { let ctx = app.state::<Arc<AppState>>().ctx(); let hidden = &ctx.settings.hidden_tools;
+            let tools: Vec<String> = service::harnesses().into_iter().filter(|h| h.installed && !hidden.contains(&h.id)).map(|h| h.id).collect();
+            (ctx.registry().map(|r| r.profiles.iter().filter(|p| tools.contains(&p.harness)).count()).unwrap_or(0), match ctx.settings.text_size.as_str() { "compact" => 0.92, "large" => 1.12, _ => 1.0 }) };
+        let (lw, lh) = (372.0 * z, (90.0 + n.max(1) as f64 * 46.0) * z);
+        let _ = w.set_size(tauri::LogicalSize::new(lw, lh));
+        let (sw, sh) = (lw * scale, lh * scale);
+        let (mx, my, mw, mh) = m.map(|m| (m.position().x as f64, m.position().y as f64, m.size().width as f64, m.size().height as f64)).unwrap_or((0.0, 0.0, at.x + sw, at.y + sh));
+        let top = match icon.position { tauri::Position::Physical(p) => p.y as f64, tauri::Position::Logical(p) => p.y * scale };
+        let bottom = top + match icon.size { tauri::Size::Physical(s) => s.height as f64, tauri::Size::Logical(s) => s.height * scale };
+        let x = (at.x - sw / 2.0).clamp(mx, (mx + mw - sw).max(mx));
+        let y = (if at.y > my + mh / 2.0 { top - sh - 6.0 } else { bottom + 6.0 }).clamp(my, (my + mh - sh).max(my));
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+        let _ = w.show();
+        let _ = w.set_focus();
+    });
 }
 
 /// The sessions' states as last read (hooks.rs), for the tray's entries.
@@ -556,7 +563,8 @@ fn main() {
     #[cfg(not(windows))]
     hrm_core::util::adopt_shell_path();
     let ctx = Arc::new(Ctx::open().unwrap_or_else(|e| fatal(&format!("Harness Manager could not start:\n\n{e:#}"))));
-    let first = { let _l = ctx.lock_registry(); hrm_core::import::first_run(&ctx).ok().flatten().map(|r| serde_json::to_value(r).unwrap()) };
+    // a list busy for so long is there already
+    let first = ctx.lock_registry_to_change().ok().and_then(|_l| hrm_core::import::first_run(&ctx).ok().flatten()).map(|r| serde_json::to_value(r).unwrap());
     // before the update check writes its record: the version that ran before this one is still in the last one
     if let Err(e) = hrm_core::selfupdate::remember_version(&ctx, env!("CARGO_PKG_VERSION")) { hrm_core::log::warn(&format!("what's new: {e:#}")); }
     let state = Arc::new(AppState { ctx: Mutex::new(ctx), pages: Mutex::new(HashMap::new()), epoch: AtomicU64::new(0), first_run: Mutex::new(first), settings_mtime: Mutex::new(None), peers: std::sync::OnceLock::new(), self_auto: Mutex::new(Value::Null), hub_host: Mutex::new(None), hub_guest: Mutex::new(None) });
@@ -573,7 +581,8 @@ fn main() {
         // closing hides the window; the app keeps refreshing in the tray until Quit
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-                if w.app_handle().state::<Arc<AppState>>().ctx().settings.close_to_tray {
+                // the limits popup closes itself only, never the app
+                if w.label() != "main" || w.app_handle().state::<Arc<AppState>>().ctx().settings.close_to_tray {
                     api.prevent_close();
                     let _ = w.hide();
                 } else {
