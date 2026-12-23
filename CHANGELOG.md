@@ -16,6 +16,8 @@ How it is kept:
 
 ## Unreleased
 
+## 1.30.0 - 2026-12-23
+
 ### Changes
 
 - Open a folder in VS Code with the accounts you choose: one Claude account and one Codex account for the two extensions, while other windows keep theirs. Choose VS Code under Open in on Today, press Open in VS Code on a project, or run hrm code. The choice is remembered for the folder. Subscription accounts only for now.
