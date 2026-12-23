@@ -1644,6 +1644,13 @@ fn owned_terminal_replies_and_interrupts_from_another_process() {
     }
 }
 
+/// These computers on one new sync folder, which is encrypted from the start: the others get the first one's recovery key.
+fn share_folder(all: &[&Env], folder: &Path) {
+    for e in all { e.ok(&["computers", "set", "--mode", "folder", "--folder", folder.to_str().unwrap()]); }
+    let key = all[0].ok(&["ring", "show"]);
+    for e in &all[1..] { e.ok(&["ring", "enter", key.trim()]); }
+}
+
 /// Every file under `dir`, read as text.
 fn all_text(dir: &Path) -> String {
     let mut out = String::new();
@@ -1662,8 +1669,8 @@ fn with_key_sync_an_api_key_saved_on_one_computer_starts_the_tool_on_another() {
     std::fs::create_dir_all(&folder).unwrap();
     for e in [&a, &b, &c] {
         e.ok(&["settings", "registry_path", list.to_str().unwrap()]);
-        e.ok(&["computers", "set", "--mode", "folder", "--folder", folder.to_str().unwrap()]);
     }
+    share_folder(&[&a, &b, &c], &folder);
     let out = a.ok(&["computers", "keys", "on"]);
     let key = out.lines().map(str::trim).find(|l| l.len() == 39 && l.split(' ').count() == 8).unwrap_or_else(|| panic!("no vault key in {out}")).to_string();
     b.ok(&["computers", "keys", "enter", &key]);
@@ -1711,7 +1718,7 @@ fn shared_accounts_are_offered_to_another_computer_and_only_the_picked_ones_come
     let (mut a, b) = (Env::new(), Env::new());
     let folder = a.home.join("cloud").join("sync");
     std::fs::create_dir_all(&folder).unwrap();
-    for e in [&a, &b] { e.ok(&["computers", "set", "--mode", "folder", "--folder", folder.to_str().unwrap()]); }
+    share_folder(&[&a, &b], &folder);
     let out = a.ok(&["computers", "keys", "on"]);
     let key = out.lines().map(str::trim).find(|l| l.len() == 39 && l.split(' ').count() == 8).unwrap_or_else(|| panic!("no vault key in {out}")).to_string();
     b.ok(&["computers", "keys", "enter", &key]);
@@ -1761,7 +1768,7 @@ fn shared_mcp_servers_prompts_and_skills_are_offered_and_brought_and_the_folder_
     let (a, b) = (Env::new(), Env::new());
     let folder = a.home.join("cloud").join("sync");
     std::fs::create_dir_all(&folder).unwrap();
-    for e in [&a, &b] { e.ok(&["computers", "set", "--mode", "folder", "--folder", folder.to_str().unwrap()]); }
+    share_folder(&[&a, &b], &folder);
     // A's library: a server with a secret, one it keeps to itself, a skill from a local folder, a prompt
     a.ok(&["mcp", "add", "gh", "--command", "gh-mcp", "--env", "TOKEN=ghp_one"]);
     a.ok(&["mcp", "add", "private", "--command", "private-mcp"]);
@@ -1780,10 +1787,12 @@ hello from A").unwrap();
     for (k, n) in [("mcp", "gh"), ("skill", "demo"), ("prompt", pid.as_str())] { a.ok(&["computers", "accounts", "share-item", k, n, "on"]); }
     a.ok(&["computers", "now"]);
     b.ok(&["computers", "now"]);
-    // without key sync the offer is readable and signed, and holds no secret value
+    // sealed in the folder, and without key sync the offer holds no secret value, nor what is not shared
     let text = all_text(&folder);
-    assert!(text.contains("gh-mcp") && !text.contains("ghp_one") && !text.contains("private-mcp"), "definitions of the shared items only");
+    assert!(!text.contains("gh-mcp") && !text.contains("House rules"), "sealed in the folder");
     let o = b.json(&["computers", "accounts", "offered"]);
+    let said = o.to_string();
+    assert!(said.contains("gh-mcp") && !said.contains("ghp_one") && !said.contains("private-mcp"), "definitions of the shared items only: {o}");
     assert_eq!((&o["mcp"][0]["name"], &o["mcp"][0]["secret_keys"], &o["mcp"][0]["values_via_vault"]), (&json!("gh"), &json!(["TOKEN"]), &json!(false)), "{o}");
     assert_eq!((&o["skills"][0]["name"], &o["skills"][0]["files"], &o["prompts"][0]["id"]), (&json!("demo"), &json!(true), &json!(pid)), "{o}");
     assert_eq!(o["mcp"].as_array().unwrap().len(), 1, "the server A keeps to itself is not offered");
