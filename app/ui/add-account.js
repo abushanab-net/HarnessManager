@@ -133,7 +133,7 @@ function toolStep() {
     const n = S.state.profiles.filter((p) => p.harness === t.id).length;
     return `<button type="button" class="aa-tool" data-act="add-tool" data-h="${t.id}" data-testid="add-tool-${t.id}">${toolIcon(t.id, 22)}<span class="grow"><b>${esc(t.label)}</b><small>${!t.installed ? 'Not installed yet' : n ? plural(n, 'account') : 'No account yet'}</small></span>${icon('right', true)}</button>`;
   };
-  return `${dlgHead('Add an account')}${steps(1, 'which tool?')}<div class="aa-tools">${shownTools(S.state).map(row).join('')}</div>
+  return `${dlgHead('Add an account')}${steps(1, 'which tool?')}${add.bad ? `<div class="notice-bar warn" role="alert"><span>${esc(add.bad)}</span></div>` : ''}<div class="aa-tools">${shownTools(S.state).map(row).join('')}</div>
     <div class="aa-note">Only want to save a key for later? <button type="button" class="btn sm quiet" data-act="provider-add" data-testid="add-connection">Add a connection</button></div>`;
 }
 
@@ -242,7 +242,9 @@ function openAdd(tool) {
     add.r = r;
     if (add.how === 'key') pickFirst();
     if (add.step === 2) chose();
-  }, (e) => { if (add === mine) { add.r = { providers: [], routes: [], keys: {}, routed_profiles: [] }; fail('Your saved connections could not be read: ' + String(e).replace(/^Error: /, '')); } });
+  }, (e) => { if (add === mine) { add.r = { providers: [], routes: [], keys: {}, routed_profiles: [] }; add.bad = 'Your saved connections could not be read: ' + String(e).replace(/^Error: /, '');
+    // the first step says it too, and stays: no tool is picked yet
+    if (add.step === 2) fail(add.bad); else draw(); } });
 }
 const pickFirst = () => { if (!add.pick && add.r) add.pick = (conns().find((c) => !cannot(c)) || { id: 'new' }).id; };
 

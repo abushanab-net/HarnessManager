@@ -61,7 +61,7 @@ function sections(st, b, ar, path) {
     ['updates', 'Updates',
       row('self', 'Harness Manager', info('self', 'New versions are looked for at launch and every hour; only signed updates are installed.<br><b>Default: checks at launch and every hour.</b>'), selfText(st),
         selfUpd && selfUpd.version ? '<button class="btn sm tonal" data-act="self-install" data-testid="self-install">Update and restart…</button>' : btn('Check for updates', 'self-check', 'data-testid="self-check"'))
-      + row('autoupd', 'Install updates automatically', info('autoupd', 'A new version of Harness Manager is downloaded in the background and installed once nothing would be cut short: no session started here is open, no <span class="mono">hrm</span> command is running, no phone action is being delivered, Harness Manager is not saving or syncing, and this window is not in front. Until then it waits, looks again every minute, and the row above says what it waits for. It never stops a session to install. The install closes Harness Manager and opens it again; the row above and a message say so at least a minute before.<br><b>Default: off.</b> Update and restart installs at any time.'), 'Download a new version and install it when nothing is running.', toggle('auto_update', s.auto_update === true, 'Install updates automatically', 'st-autoupd'))
+      + row('autoupd', 'Install updates automatically', info('autoupd', 'A new version of Harness Manager is downloaded in the background and installed once nothing would be cut short: no session started here is open, no <span class="mono">hrm</span> command is running, no phone action is being delivered, no sign-in or pairing is under way, Harness Manager is not saving or syncing, and this window is not in front. Until then it waits, looks again every minute, and the row above says what it waits for. It never stops a session to install. The install closes Harness Manager and opens it again; the row above and a message say so at least a minute before.<br><b>Default: off.</b> Update and restart installs at any time.'), 'Download a new version and install it when nothing is running.', toggle('auto_update', s.auto_update === true, 'Install updates automatically', 'st-autoupd'))
       + row('upd', 'New versions of your tools', info('upd', 'Asks each vendor for the newest Claude Code, Codex, OpenCode and Antigravity CLI when Harness Manager starts and every hour; Library in the rail shows how many have one.<br><b>Default: off.</b> Library › Apps › Check for updates looks at any time.'), 'Ask vendors for new versions at launch and every hour.', toggle('check_updates_at_launch', s.check_updates_at_launch, 'Check at launch', 'st-updcheck'))],
     ['limits', 'Limits',
       row('refresh', 'Refresh', info('refresh', 'How often, in minutes, Harness Manager reads new usage from the tools\' logs and the cached limits, in the background.<br><b>Default: 5.</b> A smaller number updates sooner but reads the logs more often. The ↻ at the top reads them at once whatever this is.'), 'Read usage and cached limits in the background.', pick('refresh_minutes', String(s.refresh_minutes), [['1', '1 min'], ['5', '5 min'], ['15', '15 min']], 'st-refresh'))
@@ -202,7 +202,8 @@ action('archive-dir-pick', async () => { const p = await pickFolder(); if (p) mu
 action('archive-dir-clear', () => mutate(() => call('settings_set', { key: 'archive_dir', value: '' }), 'Saved'));
 const restored = (r) => {
   const sk = r.restored.skills.length;
-  toast(`Restored${sk ? `, with ${sk} skill ${sk === 1 ? 'folder' : 'folders'} put back` : ''}. The state before is kept as a backup named Before restore.`);
+  const bad = r.sync && r.sync.error;
+  toast(`Restored${sk ? `, with ${sk} skill ${sk === 1 ? 'folder' : 'folders'} put back` : ''}. The state before is kept as a backup named Before restore.${bad ? ' Writing into the tools failed: ' + bad : ''}`, !!bad);
   changed();
 };
 action('backup-now', () => mutate(() => call('backup_create', { label: 'Manual' }), 'Backed up'));
@@ -300,8 +301,9 @@ action('set-now', async (el) => {
   // a box's state, a choice's value, or a dropdown's choice (numbers as numbers)
   const raw = el.tagName === 'SELECT' ? el.value : el.dataset.v;
   const value = raw === undefined ? el.checked : /^\d+$/.test(raw) ? +raw : raw;
-  if (el.dataset.key === 'archive_keep_days' && !(await keepLess(value))) return;
-  if (await mutate(() => call('settings_set', { key: el.dataset.key, value }), 'Saved') === undefined && el.type === 'checkbox') asSaved(el);
+  const back = () => { if (el.type === 'checkbox' || el.tagName === 'SELECT') asSaved(el); };
+  if (el.dataset.key === 'archive_keep_days' && !(await keepLess(value))) return back();
+  if (await mutate(() => call('settings_set', { key: el.dataset.key, value }), 'Saved') === undefined) back();
 });
 action('live-now', async (el) => { if (!(await mutate(() => call('live_quota_set', { on: el.checked }), 'Saved'))) asSaved(el); });
 action('autostart', async (el) => {

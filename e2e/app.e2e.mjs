@@ -3456,6 +3456,28 @@ description: Bulk skill ${i}
     await nav('#apps');
     await click('[data-testid=app-show-opencode]');
     await waitFor(() => !(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).hidden_tools || []).includes('opencode'), 'shown again');
+    // a server saved from the form stays in a hidden tool, which the form does not list
+    const hidden = () => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).hidden_tools || [];
+    const inCodex = () => fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8').includes('[mcp_servers.fs]');
+    await nav('#mcp');
+    await click('[data-testid=t-mcp-fs-codex]');
+    await waitFor(inCodex, 'fs in config.toml');
+    await nav('#apps');
+    await click('[data-testid=app-show-codex]');
+    await waitFor(() => hidden().includes('codex'), 'Codex hidden');
+    await nav('#mcp');
+    await click('[data-testid=mcp-edit-fs]');
+    await $('[data-testid=mcp-form]');
+    assert.ok(!(await exec(`return !!document.querySelector('[data-testid=mc-to-codex]')`)), 'the form does not list Codex');
+    await click('[data-testid=mc-save]');
+    await waitFor(async () => !(await exec("return !!document.querySelector('#dialog-root .modal-card')")), 'saved');
+    assert.ok(inCodex(), 'fs is still in config.toml');
+    await nav('#apps');
+    await click('[data-testid=app-show-codex]');
+    await waitFor(() => !hidden().includes('codex'), 'Codex shown again');
+    await nav('#mcp');
+    await click('[data-testid=t-mcp-fs-codex]');
+    await waitFor(() => !inCodex(), 'fs off for Codex again');
   });
 
   if (!process.env.HRM_E2E_APP_DIR) await test('a new Harness Manager: found at launch, offered in Settings > Updates', async () => {

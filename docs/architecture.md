@@ -246,8 +246,8 @@ or file, or the whole input of a tool that has neither, and its description, App
 brings the console window `hrm run` recorded to the front; in Windows Terminal that is the window, not the tab.
 
 Under the conversation of such a session is a reply box: Enter sends one line with `terminal::reply`, and Stop is
-`terminal::stop` (Ctrl+C). `hrm reply` and `hrm stop` typed inside a session reach that session alone, and `hrm tell`
-speaks for it: which session that is comes from the process tree (`links::run_above`), then from `HRM_RUN`. `Run::terminal` says whether the run owns its terminal (`own_terminal` when it started);
+`terminal::stop` (Ctrl+C). `hrm reply` typed inside a session reaches no terminal, its own neither (a line can answer a permission request), `hrm stop` there reaches that session alone, and `hrm tell`
+speaks for it: which session that is comes from the process tree (`links::run_above`), then from `HRM_RUN`. A command whose parent has ended (`procs::orphaned`) has no tree to tell it by, so these three refuse it. `Run::terminal` says whether the run owns its terminal (`own_terminal` when it started);
 without it the box is off and says so. A line sent shows as pending until the transcript has it as a prompt.
 
 A Claude subscription account can also start with Claude Code's own `--remote-control` (`Profile::remote_control`), and with `--chrome` for Claude in Chrome (`Profile::chrome`), which a start that names `--chrome` or `--no-chrome` itself overrides.
@@ -476,7 +476,7 @@ at launch and every hour. With `auto_update` on, that thread (`watch_self_update
 finds and, every minute, asks `selfupdate::blockers` whether an install would cut anything short: an `hrm run`
 that is alive (`run_state`), another `hrm` process from the file beside the app (the router aside), a phone
 action still `pending`, a round or a change in progress (the `WORKING` count in `main.rs`), the window in
-front. It installs at the second look in a row that finds none, so the first one is shown in the window a minute
+front, a sign-in whose tool still waits for its code or a computer or phone pairing under way (`selfupdate::open`). It installs at the second look in a row that finds none, so the first one is shown in the window a minute
 before; the state travels on the `self-update` event and `self_latest`. On Windows the installer can move a
 running `hrm.exe` aside (`installer-hooks.nsh`), but an open session's hooks start `hrm.exe` by its path at
 every step, and its `hrm run` would go on as the old version beside the new app, so an automatic install waits
