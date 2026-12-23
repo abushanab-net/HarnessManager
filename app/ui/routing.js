@@ -28,7 +28,7 @@ view('routing', async (sheet) => {
   // a route's providers as a chain: serving (only while the router runs), paused with when it is tried again, or standing by
   const chain = (x2) => x2.providers.map((id, k) => {
     const b = r.breakers[id] || {}, isDefault = x2.mode === 'aggregate' && (x2.default_provider || x2.providers[0]) === id;
-    const serving = !paused(id) && x2.mode !== 'aggregate' && r.running && (k === 0 || paused(x2.providers[k - 1]));
+    const serving = x2.mode !== 'aggregate' && r.running && x2.providers.find((p) => !paused(p)) === id;
     const state = paused(id) ? `paused${b.retry_at && b.retry_at > now ? ', retry ' + dur(b.retry_at - now) : ''}` : x2.mode === 'aggregate' ? (isDefault ? 'default' : 'hm-' + id + '--… models') : serving ? 'serving' : 'standby';
     return `${k ? '<span class="then">then</span>' : ''}<span class="pill candidate-pill ${paused(id) ? 'warn b-warn' : serving ? 'ok' : ''}"><b>${esc(pname(id))}</b>, <span>${esc(state)}</span></span>`;
   }).join('');
@@ -94,9 +94,9 @@ action('provider-add', async () => {
     try {
       if (document.getElementById('pv-test').checked) {
         save.textContent = 'Testing…';
-        if (!await attempt(() => call('provider_test', p))) return;
+        if (!await attempt(() => call('provider_test', p)) || !save.isConnected) return; // cancelled while it was tested
       }
-      if (await attempt(() => call('provider_add', p), 'Connection saved')) { closeDialog(); changed(); }
+      if (await attempt(() => call('provider_add', p), 'Connection saved')) { if (save.isConnected) closeDialog(); changed(); }
     } finally { if (save.isConnected) { save.disabled = false; save.textContent = okLabel(); } }
   };
 });

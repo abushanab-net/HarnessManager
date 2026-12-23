@@ -2,7 +2,7 @@
 // tools and one of the rest (Tool, Installed, Newest in amber when newer, Installed by, Action, Show), a second copy as
 // a sub-row, and the Harness Manager card. Installs and updates open in a terminal; the page watches the version after.
 
-import { S, call, view, go, toast, attempt, mutate, confirmDialog, openMenu, openDialog, closeDialog, dlgHead, action, render, setAppUpdates, patch, asSaved } from './core.js';
+import { S, call, view, go, toast, attempt, mutate, confirmDialog, openMenu, openDialog, closeDialog, dlgHead, action, render, setAppUpdates, patch, asSaved, saveInList } from './core.js';
 import { esc, hm, toolIcon, icon } from './lib.js';
 import { libHead, plural } from './parts.js';
 
@@ -102,10 +102,7 @@ action('app-remove-copy', async (el) => {
   runIn(await attempt(() => call('app_remove_copy', { id, path })), id, null, (a) => ((a.copies || []).some((c) => c.path === path) ? '' : `The ${kind} copy of ${a.label} is removed`));
 });
 action('app-show', async (el) => {
-  const st = S.state || (await call('state'));
-  const hidden = new Set(st.settings.hidden_tools || []);
-  if (el.checked) hidden.delete(el.dataset.id); else hidden.add(el.dataset.id);
-  if (!(await mutate(() => call('settings_set', { key: 'hidden_tools', value: [...hidden] })))) asSaved(el);
+  if (await saveInList('hidden_tools', el.dataset.id, !el.checked) === undefined) asSaved(el);
 });
 action('app-site', (el) => attempt(() => call('open_url', { url: el.dataset.url })));
 action('app-menu', (el) => {

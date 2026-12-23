@@ -112,7 +112,7 @@ export const TOURS = {
   ],
 };
 
-let tour = null; // { view, steps, i }
+let tour = null; // { view, steps, i, at }: `at` is the step whose note is shown
 
 function visibleSteps(view) {
   return (TOURS[view] || []).filter(([sel]) => !sel || document.querySelector(sel));
@@ -123,10 +123,12 @@ function end() {
   document.querySelectorAll('.tour-spot, .tour-pop').forEach((e) => e.remove());
 }
 
+/** The reader closed it: the focus goes back to the ? that started it. */
+function close() { end(); document.querySelector('[data-testid=tour-start]')?.focus(); }
+
 function show() {
-  document.querySelectorAll('.tour-spot, .tour-pop').forEach((e) => e.remove());
-  const [sel, title, text] = tour.steps[tour.i];
-  const target = sel && document.querySelector(sel);
+  document.querySelectorAll('.tour-pop').forEach((e) => e.remove());
+  const [, title, text] = tour.at = tour.steps[tour.i];
   const last = tour.i === tour.steps.length - 1;
   const pop = document.createElement('div');
   pop.className = 'tour-pop';
@@ -138,6 +140,13 @@ function show() {
     ${tour.i ? '<button class="btn sm" data-act="tour-back">Back</button>' : ''}
     <button class="btn primary sm" data-act="tour-next" data-testid="tour-next">${last ? 'Done' : 'Next'}</button></span></div>`;
   document.body.appendChild(pop);
+  place();
+  pop.querySelector('[data-act=tour-next]').focus();
+}
+/** The mark around the step's part, and its note beside it, where the part is now. */
+function place() {
+  document.querySelectorAll('.tour-spot').forEach((e) => e.remove());
+  const pop = document.querySelector('.tour-pop'), [sel] = tour.at, target = sel && document.querySelector(sel);
   const [W, H] = windowSize(), pw = pop.offsetWidth, ph = pop.offsetHeight;
   if (target) {
     target.scrollIntoView({ block: 'nearest' });
@@ -159,7 +168,6 @@ function show() {
     pop.style.top = Math.max(8, (H - ph) / 2) + 'px';
     pop.style.left = Math.max(8, (W - pw) / 2) + 'px';
   }
-  pop.querySelector('[data-act=tour-next]').focus();
 }
 
 /** Start the tour of a page (from the ? button). */
@@ -174,18 +182,24 @@ function startTour(view) {
 document.addEventListener('rendered', (e) => {
   const { view } = e.detail;
   if (tour && tour.view !== view) end(); // left the page: its tour ends
-  if (tour) { tour.steps = visibleSteps(view); tour.i = Math.min(tour.i, tour.steps.length - 1); if (tour.i < 0) end(); else show(); return; }
+  if (!tour) return;
+  const n = tour.steps.length;
+  tour.steps = visibleSteps(view); tour.i = Math.min(tour.i, tour.steps.length - 1);
+  // the same step: its note stays, with the focus in it
+  if (tour.i < 0) end(); else if (tour.steps[tour.i] === tour.at && tour.steps.length === n) place(); else show();
 });
 
-action('tour-next', () => { if (!tour) return; if (tour.i < tour.steps.length - 1) { tour.i++; show(); } else end(); });
+action('tour-next', () => { if (!tour) return; if (tour.i < tour.steps.length - 1) { tour.i++; show(); } else close(); });
 action('tour-back', () => { if (tour && tour.i > 0) { tour.i--; show(); } });
-action('tour-skip', () => end());
+action('tour-skip', close);
 action('tour-start', () => { end(); if (!startTour(S.route.page)) end(); });
 
 document.addEventListener('keydown', (e) => {
   if (!tour) return;
+  const typing = e.target.matches && e.target.matches('input, textarea, select, [contenteditable]');
   if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); document.querySelector('[data-act=tour-skip]')?.click(); }
+  else if (typing) return; // the arrows are the field's
   else if (e.key === 'ArrowRight') { e.preventDefault(); document.querySelector('[data-act=tour-next]')?.click(); }
   else if (e.key === 'ArrowLeft' && tour.i > 0) { e.preventDefault(); tour.i--; show(); }
 }, true);
-window.addEventListener('resize', () => { if (tour) show(); });
+window.addEventListener('resize', () => { if (tour) place(); });

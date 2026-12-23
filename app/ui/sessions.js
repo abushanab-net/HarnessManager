@@ -12,7 +12,7 @@ import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets, res
 import { nameEl, area, refreshProjects, tellApart, projectsPage, bestFor } from './projects.js';
 import { pinBtn as pinOf, shelfHtml } from './shelf.js';
 import './restore.js';
-import { pageHead, detailHead, seg, plural, askBody } from './parts.js';
+import { pageHead, detailHead, seg, plural, askBody, askOwn } from './parts.js';
 import { paneOf, paneOpen, rowAttrs, drawWithPane } from './pane.js';
 import { accountViews, resetChip } from './limits.js';
 
@@ -446,13 +446,15 @@ function paneParts(s, pcs) {
 /** Read what the pane shows of the selected session (not a session of another computer: its transcript stays where
  * it is until it is opened), then draw the pane alone. `again`: its log file changed. */
 async function readPane(key, again = false) {
-  if (pn.key === key && (pn.busy || (!again && (pn.t || pn.gone)))) return;
+  if (pn.key === key && pn.busy) { pn.again = pn.again || again; return; } // changed while it is read: read once more after
+  if (pn.key === key && !again && (pn.t || pn.gone)) return;
   if (pn.key !== key) Object.assign(pn, { key, t: null, ss: null, gone: false, at: null });
-  pn.busy = true;
+  Object.assign(pn, { busy: true, again: false, since: Date.now() });
   const i = key.indexOf('/'), who = { profile: key.slice(0, i), id: key.slice(i + 1) };
   const [t, ss] = await Promise.all([call('transcript', { ...who, brief: TURNS }).catch(() => null), call('session_stats', who).catch(() => null)]);
   if (pn.key !== key) return; // another session was selected while this one was read
   Object.assign(pn, { busy: false, t: t || pn.t, ss: ss || pn.ss, gone: !t && !pn.t });
+  if (pn.again) readPane(key, true);
   if (S.route.view !== 'sessions' || !last || last.sel !== key) return;
   // a session the list does not hold has nothing but its transcript: the page is drawn with it; else the pane alone
   if (!last.picked) return show();
@@ -468,7 +470,7 @@ function followPane(key, s, pcs) {
   readPane(key, moved);
   if (!s || !s.open || !s.source_path || paneWatch === key + '|' + s.source_path) return;
   paneWatch = key + '|' + s.source_path;
-  watchFile(s, () => { const on = S.route.view === 'sessions' && !!last && last.sel === key && !!document.getElementById('pane'); if (!on) paneWatch = ''; return on; }, () => readPane(key, true));
+  watchFile(s, () => { const on = S.route.view === 'sessions' && !!last && last.sel === key && !!document.getElementById('pane'); if (!on) paneWatch = ''; return on; }, () => readPane(key, true), pn.since);
 }
 // Open transcript on a running session: its page from the start, not following (Follow live opens it at its end)
 action('pane-transcript', (el) => { Object.assign(rv, { sessionKey: el.dataset.key, open: new Set(), more: new Set(), mode: 'all', follow: false, from: -1, whole: false }); location.hash = el.getAttribute('href'); });
@@ -499,6 +501,7 @@ view('session', async (sheet, params) => {
   // a redraw of the shown session (live update, unfolding a step) keeps it on screen until the new one is ready
   if (rv.sessionKey !== key || !sheet.querySelector('#chat')) sheet.innerHTML = `<div class="page-body">${pageHead('sessions', 'Opening the session…')}</div>`;
   if (params.device && rv.sessionKey !== key) toast('Fetching the transcript…');
+  const since = Date.now();
   const [t, ss, tl] = await Promise.all([call('transcript', { profile: params.profile, id: params.id, device: params.device, ...(rv.sessionKey !== key ? { brief: TURNS } : rv.whole ? {} : { brief: TURNS, from: Math.max(0, rv.from) }) }), call('session_stats', { profile: params.profile, id: params.id }).catch(() => null), S.cache.tags ? null : call('tag_list').catch(() => [])]);
   if (tl) S.cache.tags = tl;
   if (!S.state) await loadState();
@@ -514,7 +517,7 @@ view('session', async (sheet, params) => {
   S.cache.transcript = t;
   drawSession(sheet);
   // a session hrm run started is running, whatever the consoles say
-  watchLive({ ...t.meta, open: t.meta.open || !!run }, !!params.device);
+  watchLive({ ...t.meta, open: t.meta.open || !!run }, !!params.device, since);
 });
 
 // what the session page last read: unfolding a step, showing a long run in full or choosing All, Changes or Failed
@@ -685,7 +688,7 @@ action('ask-send', (el) => {
 action('ask-other', (el) => {
   const row = el.closest('section, .td-ask1')?.querySelector('.ask-ownrow');
   if (!row) return;
-  row.hidden = !row.hidden; el.setAttribute('aria-expanded', String(!row.hidden));
+  row.hidden = !row.hidden; askOwn[row.hidden ? 'delete' : 'add'](el.dataset.id); el.setAttribute('aria-expanded', String(!row.hidden));
   if (!row.hidden) row.querySelector('input').focus();
 });
 // a single choice is an option or one's own words: typing clears the option, picking one clears the words; the
@@ -709,13 +712,18 @@ function replyBar(r) {
       <div class="a-reply-acts"><button class="btn" data-act="reply-send" data-run="${esc(r.run)}" ${sendAttr} data-testid="reply-send">Send</button><button class="btn" data-act="reply-stop" data-run="${esc(r.run)}" ${stopAttr} data-testid="reply-stop">Stop</button>${termBtn(r, 'reply-terminal', 'btn')}</div></div>
     ${on ? '' : `<p class="a-reply-off small muted" data-testid="reply-off">Replies need Harness Manager’s own terminal; this session started without it.${S.state && S.state.settings.own_terminal ? ' It is on for the next start.' : ' <button class="btn sm" data-act="own-terminal-on" data-testid="own-terminal-on">Turn it on for the next start</button>'}</p>`}</div>`;
 }
+let sending = false; // a line on its way: a second Enter does not send it twice
 async function sendReply(run) {
+  if (sending) return;
   const box = document.getElementById('reply-text'), text = box ? box.value.trim() : '';
   if (!text) return;
   // Enter in the box bypasses the disabled Send: the same rule as the button
   if ((S.needs || []).some((x) => x.run === run && x.state === 'waiting')) return toast('Answer the request above or in the terminal first.', true);
-  if ((await attempt(() => call('reply', { run, text }))) !== true) return;
-  box.value = '';
+  const key = rv.sessionKey;
+  sending = true;
+  try { if ((await attempt(() => call('reply', { run, text }))) !== true) return; } finally { sending = false; }
+  if (box.value.trim() === text) box.value = ''; // what was typed meanwhile stays
+  if (rv.sessionKey !== key) return; // the reader opened another session
   clearNotice(); // an earlier refusal (several lines) is answered
   rv.pending.push({ key: rv.sessionKey, text, n: read ? said(read.t, text) : 0 });
   rv.follow = true;
@@ -738,12 +746,13 @@ action('open-run', async (el) => {
 // an open session redraws while its tool writes to it: the log file's size and time are checked every 2 s.
 // One watch at a time: the session on its page, or the one in the Sessions pane (`alive` says whether it is still shown)
 let liveTimer;
-function watchFile(m, alive, changed) {
+// `since`: when what is shown began to be read; the file written after that is read again at the first look
+function watchFile(m, alive, changed, since) {
   clearInterval(liveTimer);
   if (!m.open || !m.source_path) return;
   let seen = null;
   // the stamp of what was just read, at once: a change in the first 2 s is a change too (a reply's prompt)
-  call('file_stamp', { path: m.source_path }).then((s) => { if (seen === null) seen = JSON.stringify(s); }).catch(() => {});
+  call('file_stamp', { path: m.source_path }).then((s) => { if (seen === null) seen = s && s[1] >= since ? '' : JSON.stringify(s); }).catch(() => {});
   liveTimer = setInterval(async () => {
     if (!alive()) return clearInterval(liveTimer);
     if (document.visibilityState !== 'visible') return; // minimized: nothing is looked at
@@ -756,11 +765,11 @@ function watchFile(m, alive, changed) {
     changed();
   }, 2000);
 }
-export function watchLive(m, remote = false) {
+export function watchLive(m, remote, since) {
   const hash = location.hash;
   const alive = () => S.route.view === 'session' && location.hash === hash;
   paneWatch = '';
-  if (!remote) return watchFile(m, alive, () => render(true));
+  if (!remote) return watchFile(m, alive, () => render(true), since);
   clearInterval(liveTimer);
   if (!m.open_elsewhere) return;
   let reading = false;
@@ -822,8 +831,7 @@ action('session-menu', (el) => { const d = el.dataset, win = !S.state || !S.stat
 ]); });
 /** Rename a session in its tool's own record, so the tool's resume list shows the name too. Enter saves. */
 function renameSession(d) {
-  const tool = d.harness === 'codex' ? 'Codex' : 'Claude Code';
-  openDialog(`${dlgHead('Rename session')}<div class="form-field"><label for="rn-in">Name</label><input id="rn-in" maxlength="200" value="${esc(d.title)}" data-testid="rn-in"></div><span class="muted">${tool} shows this name too.</span>
+  openDialog(`${dlgHead('Rename session')}<div class="form-field"><label for="rn-in">Name</label><input id="rn-in" maxlength="200" value="${esc(d.title)}" data-testid="rn-in"></div><span class="muted">${esc(TOOL[d.harness] || d.harness)} shows this name too.</span>
     <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="rn-ok" data-testid="rn-ok">Rename</button></span></div>`, { size: 'sm', label: 'Rename session' });
   const input = document.getElementById('rn-in');
   const ok = async () => { if (await attempt(() => call('session_rename', { profile: d.profile, id: d.id, name: input.value }), 'Renamed')) { closeDialog(); changed(); } };
@@ -834,18 +842,24 @@ function renameSession(d) {
 /** Tell a session something (`to`: <tool>/<account>/<id>, with <computer>/ in front for another computer). It is
  * marked as coming through Harness Manager, so it can never approve a permission. Ctrl+Enter sends. */
 export function tellSession(to, title, harness) {
-  const how = harness === 'claude' ? 'Claude Code takes it at its next step, or wakes with it if it waits.' : 'Codex takes it when its turn ends, or starts a turn with it if it waits at its prompt.';
+  const how = harness === 'claude' ? 'Claude Code takes it at its next step, or wakes with it if it waits.' : harness === 'codex' ? 'Codex takes it when its turn ends, or starts a turn with it if it waits at its prompt.'
+    : harness === 'copilot' ? 'GitHub Copilot takes it by the end of its turn, or at its next turn if it waits at its prompt.' : `${TOOL[harness] || harness} takes it by the end of its turn, or starts a turn with it if it waits.`;
   openDialog(`${dlgHead('Tell a session')}<p class="small">To <b>${esc(title || 'this session')}</b>. ${esc(how)} It reads as a message through Harness Manager, so it cannot approve anything.</p>
     <div class="form-field"><label for="tl-in">Message</label><textarea id="tl-in" rows="4" maxlength="8000" data-testid="tl-in"></textarea></div>
     <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="tl-ok" data-testid="tl-ok">Send</button></span></div>`, { size: 'sm', label: 'Tell a session' });
   const input = document.getElementById('tl-in');
+  const send = document.getElementById('tl-ok');
   const ok = async () => {
+    if (send.disabled) return;
+    send.disabled = true;
     const m = await attempt(() => call('session_tell', { to, text: input.value }));
+    send.disabled = false;
     if (!m) return;
-    closeDialog();
-    toast(m.state === 'failed' ? `Not sent: ${m.note}` : `${m.state === 'delivered' ? 'Delivered' : 'Queued'}${m.note ? `. ${m.note}` : ''}`, m.state === 'failed');
+    if (m.state === 'failed') return toast(`Not sent: ${m.note}`, true); // the dialog stays, with what was typed
+    if (send.isConnected) closeDialog();
+    toast(`${m.state === 'delivered' ? 'Delivered' : 'Queued'}${m.note ? `. ${m.note}` : ''}`);
   };
-  document.getElementById('tl-ok').onclick = ok;
+  send.onclick = ok;
   input.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ok(); };
   input.focus();
 }

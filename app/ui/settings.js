@@ -6,7 +6,7 @@
 // have a button beside them. Computers is a page of its own (computers-page.js, which draws its rows with the parts
 // exported here). Harness Manager's own update lives here.
 
-import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dialogOpen, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName, asSaved } from './core.js';
+import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dialogOpen, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName, asSaved, saveInList } from './core.js';
 import { esc, when, icon, kb } from './lib.js';
 import { computersStatus, ringShowDialog } from './computers.js';
 import { pageHead, seg, plural } from './parts.js';
@@ -289,10 +289,18 @@ action('self-install', async (el) => {
   if (!v) { el.disabled = false; el.textContent = 'Update and restart…'; return; }
   if (!v.version) { setSelfUpdate(v); toast(`Harness Manager ${v.current} is the newest version`); render(); }
 });
+/** Archived sessions kept for a shorter time than now: says how many the next daily run deletes, and asks. */
+async function keepLess(days) {
+  const cur = S.state.settings.archive_keep_days || 0;
+  if (!days || (cur && days >= cur)) return true;
+  const at = ((await call('archive_status').catch(() => null)) || {}).times, n = at && at.filter((t) => t < Date.now() - days * 864e5).length;
+  return confirmDialog('Delete older archived sessions', `${n ? `<b>${plural(n, 'archived session')}</b> ${n === 1 ? 'was' : 'were'} archived more than ${days} days ago. The next daily archive run deletes ${n === 1 ? 'it' : 'them'} for good.` : at ? `No archived session is older than ${days} days now.` : ''} From then on, each is deleted for good ${days} days after it was archived. The tools no longer have these conversations.`, 'Delete after ' + days + ' days');
+}
 action('set-now', async (el) => {
   // a box's state, a choice's value, or a dropdown's choice (numbers as numbers)
   const raw = el.tagName === 'SELECT' ? el.value : el.dataset.v;
   const value = raw === undefined ? el.checked : /^\d+$/.test(raw) ? +raw : raw;
+  if (el.dataset.key === 'archive_keep_days' && !(await keepLess(value))) return;
   if (await mutate(() => call('settings_set', { key: el.dataset.key, value }), 'Saved') === undefined && el.type === 'checkbox') asSaved(el);
 });
 action('live-now', async (el) => { if (!(await mutate(() => call('live_quota_set', { on: el.checked }), 'Saved'))) asSaved(el); });
@@ -346,15 +354,12 @@ function excludeRow(s) {
   return row('archexcl', 'Leave out accounts', info('archexcl', 'The sessions of a ticked account are never archived and never put into a backup: they stay only where the tool keeps them, as for a work account whose conversations must not go to a personal folder or cloud.<br><b>Default: none.</b>'), 'Keep the sessions of these accounts out of the archive and backups.', boxes);
 }
 
-action('archive-exclude', (el) => {
-  const cur = (S.state && S.state.settings && S.state.settings.archive_exclude) || [];
-  const name = el.dataset.name, next = el.checked ? [...new Set([...cur, name])] : cur.filter((n) => n !== name);
-  mutate(() => call('settings_set', { key: 'archive_exclude', value: next }), 'Saved');
-});
+action('archive-exclude', async (el) => { if (await saveInList('archive_exclude', el.dataset.name, el.checked, 'Saved') === undefined) asSaved(el); });
 
 // sealing needs the ring key: the first time, one is made and its recovery key shown, as the copies open with it only
 action('archive-seal', async (el) => {
   const had = el.checked && !!(await call('archive_status').catch(() => null))?.ring;
   const r = await mutate(() => call('settings_set', { key: 'archive_seal', value: el.checked }), el.checked ? 'Copies will be encrypted' : 'Saved');
-  if (r && el.checked && !had) ringShowDialog(true);
+  if (r === undefined) asSaved(el);
+  else if (r && el.checked && !had) ringShowDialog(true);
 });

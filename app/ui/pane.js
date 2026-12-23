@@ -5,7 +5,7 @@
 // selection does is here.
 //
 // A row: `rowAttrs(id, open, on)` on the row element, and `data-sel-title` on the control inside it that stands for
-// the row (its title button), when the row itself takes no focus. The pane: `paneHtml(...)` as the last child of the
+// the row and takes its focus: a title button, or a link to the full page, where Space selects. The pane: `paneHtml(...)` as the last child of the
 // sheet, drawn through `drawWithPane()`; app.css lays the two out by that child being there.
 
 import { S, patch, action } from './core.js';
@@ -97,7 +97,10 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   const sheet = document.getElementById('sheet'), row = t.closest && t.closest('#sheet [data-sel]');
-  if (e.key === 'Enter' && row && row.hasAttribute('aria-current') && (t === row || t.matches('[data-sel-title]'))) {
+  if (e.key === ' ' && row && t.matches('a[data-sel-title]')) {
+    e.preventDefault(); e.stopPropagation();
+    select(row.dataset.sel, { open: true, focus: true });
+  } else if (e.key === 'Enter' && row && row.hasAttribute('aria-current') && (t === row || t.matches('[data-sel-title]'))) {
     e.preventDefault(); e.stopPropagation();
     location.hash = row.dataset.open;
   } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && row && !typing) {
