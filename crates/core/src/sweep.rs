@@ -79,8 +79,9 @@ fn remove_dir(d: &Path, dry: bool, s: &mut Swept) {
 
 /// A skill is replaced by copying to `.<name>.new`, moving the installed one to `.<name>.old`, then moving the new
 /// one in. Stopped before the swap, the copy may be half made and the installed skill is whole: the copy goes.
-/// Stopped inside the swap, the skill's folder is missing and the copy is complete: it moves in, else the old one
-/// moves back. What is left over then goes.
+/// Stopped inside the swap, the skill's folder is missing, the installed one is at `.old` and the copy is complete: it
+/// moves in, else the old one moves back. A copy with no `.old` beside it (a first install stopped while copying, a
+/// skill removed since) may be half made: it goes. What is left over then goes.
 fn skills(store: &Path, older_ms: i64, dry: bool, s: &mut Swept) {
     let Ok(rd) = std::fs::read_dir(store) else { return };
     let mut left: Vec<(String, &'static str, PathBuf)> = rd.flatten().filter_map(|e| {
@@ -93,7 +94,7 @@ fn skills(store: &Path, older_ms: i64, dry: bool, s: &mut Swept) {
     left.sort_by_key(|(skill, kind, _)| (skill.clone(), *kind));
     for (skill, kind, p) in left {
         let live = store.join(&skill);
-        if live.exists() { remove_dir(&p, dry, s); continue; }
+        if live.exists() || kind == "new" && !store.join(format!(".{skill}.old")).exists() { remove_dir(&p, dry, s); continue; }
         if dry || std::fs::rename(&p, &live).is_ok() { s.repaired.push(format!("{skill} (its {} copy moved back in)", if kind == "new" { "new" } else { "previous" })); }
     }
 }
@@ -213,10 +214,12 @@ mod tests {
         skill(".b.new", "new"); skill(".b.old", "previous");
         // the new copy is gone too: the previous one moves back
         skill(".c.old", "previous");
+        // a first install stopped while copying: never put in as the skill
+        skill(".d.new", "half");
         let s = sweep_older(&ctx, 0, false);
         let read = |d: &str| std::fs::read_to_string(store.join(d).join("SKILL.md")).unwrap();
         assert_eq!((read("a"), read("b"), read("c")), ("installed".to_string(), "new".to_string(), "previous".to_string()));
-        for left in [".a.new", ".b.new", ".b.old", ".c.old"] { assert!(!store.join(left).exists(), "{left}"); }
+        for left in [".a.new", ".b.new", ".b.old", ".c.old", ".d.new", "d"] { assert!(!store.join(left).exists(), "{left}"); }
         assert_eq!(s.repaired.len(), 2, "{:?}", s.repaired);
     }
 
