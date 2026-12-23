@@ -38,6 +38,7 @@ pub mod log;
 pub mod mail;
 pub mod archive;
 pub mod restore;
+pub mod vscode;
 
 pub use ctx::Ctx;
 pub use model::*;

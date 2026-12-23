@@ -1794,7 +1794,7 @@ pub fn ensure_router(ctx: &Ctx) -> Result<()> {
 /// Spawn with this process's console handles marked non-inheritable: Windows hands every inheritable handle
 /// to a child, and a long-lived router holding our stdout would keep whoever reads it waiting forever.
 #[cfg(windows)]
-fn without_inherited_std<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn without_inherited_std<T>(f: impl FnOnce() -> T) -> T {
     use windows_sys::Win32::Foundation::{GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     let hs: Vec<_> = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].iter().map(|k| unsafe { GetStdHandle(*k) }).collect();
@@ -1810,7 +1810,7 @@ fn without_inherited_std<T>(f: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(not(windows))]
-fn without_inherited_std<T>(f: impl FnOnce() -> T) -> T { f() }
+pub(crate) fn without_inherited_std<T>(f: impl FnOnce() -> T) -> T { f() }
 
 /// The key a provider is asked with: the saved one, "" for a server that takes none, None when it is missing here
 /// (the list syncs between computers, the keys do not).
