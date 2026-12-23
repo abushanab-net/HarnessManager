@@ -277,6 +277,17 @@ mod keep_tests {
         ctx.db.kv_set("backup:failed_at", &(now_ms() - 3_700_000).to_string()).unwrap();
         assert!(auto(&ctx).unwrap().is_some(), "after the hour it is made");
     }
+
+    #[test]
+    fn a_backup_or_a_failure_stamped_while_the_clock_ran_ahead_does_not_hold_the_next_back() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+        std::fs::create_dir_all(dir(&ctx)).unwrap();
+        std::fs::write(dir(&ctx).join(file_name(now_ms() + 60 * 86_400_000, AUTOMATIC)), b"x").unwrap();
+        ctx.db.kv_set("backup:failed_at", &(now_ms() + 60 * 86_400_000).to_string()).unwrap();
+        assert!(auto(&ctx).unwrap().is_some());
+        assert!(auto(&ctx).unwrap().is_none(), "and one is enough");
+    }
 }
 
 /// "2026-11-02 03.15.20 Before restore.zip": the time it was made, then its label.
@@ -402,7 +413,7 @@ fn transcripts(ctx: &Ctx, z: &mut Zip) -> Result<()> {
 /// Write the zip of what Harness Manager owns now; with `with_transcripts`, this computer's transcripts too.
 fn write_zip(ctx: &Ctx, out: &Path, with_transcripts: bool) -> Result<()> {
     let reg_text = crate::util::read_or_empty(&ctx.registry_path())?;
-    let reg = ctx.registry()?;
+    let reg = crate::registry::Registry::load(&ctx.registry_path())?;
     // keys only (each `null`): no env or header value is in a backup, also where the list file still holds one
     let reg_text = if reg_text.trim().is_empty() { reg_text } else { reg.without_mcp_values().file_text()? };
     let state = ctx.db.read(|c| {
@@ -533,11 +544,14 @@ pub fn auto(ctx: &Ctx) -> Result<Option<Backup>> {
     // what earlier failures left behind goes first, also when no backup is due
     let swept = sweep_parts(&dir(ctx), 3_600_000) + folder_dir(ctx).map(|d| sweep_parts(&d, 3_600_000)).unwrap_or(0);
     if swept > 0 { crate::log::info(&format!("backup: removed {swept} part files that failed backups left")); }
-    if list(ctx).first().map(|b| now_ms() - b.at < hours * 3_600_000).unwrap_or(false) { return Ok(None); }
+    // one from the future was made while the clock was wrong and says nothing (two hours: its name has local time, which
+    // moves in summer)
+    if list(ctx).iter().any(|b| (-7_200_000..hours * 3_600_000).contains(&(now_ms() - b.at))) { return Ok(None); }
     // a backup that failed is tried again in an hour, not at every refresh round
     let failed_at = ctx.db.kv_get("backup:failed_at").ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    if now_ms() - failed_at < 3_600_000 { return Ok(None); }
-    let b = match create(ctx, AUTOMATIC) {
+    if (0..3_600_000).contains(&(now_ms() - failed_at)) { return Ok(None); }
+    // a missing list fails here: with an empty one in it, the backup would take the place of a good one
+    let b = match ctx.registry().and_then(|_| create(ctx, AUTOMATIC)) {
         Ok(b) => b,
         Err(e) => { let _ = ctx.db.kv_set("backup:failed_at", &now_ms().to_string()); return Err(e); }
     };
@@ -617,9 +631,10 @@ pub fn import(ctx: &Ctx, from: &Path) -> Result<Backup> {
 /// how it syncs and archives stay as they are: a backup from another computer must not make this one a copy of it.
 pub fn restore_file(ctx: &Ctx, zip_path: &Path) -> Result<Value> {
     let (mut reg, settings, state) = parts(zip_path)?;
+    // a list that is missing is no reason to refuse the one that takes its place
+    let here = crate::registry::Registry::load(&ctx.registry_path())?;
     create(ctx, "Before restore")?;
     // a backup holds no env or header value (`null`, read as empty): this computer's value stays
-    let here = ctx.registry()?;
     for s in &mut reg.mcp { if let Some(h) = here.mcp.iter().find(|h| h.name == s.name) { s.fill_unset(h); } }
     reg.save_restored(&ctx.registry_path())?;
     if let Some(mut b) = settings {

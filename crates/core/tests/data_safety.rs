@@ -227,6 +227,42 @@ fn router_stop_ends_the_routers_of_every_port_and_no_process_that_got_an_old_id(
     assert!(!hrm_core::service::router_stop(&ctx).unwrap(), "nothing is noted any more");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_router_is_stopped_after_the_clock_was_set() {
+    use std::os::unix::process::CommandExt;
+    let (dir, ctx) = ctx();
+    // `hrm router serve` by its command line: a shell that runs the file "router"
+    std::fs::write(dir.path().join("router"), "sleep 60\n").unwrap();
+    let mut router = std::process::Command::new("/bin/sh").arg0("/opt/hm/hrm").args(["router", "serve"]).current_dir(dir.path()).spawn().unwrap();
+    let started = hrm_core::procs::start_ms(router.id()).unwrap();
+    ctx.db.kv_set("router:pid:15731", &format!("{}:{}", router.id(), started - 3_600_000)).unwrap();
+    assert!(hrm_core::service::router_stop(&ctx).unwrap());
+    router.wait().unwrap();
+}
+
+#[test]
+fn a_list_at_a_chosen_place_that_is_missing_for_a_moment_is_not_made_anew() {
+    let (dir, ctx) = ctx();
+    let path = dir.path().join("cloud").join("profiles.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    hrm_core::import::first_run(&ctx).unwrap();
+    let ctx = hrm_core::service::settings_set(&ctx, "registry_path", serde_json::json!(path)).unwrap();
+    hrm_core::backup::create(&ctx, "Manual").unwrap();
+    let away = path.with_extension("away");
+    std::fs::rename(&path, &away).unwrap();
+    for empty in [false, true] {
+        if empty { std::fs::write(&path, "").unwrap(); }
+        assert!(hrm_core::import::first_run(&ctx).unwrap_err().to_string().contains("not there"));
+        assert!(hrm_core::service::add_profile(&ctx, serde_json::from_value(serde_json::json!({"name": "new", "harness": "claude", "kind": "subscription"})).unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), "", "nothing was written there");
+    }
+    // a backup puts it back
+    let name = hrm_core::backup::list(&ctx).iter().find(|b| b.label == "Manual").unwrap().name.clone();
+    hrm_core::backup::restore(&ctx, &name).unwrap();
+    assert!(ctx.registry().is_ok());
+}
+
 #[test]
 fn processes_that_ask_for_the_first_router_token_together_get_the_same_one() {
     let (dir, first) = ctx();

@@ -150,7 +150,7 @@ pub fn data_dir() -> PathBuf {
 impl Settings {
     /// The settings in a data folder; the defaults only when there is no file: a broken one would otherwise be saved
     /// over with defaults later.
-    fn load(data: &Path) -> Result<Settings> {
+    pub(crate) fn load(data: &Path) -> Result<Settings> {
         let path = data.join("settings.json");
         let text = crate::util::read_or_empty(&path)?;
         if text.trim().is_empty() { return Ok(Settings::default()); }
@@ -224,7 +224,15 @@ impl Ctx {
 
     pub fn registry_path(&self) -> PathBuf { self.settings.registry_path(&self.data) }
 
-    pub fn registry(&self) -> Result<Registry> { Registry::load(&self.registry_path()) }
+    /// A list kept at a place of the owner's choice was put there when it was chosen. Missing or empty now, it is away
+    /// for a moment (a cloud client replacing it), and an empty one read here would be saved over it.
+    pub fn registry(&self) -> Result<Registry> {
+        let path = self.registry_path();
+        if !self.settings.registry_path.is_empty() && crate::util::read_or_empty(&path)?.trim().is_empty() {
+            bail!("the account list {} is not there, or empty, just now: nothing is changed until it is back. Wait for the sync service, put the file back or restore a backup, or choose another place for the list in Settings", path.display());
+        }
+        Registry::load(&path)
+    }
 
     /// The lock's name: `registry`, as every version has it, for the computer's own data folder. A data folder set
     /// with `HRM_HOME` has its own list and so its own lock (the tests run many at once, each on another list).
