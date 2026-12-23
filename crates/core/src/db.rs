@@ -538,6 +538,21 @@ impl Db {
         })
     }
 
+    /// A fork's rows here are what its log gives (`keep`): the copies of its parent's replies that this computer
+    /// stored before they were known as copies go. The other computers keep what they were sent (KL-33).
+    pub fn trim_fork_usage(&self, harness: &str, session_id: &str, keep: &[UsageRow]) -> Result<usize> {
+        let keep: std::collections::HashSet<&str> = keep.iter().map(|r| r.request_id.as_str()).collect();
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let ids: Vec<String> = tx.prepare("select request_id from usage where harness = ? and session_id = ? and device in (?, '')")?
+                .query_map(params![harness, session_id, self.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let mut n = 0;
+            for id in ids.iter().filter(|id| !keep.contains(id.as_str())) { n += tx.execute("delete from usage where request_id = ?", [id])?; }
+            tx.commit()?;
+            Ok(n)
+        })
+    }
+
     /// A session of this computer as the journal carries it (project resolved); recorded when new or more recent.
     pub fn journal_session(&self, m: &SessionMeta) -> Result<()> {
         if !self.journal { return Ok(()); }

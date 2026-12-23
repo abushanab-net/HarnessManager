@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use hrm_core::{items, service, Ctx};
+use hrm_core::{service, Ctx};
 use serde_json::{json, Value};
 
 use crate::{open_path, opt, s, AppState};
@@ -85,8 +85,8 @@ fn backup_restore_or_backup_import(state: &AppState, ctx: &Ctx, a: &Value, op: &
     let fresh = Arc::new(Ctx::open_at(&ctx.data, &ctx.home)?);
     *state.ctx.lock().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
     *state.settings_mtime.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let synced = serde_json::to_value(items::sync(&fresh, &fresh.registry()?)?)?;
-    Ok(json!({"restored": r, "sync": synced}))
+    // restored either way: a tool's file that cannot be written now is said, not taken for a failed restore
+    Ok(json!({"restored": r, "sync": crate::sync_soft(&fresh)}))
 }
 pub fn backup_restore(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { backup_restore_or_backup_import(state, ctx, a, "backup_restore") }
 pub fn backup_import(state: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { backup_restore_or_backup_import(state, ctx, a, "backup_import") }

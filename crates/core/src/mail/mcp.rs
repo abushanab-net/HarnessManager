@@ -168,21 +168,29 @@ fn keep_from(ctx: &Ctx, me: &str, to: &str, text: &str) -> Result<super::Mail> {
 /// `hrm tell`: from you; typed in the shell of a session Harness Manager runs (`run`: its `hrm run`), from that
 /// session, under the rules of its `send`, so an agent does not speak as you.
 pub fn tell(ctx: &Ctx, run: Option<&str>, to: &str, text: &str) -> Result<super::Mail> {
-    let (Some(run), Some(session)) = (run, live_session(ctx, run)?) else { return super::send(ctx, &super::resolve(ctx, to)?, text, &super::Sender::you()) };
+    let (Some(run), Some(session)) = (run, live_session(ctx, run)?) else {
+        if crate::procs::orphaned() { bail!(ORPHANED); }
+        return super::send(ctx, &super::resolve(ctx, to)?, text, &super::Sender::you());
+    };
     if session.is_empty() { bail!(NOT_YET); }
     let m = keep_from(ctx, &who(ctx, run, Some(&session))?, to, text)?;
     super::carry(ctx, &m)?;
     super::get(ctx, &m.id)?.context("the message is gone")
 }
 
-/// Whether `hrm reply` and `hrm stop` typed under `run` may reach the terminal of `target` (a run or a session id): a
-/// line typed there can answer a permission request, so from inside a session they reach that session alone.
-pub fn own_terminal_only(ctx: &Ctx, run: Option<&str>, target: &str) -> Result<()> {
+/// Whether `hrm reply` (`line`) and `hrm stop` typed under `run` may reach the terminal of `target` (a run or a session
+/// id): a line typed there can answer a permission request, also one of its own session, so from inside a session reply
+/// reaches none and stop that session alone.
+pub fn own_terminal_only(ctx: &Ctx, run: Option<&str>, target: &str, line: bool) -> Result<()> {
     match live_session(ctx, run)? {
-        Some(session) if run != Some(target) && session != target => bail!("this was typed inside a session, which can reply to or stop only itself; `hrm tell <session> <text>` messages another one"),
+        Some(_) if line => bail!("this was typed inside a session, whose line could answer a permission request; `hrm tell <session> <text>` messages a session"),
+        Some(session) if run != Some(target) && session != target => bail!("this was typed inside a session, which can stop only itself; `hrm tell <session> <text>` messages another one"),
+        None if crate::procs::orphaned() => bail!(ORPHANED),
         _ => Ok(()),
     }
 }
+
+const ORPHANED: &str = "the program that started this command has ended, so whether you typed it cannot be told; type it in your own shell";
 
 /// The session id (empty until its first hook ran) of `run`, when that `hrm run` is still there.
 fn live_session(ctx: &Ctx, run: Option<&str>) -> Result<Option<String>> {
@@ -260,9 +268,10 @@ mod tests {
         for run in [None, Some("ended"), Some("gone")] { assert_eq!(tell(&ctx, run, "a/s-3", "hi").unwrap().from, "", "{run:?}: yours"); }
         // and a line into a terminal, which could answer a permission request, goes to its own alone
         for (run, target, ok) in [("mine", "mine", true), ("mine", "s-1", true), ("mine", "s-2", false), ("new", "s-1", false), ("ended", "s-2", true)] {
-            assert_eq!(own_terminal_only(&ctx, Some(run), target).is_ok(), ok, "{run} to {target}");
+            assert_eq!(own_terminal_only(&ctx, Some(run), target, false).is_ok(), ok, "{run} to {target}");
         }
-        assert!(own_terminal_only(&ctx, None, "s-2").is_ok(), "yours reach every one");
+        for (run, ok) in [("mine", false), ("new", false), ("ended", true)] { assert_eq!(own_terminal_only(&ctx, Some(run), "mine", true).is_ok(), ok, "a line from {run}"); }
+        assert!(own_terminal_only(&ctx, None, "s-2", true).is_ok(), "yours reach every one");
         let last = (0..super::super::HOURLY_CAP).find_map(|_| tell(&ctx, Some("mine"), "a/s-2", "hi").err()).expect("the cap holds");
         assert!(last.to_string().contains("in the last hour"), "{last}");
     }

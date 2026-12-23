@@ -155,3 +155,19 @@ fn a_repository_that_unpacks_to_too_much_is_refused() {
     let e = service::skill_install(&ctx, "https://github.com/o/many", None, &[]).err().unwrap();
     assert!(format!("{e:#}").contains("too large"), "{e:#}");
 }
+
+/// A link that names a folder of this computer through its path (as a skill offered by another computer may) brings nothing.
+#[test]
+fn a_link_into_a_local_folder_is_refused() {
+    server();
+    let (d, ctx) = ctx();
+    let own = d.path().join("own").join("private");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("SKILL.md"), "---\nname: private\n---").unwrap();
+    let path = own.display().to_string().replace('\\', "/");
+    for url in [format!("https://github.com/o/repo/tree/main/{path}"), format!("https://github.com/o/repo/tree/main/skills/../../../{path}")] {
+        let e = hrm_core::items::install_skill(&ctx, &mut ctx.registry().unwrap(), &url, Some("notes")).err().unwrap_or_else(|| panic!("{url} was installed"));
+        assert!(format!("{e:#}").contains("not a GitHub repository URL"), "{e:#}");
+    }
+    assert!(!hrm_core::items::skill_store(&ctx).join("notes").exists());
+}

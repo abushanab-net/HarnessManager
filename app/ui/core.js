@@ -124,9 +124,13 @@ export async function mutate(fn, okMsg) {
   return r;
 }
 
-/** A switch whose save failed shows what is saved: the state the page last drew it with. mutate() has drawn the page
- * again by then; on macOS, where a click does not focus the box, that set it already, so flipping it here was wrong. */
-export const asSaved = (el) => { el.checked = el.defaultChecked; };
+/** A switch or a dropdown whose save failed shows what is saved: the state the page last drew it with. mutate() has drawn
+ * the page again by then; on macOS, where a click does not focus the box, that set it already, so flipping it here was wrong. */
+export const asSaved = (el) => {
+  if (el.tagName !== 'SELECT') { el.checked = el.defaultChecked; return; }
+  const o = [...el.options].find((x) => x.defaultSelected) || el.options[0];
+  if (o) el.value = o.value;
+};
 
 /** Put `name` in a setting that is a list, or take it out. One save after another, each from the list as it is saved
  * by then, so of two quick ticks the second does not undo the first. */

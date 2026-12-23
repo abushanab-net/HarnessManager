@@ -903,8 +903,10 @@ async function moveUnder(d) {
   };
 }
 // (the inspector's menu item carries the title of the session it shows; the session's page has its transcript)
+/** A title as a file name in any script: only what no file name may hold goes. */
+export const fileName = (t) => [...(t || '').replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '').trim()].slice(0, 60).join('').replace(/[. ]+$/, '') || 'session';
 async function exportMd(d) {
-  const path = await saveFile(`${(d.title || (S.cache.transcript && S.cache.transcript.meta.title) || 'session').replace(/[^\w -]+/g, '').slice(0, 60)}.md`);
+  const path = await saveFile(`${fileName(d.title || (S.cache.transcript && S.cache.transcript.meta.title))}.md`);
   if (path) attempt(() => call('export_markdown', { profile: d.profile, id: d.id, path }), 'Exported');
 }
 action('export-md', (el) => exportMd(el.dataset));

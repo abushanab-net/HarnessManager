@@ -158,6 +158,12 @@ fn an_open_claude_console_names_its_session() {
     assert_eq!(open[0].session_id.as_deref(), Some("8a304efa"));
     assert_eq!(open[0].started_at, Some(started));
     assert_eq!(open[0].cwd.as_deref(), Some(r"D:\work"));
+    // elsewhere procStart is the system's own count of the process start (clock ticks since boot on Linux)
+    #[cfg(not(windows))]
+    {
+        std::fs::write(&file, format!(r#"{{"sessionId":"8a304efa","startedAt":{started},"procStart":"1234567"}}"#)).unwrap();
+        assert_eq!(harness::claude::Claude.running(&ctx, &p).len(), 1);
+    }
     // a file left by a Claude Code that crashed, whose pid Windows has since given to another program
     std::fs::write(&file, r#"{"sessionId":"old","startedAt":1793485333513,"procStart":"134379589320629346"}"#).unwrap();
     assert!(harness::claude::Claude.running(&ctx, &p).is_empty());
@@ -958,5 +964,12 @@ fn installing_a_skill_over_a_different_one_keeps_that_one_aside() {
         assert_eq!(std::fs::read_to_string(backup.join("pdf").join("SKILL.md")).unwrap(), "written by hand");
         assert_eq!(std::fs::read_dir(&backup).unwrap().count(), 1, "an update from the same source keeps no copy");
     }
+    // a newer version as another computer sends it: written to a folder of its own first
+    let arriving = dir.path().join("data").join("skill-arriving").join("pdf");
+    std::fs::create_dir_all(&arriving).unwrap();
+    std::fs::write(arriving.join("SKILL.md"), "third").unwrap();
+    items::install_skill(&ctx, &mut reg, &arriving.display().to_string(), Some("pdf")).unwrap();
+    assert_eq!(std::fs::read_to_string(items::skill_store(&ctx).join("pdf").join("SKILL.md")).unwrap(), "third");
+    assert_eq!(std::fs::read_dir(&backup).unwrap().count(), 1, "the skill the list manages is updated, not kept aside");
     assert!(ctx.db.events(5).unwrap().iter().any(|e| e["text"].as_str().unwrap().contains(".hrm-backup")), "it is told");
 }

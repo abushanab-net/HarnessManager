@@ -162,8 +162,8 @@ fn fingerprint(it: &Item) -> String { crate::util::sha256_hex(it.entry.to_string
 /// What the other computers share that is not here as they have it: `{mcp: [...], prompts: [...], skills: [...]}`,
 /// each item `{name, from: {id, name}, seen_at, state, differs, dismissed, fingerprint}` (`fingerprint`: for `bring`) and
 /// - mcp: `transport, command, args, url, secret_keys: [name], values_via_vault` (key sync on both sides: the values
-///   come through the vault; else the server arrives with those fields empty), and `here: {command, args, url}` for one
-///   that is here and differs: what it runs, or where it connects, is shown before it is brought;
+///   come through the vault; else the server arrives with those fields empty), and `here: {command, args, url, keys}` for
+///   one that is here and differs: what it runs, where it connects and the names it sets are shown before it is brought;
 /// - prompts: `id` (the name), `title, tool, tool_label, chars`;
 /// - skills: `source, size, files` (true: its files come; false: its source alone, `installable` when from GitHub).
 pub fn offered(ctx: &Ctx, reg: &Registry, docs: &[(String, String, i64, Value)]) -> Result<Value> {
@@ -180,7 +180,7 @@ pub fn offered(ctx: &Ctx, reg: &Registry, docs: &[(String, String, i64, Value)])
                 let s = &e["server"];
                 let keys: Vec<&String> = s["env"].as_object().into_iter().chain(s["headers"].as_object()).flat_map(|m| m.keys()).collect();
                 (v["transport"], v["command"], v["args"], v["url"], v["secret_keys"]) = (s["transport"].clone(), s["command"].clone(), s["args"].clone(), s["url"].clone(), json!(keys));
-                if let Some(m) = reg.mcp.iter().find(|m| m.name == it.name) { v["here"] = json!({"command": m.command, "args": m.args, "url": m.url}); }
+                if let Some(m) = reg.mcp.iter().find(|m| m.name == it.name) { v["here"] = json!({"command": m.command, "args": m.args, "url": m.url, "keys": m.env.keys().chain(m.headers.keys()).collect::<Vec<_>>()}); }
                 v["values_via_vault"] = json!(!keys.is_empty() && it.vault && ctx.settings.sync_keys);
                 mcp.push(v);
             }

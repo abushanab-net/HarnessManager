@@ -1284,7 +1284,8 @@ pub struct ProjectStat {
     pub here: bool,
 }
 
-/// Every project with sessions in the last `days` days (None: all time), busiest first; `scope` "here" keeps to this computer, a computer's id to that one.
+/// Every project with sessions in the last `days` days (None: all time), busiest first, and every pinned one, also with
+/// none; `scope` "here" keeps to this computer, a computer's id to that one.
 pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec<ProjectStat>> {
     ensure_index(ctx)?;
     let reg = ctx.registry()?;
@@ -1335,6 +1336,8 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
     }
     // a pinned project merged into another pins that one
     let pins: Vec<String> = ctx.settings.pinned_projects.iter().map(|k| crate::projects::merged(&reg.projects, k)).collect();
+    // a pinned one stays on the shelves after a quiet month, with nothing counted
+    for k in &pins { if !index.contains_key(k) { index.insert(k.clone(), groups.len()); groups.push((k.clone(), vec![])); } }
     let ptags = ctx.db.tags_of("project").unwrap_or_default();
     let mut out: Vec<ProjectStat> = groups.into_iter().map(|(key, ss)| {
         let (cost, priced, all, series) = by_key.remove(&key).unwrap_or((None, 0, 0, vec![0; day_list.len()]));
@@ -1554,11 +1557,17 @@ pub struct LoginStatus {
 struct Flow {
     child: Child,
     status: Arc<Mutex<LoginStatus>>,
+    at: i64,
 }
 
 static FLOWS: std::sync::OnceLock<Mutex<HashMap<String, Flow>>> = std::sync::OnceLock::new();
 
 fn flows() -> &'static Mutex<HashMap<String, Flow>> { FLOWS.get_or_init(|| Mutex::new(HashMap::new())) }
+
+/// Sign-ins started here in the last half hour whose tool still runs: it waits for the code the browser gives.
+pub fn logins_open() -> usize {
+    flows().lock().unwrap().values_mut().filter(|f| now_ms() - f.at < 1_800_000).filter_map(|f| f.child.try_wait().ok()).filter(Option::is_none).count()
+}
 
 /// Start a login for a profile with its output captured; the authorize link is picked out for the UI.
 /// For harnesses whose login is a full-screen prompt, the caller opens a terminal instead.
@@ -1591,7 +1600,7 @@ pub fn login_start(ctx: &Ctx, name: &str) -> Result<LoginStatus> {
         });
     }
     let snapshot = status.lock().unwrap().clone();
-    flows().lock().unwrap().insert(id, Flow { child, status });
+    flows().lock().unwrap().insert(id, Flow { child, status, at: now_ms() });
     Ok(snapshot)
 }
 
@@ -2419,6 +2428,15 @@ mod tests {
     fn the_tool_list_names_every_tool_and_whether_its_program_is_found_the_same_at_every_ask() {
         let found: Vec<(String, bool)> = harness::all().iter().map(|h| (h.id().to_string(), crate::launch::resolve_program(h.id(), h.binary()).is_ok())).collect();
         for _ in 0..2 { assert_eq!(harnesses().into_iter().map(|h| (h.id, h.installed)).collect::<Vec<_>>(), found); }
+    }
+
+    #[test]
+    fn a_pinned_project_is_listed_without_a_session_in_the_range() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = ctx(&t);
+        let ctx = settings_set(&ctx, "pinned_projects", serde_json::json!(["github.com/example/quiet"])).unwrap();
+        let p = projects(&ctx, Some(7), None).unwrap();
+        assert_eq!(p.iter().map(|p| (p.key.as_str(), p.pinned, p.sessions)).collect::<Vec<_>>(), [("github.com/example/quiet", true, 0)]);
     }
 
     #[test]

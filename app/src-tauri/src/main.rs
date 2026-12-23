@@ -60,8 +60,16 @@ impl AppState {
         let m = std::fs::metadata(cur.data.join("settings.json")).and_then(|m| m.modified()).ok();
         let mut seen = self.settings_mtime.lock().unwrap_or_else(|e| e.into_inner());
         if m != *seen {
-            if let Ok(fresh) = Ctx::open_at(&cur.data, &cur.home) { *cur = Arc::new(fresh); }
-            *seen = m;
+            // one that failed (the file or the database held a moment) is tried again at the next call
+            match Ctx::open_at(&cur.data, &cur.home) {
+                Ok(fresh) => { *cur = Arc::new(fresh); *seen = m; }
+                Err(e) => {
+                    // said once for each version of the file, not at every call
+                    static SAID: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
+                    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+                    if *said != m { hrm_core::log::warn(&format!("settings: {e:#}")); *said = m; }
+                }
+            }
         }
         cur.clone()
     }
@@ -272,18 +280,20 @@ fn devtools_port() -> Option<u16> { hrm_core::testenv::var("HRM_DEVTOOLS_PORT")?
 
 /// Why an automatic install must wait, each reason as the window says it; empty when nothing is in the way.
 fn install_blockers(app: &tauri::AppHandle, ctx: &Ctx) -> Vec<String> {
-    would_cut(ctx, app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(true)))
+    would_cut(&app.state::<Arc<AppState>>(), ctx, app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(true)))
 }
 
 /// What an install now would cut short, as `selfupdate::blockers` says it. Update and restart names it before it goes
 /// on, without the window in front: it was pressed there.
-fn would_cut(ctx: &Ctx, window_in_use: bool) -> Vec<String> {
+fn would_cut(st: &AppState, ctx: &Ctx, window_in_use: bool) -> Vec<String> {
     use hrm_core::selfupdate;
     // what cannot be read counts as in the way
     let mut b = match selfupdate::busy(ctx) { Ok(b) => b, Err(e) => return vec![format!("what is running could not be read ({e:#})")] };
     b.commands = selfupdate::hrm_commands(ctx);
     b.working = WORKING.load(Ordering::SeqCst);
     b.window_in_use = window_in_use;
+    let hub = [st.hub_host.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|h| h.status()), st.hub_guest.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|g| g.status())];
+    b.pairings = hrm_core::service::logins_open() + hub.iter().flatten().filter(|s| selfupdate::open(s)).count() + st.peers.get().map_or(0, |p| p.pairings_open());
     selfupdate::blockers(&b)
 }
 
@@ -371,8 +381,8 @@ async fn call(app: tauri::AppHandle, state: tauri::State<'_, Arc<AppState>>, op:
         return self_update(&app, op == "self_update_install").await.map_err(|e| format!("{e:#}"));
     }
     if op == "self_update_why" {
-        let ctx = state.ctx();
-        return tauri::async_runtime::spawn_blocking(move || json!(would_cut(&ctx, false))).await.map_err(|e| e.to_string());
+        let (st, ctx) = (state.inner().clone(), state.ctx());
+        return tauri::async_runtime::spawn_blocking(move || json!(would_cut(&st, &ctx, false))).await.map_err(|e| e.to_string());
     }
     // the limits popup: a ring opens the window at that account
     if op == "open_main" {

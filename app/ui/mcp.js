@@ -208,7 +208,8 @@ async function editMcp(name) {
   const it = d.mcp.find((m) => m.name === name);
   fd = it
     ? { editing: true, mode: 'form', name: it.name, transport: it.transport, command: it.command || '', args: [...(it.args || [])], url: it.url || '',
-      env: Object.entries(it.env || {}), headers: Object.entries(it.headers || {}), targets: new Set(hs.filter((h) => onFor(d, it.name, h.id)).map((h) => h.id)),
+      // every tool it is on, also one hidden in Apps: the save takes the ticks as the whole list
+      env: Object.entries(it.env || {}), headers: Object.entries(it.headers || {}), targets: new Set(d.targets.filter((t) => t.kind === 'mcp' && t.item === it.name && !t.profile).map((t) => t.harness)),
       description: it.description || '', homepage: it.homepage || '', more: !!(it.description || it.homepage), hs, names: d.mcp.map((m) => m.name) }
     // a new server is written to Claude Code until other tools are ticked
     : { editing: false, mode: 'form', name: '', transport: 'stdio', command: '', args: [], url: '', env: [], headers: [], targets: new Set(hs.filter((h) => h.id === 'claude' && h.installed).map((h) => h.id)), description: '', homepage: '', more: false, hs, names: d.mcp.map((m) => m.name) };
@@ -239,15 +240,17 @@ action('mc-transport', (el) => { fd.transport = el.value; redraw(); });
 action('mc-addrow', (el) => { const l = el.dataset.list; fd[l].push(l === 'args' ? '' : ['', '']); redraw(); });
 action('mc-del', (el) => { fd[el.dataset.list].splice(+el.dataset.i, 1); redraw(); });
 action('mc-peek', (el) => { const v = el.closest('.b-kv').querySelector('input[type=password], input[data-p="1"]'); v.type = v.type === 'password' ? 'text' : 'password'; el.textContent = v.type === 'password' ? 'Show' : 'Hide'; });
-action('mc-save', async () => {
-  if (!takeJson()) return;
+action('mc-save', async (el) => {
+  if (el.disabled || !takeJson()) return;
   const s = server();
   const err = !s.name ? 'Give the server a name' : !/^[\w.-]+$/.test(s.name) ? 'Give the server a name using letters, digits, dots, dashes or underscores.'
     : !fd.editing && fd.names.includes(s.name) ? 'That server name already exists.' : s.transport === 'stdio' && !s.command ? 'Enter a command.'
     : s.transport !== 'stdio' && !validUrl(s.url) ? 'Enter an HTTP or HTTPS URL.' : s.homepage && !validUrl(s.homepage) ? 'The homepage needs an HTTP or HTTPS URL.' : '';
   if (err) { fd.error = err; redraw(); return; }
   let rep;
-  try { rep = await call('mcp_save', { server: s, replace: fd.editing, targets: [...fd.targets] }); } catch (e) { fd.error = String(e).replace(/^Error: /, ''); redraw(); return; }
+  el.disabled = true;
+  // closed while it saved: what went wrong goes to the notice bar
+  try { rep = await call('mcp_save', { server: s, replace: fd.editing, targets: [...fd.targets] }); } catch (e) { if (!fd) throw e; fd.error = String(e).replace(/^Error: /, ''); el.disabled = false; redraw(); return; }
   closeDialog();
   syncReport(rep, s.name);
   changed();

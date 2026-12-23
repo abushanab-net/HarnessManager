@@ -64,8 +64,8 @@ one you had, read from the [CHANGELOG.md](CHANGELOG.md) the app carries, so it n
 
 **Install updates automatically** (Settings › Updates, off by default; `hrm settings auto_update true`) downloads
 a new version in the background and installs it once nothing would be cut short: no session started from
-Harness Manager is open, no `hrm` command is running, no phone action is being delivered, the app is not saving
-or syncing, and its window is not in front. It looks again every minute and never stops a session to install.
+Harness Manager is open, no `hrm` command is running, no phone action is being delivered, no sign-in or pairing
+is under way, the app is not saving or syncing, and its window is not in front. It looks again every minute and never stops a session to install.
 Until then Settings › Updates says what it waits for. The install closes Harness Manager and opens it again, and
 the window says so at least a minute before.
 
@@ -158,7 +158,7 @@ you are on. The **?** button replays the page's tour.
   **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
   Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
   each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). A session of
-  another tool takes no message yet, and one sent to it is refused at once. `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours; `hrm reply` and `hrm stop` typed there reach that session alone. Sessions Harness Manager starts also get its
+  another tool takes no message yet, and one sent to it is refused at once. `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours; `hrm reply` typed there reaches no terminal and `hrm stop` that session alone, and a command whose parent program has ended is refused. Sessions Harness Manager starts also get its
   `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
   unless `hrm settings messages_any_session true`, and at most 30 messages an hour from one session), `inbox` and
   `report`. A message always reads as coming

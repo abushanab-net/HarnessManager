@@ -85,6 +85,15 @@ pub struct Busy {
     pub working: usize,
     /// The window is in front, so somebody is reading or typing in it.
     pub window_in_use: bool,
+    /// Sign-ins and pairings under way in the window: the code the browser gives, or the other device, is on its way.
+    pub pairings: usize,
+}
+
+/// Whether a pairing, as its status says (`{expires_at, state?, fetched?}`), is under way: its code still shown, or
+/// its answer not yet fetched by the other device.
+pub fn open(status: &Value) -> bool {
+    status["expires_at"].as_i64().is_some_and(|t| t > crate::util::now_ms()) && status["fetched"] != true
+        && !matches!(status["state"].as_str(), Some("failed" | "expired" | "cancelled" | "refused"))
 }
 
 /// A pending phone action older than this is one whose process ended on the way (`companion::actions`), not one in flight.
@@ -121,6 +130,7 @@ pub fn blockers(b: &Busy) -> Vec<String> {
     if b.phone_actions > 0 { why.push("a phone's action is being delivered".into()); }
     if b.working > 0 { why.push("Harness Manager is saving or syncing".into()); }
     if b.window_in_use { why.push("this window is in front".into()); }
+    if b.pairings > 0 { why.push("a sign-in or a pairing is under way".into()); }
     why
 }
 
@@ -191,7 +201,13 @@ mod tests {
         assert_eq!(one(Busy { phone_actions: 1, ..Default::default() }), "a phone's action is being delivered");
         assert_eq!(one(Busy { working: 2, ..Default::default() }), "Harness Manager is saving or syncing");
         assert_eq!(one(Busy { window_in_use: true, ..Default::default() }), "this window is in front");
-        assert_eq!(blockers(&Busy { sessions: 1, commands: 1, phone_actions: 1, working: 1, window_in_use: true }).len(), 4);
+        assert_eq!(one(Busy { pairings: 1, ..Default::default() }), "a sign-in or a pairing is under way");
+        assert_eq!(blockers(&Busy { sessions: 1, commands: 1, phone_actions: 1, working: 1, window_in_use: true, pairings: 2 }).len(), 5);
+        let soon = crate::util::now_ms() + 60_000;
+        for (st, open_now) in [(json!({"expires_at": soon}), true), (json!({"expires_at": soon, "state": "confirm"}), true), (json!({"expires_at": soon, "state": "paired", "fetched": false}), true),
+            (json!({"expires_at": soon, "state": "paired", "fetched": true}), false), (json!({"expires_at": soon, "state": "expired"}), false), (json!({"expires_at": 1, "state": "waiting"}), false)] {
+            assert_eq!(open(&st), open_now, "{st}");
+        }
     }
 
     #[test]

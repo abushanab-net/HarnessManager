@@ -167,3 +167,26 @@ fn a_fork_does_not_count_the_replies_it_copied_again() {
     assert_eq!(ids(&whole), ids(&fork));
     assert_eq!(ids(&whole).len(), 2);
 }
+
+/// A fork imported before the copies were known as such: its copied replies stored then go at the next import.
+#[test]
+fn the_copies_a_fork_stored_before_go_at_the_next_import() {
+    let (_dir, ctx, pi_main, _) = ctx();
+    let h = harness::by_id("pi").unwrap();
+    let dir = "pi/--D--Projects-demo--/";
+    let name = "2026-11-04T08-00-00-000Z_0193a7f0-2222-7f00-8c5e-1a2b3c4d5e6f.jsonl";
+    let (parent, fork) = (read(&format!("{dir}2026-11-03T09-12-00-000Z_0193a7e2-5b1c-7f00-8c5e-1a2b3c4d5e6f.jsonl")), read(&format!("{dir}{name}")));
+    let (header, own) = fork.split_once('\n').unwrap();
+    std::fs::write(ctx.home.join(".pi").join("agent").join("sessions").join("--D--Projects-demo--").join(name), format!("{header}\n{}\n{own}", parent.split_once('\n').unwrap().1.trim_end())).unwrap();
+    assert_eq!(h.import_usage(&ctx, &pi_main).unwrap(), 7);
+    // what the version before stored: the parent's five replies once more under the fork
+    let sid = "0193a7f0-2222-7f00-8c5e-1a2b3c4d5e6f";
+    let copies: Vec<_> = pi::usage_rows(&parent, "pi", "pi-main").into_iter()
+        .map(|r| hrm_core::model::UsageRow { request_id: r.request_id.replace("0193a7e2-5b1c-7f00-8c5e-1a2b3c4d5e6f", sid), session_id: sid.into(), ..r }).collect();
+    ctx.db.insert_usage(&copies, &Default::default()).unwrap();
+    ctx.db.with(|c| { c.execute("delete from kv where k like 'migrated:fork-usage:%'", [])?; Ok(()) }).unwrap();
+    h.import_usage(&ctx, &pi_main).unwrap();
+    let n = |q: &str| -> i64 { ctx.db.with(|c| Ok(c.query_row(q, [], |r| r.get(0))?)).unwrap() };
+    assert_eq!(n(&format!("select count(*) from usage where session_id = '{sid}'")), 2, "the fork's own two replies");
+    assert_eq!(n("select sum(requests) from usage_day"), 7, "and the totals by day follow");
+}

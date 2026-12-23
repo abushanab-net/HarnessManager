@@ -228,6 +228,12 @@ impl Runtime {
     }
 
     /// The pairing shown now: `{ok, peer?, error?}` once it ended, `null` while it waits; `None` without one.
+    /// The computer and phone pairings under way (`selfupdate::open`): an install now would take their code away.
+    pub fn pairings_open(&self) -> usize {
+        let computer = self.host.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|h| h.result().is_none() && crate::selfupdate::open(&h.status()));
+        computer as usize + self.phone_pair_status().is_some_and(|s| crate::selfupdate::open(&s)) as usize
+    }
+
     pub fn pair_result(&self) -> Option<Option<Value>> { self.host.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|h| h.result()) }
 
     /// Announce the port of the phone pairing shown, or none; the caller holds `phone`, so the port is the attempt's.

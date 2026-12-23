@@ -631,7 +631,7 @@ pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&
 }
 
 /// Put a staged skill into the store and into `reg` (saved by the caller, who holds the list's lock). A different
-/// skill of that name that did not come from the same source (written by hand, put there by another tool) goes to
+/// skill of that name that the list does not manage (written by hand, put there by another tool) goes to
 /// `.hrm-backup` in the store.
 pub fn install_staged(ctx: &Ctx, reg: &mut Registry, staged: StagedSkill) -> Result<Skill> {
     let store = skill_store(ctx);
@@ -644,7 +644,8 @@ pub fn install_staged(ctx: &Ctx, reg: &mut Registry, staged: StagedSkill) -> Res
     let fresh = copy_beside(&store, name, folder)?;
     let mut old = store.join(format!(".{name}.old"));
     if old.exists() { std::fs::remove_dir_all(&old)?; }
-    let keep = dst.exists() && !reg.skills.iter().any(|s| &s.name == name && s.source == staged.source) && dir_hash(&dst) != dir_hash(folder);
+    // a managed one is updated in place, whatever folder its new files came from (one brought from another computer)
+    let keep = dst.exists() && !reg.skills.iter().any(|s| &s.name == name) && dir_hash(&dst) != dir_hash(folder);
     if keep { old = set_aside(&store, name)?; }
     else if dst.exists() { std::fs::rename(&dst, &old).with_context(|| format!("replace {} (is a file in it open?)", dst.display()))?; }
     if let Err(e) = std::fs::rename(&fresh, &dst) {
@@ -712,7 +713,8 @@ fn download_repo(owner: &str, repo: &str, branch: &str, into: &Path) -> Result<P
 fn fetch_github_dir(url: &str, repos: &mut Repos) -> Result<(PathBuf, String)> {
     let rest = url.trim_start_matches("https://github.com/").trim_end_matches('/');
     let parts: Vec<&str> = rest.split('/').collect();
-    if parts.len() < 2 { bail!("not a GitHub repository URL: {url}"); }
+    // an empty part, `..` or a drive would lead the folder out of the download, to one of this computer's
+    if parts.len() < 2 || parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains([':', '\\'])) { bail!("not a GitHub repository URL: {url}"); }
     let (owner, repo) = (parts[0], parts[1].trim_end_matches(".git"));
     // `tree/release/v2/skills/x`: the branch may be `release` or `release/v2`, so each split is tried in turn
     let splits: Vec<(String, String)> = if parts.len() >= 4 && parts[2] == "tree" {
