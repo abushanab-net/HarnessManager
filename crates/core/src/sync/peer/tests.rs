@@ -793,6 +793,33 @@ fn a_new_address_for_an_account_here_is_shown_and_comes_only_when_agreed_to() {
     assert_eq!((r["updated"].clone(), url.as_str()), (json!(["acct-key"]), "https://other.example.net"), "{r}");
 }
 
+/// The ticks of the offer are for what it showed: an item that changed after that is not brought until it is shown again.
+#[test]
+fn a_library_item_that_changed_after_it_was_shown_is_not_brought() {
+    use crate::sync::accounts;
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    pair(&a, &b);
+    let share = |arg: &str| {
+        let mut reg = a.ctx.registry().unwrap();
+        reg.replace_mcp(serde_json::from_value(json!({"name": "files", "transport": "stdio", "command": "npx", "args": [arg]})).unwrap());
+        reg.library_shared.insert("mcp:files".into());
+        a.ctx.save_registry(&reg).unwrap();
+        b.rt.tick(&b.ctx);
+        accounts::offered(&b.ctx).unwrap()["mcp"][0]["fingerprint"].as_str().unwrap().to_string()
+    };
+    let shown = share("server-fs");
+    let now = share("another-server");
+    let bring = |print: &str| {
+        let r = accounts::bring(&b.ctx, &[], &Default::default(), &[("mcp", vec!["files".into()])], &[("mcp:files".to_string(), print.to_string())].into()).unwrap();
+        (r, b.ctx.registry().unwrap().mcp.iter().find(|m| m.name == "files").map(|m| m.args.clone()))
+    };
+    let (r, here) = bring(&shown);
+    assert_eq!((r["skipped"][0]["why"].as_str(), here), (Some("changed"), None), "{r}");
+    let (r, here) = bring(&now);
+    assert_eq!((&r["library"]["mcp"], here), (&json!(["files"]), Some(vec!["another-server".to_string()])), "{r}");
+}
+
 /// Claude Code session `s-9` of account `claude-main` on `b`; its address as another computer names it.
 fn session_on(b: &Computer, dir: &std::path::Path) -> &'static str {
     let mut p = acct("claude-main");

@@ -487,11 +487,12 @@ pub fn cleanup_risks(ctx: &Ctx) -> Vec<Value> {
     }).collect()
 }
 
-/// `{days, archived, bytes, last: {at, archived, bytes} | null, locations: [{path, kind, sessions, bytes}], cleanup: [..]}`:
-/// each location counted from its files, so both say what they hold.
+/// `{days, archived, bytes, last: {at, archived, bytes} | null, locations: [{path, kind, sessions, bytes}], cleanup: [..], times: [ms]}`:
+/// each location counted from its files, so both say what they hold; `times` is when each session `expire` looks at was archived.
 pub fn status(ctx: &Ctx) -> Result<Value> {
     let last = ctx.db.kv_get("archive:last")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).unwrap_or(Value::Null);
     let (n, bytes): (i64, i64) = ctx.db.with(|c| { tables(c)?; Ok(c.query_row("select count(*), coalesce(sum(bytes), 0) from archived", [], |r| Ok((r.get(0)?, r.get(1)?)))?) })?;
+    let times: Vec<i64> = ctx.db.with(|c| Ok(c.prepare("select at from archived where device = ?")?.query_map([&ctx.db.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))?;
     let s = &ctx.settings;
     let sync = (s.sync_mode == "folder" && !s.sync_folder.is_empty()).then(|| Path::new(&s.sync_folder).join("archive").join(&s.device_id));
     let locations: Vec<Value> = [(sync, "sync_folder", s.archive_in_sync_folder), ((!s.archive_dir.is_empty()).then(|| PathBuf::from(&s.archive_dir)), "folder", true)].into_iter()
@@ -502,7 +503,7 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
             let bytes: u64 = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
             Some(json!({"path": p, "kind": kind, "on": on, "sessions": files.len(), "bytes": bytes}))
         }).collect();
-    Ok(json!({"days": days(ctx), "archived": n, "bytes": bytes, "last": last, "locations": locations, "cleanup": cleanup_risks(ctx), "ring": crate::sync::hub::has_ring(ctx)}))
+    Ok(json!({"days": days(ctx), "archived": n, "bytes": bytes, "last": last, "locations": locations, "cleanup": cleanup_risks(ctx), "ring": crate::sync::hub::has_ring(ctx), "times": times}))
 }
 
 #[cfg(test)]
@@ -566,6 +567,7 @@ mod tests {
         assert_eq!(crate::service::resume(&ctx, "claude-main", "old", None).unwrap_err().to_string(), REFUSAL);
         let st = status(&ctx).unwrap();
         assert_eq!((st["archived"].as_i64(), st["locations"][0]["sessions"].as_i64(), st["locations"][1]["sessions"].as_i64()), (Some(1), Some(1), Some(1)), "{st}");
+        assert!(st["times"].as_array().is_some_and(|v| v.len() == 1 && now_ms() - v[0].as_i64().unwrap() < 600_000), "when it was archived: {st}");
         // again: nothing more to move
         assert_eq!(run(&ctx, 30).unwrap()["archived"], 0);
     }
