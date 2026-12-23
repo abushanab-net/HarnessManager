@@ -348,17 +348,22 @@ impl Harness for Dsh {
         let mut stored = 0;
         let prices = crate::pricing::load(ctx);
         let files: Vec<PathBuf> = self.session_files(ctx, p).into_iter().map(|t| t.0).collect();
-        type Parsed = Option<(Vec<UsageRow>, String, i64, u64)>;
+        // once: the forks stored before their source's replies were known as copies are read again
+        let mark = format!("migrated:fork-usage:dsh:{}", p.name);
+        let again = ctx.db.kv_get(&mark)?.is_none();
+        type Parsed = Option<(Vec<UsageRow>, String, i64, u64, Option<String>)>;
         each_file_parallel(&files, |f| -> Result<Parsed> {
             let Some((mtime, len)) = file_sig(f) else { return Ok(None) };
             let key = f.display().to_string();
             if let Some((_, m, l, _)) = ctx.db.cursor(&key)? {
-                if m == mtime && l == len as i64 { return Ok(None); }
+                if m == mtime && l == len as i64 && !again { return Ok(None); }
             }
-            Ok(Some((usage_rows(&read_text(f)?, &p.name), key, mtime, len)))
+            let text = read_text(f)?;
+            Ok(Some((usage_rows(&text, &p.name), key, mtime, len, fork_of(&text))))
         }, |r| {
             match r {
-                Ok(Some((rows, key, mtime, len))) => {
+                Ok(Some((rows, key, mtime, len, fork))) => {
+                    if let Some(sid) = fork { ctx.db.trim_fork_usage("dsh", &sid, &rows)?; }
                     stored += ctx.db.insert_usage(&rows, &prices)?;
                     ctx.db.set_cursor(&key, &p.name, len as i64, mtime, len as i64, "")?;
                 }
@@ -367,6 +372,7 @@ impl Harness for Dsh {
             }
             Ok(())
         })?;
+        if again { ctx.db.kv_set(&mark, "1")?; }
         Ok(stored)
     }
 
@@ -408,6 +414,19 @@ fn rec_ts(v: &Value) -> i64 { v["time"].as_i64().or(v["time0"].as_i64()).unwrap_
 
 /// The usage the tool records with a reply: on the record's data, or on the message.
 fn usage_of(d: &Value) -> &Value { if d["usage"].is_object() { &d["usage"] } else { &d["message"]["usage"] } }
+
+/// The session id of a log that is a fork: it holds its source's events up to a `session/end-seed`.
+fn fork_of(text: &str) -> Option<String> {
+    let mut sid = None;
+    for v in text.lines().filter(|l| l.contains("\"session")).filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        match v["type"].as_str().unwrap_or("") {
+            "session" => sid = v["id"].as_str().map(String::from),
+            "session/end-seed" if v["data"]["inherited"] == true => return sid,
+            _ => {}
+        }
+    }
+    None
+}
 
 /// Every answered model call of a session log as usage rows.
 pub fn usage_rows(text: &str, profile: &str) -> Vec<UsageRow> {
@@ -576,8 +595,11 @@ mod tests {
     fn a_forks_inherited_replies_are_not_counted_again() {
         let cut = concat!(r#"{"type":"session/end-seed","data":{"inherited":true},"seq":9,"time":1787472000100}"#, "\n");
         let reply = LOG.lines().find(|l| l.contains("assistant/message")).unwrap().replace("\"a1\"", "\"a2\"");
-        let rows = usage_rows(&format!("{}{cut}{reply}\n", LOG.replace("\"s-1\"", "\"s-2\"")), "ds");
+        let fork = format!("{}{cut}{reply}\n", LOG.replace("\"s-1\"", "\"s-2\""));
+        let rows = usage_rows(&fork, "ds");
         assert_eq!(rows.iter().map(|r| r.request_id.as_str()).collect::<Vec<_>>(), ["dsh:s-2:a2"]);
+        // what an import kept of it before is trimmed to these, and a log that is no fork is left as it is
+        assert_eq!((fork_of(&fork).as_deref(), fork_of(LOG)), (Some("s-2"), None));
     }
 
     #[cfg(unix)]

@@ -270,6 +270,8 @@ pub fn watch(ctx: &Ctx, run: &str, p: &Profile, args: &[String]) -> Option<Said>
     std::thread::spawn(move || {
         let Ok(ctx) = Ctx::open_at(&data, &home) else { return };
         let (mut handled, mut seen) = (0i64, (0i64, 0u64));
+        // the log last found, for the session asked: (asked, log, id), and how many looks there were
+        let (mut found, mut looks) = (None::<(String, PathBuf, String)>, 0u32);
         loop {
             std::thread::sleep(Duration::from_millis(every as u64));
             let mut done = false;
@@ -277,7 +279,13 @@ pub fn watch(ctx: &Ctx, run: &str, p: &Profile, args: &[String]) -> Option<Said>
                 // the run's row is gone with the run; a busy database is looked at again next time
                 let Ok(row) = ctx.db.read(|c| Ok(c.query_row("select session_id from run_state where run = ?", [&run], |r| r.get::<_, String>(0)).optional()?)) else { return };
                 let Some(known) = row else { done = true; return };
-                let Some((log, id)) = session_log(&ctx, &p, if known.is_empty() { &asked } else { &known }, &cwd, since) else { return };
+                let want = if known.is_empty() { asked.clone() } else { known };
+                looks += 1;
+                // a log stays where it is while its run lives: walked for again (thousands of Codex rollouts) only when it is
+                // gone or another session is asked, and, when only its folder named it, every twelfth look for a newer one
+                let kept = found.as_ref().filter(|(w, f, _)| *w == want && f.is_file() && (!want.is_empty() || looks % 12 != 0)).map(|(_, f, i)| (f.clone(), i.clone()));
+                let Some((log, id)) = kept.or_else(|| session_log(&ctx, &p, &want, &cwd, since)) else { return };
+                found = Some((want, log.clone(), id.clone()));
                 let Ok(m) = std::fs::metadata(&log) else { return };
                 let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
                 // quiet for two looks: a turn that goes on (a retry, another model) writes again, and is left alone
