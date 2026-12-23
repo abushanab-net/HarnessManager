@@ -43,21 +43,26 @@ fn builtin() -> Prices {
         .into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
-/// Flatten the catalog to model id -> price. Anthropic and OpenAI entries win over resellers' copies, and
-/// the built-in vendor prices win over the catalog.
+/// The catalog's entries of the vendors themselves; those that also resell other vendors' models come last.
+const VENDORS: &[&str] = &["anthropic", "openai", "google", "xai", "deepseek", "mistral", "moonshotai", "minimax", "zai", "zhipuai", "cohere", "perplexity", "llama", "alibaba"];
+
+/// Flatten the catalog to model id -> price. A vendor's own entries win over resellers' copies, a reseller's price over
+/// another's zero (a free offer), and the built-in vendor prices win over the catalog.
 pub fn parse_catalog(v: &Value) -> Prices {
     let mut out = builtin();
-    let mut providers: Vec<(&String, &Value)> = v.as_object().map(|o| o.iter().collect()).unwrap_or_default();
-    providers.sort_by_key(|(k, _)| match k.as_str() { "anthropic" => 0, "openai" => 1, _ => 2 });
-    for (_, p) in providers {
+    let mut all = vec![];
+    for (vendor, p) in v.as_object().into_iter().flatten() {
+        let rank = VENDORS.iter().position(|x| x == vendor);
         for (id, m) in p["models"].as_object().into_iter().flatten() {
             let c = &m["cost"];
             let (Some(i), Some(o)) = (c["input"].as_f64(), c["output"].as_f64()) else { continue };
             // shortcut: base prices only; long-context tiers (over 200-272k tokens) are not applied
             let price = Price { input: i, output: o, cache_read: c["cache_read"].as_f64().unwrap_or(i * 0.1), cache_write: c["cache_write"].as_f64().unwrap_or(i * 1.25) };
-            out.entry(id.to_lowercase()).or_insert(price);
+            all.push((rank.unwrap_or(VENDORS.len() + (i + o == 0.0) as usize), id.to_lowercase(), price));
         }
     }
+    all.sort_by_key(|(rank, ..)| *rank);
+    for (_, id, price) in all { out.entry(id).or_insert(price); }
     out
 }
 
@@ -145,6 +150,18 @@ mod tests {
         let c = find(&p, "gpt-6.1-sol").unwrap();
         assert_eq!(c.cache_write, 2.5, "missing cache write priced at 1.25x input");
         assert!((find(&p, "claude-opus-5-5").unwrap().cost(1_000_000, 100_000, 2_000_000, 0) - 6.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_vendors_own_price_wins_over_a_resellers_and_any_price_over_a_resellers_zero() {
+        let cost = |i: f64| serde_json::json!({"cost": {"input": i, "output": i}});
+        let p = parse_catalog(&serde_json::json!({
+            "a-free": {"models": {"gemini-x": cost(0.0), "open-y": cost(0.0), "only-free": cost(0.0)}},
+            "alibaba": {"models": {"kimi-z": cost(7.0)}},
+            "b-shop": {"models": {"gemini-x": cost(9.0), "open-y": cost(3.0)}},
+            "google": {"models": {"gemini-x": cost(2.0)}},
+            "moonshotai": {"models": {"kimi-z": cost(1.0)}}}));
+        assert_eq!(["gemini-x", "open-y", "kimi-z", "only-free"].map(|m| find(&p, m).unwrap().input), [2.0, 3.0, 1.0, 0.0]);
     }
 
     #[test]
