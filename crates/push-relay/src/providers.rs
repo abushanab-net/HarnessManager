@@ -37,6 +37,10 @@ pub(super) trait Provider: Send + Sync + 'static {
         kind: Kind,
         collapse: &str,
     ) -> impl Future<Output = Result<Delivery>> + Send;
+
+    /// Whether the provider knows the token, sending nothing to the phone. `Sent` where it cannot tell (APNs has no
+    /// dry run).
+    fn check(&self, platform: Platform, token: &str) -> impl Future<Output = Result<Delivery>> + Send;
 }
 
 #[derive(Deserialize)]
@@ -184,12 +188,17 @@ impl Fcm {
         Ok(t.access_token)
     }
 
-    async fn send(&self, http: &Client, token: &str, kind: Kind, collapse: &str) -> Result<Delivery> {
+    /// With `validate_only` Firebase checks the message and its token and delivers nothing.
+    async fn send(&self, http: &Client, token: &str, kind: Kind, collapse: &str, validate_only: bool) -> Result<Delivery> {
         let bearer = self.bearer(http).await?;
+        let mut message = fcm_message(token, kind, collapse);
+        if validate_only {
+            message["validate_only"] = json!(true);
+        }
         let response = http
             .post(format!("https://fcm.googleapis.com/v1/projects/{}/messages:send", self.project))
             .bearer_auth(&bearer)
-            .json(&fcm_message(token, kind, collapse))
+            .json(&message)
             .send()
             .await?;
         let status = response.status();
@@ -260,11 +269,20 @@ impl Provider for Providers {
     async fn send(&self, platform: Platform, token: &str, kind: Kind, collapse: &str) -> Result<Delivery> {
         match platform {
             Platform::Android => {
-                self.fcm.as_ref().context("Firebase not configured")?.send(&self.http, token, kind, collapse).await
+                self.fcm.as_ref().context("Firebase not configured")?.send(&self.http, token, kind, collapse, false).await
             }
             Platform::Ios => {
                 self.apns.as_ref().context("APNs not configured")?.send(&self.http, token, kind, collapse).await
             }
+        }
+    }
+
+    async fn check(&self, platform: Platform, token: &str) -> Result<Delivery> {
+        match platform {
+            Platform::Android => {
+                self.fcm.as_ref().context("Firebase not configured")?.send(&self.http, token, Kind::Live, "check", true).await
+            }
+            Platform::Ios => Ok(Delivery::Sent),
         }
     }
 }

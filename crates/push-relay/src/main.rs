@@ -7,7 +7,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
@@ -29,9 +29,10 @@ const WINDOW_MS: u64 = 60_000;
 const CLOCK_SKEW_MS: u64 = 5_000;
 const WAKES_PER_MINUTE: i64 = 10;
 const MAX_REGISTRATIONS: i64 = 10_000;
-/// Registrations a minute from one address, and from everyone together: a phone registers once per new token.
+/// Registrations a minute from one address, and from everyone together: a phone registers once per new token. Made-up
+/// Android tokens are refused by Firebase before they count in all.
 const REGISTERS_PER_MINUTE: u32 = 10;
-const REGISTERS_PER_MINUTE_ALL: u32 = 60;
+const REGISTERS_PER_MINUTE_ALL: u32 = 600;
 const AUTH_FAILURES_PER_MINUTE: u32 = 30;
 type HttpResult<T> = Result<T, StatusCode>;
 
@@ -59,14 +60,23 @@ struct Register {
     token: String,
 }
 
+/// This minute's registrations: when it began (the monotonic clock: a wall clock set back would stretch it), which
+/// minute it is, how many in all, and how many from each address let in.
+#[derive(Default)]
+struct Registers {
+    began: Option<Instant>,
+    minute: u64,
+    all: u32,
+    by: HashMap<String, u32>,
+}
+
 struct Relay<P> {
     db: Mutex<Connection>,
     key: [u8; 32],
     replay_floor: u64,
     // Fixed buckets prevent guessed handles from allocating unbounded failure counters.
-    failures: Mutex<[(u64, u32); 256]>,
-    /// This minute's registrations: when it began, how many in all, and how many from each address let in.
-    registers: Mutex<(u64, u32, HashMap<String, u32>)>,
+    failures: Mutex<[(Option<Instant>, u32); 256]>,
+    registers: Mutex<Registers>,
     provider: P,
 }
 
@@ -102,7 +112,7 @@ impl<P: Provider> Relay<P> {
         let has_handles: bool = db.query_row("select exists(select 1 from registrations)", [], |r| r.get(0))?;
         // Cover even future-dated signatures the previous instance could have accepted.
         let replay_floor = if has_handles { now_ms() + CLOCK_SKEW_MS } else { 0 };
-        Ok(Arc::new(Self { db: Mutex::new(db), key, provider, replay_floor, failures: Mutex::new([(0, 0); 256]), registers: Mutex::default() }))
+        Ok(Arc::new(Self { db: Mutex::new(db), key, provider, replay_floor, failures: Mutex::new([(None, 0); 256]), registers: Mutex::default() }))
     }
 
     fn secret(&self, handle: &str) -> [u8; 32] {
@@ -141,8 +151,8 @@ impl<P: Provider> Relay<P> {
         };
         let mut failures = self.failures.lock().map_err(internal)?;
         let bucket = &mut failures[key[0] as usize];
-        if now.saturating_sub(bucket.0) >= WINDOW_MS {
-            *bucket = (now, 0);
+        if bucket.0.is_none_or(|began| began.elapsed().as_millis() >= u128::from(WINDOW_MS)) {
+            *bucket = (Some(Instant::now()), 0);
         }
         if bucket.1 >= AUTH_FAILURES_PER_MINUTE {
             return Err(StatusCode::TOO_MANY_REQUESTS);
@@ -152,19 +162,28 @@ impl<P: Provider> Relay<P> {
     }
 
     /// A registration is let in while the minute's budget lasts, its own address's and everyone's; only addresses let in
-    /// are remembered.
-    fn register_admit(&self, from: String) -> HttpResult<()> {
+    /// are remembered. Returns the minute it counts in, for `register_refused`.
+    fn register_admit(&self, from: String) -> HttpResult<u64> {
         let mut r = self.registers.lock().map_err(internal)?;
-        let now = now_ms();
-        if now.saturating_sub(r.0) >= WINDOW_MS {
-            *r = (now, 0, HashMap::new());
+        if r.began.is_none_or(|began| began.elapsed().as_millis() >= u128::from(WINDOW_MS)) {
+            *r = Registers { began: Some(Instant::now()), minute: r.minute + 1, ..Default::default() };
         }
-        if r.1 >= REGISTERS_PER_MINUTE_ALL || r.2.get(&from).is_some_and(|n| *n >= REGISTERS_PER_MINUTE) {
+        if r.all >= REGISTERS_PER_MINUTE_ALL || r.by.get(&from).is_some_and(|n| *n >= REGISTERS_PER_MINUTE) {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
-        r.1 += 1;
-        *r.2.entry(from).or_default() += 1;
-        Ok(())
+        r.all += 1;
+        *r.by.entry(from).or_default() += 1;
+        Ok(r.minute)
+    }
+
+    /// A token the provider refused gives its place in everyone's budget back to the minute it was let in; its address
+    /// keeps the count, so one address still makes only so many checks.
+    fn register_refused(&self, minute: u64) {
+        if let Ok(mut r) = self.registers.lock() {
+            if r.minute == minute {
+                r.all = r.all.saturating_sub(1);
+            }
+        }
     }
 
     fn check_signature(
@@ -232,7 +251,12 @@ async fn register<P: Provider>(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    relay.register_admit(client(peer, &headers))?;
+    let minute = relay.register_admit(client(peer, &headers))?;
+    // A made-up token takes no place and leaves the minute to real phones. One that cannot be checked now is let in.
+    if let Ok(Delivery::InvalidToken) = relay.provider.check(r.platform, &r.token).await {
+        relay.register_refused(minute);
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let mut bytes = [0; 24];
     getrandom::fill(&mut bytes).map_err(internal)?;
     let handle = hex::encode(bytes);
@@ -248,7 +272,7 @@ async fn register<P: Provider>(
         .access(move |db| {
             let now = now_ms();
             // Only when it is full, and only the oldest no push ever reached: a phone in use is never dropped, and a
-            // flood of made-up tokens cannot keep a new phone out.
+            // flood of made-up tokens cannot keep a new phone out. A phone registering again counts as new.
             db.execute(
                 "delete from registrations where rowid=(select rowid from registrations where woken is null order by created, rowid limit 1)
                 and (select count(*) from registrations) >= ?1 and not exists(select 1 from registrations where token=?2)",
@@ -259,7 +283,7 @@ async fn register<P: Provider>(
                 .execute(
                     "insert into registrations(handle,platform,token,created) select ?1,?2,?3,?5
                 where exists(select 1 from registrations where token=?3) or (select count(*) from registrations) < ?4
-                on conflict(token) do update set handle=excluded.handle, platform=excluded.platform",
+                on conflict(token) do update set handle=excluded.handle, platform=excluded.platform, created=excluded.created",
                     params![handle, platform, r.token, MAX_REGISTRATIONS, now as i64],
                 )
                 .map_err(internal)?;

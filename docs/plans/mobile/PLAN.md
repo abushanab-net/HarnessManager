@@ -268,7 +268,8 @@ before it is turned on by default is WP-M5b below.
 
 - `POST /v1/phones/invite` (a joined computer's token; the admin owns no phone) → `{code, phone_id, expires_at}`: a
   one-use six-digit code for ten minutes, and the phone's id on the hub (`ph-<hex>`, one per invite: a phone paired
-  with two computers has two mailboxes). No live invite holds the same digits, a computer's or a phone's. The computer
+  with two computers has two mailboxes). No live invite holds the same digits, a computer's or a phone's. A computer holds
+  at most five unredeemed: a sixth replaces its oldest. The computer
   draws an eight-digit secret of its own and shows `hm-hub:1?c=<code>&s=<secret>&f=<its certificate fingerprint>&u=<hub
   url>`, and to type instead, the six digits then the eight; only the six go to the hub. `POST /v1/phones/join
   {code}` → `{phone_id, token, computer: {id, name}, expires_at}`. Join attempts, computers' and phones', are counted
