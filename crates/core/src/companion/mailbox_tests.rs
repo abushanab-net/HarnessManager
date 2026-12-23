@@ -336,8 +336,13 @@ fn a_phone_that_pairs_with_the_hubs_own_code_is_refused() {
     let w = world();
     let p = pair_start(w.ctx.clone(), Arc::new(|_: &str, _| {})).unwrap();
     let code = p.status()["code"].as_str().unwrap()[..6].to_string();
-    let (url, hubs_own) = (w.url.clone(), PhoneIdentity::generate().unwrap());
-    let _joining = w.rt.spawn(async move { mailbox::join_hub(&url, &code, None, &hubs_own, "Pixel 9", "android").await });
+    let hubs_own = PhoneIdentity::generate().unwrap();
+    // what an app up to 1.31, or the hub itself, sends: the code redeemed and used as the password, no "v"
+    let r: Value = reqwest::blocking::Client::new().post(format!("{}/v1/phones/join", w.url)).json(&json!({"code": code})).send().unwrap().json().unwrap();
+    let (tok, mb) = (r["token"].as_str().unwrap(), r["phone_id"].as_str().unwrap());
+    let (_, msg) = companion_proto::pairing::Pairing::start(&code, &hubs_own.id, &w.ctx.settings.device_id).unwrap();
+    let up1 = json!({"kind": "pair-start", "id": hubs_own.id, "msg": msg}).to_string().into_bytes();
+    assert_eq!(raw(&w, tok, reqwest::Method::PUT, &format!("/v1/mail/{mb}/up/1"), Some(up1)), 204);
     let st = eventually("the computer answers the phone", || { let st = p.status(); (st["state"] != "waiting").then_some(st) });
     assert_eq!(st["state"], "failed", "{st}");
     assert!(st["error"].as_str().unwrap_or("").contains("six digits alone"), "{st}");

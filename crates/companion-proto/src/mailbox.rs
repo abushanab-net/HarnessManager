@@ -262,10 +262,13 @@ pub async fn join_hub_qr(qr: &str, me: &PhoneIdentity, name: &str, platform: &st
 
 /// The same with the hub's address and the code typed; without a fingerprint the computer's certificate is the one the
 /// sealed answer names, which only the holder of the secret could seal (and the owner compared the words). Only the
-/// code's first six digits go to the hub. Six alone pair with a computer up to 1.31 the way it knows, with the hub's
-/// code as the password; a newer computer refuses that.
+/// code's first six digits go to the hub. The six alone (an invite of a computer up to 1.31) pair only with the
+/// fingerprint of a scanned invite: typed, the hub could answer as the computer, since they are its own code.
 pub async fn join_hub(hub_url: &str, code: &str, fingerprint: Option<&str>, me: &PhoneIdentity, name: &str, platform: &str) -> Result<HubJoining> {
     let (code, secret) = split_invite(code)?;
+    if secret.is_empty() && fingerprint.is_none() {
+        bail!("type all fourteen digits of the invite; a computer that shows only six (1.31 or older) pairs through the hub only by scanning its code, or once it is updated");
+    }
     let r = match HubHttp::new(hub_url, "")?.json("POST", "/v1/phones/join", Some(json!({"code": code}))).await {
         Ok(r) => r,
         Err(e) if e.downcast_ref::<Refused>().is_some_and(|r| r.status == 401) => bail!("the hub did not take the code: it is wrong, used or expired"),
@@ -697,6 +700,14 @@ mod tests {
     #[test]
     fn a_public_or_mapped_public_peer_is_not_private() {
         assert!(private_ip("127.0.0.1".parse().unwrap()) && !private_ip("93.184.216.34".parse().unwrap()) && !private_ip("::ffff:8.8.8.8".parse().unwrap()));
+    }
+
+    /// Six typed digits are the hub's own code: without a scanned fingerprint they are refused before the hub is asked.
+    #[tokio::test]
+    async fn a_hub_code_typed_in_part_is_refused() {
+        let me = PhoneIdentity::generate().unwrap();
+        let e = join_hub("http://127.0.0.1:9", "481 920", None, &me, "Pixel 9", "android").await.err().expect("refused");
+        assert!(format!("{e:#}").contains("all fourteen digits"), "{e:#}");
     }
     /// A listing that goes back or repeats is not followed; a slot handled once is not handled again, one that did not
     /// open is not handled at all, and an older snapshot does not replace a newer one.

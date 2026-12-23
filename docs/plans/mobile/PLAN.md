@@ -293,7 +293,8 @@ before it is turned on by default is WP-M5b below.
   in the same transaction.
 - Pairing through the mailbox is the direct pairing's exchange: up 1 `{kind: "pair-start", id, msg, v: 2}` (SPAKE2, the
   computer's secret as password, the phone is A; a first message without `v: 2`, an app up to 1.31 using the hub's code
-  as password, fails the pairing with a message to type all fourteen digits or update the app), down 1 `{kind: "pair-start", msg}`, up 2 `{kind: "pair-finish", payload}` (the
+  as password, fails the pairing with a message to type all fourteen digits or update the app; the app sends
+  the six alone, to a computer up to 1.31, only from a scanned invite, whose fingerprint pins the computer), down 1 `{kind: "pair-start", msg}`, up 2 `{kind: "pair-finish", payload}` (the
   phone's payload sealed under the SPAKE2 key). The computer shows the phone's name and the three words. Down slots 1
   and 2 are the pairing's: down 2 `{kind: "pair-result", state: "approved" | "refused", payload?, sig?}` is written only
   once the owner decided, and nothing else goes down before it. An approval carries the desktop payload sealed under
