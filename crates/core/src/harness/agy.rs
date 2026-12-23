@@ -301,7 +301,9 @@ impl Harness for Agy {
             let id = f.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
             let sig = [file_sig(&f), file_sig(&f.with_extension("db-wal"))];
             let (mtime, _) = sig[0].unwrap_or((0, 0));
-            if mtime < since { continue; }
+            // new steps are in the log until a checkpoint moves them
+            let last = sig[1].map_or(mtime, |(m, _)| m.max(mtime));
+            if last < since { continue; }
             let s = sums.iter().find(|s| s.0 == id);
             let (first_user, prompts, messages) = match read.get(&f) {
                 Some((was, r)) if *was == sig => r.clone(),
@@ -313,11 +315,13 @@ impl Harness for Agy {
                 }
             };
             let title = s.map(|s| if s.1.is_empty() { s.2.clone() } else { s.1.clone() }).filter(|t| !t.is_empty()).unwrap_or(first_user);
+            // the database's time moves at every checkpoint; it was made when the conversation began
+            let born = std::fs::metadata(&f).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
             out.push(SessionMeta {
                 harness: "agy".into(), profile: p.name.clone(), id,
                 title: truncate(&title, 80),
                 cwd: s.map(|s| s.3.clone()).unwrap_or_default(),
-                started_at: mtime, last_active_at: mtime,
+                started_at: born.map_or(mtime, |b| b.min(mtime)), last_active_at: last,
                 prompts,
                 messages,
                 source_path: f.display().to_string(),
@@ -440,6 +444,16 @@ mod tests {
         assert_eq!(read()[0].2, 2);
         step(3, 15, "It signs with the release key.");
         assert_eq!((read()[0].2, read()[0].3), (2, 4));
+        // steps that are only in the log yet count as activity
+        aged();
+        let wal = file.with_extension("db-wal");
+        std::fs::write(&wal, "").unwrap();
+        let at = crate::util::file_sig(&wal).unwrap().0;
+        assert_eq!(super::Agy.sessions(&ctx, &p, at).unwrap()[0].last_active_at, at);
+        // a checkpoint days later moves the database's time, not when the conversation began
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3 * 86_400);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        assert!(super::Agy.sessions(&ctx, &p, 0).unwrap()[0].started_at < crate::util::file_sig(&file).unwrap().0 - 86_400_000);
         // the watcher takes the databases and their logs, and leaves the rest of Antigravity's folders
         use std::path::Path;
         assert!(super::Agy.watches(&file) && super::Agy.watches(Path::new("conversation_summaries.db-wal")));

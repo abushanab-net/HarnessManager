@@ -1,7 +1,11 @@
 //! Where the time goes in the messaging tools, on a copy of this computer's data:
-//! `HRM_HOME=<a copy of the data folder> cargo run --release -p hrm-core --example mail_timing [session key ...]`.
-//! Refuses the real data folder: `send` writes a message, which a live session would take. With no key it picks a
+//! `HRM_HOME=<a copy of the data folder> HRM_PROFILES_HOME=<a copy> HRM_CRED_PREFIX=<a test prefix> cargo run --release
+//! -p hrm-core --example mail_timing [session key ...]`. Refuses the real data folder: `send` writes a message, which a
+//! live session would take. With no key it picks a
 //! Claude Code family of three and the largest one.
+
+#[path = "common/sandbox.rs"]
+mod sandbox;
 
 use std::time::Instant;
 
@@ -17,7 +21,7 @@ fn time<T>(mut f: impl FnMut() -> T) -> (f64, f64, T) {
 }
 
 fn main() -> anyhow::Result<()> {
-    if std::env::var_os("HRM_HOME").is_none() { anyhow::bail!("set HRM_HOME to a copy of the data folder"); }
+    sandbox::only_a_sandbox()?;
     let ctx = hrm_core::Ctx::open()?;
     let (min, mid, g) = time(|| hrm_core::service::family_graph(&ctx));
     let g = g?;

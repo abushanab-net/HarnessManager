@@ -79,7 +79,11 @@ mod win {
     /// PowerShell's own encoding of a script: UTF-16LE, base64. No quoting can go wrong on the way.
     fn encoded(script: &str) -> String { base64::engine::general_purpose::STANDARD.encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()) }
 
-    fn quoted(p: &Path) -> String { format!("'{}'", p.display().to_string().replace('\'', "''")) }
+    /// PowerShell ends a quoted string at any of its five single quotes: each one is doubled to stay inside it.
+    pub fn quoted(p: &Path) -> String {
+        let s: String = p.display().to_string().chars().flat_map(|c| if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') { vec![c, c] } else { vec![c] }).collect();
+        format!("'{s}'")
+    }
 
     /// This program's enabled inbound rules, the connected networks and the firewall profiles on, as JSON.
     pub fn check_script(exe: &Path) -> String {
@@ -115,6 +119,8 @@ try {{
         let script = if elevated {
             format!("try {{ $p = Start-Process -FilePath powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}'; exit $p.ExitCode }} catch {{ exit 1223 }}", encoded(script))
         } else { script.to_string() };
+        // Windows PowerShell writes to a pipe in the computer's old code page, which has no letter for many a network's name
+        let script = format!("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n{script}");
         let out = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(&script)]).creation_flags(0x0800_0000).output()?;
         match out.status.code() {
             Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
@@ -151,6 +157,19 @@ mod tests {
         assert_eq!(verdict(&q(json!([{"action": "Allow", "profile": 2}, {"action": "Block", "profile": 3}])), Some("Ethernet 2"))["reason"], "block_rule");
         // no rule at all on a Public network: blocked, and the button is not offered (it never allows Public)
         assert_eq!(verdict(&q(json!([])), Some("Pangolin")), json!({"blocked": true, "profile": "Public", "reason": "no_rule", "fixable": false}));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_networks_name_arrives_in_any_script() {
+        assert_eq!(super::win::run("'B\u{fc}ro \u{634}\u{628}\u{643}\u{629}'", false).unwrap().trim(), "B\u{fc}ro \u{634}\u{628}\u{643}\u{629}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_any_apostrophe_is_one_string() {
+        let exe = "C:\\Users\\O\u{2019}Neil\\it's \u{2018}here\u{201B}\u{201A}\\app.exe";
+        assert_eq!(super::win::run(&super::win::quoted(std::path::Path::new(exe)), false).unwrap().trim(), exe);
     }
 
     #[test]

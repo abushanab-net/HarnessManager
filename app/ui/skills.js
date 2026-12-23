@@ -2,12 +2,12 @@
 // the "Linked tools" matrix (a header tick per tool links every skill shown), the Not managed panel, Discover with its
 // repositories and "Install into" chips, the Install and Import dialogs. The page draws from its last data.
 
-import { S, call, view, toast, attempt, mutate, changed, confirmDialog, openDialog, closeDialog, dlgHead, openMenu, action, render, shownTools, patch, pickFolder } from './core.js';
+import { S, call, view, toast, attempt, mutate, changed, confirmDialog, openDialog, closeDialog, dlgHead, openMenu, action, render, shownTools, patch, pickFolder, asSaved } from './core.js';
 import { libHead, plural, seg } from './parts.js';
 import { esc, toolIcon, icon } from './lib.js';
 import { syncReport, badge, empty, panel, field, dlgFoot, pagerHtml, toMatrixTop, toolHead, toolCell, findText, more, shareItem } from './mcp.js';
 
-const sk = { tab: 'installed', source: '', updates: {}, disc: null, loading: false, per: 25, page: 0, dq: '', repo: '' };
+const sk = { tab: 'installed', source: '', updates: {}, disc: null, loading: false, err: '', per: 25, page: 0, dq: '', repo: '' };
 const sourceOf = (s) => (s.source.startsWith('https://github.com/') ? s.source.replace('https://github.com/', '').split('/').slice(0, 2).join('/') : s.source === 'imported' ? 'Imported' : s.source === 'store' ? 'Store' : 'Local');
 const onFor = (d, name, h) => d.targets.some((t) => t.kind === 'skill' && t.item === name && t.harness === h && !t.profile);
 const canUpdate = (source) => source.startsWith('https://github.com/') || /^[a-zA-Z]:\\|^\//.test(source);
@@ -35,7 +35,7 @@ function draw() {
         ${desc ? `<div class="muted b-clamp" title="${esc(desc)}">${esc(desc)}</div>` : ''}</td>
       <td class="b-src ${s.source.startsWith('https://github.com/') ? 'mono' : ''}" title="${esc(s.source)}">${esc(sourceOf(s))}</td>
       ${hs.map((h) => toolCell('skill', s.name, h, onFor(d, s.name, h.id))).join('')}
-      <td class="b-actions-cell"><span class="racts">${more('More for ' + s.name, `data-act="skill-menu" data-name="${esc(s.name)}" data-source="${esc(s.source)}" data-path="${esc(d.skill_store + '\\' + s.name)}" data-testid="skill-menu-${esc(s.name)}"`)}</span></td></tr>`;
+      <td class="b-actions-cell"><span class="racts">${more('More for ' + s.name, `data-act="skill-menu" data-name="${esc(s.name)}" data-source="${esc(s.source)}" data-path="${esc(d.skill_store + (d.skill_store.includes('\\') ? '\\' : '/') + s.name)}" data-testid="skill-menu-${esc(s.name)}"`)}</span></td></tr>`;
   }).join('');
   // the header: each tool's tick stands for every skill shown; some ticked shows as indeterminate (set after the draw)
   const thead = `<thead><tr><th>Skill</th><th>Source</th>${hs.map((h) => { const n = list.filter((s) => onFor(d, s.name, h.id)).length; return toolHead(h, n, `<label title="Every skill shown, for ${esc(h.label)}">${n}<input type="checkbox" data-act="skill-bulk" data-h="${h.id}" data-bulk="${n > 0 && n < list.length ? 'mixed' : ''}" ${n === list.length && n ? 'checked' : ''} aria-label="Every skill shown, for ${esc(h.label)}" data-testid="skill-bulk-${h.id}"></label>`); }).join('')}<th><span class="b-sr">Actions</span></th></tr></thead>`;
@@ -57,7 +57,7 @@ function discover(d, hs) {
     const hits = r.skills.filter((s) => !q || (s.name + ' ' + (s.description || '') + ' ' + r.repo).toLowerCase().includes(q));
     return panel(esc(r.repo), r.error ? `<span class="b-danger">${esc(r.error)}</span>` : hits.map((s) => `<div class="account-session" data-key="dc-${esc(s.folder)}" data-testid="dc-${esc(s.folder)}"><div><b>${esc(s.name)}</b> ${s.path ? `<span class="mono muted">${esc(s.path)}</span>` : ''}${s.description ? `<div class="muted">${esc(s.description)}</div>` : ''}</div>${s.installed ? badge('Installed', 'good', '', 'check') : `<button class="btn sm" data-act="dc-install" data-url="${esc(s.url)}" data-folder="${esc(s.folder)}" data-testid="dc-install-${esc(s.folder)}">Install</button>`}</div>`).join('')
       || empty(r.skills.length ? 'No skill matches.' : 'No SKILL.md in this repository.'), '', `data-key="repo-${esc(r.repo)}"`);
-  }).join('') : empty(`Reading ${repos.length} ${repos.length === 1 ? 'repository' : 'repositories'}…`, 'the first time downloads each one.');
+  }).join('') : sk.err ? `<div class="b-empty" role="alert"><span class="b-danger">The repositories could not be read: ${esc(sk.err)}</span></div>` : empty(`Reading ${repos.length} ${repos.length === 1 ? 'repository' : 'repositories'}…`, 'the first time downloads each one.');
   // one panel for the tabs, the search and the repositories with where a skill is installed into; then a panel a repository
   return `<section class="panel-card b-matrix-card b-disc" aria-label="Discover"><h2 class="panel-title b-sr">Discover</h2>
       <div class="b-one">${tabs(d.skills.length)}<span class="grow"></span><label class="b-sr" for="dc-q">Search skills in these repositories</label><input class="field" id="dc-q" type="search" value="${esc(sk.dq)}" placeholder="Search these repositories" data-f="dq" data-testid="dc-search">
@@ -76,16 +76,25 @@ view('skills', async (sheet) => {
   S.pageFind = () => { sk.page = 0; draw(); };
   draw();
   // fetched after the first draw, then drawn again
-  if (sk.tab === 'discover' && !sk.disc && !sk.loading) {
-    sk.loading = true;
-    attempt(() => call('discover')).then((r) => { sk.disc = r || []; sk.loading = false; render(); });
-  }
+  if (sk.tab === 'discover' && !sk.disc && !sk.loading && !sk.err) readDisc();
 });
+let discRead = 0;
+/** Read the repositories. The last read counts: one under way when the list of them changed answers for the old list. */
+async function readDisc(args) {
+  const n = ++discRead;
+  Object.assign(sk, { disc: null, loading: true, err: '' });
+  const r = await call('discover', args).catch((e) => ({ err: String(e).replace(/^Error: /, '') }));
+  if (n !== discRead) return;
+  Object.assign(sk, { loading: false }, r && r.err ? { err: r.err } : { disc: r || [] });
+  if (S.route.page === 'skills' && sk.tab === 'discover') draw();
+}
+/** The list of repositories changed: read again with the page's next draw, whatever is being read now. */
+const dropDisc = () => { discRead++; Object.assign(sk, { disc: null, loading: false, err: '' }); };
 // Discover's own search and repository fields keep their text in the page's state, so a redraw keeps them
 document.addEventListener('input', (e) => { const f = e.target.dataset && e.target.dataset.f; if (f === 'dq' || f === 'repo') { sk[f] = e.target.value; if (f === 'dq' && cache) draw(); } });
 
 action('dc-enable', () => { localStorage.setItem(enableKey, JSON.stringify([...document.querySelectorAll('[data-act=dc-enable]:checked')].map((i) => i.dataset.h))); });
-action('sk-tab', (el) => { sk.tab = el.dataset.v; sk.page = 0; render(); });
+action('sk-tab', (el) => { sk.tab = el.dataset.v; sk.page = 0; sk.err = ''; render(); });
 action('sk-source', (el) => { sk.source = el.value; sk.page = 0; draw(); });
 action('sk-jump', () => document.getElementById('sk-unmanaged')?.scrollIntoView({ block: 'start' }));
 action('sk-page', (el) => { sk.page = +el.dataset.v; draw(); toMatrixTop(); });
@@ -99,21 +108,19 @@ action('skill-adopt', async (el) => {
 });
 // a tool's header tick: every skill shown, on or off, in one write; a big change asks first
 action('skill-bulk', async (el) => {
+  const asWas = () => { asSaved(el); el.indeterminate = el.dataset.bulk === 'mixed'; };
   const items = filtered(cache.d).map((s) => s.name), on = el.checked, tool = (cache.hs.find((h) => h.id === el.dataset.h) || { label: el.dataset.h }).label;
-  if (items.length > 10 && !(await confirmDialog(`${on ? 'Link' : 'Unlink'} ${items.length} skills`, `${on ? 'Link' : 'Unlink'} every skill shown, ${items.length} of them, ${on ? 'into' : 'from'} <b>${esc(tool)}</b> in one write?`, on ? 'Link' : 'Unlink', !on))) { el.checked = !on; return; }
+  if (items.length > 10 && !(await confirmDialog(`${on ? 'Link' : 'Unlink'} ${items.length} skills`, `${on ? 'Link' : 'Unlink'} every skill shown, ${items.length} of them, ${on ? 'into' : 'from'} <b>${esc(tool)}</b> in one write?`, on ? 'Link' : 'Unlink', !on))) return asWas();
   const rep = await mutate(() => call('target_bulk', { kind: 'skill', harness: el.dataset.h, items, on }), `${on ? 'Linked' : 'Unlinked'} ${items.length} ${items.length === 1 ? 'skill' : 'skills'} ${on ? 'into' : 'from'} ${tool}`);
-  syncReport(rep);
+  if (rep) syncReport(rep); else asWas();
 });
-action('disc-refresh', () => {
-  sk.disc = null; sk.loading = true; render();
-  attempt(() => call('discover', { refresh: true })).then((r) => { sk.disc = r || []; sk.loading = false; render(); });
-});
+action('disc-refresh', () => { readDisc({ refresh: true }); render(); });
 action('repo-add', async () => {
   const v = sk.repo.trim();
   if (!v) return toast('Enter owner/repository or a GitHub link', true);
-  if (await attempt(() => call('skill_repo_add', { repo: v }), 'Repository added')) { sk.repo = ''; sk.disc = null; changed(); }
+  if (await attempt(() => call('skill_repo_add', { repo: v }), 'Repository added')) { sk.repo = ''; dropDisc(); changed(); }
 });
-action('repo-remove', async (el) => { if (await attempt(() => call('skill_repo_remove', { owner: el.dataset.o, name: el.dataset.n }))) { sk.disc = null; changed(); } });
+action('repo-remove', async (el) => { if (await attempt(() => call('skill_repo_remove', { owner: el.dataset.o, name: el.dataset.n }))) { dropDisc(); changed(); } });
 // installed into the store and linked into the tools ticked under Install into
 action('dc-install', async (el) => {
   el.disabled = true;
@@ -135,11 +142,10 @@ action('skill-check', async () => {
   toast(u ? `${u} ${u === 1 ? 'update' : 'updates'} available: use Update beside the skill` : 'Every skill with a source to check is up to date');
   render();
 });
-action('skill-update', async (el) => {
-  if (await mutate(() => call('skill_update', { name: el.dataset.name }), `Updated ${el.dataset.name}`)) sk.updates[el.dataset.name] = false;
-});
+const updateSkill = (name) => mutate(async () => { const r = await call('skill_update', { name }); sk.updates[name] = false; return r; }, `Updated ${name}`); // (its mark goes before mutate draws)
+action('skill-update', (el) => updateSkill(el.dataset.name));
 action('skill-menu', (el) => openMenu(el, [
-  ...(canUpdate(el.dataset.source) ? [{ label: 'Update from its source', run: async () => { if (await mutate(() => call('skill_update', { name: el.dataset.name }), `Updated ${el.dataset.name}`)) sk.updates[el.dataset.name] = false; } }] : []),
+  ...(canUpdate(el.dataset.source) ? [{ label: 'Update from its source', run: () => updateSkill(el.dataset.name) }] : []),
   { label: 'Open folder', run: () => attempt(() => call('open_folder', { path: el.dataset.path })) },
   ...shareItem('skill', el.dataset.name),
   { sep: true },
@@ -156,7 +162,7 @@ action('import-from', async () => {
   const hs = shownTools(S.state || await call('state')).filter((h) => h.caps.skills);
   const card = openDialog(`${dlgHead('Import skills')}<div class="b-dialog-content">
     <div class="form-field"><label for="im-h">From</label><select id="im-h">${hs.map((h) => `<option value="${h.id}">${esc(h.label)} (main profile)</option>`).join('')}</select></div>
-    <span class="muted">Its skill folders move to the shared store and are linked back.</span></div>${dlgFoot('Import', 'im-ok')}`, { label: 'Import skills', size: 'sm' });
+    <span class="muted">Its skill folders are copied to the shared store and links to it take their place. The originals are kept in <span class="mono">.hrm-backup</span> beside them.</span></div>${dlgFoot('Import', 'im-ok')}`, { label: 'Import skills', size: 'sm' });
   action('im-ok', async () => {
     let r;
     try { r = await call('skill_import', { harness: document.getElementById('im-h').value }); } catch (e) { return showErr(card, String(e).replace(/^Error: /, '')); }

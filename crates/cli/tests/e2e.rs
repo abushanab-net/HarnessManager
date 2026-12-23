@@ -634,10 +634,11 @@ fn mcp_servers_are_written_per_tool_and_only_ours_are_removed() {
     assert_eq!(claude["mcpServers"]["docs"]["type"], "http");
     assert_eq!(claude["mcpServers"]["docs"]["headers"]["Authorization"], "Bearer t");
     assert_eq!(claude["mcpServers"]["fs"]["command"], "different");
-    // a header's value is in the credential store: the account list keeps its key only, and `mcp list` shows it as before
+    // a header's value is in the credential store: the account list keeps its key only, and `mcp list` says that it is set
     let list = std::fs::read_to_string(e.data.join("profiles.json")).unwrap();
     assert!(!list.contains("Bearer t") && list.contains("Authorization"), "{list}");
-    assert_eq!(e.json(&["mcp", "list"])["servers"][1]["headers"]["Authorization"], "Bearer t");
+    assert_eq!(e.json(&["mcp", "list"])["servers"][1]["headers"]["Authorization"], true);
+    assert_eq!(e.json(&["mcp", "list", "--show-values"])["servers"][1]["headers"]["Authorization"], "Bearer t");
     let codex = std::fs::read_to_string(e.home.join(".codex").join("config.toml")).unwrap();
     assert!(codex.contains("[mcp_servers.fs]") && codex.contains("command = \"npx\"") && codex.contains("http_headers"));
     assert!(codex.contains("model = \"gpt-6\"") && codex.contains("[mcp_servers.handmade]"), "the rest of config.toml is kept");
@@ -673,10 +674,10 @@ fn mcp_values_an_older_version_left_in_the_list_move_to_the_credential_store_at_
     e.ok(&["list"]);
     let list = std::fs::read_to_string(&path).unwrap();
     assert!(!list.contains("ghp_old") && list.contains("\"GITHUB_TOKEN\": null"), "{list}");
-    assert_eq!(e.json(&["mcp", "list"])["servers"][0]["env"]["GITHUB_TOKEN"], "ghp_old");
+    assert_eq!(e.json(&["mcp", "list", "--show-values"])["servers"][0]["env"]["GITHUB_TOKEN"], "ghp_old");
     // the server given again with the value emptied: it stays empty, its credential went with the edit
     e.ok(&["mcp", "add", "github", "--command", "npx", "--env", "GITHUB_TOKEN="]);
-    assert_eq!(e.json(&["mcp", "list"])["servers"][0]["env"]["GITHUB_TOKEN"], "");
+    assert_eq!(e.json(&["mcp", "list"])["servers"][0]["env"]["GITHUB_TOKEN"], false);
     assert!(hrm_core::secrets::read(&format!("{}:mcp:github:env:GITHUB_TOKEN", e.prefix)).is_none());
 }
 
@@ -1372,7 +1373,108 @@ fn a_secret_left_out_of_the_arguments_is_read_from_piped_input() {
     // the argument still works: the same answer from the hub that is not there
     let (ok, _, se2) = piped(&["hub", "join", "http://127.0.0.1:1", "--admin", "not-a-token"], "");
     assert!(!ok && se2 == se, "{se2}");
-    for args in [["hub", "join", "--help"], ["ring", "enter", "--help"]] { assert!(e.ok(&args).contains("shell history")); }
+    for args in [["hub", "join", "--help"], ["ring", "enter", "--help"], ["mcp", "add", "--help"]] { assert!(e.ok(&args).contains("shell history")); }
+    // an MCP server's values, one line each, in the order asked for
+    let (ok, so, se) = piped(&["mcp", "add", "tracker", "--url", "https://mcp.example.com", "--env", "A=plain", "--env", "TOKEN", "--header", "Authorization"], "piped-token\nBearer piped\n");
+    assert!(ok, "{so}{se}");
+    let s = e.json(&["mcp", "list", "--show-values"])["servers"][0].clone();
+    assert_eq!((&s["env"], &s["headers"]), (&json!({"A": "plain", "TOKEN": "piped-token"}), &json!({"Authorization": "Bearer piped"})));
+    let (ok, _, se) = piped(&["mcp", "add", "tracker", "--url", "https://mcp.example.com", "--env", "TOKEN"], "");
+    assert!(!ok && se.contains("TOKEN"), "nothing given: refused, not saved empty: {se}");
+}
+
+/// Another process at work on the account list for longer than a command waits: what changes it is refused before it
+/// changes anything else, and what only reads it still answers.
+#[test]
+fn a_command_refused_while_the_account_list_is_busy_has_changed_nothing() {
+    let mut e = Env::new();
+    std::fs::create_dir_all(e.home.join(".codex")).unwrap();
+    e.extra.push(("HRM_API_KEY".into(), "sk-kept".into()));
+    e.ok(&["provider", "add", "px", "--base-url", "http://127.0.0.1:9", "--no-test"]);
+    let agents = e.home.join(".codex").join("AGENTS.md");
+    write(&agents, "hand-written instructions");
+    write(&e.home.join("p.md"), "Be brief.");
+    let id = e.ok(&["prompts", "add", "codex", "Brief", "--file", &e.home.join("p.md").display().to_string()]).trim().trim_start_matches("Added ").to_string();
+    let list = std::fs::read_to_string(e.data.join("profiles.json")).unwrap();
+
+    let ctx = hrm_core::Ctx::open_at(&e.data, &e.home).unwrap();
+    let busy = ctx.lock_registry_to_change().unwrap();
+    std::thread::scope(|s| {
+        let refused = [vec!["prompts", "enable", &id], vec!["provider", "remove", "px"], vec!["provider", "add", "px", "--base-url", "http://127.0.0.1:9", "--no-key", "--no-test"], vec!["computers", "accounts", "share", "codex-main", "on"]]
+            .map(|a| { let e = &e; s.spawn(move || { let se = e.fail(&a); assert!(se.contains("changing the account list"), "{a:?}: {se}"); }) });
+        let read = [vec!["prompts", "list"], vec!["provider", "list"], vec!["mcp", "list"], vec!["settings"]].map(|a| { let e = &e; s.spawn(move || { e.ok(&a); }) });
+        for t in refused.into_iter().chain(read) { t.join().unwrap(); }
+    });
+    drop(busy);
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), "hand-written instructions");
+    assert_eq!(std::fs::read_to_string(e.data.join("profiles.json")).unwrap(), list);
+    assert_eq!(hrm_core::secrets::get_key(&format!("{}:provider:px", e.prefix)).as_deref(), Some("sk-kept"));
+    e.ok(&["prompts", "enable", &id]);
+    e.ok(&["provider", "remove", "px"]);
+}
+
+#[test]
+fn a_provider_being_tested_leaves_the_account_list_free() {
+    let mut e = Env::new();
+    e.ok(&["list"]);
+    e.extra.push(("HRM_API_KEY".into(), "sk-slow".into()));
+    // it takes the connection and never answers
+    let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut adding = e.cmd(&["provider", "add", "slow", "--base-url", &format!("http://{}", slow.local_addr().unwrap()), "--models", "m"])
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let _asked = slow.accept().unwrap();
+    let ctx = hrm_core::Ctx::open_at(&e.data, &e.home).unwrap();
+    let free = ctx.lock_registry_to_change().is_ok();
+    let _ = adding.kill();
+    let _ = adding.wait();
+    assert!(free);
+}
+
+#[test]
+fn removing_a_provider_or_a_route_that_is_not_there_says_so() {
+    let e = Env::new();
+    assert!(e.fail(&["provider", "remove", "mistyped"]).contains("no provider 'mistyped'"));
+    assert!(e.fail(&["route", "remove", "mistyped"]).contains("no route 'mistyped'"));
+}
+
+#[test]
+fn computers_now_fails_when_its_round_did() {
+    let e = Env::new();
+    let folder = e.home.join("shared");
+    std::fs::create_dir_all(&folder).unwrap();
+    e.ok(&["computers", "set", "--mode", "folder", "--folder", &folder.display().to_string()]);
+    e.ok(&["computers", "now"]);
+    std::fs::remove_dir_all(&folder).unwrap();
+    for args in [vec!["computers", "now"], vec!["computers", "now", "--json"]] {
+        let out = e.cmd(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("not reachable"), "the status is still printed");
+    }
+}
+
+#[test]
+fn a_sessions_text_cannot_steer_the_terminal_it_is_printed_in() {
+    let e = Env::new();
+    let id = "0c0c0c0c-1111-4222-8333-444444444444";
+    let log = claude_session(id, "C:\\work", &now_iso()).replace("Add a backup target", "look\\u001b]52;c;cm0=\\u0007\\r\\nsecond line").replace("Longhorn backup target", "title\\u001b[2J").replace("The backup target is set.", "done\\u009b2J");
+    write(&e.home.join(".claude").join("projects").join("C--work").join(format!("{id}.jsonl")), &log);
+    for args in [vec!["sessions"], vec!["session", "claude-main", id]] {
+        let out = e.ok(&args);
+        assert!(!out.contains(['\u{1b}', '\u{7}', '\u{9b}']) && out.contains("title\\u{1b}[2J"), "{out:?}");
+    }
+    assert!(e.ok(&["session", "claude-main", id]).contains("cm0=\\u{7}\nsecond line"), "its line ends stay line ends");
+    assert!(e.json(&["session", "claude-main", id])["turns"][0].to_string().contains('\u{9b}'), "JSON is JSON, with the text as it is");
+}
+
+#[test]
+fn a_sign_in_that_ends_without_a_login_is_a_failure() {
+    let mut e = Env::new();
+    e.ok(&["add", "acct", "--harness", "codex", "--no-login"]);
+    // a tool that ends well and signs nobody in
+    let left = e.bin.join("left.cmd");
+    write(&left, "@exit /b 0\r\n");
+    e.extra.push(("HRM_BIN_CODEX".into(), left.display().to_string()));
+    assert!(e.fail(&["login", "acct"]).contains("acct is not logged in"));
 }
 
 #[test]
@@ -1801,7 +1903,7 @@ hello from A").unwrap();
     let said = b.ok(&["computers", "accounts", "bring", "--mcp", "gh", "--skill", "demo", "--prompt", &pid]);
     assert!(said.contains("TOKEN empty here"), "the server arrives with its secret empty and says so: {said}");
     let m = b.json(&["mcp", "list"]);
-    assert_eq!((&m["servers"][0]["command"], &m["servers"][0]["env"]["TOKEN"]), (&json!("gh-mcp"), &json!("")), "{m}");
+    assert_eq!((&m["servers"][0]["command"], &m["servers"][0]["env"]["TOKEN"]), (&json!("gh-mcp"), &json!(false)), "{m}");
     assert_eq!(std::fs::read_to_string(b.home.join(".agents").join("skills").join("demo").join("SKILL.md")).unwrap(), "---
 name: demo
 ---
@@ -1823,7 +1925,7 @@ hello from A");
     assert!(devices.iter().any(|d| d.join("accounts.bin").is_file()) && !devices.iter().any(|d| d.join("accounts.json").exists()), "the readable offer is taken away");
     let o = b.json(&["computers", "accounts", "offered"]);
     assert_eq!(o["mcp"][0]["name"], json!("private"), "B reads the sealed offer: {o}");
-    assert_eq!(b.json(&["mcp", "list"])["servers"][0]["env"]["TOKEN"], json!("ghp_one"), "the value came through the vault");
+    assert_eq!(b.json(&["mcp", "list", "--show-values"])["servers"][0]["env"]["TOKEN"], json!("ghp_one"), "the value came through the vault");
 }
 
 /// A leave whose removal the hub never answered says it is unconfirmed (never that the hub surely still lists this
@@ -1953,4 +2055,21 @@ fn a_codex_session_whose_newest_reading_has_a_window_used_up_continues_as_the_ot
     assert_eq!(t[0]["args"], json!(["run", "cy", "--", "--dangerously-bypass-approvals-and-sandbox", "-C", cwd, "resume", "c9"]));
     assert!(e.home.join(".codex-cy").join("sessions").join("2026").join("12").join("17").join("rollout-2026-12-17T10-00-00-c9.jsonl").exists());
     assert!(said.contains("). Session c9 continues as cy in a new terminal. Most room: 70% of its week left."), "{said}");
+}
+
+/// A command typed in a session is that session's, also when it hides the variable that names it.
+#[test]
+fn a_command_inside_a_session_without_its_variable_is_still_the_sessions() {
+    let mut e = Env::new();
+    e.ok(&["add", "work", "--no-login"]);
+    let shim = e.bin.join("agent.cmd");
+    std::fs::write(&shim, "@echo off\r\nset HRM_RUN=\r\n\"%HRM_EXE%\" tell work/x hi\r\n\"%HRM_EXE%\" reply other hi\r\n\"%HRM_EXE%\" stop other\r\nstart /b \"\" \"%HRM_EXE%\" reply other hi\r\n").unwrap();
+    e.extra.push(("HRM_BIN_CLAUDE".into(), shim.display().to_string()));
+    let out = e.cmd(&["run", "work"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("which session this is yet"), "not sent as yours: {err}");
+    assert_eq!(err.matches("typed inside a session").count(), 2, "{err}");
+    // one the session leaves behind its own ended shell has no tree to tell it by
+    assert!(err.contains("has ended"), "{err}");
+    assert!(!e.fail(&["reply", "other", "hi"]).contains("typed inside a session"));
 }

@@ -132,6 +132,7 @@ async fn a_knock_is_answered_and_admitted_by_the_door_s_computer_alone() {
     assert_eq!(json_of(post("/v1/door".into(), json!({}))).await.0, StatusCode::UNAUTHORIZED);
     let door = json_of(a.req(Method::POST, &hub, "/v1/door")).await.1["door"].as_str().unwrap().to_string();
     assert_eq!(json_of(post("/v1/join/knock".into(), json!({"device": "../x", "msg": "m"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(json_of(post("/v1/join/knock".into(), json!({"device": "c".repeat(81), "msg": "m"}))).await.0, StatusCode::BAD_REQUEST);
     let knock = json_of(post("/v1/join/knock".into(), json!({"device": "cccc", "msg": "m"}))).await.1["knock"].as_str().unwrap().to_string();
     let (at, says) = (format!("/v1/join/knock/{knock}"), format!("/v1/door/{door}/{knock}"));
     // another computer on the hub neither looks nor speaks at A's door
@@ -170,6 +171,16 @@ async fn starting_over_empties_the_hub() {
     assert_eq!(a.join(&hub, json!({"admin_token": ADMIN})).await, StatusCode::OK);
     assert_eq!(a.chunks(&hub, "aaaa", 0).await["chunks"], json!([]));
     assert!(a.put_chunk(&hub, "aaaa", "inc1-1-2.zst", 1, 2, vec![7; 9]).await.is_success());
+}
+
+/// Forgetting a computer takes a computer's id, never a path: its folder is the only one removed.
+#[tokio::test]
+async fn forgetting_a_computer_takes_only_an_id() {
+    let hub = start(2048).await;
+    let outside = tempfile::tempdir().unwrap();
+    let id = outside.path().to_str().unwrap().replace('/', "%2F").replace('\\', "%5C");
+    assert_eq!(as_token(reqwest::Method::DELETE, &hub, ADMIN, &format!("/v1/devices/{id}")).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert!(outside.path().exists());
 }
 
 #[tokio::test]
@@ -524,6 +535,23 @@ fn an_invite_code_is_unique() {
     db.execute("insert into phones(id, device, code, expires_at) values('ph-1', 'aaaa', '222222', ?)", [later]).unwrap();
     let mut draws = vec![123456u32, 222222, 333333].into_iter();
     assert_eq!(super::fresh_code(&db, || Ok(draws.next().unwrap())).unwrap(), "333333");
+    // every draw taken: an answer in bounded time, not a loop under the lock
+    assert_eq!(super::fresh_code(&db, || Ok(123456)).unwrap_err().status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A computer holds only a handful of phone invites open at once: a new one replaces its oldest, so invites it could
+/// not cancel never block the next.
+#[tokio::test]
+async fn a_computer_holds_few_phone_invites_open() {
+    let hub = start(2048).await;
+    let (a, b) = joined(&hub).await;
+    let invite = |d: &Dev| { let r = d.req(reqwest::Method::POST, &hub, "/v1/phones/invite").send(); async move { r.await.unwrap().json::<Value>().await.unwrap() } };
+    let mut codes = vec![];
+    for _ in 0..=super::INVITES_OPEN { codes.push(invite(&a).await["code"].as_str().unwrap().to_string()); }
+    let open = |code: String| { let url = format!("{}/v1/phones/join", hub.url); async move { Client::new().post(url).json(&json!({"code": code})).send().await.unwrap().status() } };
+    assert_eq!(open(codes[0].clone()).await, StatusCode::UNAUTHORIZED, "the oldest made room");
+    for c in &codes[1..] { assert_eq!(open(c.clone()).await, StatusCode::OK); }
+    assert!(invite(&b).await["code"].is_string(), "another computer's are its own");
 }
 
 /// #12: wrong joins at once, all released together by a barrier on several threads, are counted as they are let in:
@@ -548,7 +576,7 @@ fn a_success_gives_back_only_its_own_minutes_place() {
         admin_hash: String::new(), db: std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap()), events: tokio::sync::broadcast::channel(4).0, join_fails: Default::default(), guesses: Default::default(), door: Default::default(), joins: tokio::sync::Semaphore::new(1) };
     let first = hub.join_admit("a").unwrap();
     // that minute ends; a wrong attempt is the first of the next one
-    hub.join_fails.lock().unwrap().began -= 61_000;
+    hub.join_fails.lock().unwrap().began = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(61));
     let _wrong = hub.join_admit("a").unwrap();
     hub.join_ok(first, "a");
     let f = hub.join_fails.lock().unwrap();
@@ -678,7 +706,7 @@ async fn a_nested_join_body_is_refused_and_the_hub_goes_on() {
             let inner = format!("{}{v}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
             v = format!("{{\"$serde_json::private::RawValue\":\"{inner}\"}}");
         }
-        for (path, max) in [("/v1/join", super::JOIN_BODY_MAX), ("/v1/phones/join", super::PHONE_JOIN_BODY_MAX)] {
+        for (path, max) in [("/v1/join", super::JOIN_BODY_MAX), ("/v1/join/knock", super::PHONE_JOIN_BODY_MAX), ("/v1/phones/join", super::PHONE_JOIN_BODY_MAX)] {
             let body = format!("{{\"device\":{v}}}");
             let long = body.len() > max;
             match Client::new().post(format!("{}{path}", hub.url)).header("content-type", "application/json").body(body).send().await {
@@ -689,8 +717,10 @@ async fn a_nested_join_body_is_refused_and_the_hub_goes_on() {
         }
         assert_eq!(health(&hub).await, "ok");
     }
-    if let Ok(r) = Client::new().post(format!("{}/v1/join", hub.url)).header("content-type", "application/json").body(vec![b' '; super::JOIN_BODY_MAX + 1]).send().await {
-        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    for (path, max) in [("/v1/join", super::JOIN_BODY_MAX), ("/v1/join/knock", super::PHONE_JOIN_BODY_MAX)] {
+        if let Ok(r) = Client::new().post(format!("{}{path}", hub.url)).header("content-type", "application/json").body(vec![b' '; max + 1]).send().await {
+            assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        }
     }
     assert_eq!(health(&hub).await, "ok");
 }

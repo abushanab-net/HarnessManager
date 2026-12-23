@@ -170,7 +170,11 @@ pub fn run_web(ctx: &Ctx, p: &Profile, spec: &LaunchSpec, run: &str) -> Result<i
     let (data, home, run_id, prof, halt) = (ctx.data.clone(), ctx.home.clone(), run.to_string(), p.clone(), stop.clone());
     let reader = std::thread::spawn(move || {
         let mut seen = false;
-        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+        let (mut out, mut raw) = (std::io::BufReader::new(out), vec![]);
+        // a line in the system's code page is no end of the output: closed here, the server could not write any more
+        while out.read_until(b'\n', &mut raw).is_ok_and(|n| n > 0) {
+            let line = String::from_utf8_lossy(&raw).trim_end_matches(['\r', '\n']).to_string();
+            raw.clear();
             { let mut so = std::io::stdout().lock(); let _ = writeln!(so, "{line}"); let _ = so.flush(); }
             if seen { continue; }
             let Some((url, token)) = crate::mail::dsh::startup(&line) else { continue };
@@ -284,7 +288,11 @@ impl Harness for Dsh {
         if p.kind == Kind::ApiKey {
             let key = crate::secrets::get_key(&crate::secrets::key_target(&p.name)).ok_or_else(|| anyhow::anyhow!("no API key saved for '{}'. Run `hrm key set {}`.", p.name, p.name))?;
             spec.env_set.push(("DEEPSEEK_API_KEY".into(), key));
-            if let Some(url) = &p.base_url { spec.env_set.push(("DEEPSEEK_BASE_URL".into(), url.clone())); }
+            // with no address of its own, the key goes to DeepSeek, not where the environment points
+            match &p.base_url {
+                Some(url) => spec.env_set.push(("DEEPSEEK_BASE_URL".into(), url.clone())),
+                None => spec.env_unset.push("DEEPSEEK_BASE_URL".into()),
+            }
         } else if !p.main {
             // the environment outranks the keys saved in the tool, so another account's key would be used
             spec.env_unset.extend(["DEEPSEEK_API_KEY".to_string(), "DEEPSEEK_BASE_URL".to_string()]);
@@ -340,17 +348,22 @@ impl Harness for Dsh {
         let mut stored = 0;
         let prices = crate::pricing::load(ctx);
         let files: Vec<PathBuf> = self.session_files(ctx, p).into_iter().map(|t| t.0).collect();
-        type Parsed = Option<(Vec<UsageRow>, String, i64, u64)>;
+        // once: the forks stored before their source's replies were known as copies are read again
+        let mark = format!("migrated:fork-usage:dsh:{}", p.name);
+        let again = ctx.db.kv_get(&mark)?.is_none();
+        type Parsed = Option<(Vec<UsageRow>, String, i64, u64, Option<String>)>;
         each_file_parallel(&files, |f| -> Result<Parsed> {
             let Some((mtime, len)) = file_sig(f) else { return Ok(None) };
             let key = f.display().to_string();
             if let Some((_, m, l, _)) = ctx.db.cursor(&key)? {
-                if m == mtime && l == len as i64 { return Ok(None); }
+                if m == mtime && l == len as i64 && !again { return Ok(None); }
             }
-            Ok(Some((usage_rows(&read_text(f)?, &p.name), key, mtime, len)))
+            let text = read_text(f)?;
+            Ok(Some((usage_rows(&text, &p.name), key, mtime, len, fork_of(&text))))
         }, |r| {
             match r {
-                Ok(Some((rows, key, mtime, len))) => {
+                Ok(Some((rows, key, mtime, len, fork))) => {
+                    if let Some(sid) = fork { ctx.db.trim_fork_usage("dsh", &sid, &rows)?; }
                     stored += ctx.db.insert_usage(&rows, &prices)?;
                     ctx.db.set_cursor(&key, &p.name, len as i64, mtime, len as i64, "")?;
                 }
@@ -359,6 +372,7 @@ impl Harness for Dsh {
             }
             Ok(())
         })?;
+        if again { ctx.db.kv_set(&mark, "1")?; }
         Ok(stored)
     }
 
@@ -401,6 +415,19 @@ fn rec_ts(v: &Value) -> i64 { v["time"].as_i64().or(v["time0"].as_i64()).unwrap_
 /// The usage the tool records with a reply: on the record's data, or on the message.
 fn usage_of(d: &Value) -> &Value { if d["usage"].is_object() { &d["usage"] } else { &d["message"]["usage"] } }
 
+/// The session id of a log that is a fork: it holds its source's events up to a `session/end-seed`.
+fn fork_of(text: &str) -> Option<String> {
+    let mut sid = None;
+    for v in text.lines().filter(|l| l.contains("\"session")).filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        match v["type"].as_str().unwrap_or("") {
+            "session" => sid = v["id"].as_str().map(String::from),
+            "session/end-seed" if v["data"]["inherited"] == true => return sid,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Every answered model call of a session log as usage rows.
 pub fn usage_rows(text: &str, profile: &str) -> Vec<UsageRow> {
     let mut rows = vec![];
@@ -409,6 +436,8 @@ pub fn usage_rows(text: &str, profile: &str) -> Vec<UsageRow> {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         match v["type"].as_str().unwrap_or("") {
             "session" => { sid = v["id"].as_str().unwrap_or("").into(); cwd = v["cwd"].as_str().unwrap_or("").into(); }
+            // a fork starts with its source's events, counted there already; this ends them
+            "session/end-seed" if v["data"]["inherited"] == true => rows.clear(),
             "assistant/message" => {
                 let d = &v["data"];
                 let u = usage_of(d);
@@ -560,6 +589,55 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let r = &rows[0];
         assert_eq!((r.request_id.as_str(), r.input, r.output, r.cache_read, r.model.as_str(), r.project.as_str()), ("dsh:s-1:a1", 1000, 50, 4000, "deepseek-v4-pro", "D:\\work\\app"));
+    }
+
+    #[test]
+    fn a_forks_inherited_replies_are_not_counted_again() {
+        let cut = concat!(r#"{"type":"session/end-seed","data":{"inherited":true},"seq":9,"time":1787472000100}"#, "\n");
+        let reply = LOG.lines().find(|l| l.contains("assistant/message")).unwrap().replace("\"a1\"", "\"a2\"");
+        let fork = format!("{}{cut}{reply}\n", LOG.replace("\"s-1\"", "\"s-2\""));
+        let rows = usage_rows(&fork, "ds");
+        assert_eq!(rows.iter().map(|r| r.request_id.as_str()).collect::<Vec<_>>(), ["dsh:s-2:a2"]);
+        // what an import kept of it before is trimmed to these, and a log that is no fork is left as it is
+        assert_eq!((fork_of(&fork).as_deref(), fork_of(LOG)), (Some("s-2"), None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_that_is_not_utf8_does_not_end_the_servers_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&dir.path().join("data"), &dir.path().join("home")).unwrap();
+        let p = Profile { name: "ds".into(), label: None, harness: "dsh".into(), kind: Kind::Subscription, email: None, main: false, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
+        // the server ends by itself once its startup line was read, which it learns from the file made below
+        let seen = dir.path().join("seen");
+        let script = format!("printf 'caf\\351\\n'; echo 'dsh web: http://127.0.0.1:1/?token=abc'; for i in $(seq 100); do [ -e '{}' ] && exit 7; sleep 0.1; done", seen.display());
+        let spec = LaunchSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script], ..Default::default() };
+        let (data, home) = (ctx.data.clone(), ctx.home.clone());
+        let watch = std::thread::spawn(move || {
+            let ctx = Ctx::open_at(&data, &home).unwrap();
+            for _ in 0..90 {
+                if ctx.db.kv_get(&crate::mail::dsh::kv_key("r")).unwrap().is_some() { std::fs::write(&seen, "").unwrap(); return; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        assert_eq!(run_web(&ctx, &p, &spec, "r").unwrap(), 7);
+        watch.join().unwrap();
+    }
+
+    #[test]
+    fn a_key_account_with_no_address_does_not_take_one_from_the_environment() {
+        std::env::set_var("HRM_CRED_PREFIX", format!("HRMTEST-core-{}", std::process::id()));
+        std::env::set_var("HRM_BIN_DSH", "dsh-test-bin");
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&dir.path().join("data"), &dir.path().join("home")).unwrap();
+        let p = Profile { name: "ds-key-test".into(), label: None, harness: "dsh".into(), kind: Kind::ApiKey, email: None, main: true, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 };
+        let target = crate::secrets::key_target(&p.name);
+        crate::secrets::set_key(&target, "sk-test").unwrap();
+        let own = Dsh.launch(&ctx, &p, &[]);
+        let custom = Dsh.launch(&ctx, &Profile { base_url: Some("https://proxy.example".into()), ..p }, &[]);
+        let _ = crate::secrets::delete_prefix(&target);
+        assert!(own.unwrap().env_unset.iter().any(|k| k == "DEEPSEEK_BASE_URL"));
+        assert!(custom.unwrap().env_set.iter().any(|(k, v)| k == "DEEPSEEK_BASE_URL" && v == "https://proxy.example"));
     }
 
     #[test]

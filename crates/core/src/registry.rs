@@ -290,6 +290,9 @@ impl Registry {
     /// refused it) is used as it is.
     pub fn load(path: &Path) -> Result<Registry> { Self::read(path, |t| secrets::get_key(t).unwrap_or_default()) }
 
+    /// The list for a reader that needs no MCP value: none is looked up in the credential store, each is empty. Never saved.
+    pub fn load_bare(path: &Path) -> Result<Registry> { Self::read(path, |_| String::new()) }
+
     /// The list from its file's text, as a backup carries it: a value the file does not hold is empty.
     pub fn from_text(text: &str) -> serde_json::Result<Registry> { Self::parse(text, |_| String::new()) }
 
@@ -449,14 +452,16 @@ impl Registry {
             if let Some(p) = self.profiles.iter().find(|p| r.auto && p.route.as_ref() == Some(&r.id)) { bail!("account {} still uses {id}; remove the account first", p.name); }
             bail!("route {} still uses {id}; remove it from the route first", r.id);
         }
-        self.providers.retain(|p| p.id != id);
+        let i = self.providers.iter().position(|p| p.id == id).ok_or_else(|| anyhow::anyhow!("no provider '{id}'"))?;
+        self.providers.remove(i);
         Ok(())
     }
 
     /// Remove a route; refused while an account is routed through it.
     pub fn remove_route(&mut self, id: &str) -> Result<()> {
         if let Some(p) = self.profiles.iter().find(|p| p.route.as_deref() == Some(id)) { bail!("account {} still uses route {id}", p.name); }
-        self.routes.retain(|r| r.id != id);
+        let i = self.routes.iter().position(|r| r.id == id).ok_or_else(|| anyhow::anyhow!("no route '{id}'"))?;
+        self.routes.remove(i);
         Ok(())
     }
 

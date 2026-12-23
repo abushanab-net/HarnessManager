@@ -8,6 +8,7 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use crate::apps::same_file;
 use crate::harness;
 use crate::registry::{McpServer, Prompt, Registry, Skill, SkillRepo, Target};
 use crate::util::{read_json, valid_name, write_atomic};
@@ -182,6 +183,15 @@ fn merge_toml(e: &mut dyn toml_edit::TableLike, new: &toml_edit::Table, keys: &[
     }
 }
 
+/// A TOML config. The parser's own error text quotes the line it stopped at, which can hold a server's secret, and
+/// errors here are kept (the last import, in backups too): only the line's number and the reason are told.
+fn toml_doc(text: &str, path: &Path) -> Result<toml_edit::DocumentMut> {
+    text.parse().map_err(|e: toml_edit::TomlError| {
+        let line = e.span().map(|s| format!(" (line {})", text.bytes().take(s.start).filter(|b| *b == b'\n').count() + 1)).unwrap_or_default();
+        anyhow::anyhow!("{} is not valid TOML{line}: {}; left unchanged", path.display(), e.message())
+    })
+}
+
 /// DeepSeek Harness: the overlay is Harness Manager's alone (`harness::dsh`), so it is written whole from the list.
 fn write_dsh_patch(ctx: &Ctx, path: &Path, wanted: &[&McpServer], rep: &mut SyncReport) -> Result<()> {
     let target = path.display().to_string();
@@ -205,7 +215,9 @@ fn write_mcp_file(ctx: &Ctx, path: &Path, format: &str, wanted: &[&McpServer], r
     if format == "dsh-patch" { return write_dsh_patch(ctx, path, wanted, rep); }
     let target = path.display().to_string();
     let owned: BTreeSet<String> = ctx.db.ledger(&target, "mcp")?.into_iter().collect();
-    let wanted_names: BTreeSet<String> = wanted.iter().map(|s| s.name.clone()).collect();
+    // Codex reads a `url` as streamable HTTP: an SSE server never connects there, so one written before leaves
+    let no_sse = |s: &McpServer| format == "codex-toml" && s.transport == "sse";
+    let wanted_names: BTreeSet<String> = wanted.iter().filter(|s| !no_sse(s)).map(|s| s.name.clone()).collect();
     if wanted.is_empty() && owned.is_empty() { return Ok(()); }
     // ownership changes wait until the file is written: a failed write must not forget a server still in it
     let mut ledger: Vec<(String, bool)> = vec![];
@@ -219,7 +231,7 @@ fn write_mcp_file(ctx: &Ctx, path: &Path, format: &str, wanted: &[&McpServer], r
     // per server: the entry the tool has now, read as the neutral server, and whether `new` read the same way says the same
     let same = |cur: &Option<McpServer>, new: &Value, name: &str| cur.as_ref().map(|c| to_claude(c) == to_claude(&from_entry(format, name, new)));
     let out = if format == "codex-toml" {
-        let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("{} is not valid TOML; left unchanged", path.display()))?;
+        let mut doc = toml_doc(&text, path)?;
         // as it prints untouched, to tell a change from a file with Windows line ends, which prints with plain ones
         let before = doc.to_string();
         if !doc.contains_key("mcp_servers") {
@@ -229,6 +241,7 @@ fn write_mcp_file(ctx: &Ctx, path: &Path, format: &str, wanted: &[&McpServer], r
         }
         let servers = doc["mcp_servers"].as_table_like_mut().context("mcp_servers is not a table")?;
         for s in wanted {
+            if no_sse(s) { rep.skipped.push(format!("{}: {} (SSE is not supported there)", path.display(), s.name)); continue; }
             let cur = servers.get(&s.name).map(|e| from_entry(format, &s.name, &toml_json(e)));
             let new = to_codex(&localized(s, cur.as_ref()));
             match same(&cur, &toml_json(&toml_edit::Item::Table(new.clone())), &s.name) {
@@ -367,7 +380,8 @@ pub fn import_mcp(ctx: &Ctx, reg: &mut Registry, harness_id: &str) -> Result<(Ve
 }
 
 /// One account's MCP servers into the list. A main profile's are turned on for its tool; another account's
-/// only for that account, so they do not spill into the tool's other accounts.
+/// only for that account, so they do not spill into the tool's other accounts. The sync after the list is saved
+/// records them as Harness Manager's: owned before that, a save that fails had the next sync remove them.
 pub fn import_mcp_from(ctx: &Ctx, reg: &mut Registry, prof: &crate::registry::Profile) -> Result<(Vec<String>, Vec<String>)> {
     let harness_id = prof.harness.as_str();
     let h = harness::of(prof);
@@ -375,13 +389,12 @@ pub fn import_mcp_from(ctx: &Ctx, reg: &mut Registry, prof: &crate::registry::Pr
     // Harness Manager's own overlay: nothing in it is the tool's to bring in (its own servers are in YAML, not read here)
     if fmt == "dsh-patch" { return Ok((vec![], vec![])); }
     let entries = if fmt == "codex-toml" {
-        let doc: toml_edit::DocumentMut = std::fs::read_to_string(&file).unwrap_or_default().parse()?;
+        let doc = toml_doc(&std::fs::read_to_string(&file).unwrap_or_default(), &file)?;
         toml_json(doc.as_item())["mcp_servers"].take()
     } else {
         read_json(&file).unwrap_or(Value::Null)[if fmt == "opencode-json" { "mcp" } else { "mcpServers" }].take()
     };
     let found: Vec<McpServer> = entries.as_object().into_iter().flatten().filter(|(_, v)| v.is_object()).map(|(name, v)| from_entry(fmt, name, v)).collect();
-    let target = file.display().to_string();
     let (mut added, mut kept) = (vec![], vec![]);
     for s in found {
         match reg.mcp.iter().find(|m| m.name == s.name) {
@@ -394,7 +407,6 @@ pub fn import_mcp_from(ctx: &Ctx, reg: &mut Registry, prof: &crate::registry::Pr
         // a server the whole tool has already needs no account tick
         let whole = reg.targets.iter().any(|x| x.kind == "mcp" && x.item == s.name && x.harness == harness_id && x.profile.is_none());
         if !reg.targets.contains(&t) && !(t.profile.is_some() && whole) { reg.targets.push(t); }
-        ctx.db.ledger_set(&target, "mcp", &s.name, true)?;
         added.push(s.name);
     }
     Ok((added, kept))
@@ -462,12 +474,14 @@ pub fn remove_item(reg: &mut Registry, kind: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Delete a removed skill's folder in the store. The name must be a plain name, so `..` or a full path
-/// can never point the delete outside the store.
+/// Delete a removed skill's folder in the store, and the copies a stopped replacement left beside it, which the
+/// cleanup would move back in. The name must be a plain name, so `..` or a full path can never point the delete
+/// outside the store.
 pub fn delete_skill_files(ctx: &Ctx, name: &str) -> Result<()> {
     if !valid_name(name) { bail!("'{name}' is not a skill name; its folder was left alone"); }
-    let d = skill_store(ctx).join(name);
-    if d.exists() { std::fs::remove_dir_all(&d).with_context(|| format!("delete {}", d.display()))?; }
+    for d in [name.to_string(), format!(".{name}.new"), format!(".{name}.old")].map(|n| skill_store(ctx).join(n)) {
+        if d.exists() { std::fs::remove_dir_all(&d).with_context(|| format!("delete {}", d.display()))?; }
+    }
     Ok(())
 }
 
@@ -489,16 +503,24 @@ pub fn takeover_skills(ctx: &Ctx, reg: &Registry, names: &[String]) -> Result<Ve
         let applies = |t: &&Target| t.kind == "skill" && t.harness == p.harness && t.profile.as_deref().map(|x| x == p.name).unwrap_or(true);
         for s in reg.skills.iter().filter(|s| (names.is_empty() || names.contains(&s.name)) && reg.targets.iter().any(|t| applies(&t) && t.item == s.name)) {
             let dst = dir.join(&s.name);
-            if !dst.exists() || crate::shared::is_link(&dst) || !store.join(&s.name).is_dir() { continue; }
-            let backup = dir.join(".hrm-backup");
-            std::fs::create_dir_all(&backup)?;
-            let mut target = backup.join(&s.name);
-            if target.exists() { target = backup.join(format!("{}-{}", s.name, crate::util::now_ms())); }
-            std::fs::rename(&dst, &target).with_context(|| format!("move {} aside", dst.display()))?;
+            // (what is the store's own copy, seen through a link, is no copy of the tool's)
+            if !dst.exists() || crate::shared::is_link(&dst) || !store.join(&s.name).is_dir() || same_file(&dst, &store.join(&s.name)) { continue; }
+            set_aside(&dir, &s.name)?;
             done.push(format!("{}: {}", dir.display(), s.name));
         }
     }
     Ok(done)
+}
+
+/// Move the folder `name` in `dir` into `.hrm-backup` beside it; answers where it is now.
+fn set_aside(dir: &Path, name: &str) -> Result<PathBuf> {
+    let backup = dir.join(".hrm-backup");
+    std::fs::create_dir_all(&backup)?;
+    let mut target = backup.join(name);
+    if target.exists() { target = backup.join(format!("{name}-{}", crate::util::now_ms())); }
+    let from = dir.join(name);
+    std::fs::rename(&from, &target).with_context(|| format!("move {} aside (is a file in it open?)", from.display()))?;
+    Ok(target)
 }
 
 fn sync_skills_dir(ctx: &Ctx, dir: &Path, wanted: &[&Skill], rep: &mut SyncReport) -> Result<()> {
@@ -507,6 +529,8 @@ fn sync_skills_dir(ctx: &Ctx, dir: &Path, wanted: &[&Skill], rep: &mut SyncRepor
     if wanted.is_empty() && owned.is_empty() { return Ok(()); }
     std::fs::create_dir_all(dir)?;
     let store = skill_store(ctx);
+    // the tool's folder is the store itself, by a link the user made: it has every skill, and what is in it is the store's
+    if same_file(dir, &store) { return Ok(()); }
     let names: BTreeSet<String> = wanted.iter().map(|s| s.name.clone()).collect();
     for s in wanted {
         let src = store.join(&s.name);
@@ -548,43 +572,57 @@ pub fn dir_hash(dir: &Path) -> String {
     format!("{:016x}", h.finish())
 }
 
-fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+/// The most a repository's archive may be, and what it or a skill may hold unpacked: files and folders, bytes.
+const ARCHIVE_MAX: u64 = 256 << 20;
+const UNPACKED_MAX: (u64, u64) = (100_000, 1 << 30);
+
+/// Copy a skill's folder, links followed. `left` is what it may still hold: a folder link that leads back up would
+/// have the same files copied over and over.
+fn copy_dir(src: &Path, dst: &Path, left: &mut (u64, u64)) -> Result<()> {
     std::fs::create_dir_all(dst)?;
-    for e in std::fs::read_dir(src)?.flatten() {
-        let to = dst.join(e.file_name());
-        if e.path().is_dir() { copy_dir(&e.path(), &to)?; } else { std::fs::copy(e.path(), to)?; }
+    for e in std::fs::read_dir(src)? {
+        let from = e?.path();
+        let to = dst.join(from.file_name().unwrap_or_default());
+        let m = std::fs::metadata(&from).with_context(|| format!("read {}", from.display()))?;
+        let size = if m.is_dir() { 0 } else { m.len() };
+        let (Some(files), Some(bytes)) = (left.0.checked_sub(1), left.1.checked_sub(size)) else { bail!("{} is too large for a skill, or a link in it leads back to a folder it is in", src.display()) };
+        *left = (files, bytes);
+        if m.is_dir() { copy_dir(&from, &to, left)?; } else { std::fs::copy(&from, to).with_context(|| format!("copy {}", from.display()))?; }
     }
     Ok(())
 }
 
+/// A copy of `folder` beside where the store keeps the skill `name`, to be renamed into place: a copy that fails
+/// halfway is never taken for the skill.
+fn copy_beside(store: &Path, name: &str, folder: &Path) -> Result<PathBuf> {
+    let fresh = store.join(format!(".{name}.new"));
+    if fresh.exists() { std::fs::remove_dir_all(&fresh)?; }
+    if let Err(e) = copy_dir(folder, &fresh, &mut UNPACKED_MAX.clone()) {
+        let _ = std::fs::remove_dir_all(&fresh);
+        return Err(e.context(format!("copy {}; the store is unchanged", folder.display())));
+    }
+    Ok(fresh)
+}
+
 /// A skill ready to go into the store: its folder on this computer, downloaded when it came from GitHub. Dropping it
 /// deletes the download.
-pub struct StagedSkill { name: String, source: String, folder: PathBuf, repos: Option<Repos> }
-impl Drop for StagedSkill {
-    fn drop(&mut self) {
-        let Some(dir) = self.repos.take().map(|r| r.dir.clone()) else { return };
-        // the folder all downloads share, when this was the last one in it
-        if let Some(d) = dir.parent() { let _ = std::fs::remove_dir(d); }
-    }
-}
+pub struct StagedSkill { name: String, source: String, folder: PathBuf, _repos: Repos }
 
 /// Get a skill from a local folder or a GitHub URL (`https://github.com/owner/repo` or `.../tree/<branch>/<path>`),
 /// for `install_staged`. It downloads, so it is called before the account list's lock is taken, never under it.
 pub fn stage_skill(ctx: &Ctx, source: &str, name: Option<&str>) -> Result<StagedSkill> {
-    // a folder of its own: two installs can download at the same time
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = ctx.data.join("skill-staging").join(format!("{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let mut repos = Repos::new(dir);
-    let folder = if source.starts_with("https://github.com/") {
+    let mut repos = Repos::new(ctx.data.join("skill-staging"));
+    let (folder, called) = if source.starts_with("https://github.com/") {
         fetch_github_dir(source, &mut repos)?
     } else {
         let p = PathBuf::from(source);
         if !p.join("SKILL.md").exists() { bail!("{} has no SKILL.md", p.display()); }
-        p
+        let called = p.file_name().and_then(|n| n.to_str()).unwrap_or("skill").to_string();
+        (p, called)
     };
-    let name = name.map(String::from).unwrap_or_else(|| folder.file_name().and_then(|n| n.to_str()).unwrap_or("skill").to_string());
+    let name = name.map(String::from).unwrap_or(called);
     if !valid_name(&name) { bail!("'{name}' is not a valid skill name"); }
-    Ok(StagedSkill { name, source: source.into(), folder, repos: Some(repos) })
+    Ok(StagedSkill { name, source: source.into(), folder, _repos: repos })
 }
 
 /// `stage_skill` and `install_staged` in one, for a source that is not downloaded or a caller with no lock to hold.
@@ -592,7 +630,9 @@ pub fn install_skill(ctx: &Ctx, reg: &mut Registry, source: &str, name: Option<&
     install_staged(ctx, reg, stage_skill(ctx, source, name)?)
 }
 
-/// Put a staged skill into the store and into `reg` (saved by the caller, who holds the list's lock).
+/// Put a staged skill into the store and into `reg` (saved by the caller, who holds the list's lock). A different
+/// skill of that name that the list does not manage (written by hand, put there by another tool) goes to
+/// `.hrm-backup` in the store.
 pub fn install_staged(ctx: &Ctx, reg: &mut Registry, staged: StagedSkill) -> Result<Skill> {
     let store = skill_store(ctx);
     std::fs::create_dir_all(&store)?;
@@ -601,19 +641,19 @@ pub fn install_staged(ctx: &Ctx, reg: &mut Registry, staged: StagedSkill) -> Res
     // the source may be the installed copy itself, or a link to it: replacing it would lose it
     if dst.exists() && std::fs::canonicalize(folder).ok() == std::fs::canonicalize(&dst).ok() { bail!("{} is the installed copy of '{name}' already", folder.display()); }
     // copy beside the installed version, then swap: a copy that fails halfway leaves the old skill working
-    let fresh = store.join(format!(".{name}.new"));
-    let old = store.join(format!(".{name}.old"));
-    for d in [&fresh, &old] { if d.exists() { std::fs::remove_dir_all(d)?; } }
-    if let Err(e) = copy_dir(folder, &fresh) {
-        let _ = std::fs::remove_dir_all(&fresh);
-        return Err(e.context(format!("copy {}; the installed '{name}' is unchanged", folder.display())));
-    }
-    if dst.exists() { std::fs::rename(&dst, &old).with_context(|| format!("replace {} (is a file in it open?)", dst.display()))?; }
+    let fresh = copy_beside(&store, name, folder)?;
+    let mut old = store.join(format!(".{name}.old"));
+    if old.exists() { std::fs::remove_dir_all(&old)?; }
+    // a managed one is updated in place, whatever folder its new files came from (one brought from another computer)
+    let keep = dst.exists() && !reg.skills.iter().any(|s| &s.name == name) && dir_hash(&dst) != dir_hash(folder);
+    if keep { old = set_aside(&store, name)?; }
+    else if dst.exists() { std::fs::rename(&dst, &old).with_context(|| format!("replace {} (is a file in it open?)", dst.display()))?; }
     if let Err(e) = std::fs::rename(&fresh, &dst) {
         if old.exists() { let _ = std::fs::rename(&old, &dst); }
         return Err(anyhow::Error::from(e).context(format!("install {}", dst.display())));
     }
-    if old.exists() { let _ = std::fs::remove_dir_all(&old); }
+    if keep { let _ = ctx.db.event("warn", "skills", &format!("The skill {name} took the place of a different one with its name, which is kept in {}.", old.display())); }
+    else if old.exists() { let _ = std::fs::remove_dir_all(&old); }
     let skill = Skill { name: name.clone(), source: staged.source.clone() };
     reg.skills.retain(|s| &s.name != name);
     reg.skills.push(skill.clone());
@@ -623,7 +663,13 @@ pub fn install_staged(ctx: &Ctx, reg: &mut Registry, staged: StagedSkill) -> Res
 /// Downloaded repositories, one download per repository and branch while checking or listing many skills.
 pub struct Repos { dir: PathBuf, got: std::collections::HashMap<String, std::result::Result<PathBuf, String>> }
 impl Repos {
-    pub fn new(dir: PathBuf) -> Repos { let _ = std::fs::remove_dir_all(&dir); Repos { dir, got: Default::default() } }
+    /// Downloads go to a folder of their own under `dir`: two installs, checks or listings can run at the same time.
+    pub fn new(dir: PathBuf) -> Repos {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = dir.join(format!("{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repos { dir, got: Default::default() }
+    }
     /// The extracted top folder of `owner/repo` at `branch` ("HEAD": the default branch).
     pub fn top(&mut self, owner: &str, repo: &str, branch: &str) -> Result<PathBuf> {
         let key = format!("{owner}/{repo}@{branch}");
@@ -635,14 +681,23 @@ impl Repos {
         self.got[&key].clone().map_err(anyhow::Error::msg)
     }
 }
-impl Drop for Repos { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+impl Drop for Repos {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        // the folder all downloads share, when this was the last one in it
+        if let Some(d) = self.dir.parent() { let _ = std::fs::remove_dir(d); }
+    }
+}
 
 fn download_repo(owner: &str, repo: &str, branch: &str, into: &Path) -> Result<PathBuf> {
     // HRM_GITHUB_CODELOAD points the download at a mock server in tests
     let base = crate::testenv::var("HRM_GITHUB_CODELOAD").unwrap_or_else(|| "https://codeload.github.com".into());
     let zip_url = format!("{base}/{owner}/{repo}/zip/{}", if branch == "HEAD" { "HEAD".to_string() } else { format!("refs/heads/{branch}") });
-    let bytes = reqwest::blocking::Client::new().get(&zip_url).header("User-Agent", "Harness Manager").send()?.error_for_status()?.bytes()?;
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))?;
+    let answer = reqwest::blocking::Client::new().get(&zip_url).header("User-Agent", "Harness Manager").send()?.error_for_status()?;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(crate::util::body_capped(answer, ARCHIVE_MAX, &format!("the archive of {owner}/{repo}"))?))?;
+    let mut size = 0u64;
+    for i in 0..zip.len() { size = size.saturating_add(zip.by_index_raw(i)?.size()); }
+    if zip.len() as u64 > UNPACKED_MAX.0 || size > UNPACKED_MAX.1 { bail!("{owner}/{repo} holds {} files of {} MB in all; too large to install from", zip.len(), size >> 20); }
     std::fs::create_dir_all(into)?;
     // a symbolic link that cannot be made (it needs a right most Windows users lack) or that leads out of the
     // repository: links are then files that name their target, as Git for Windows writes them
@@ -653,10 +708,13 @@ fn download_repo(owner: &str, repo: &str, branch: &str, into: &Path) -> Result<P
     std::fs::read_dir(into)?.flatten().find(|e| e.path().is_dir()).map(|e| e.path()).context("empty archive")
 }
 
-fn fetch_github_dir(url: &str, repos: &mut Repos) -> Result<PathBuf> {
+/// The skill's folder behind a GitHub link, and the name it has there: at the top of a repository the repository's,
+/// as the folder there is the archive's (`repo-main`).
+fn fetch_github_dir(url: &str, repos: &mut Repos) -> Result<(PathBuf, String)> {
     let rest = url.trim_start_matches("https://github.com/").trim_end_matches('/');
     let parts: Vec<&str> = rest.split('/').collect();
-    if parts.len() < 2 { bail!("not a GitHub repository URL: {url}"); }
+    // an empty part, `..` or a drive would lead the folder out of the download, to one of this computer's
+    if parts.len() < 2 || parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains([':', '\\'])) { bail!("not a GitHub repository URL: {url}"); }
     let (owner, repo) = (parts[0], parts[1].trim_end_matches(".git"));
     // `tree/release/v2/skills/x`: the branch may be `release` or `release/v2`, so each split is tried in turn
     let splits: Vec<(String, String)> = if parts.len() >= 4 && parts[2] == "tree" {
@@ -667,7 +725,7 @@ fn fetch_github_dir(url: &str, repos: &mut Repos) -> Result<PathBuf> {
     let mut first_err = None;
     for (branch, sub) in splits {
         match fetch_github_ref(owner, repo, &branch, &sub, repos) {
-            Ok(dir) => return Ok(dir),
+            Ok(dir) => return Ok((dir, sub.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(repo).to_string())),
             Err(e) => { first_err.get_or_insert(e); }
         }
     }
@@ -687,7 +745,7 @@ pub fn check_skill_updates(ctx: &Ctx, reg: &Registry) -> Vec<(String, Option<boo
     let mut repos = Repos::new(ctx.data.join("skill-check"));
     for s in &reg.skills {
         let fresh = if s.source.starts_with("https://github.com/") {
-            fetch_github_dir(&s.source, &mut repos).map(|d| dir_hash(&d)).ok()
+            fetch_github_dir(&s.source, &mut repos).map(|(d, _)| dir_hash(&d)).ok()
         } else {
             let p = PathBuf::from(&s.source);
             p.is_dir().then(|| dir_hash(&p))
@@ -721,18 +779,16 @@ fn linked_dirs(ctx: &Ctx, reg: &Registry) -> Vec<(String, PathBuf)> {
     reg.profiles.iter().filter(|p| p.main).filter_map(|p| harness::of(p).item_paths(ctx, p).skills.map(|d| (p.harness.clone(), d))).collect()
 }
 
-/// Add store folders to the list. A tool that already links to one gets its tick, and that link becomes
-/// Harness Manager's to keep in step (unticking removes it, as for any skill installed here).
+/// Add store folders to the list. A tool that already links to one gets its tick, and with the sync after the list
+/// is saved that link becomes Harness Manager's to keep in step (unticking removes it, as for any skill installed here).
 pub fn adopt_skills(ctx: &Ctx, reg: &mut Registry, names: &[String]) -> Result<Vec<String>> {
     let found = unmanaged_skills(ctx, reg);
-    let dirs = linked_dirs(ctx, reg);
     let mut done = vec![];
     for (name, linked) in found.into_iter().filter(|(n, _)| names.is_empty() || names.contains(n)) {
         reg.skills.push(Skill { name: name.clone(), source: "store".into() });
         for h in &linked {
             let t = Target { kind: "skill".into(), item: name.clone(), harness: h.clone(), profile: None };
             if !reg.targets.contains(&t) { reg.targets.push(t); }
-            if let Some((_, d)) = dirs.iter().find(|(x, _)| x == h) { ctx.db.ledger_set(&d.display().to_string(), "skill", &name, true)?; }
         }
         done.push(name);
     }
@@ -765,7 +821,14 @@ pub fn skill_repos(reg: &Registry) -> Vec<SkillRepo> {
 
 /// Every skill in a repository: each folder with a SKILL.md, with its name, description and install URL.
 pub fn repo_skills(repos: &mut Repos, r: &SkillRepo) -> Result<Vec<Value>> {
-    let top = repos.top(&r.owner, &r.name, &r.branch)?;
+    // from a link into one of its folders (`main/skills/pdf`): the branch is the longest start that is one
+    let mut branch = r.branch.as_str();
+    let top = loop {
+        match (repos.top(&r.owner, &r.name, branch), branch.rsplit_once('/')) {
+            (Err(_), Some((shorter, _))) => branch = shorter,
+            (top, _) => break top?,
+        }
+    };
     let mut files = vec![];
     crate::util::walk_files(&top, &|f: &Path| f.file_name().map(|n| n == "SKILL.md").unwrap_or(false), &mut files);
     let mut out = vec![];
@@ -773,23 +836,23 @@ pub fn repo_skills(repos: &mut Repos, r: &SkillRepo) -> Result<Vec<Value>> {
         let dir = f.parent().unwrap_or(&top);
         let sub = dir.strip_prefix(&top).unwrap_or(Path::new("")).to_string_lossy().replace('\\', "/");
         let (name, desc) = skill_front(&std::fs::read_to_string(&f).unwrap_or_default());
-        let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or(&r.name).to_string();
+        let folder = sub.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&r.name).to_string();
         // the folder name is what it installs as; the front matter's name is only shown
-        let url = if sub.is_empty() { format!("https://github.com/{}/{}", r.owner, r.name) } else { format!("https://github.com/{}/{}/tree/{}/{sub}", r.owner, r.name, r.branch) };
+        let url = if sub.is_empty() { format!("https://github.com/{}/{}", r.owner, r.name) } else { format!("https://github.com/{}/{}/tree/{branch}/{sub}", r.owner, r.name) };
         out.push(json!({"folder": folder, "name": name.unwrap_or_else(|| folder.clone()), "description": desc, "path": sub, "url": url}));
     }
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     Ok(out)
 }
 
-/// Move a harness's own skill folders into the store and link them back, so they can be shared.
+/// Move a harness's own skill folders into the store and link them back, so they can be shared; each original stays
+/// in `.hrm-backup` beside its link. The sync after the list is saved makes the links Harness Manager's.
 /// Returns the imported names, and the names left alone because the store has a different skill by that name.
 pub fn import_skills(ctx: &Ctx, reg: &mut Registry, harness_id: &str) -> Result<(Vec<String>, Vec<String>)> {
     let Some(main) = reg.profiles.iter().find(|p| p.harness == harness_id && p.main).cloned() else { bail!("no main {harness_id} profile") };
     let Some(dir) = harness::of(&main).item_paths(ctx, &main).skills else { return Ok((vec![], vec![])) };
     let store = skill_store(ctx);
     std::fs::create_dir_all(&store)?;
-    let target = dir.display().to_string();
     let (mut added, mut kept) = (vec![], vec![]);
     for e in std::fs::read_dir(&dir).map(|r| r.flatten().collect::<Vec<_>>()).unwrap_or_default() {
         let p = e.path();
@@ -797,19 +860,23 @@ pub fn import_skills(ctx: &Ctx, reg: &mut Registry, harness_id: &str) -> Result<
         let name = e.file_name().to_string_lossy().to_string();
         if !valid_name(&name) { continue; }
         let dst = store.join(&name);
+        // the store's own copy, seen through a link above it (the whole skills folder linked to the store, or the store's entry to it)
+        if same_file(&p, &dst) { continue; }
         if dst.exists() && dir_hash(&dst) != dir_hash(&p) {
             kept.push(name); // never replace the harness's own version with a different one
             continue;
         }
-        if !dst.exists() { copy_dir(&p, &dst)?; }
-        std::fs::remove_dir_all(&p)?;
-        crate::shared::link_dir(&dst, &p)?;
+        if !dst.exists() { std::fs::rename(copy_beside(&store, &name, &p)?, &dst).with_context(|| format!("put {name} into the store"))?; }
+        let original = set_aside(&dir, &name)?;
+        if let Err(e) = crate::shared::link_dir(&dst, &p) {
+            let _ = std::fs::rename(&original, &p);
+            return Err(e.context(format!("link {}; it is as it was", p.display())));
+        }
         if !reg.skills.iter().any(|s| s.name == name) {
             reg.skills.push(Skill { name: name.clone(), source: "imported".into() });
         }
         let t = Target { kind: "skill".into(), item: name.clone(), harness: harness_id.into(), profile: None };
         if !reg.targets.contains(&t) { reg.targets.push(t); }
-        ctx.db.ledger_set(&target, "skill", &name, true)?;
         added.push(name);
     }
     Ok((added, kept))
@@ -835,27 +902,29 @@ fn prompt_files(ctx: &Ctx, reg: &Registry, harness_id: &str) -> Vec<PathBuf> {
 }
 
 /// Enable a prompt. Every prompt file it replaces is saved into the library first unless the library
-/// already holds that text or Harness Manager wrote it itself, so no edit and no account's own file is lost.
+/// already holds that text or Harness Manager wrote it itself, so no edit and no account's own file is lost: the list
+/// is saved with those texts before the first file is written.
 pub fn enable_prompt(ctx: &Ctx, reg: &mut Registry, id: &str) -> Result<()> {
     let harness_id = reg.prompts.iter().find(|p| p.id == id).map(|p| p.harness.clone()).context("no such prompt")?;
     let files = prompt_files(ctx, reg, &harness_id);
     if files.is_empty() { bail!("no {harness_id} account here has a prompt file to write"); }
     let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-    let mut cur_taken = false;
     for (n, f) in files.iter().enumerate() {
         // (the hrm block is Harness Manager's own: it is never part of a prompt, saved or compared)
         let live = strip_hint(&crate::util::read_or_empty(f)?);
-        let ours = ctx.db.kv_get(&format!("prompt:{}", f.display()))?.as_deref() == Some(live.as_str());
-        if live.trim().is_empty() || ours || reg.prompts.iter().any(|p| p.harness == harness_id && p.body == live) { continue; }
-        // an edit made outside the app: the first one updates the prompt that was enabled, unless that is the one being written
-        match reg.prompts.iter_mut().find(|p| p.harness == harness_id && p.enabled && p.id != id) {
-            Some(cur) if !cur_taken => { cur.body = live; cur_taken = true; }
-            _ => reg.prompts.push(Prompt { id: format!("saved-{}-{n}", crate::util::now_ms()), harness: harness_id.clone(),
+        let wrote = ctx.db.kv_get(&format!("prompt:{}", f.display()))?;
+        if live.trim().is_empty() || wrote.as_deref() == Some(live.as_str()) || reg.prompts.iter().any(|p| p.harness == harness_id && p.body == live) { continue; }
+        // an edit made outside the app, in a file that was given the enabled prompt: the first one updates that prompt,
+        // unless it is the one being written. Any other text is an account's own
+        match reg.prompts.iter_mut().find(|p| p.harness == harness_id && p.enabled && p.id != id && wrote.as_deref() == Some(p.body.as_str())) {
+            Some(cur) => cur.body = live,
+            None => reg.prompts.push(Prompt { id: format!("saved-{}-{n}", crate::util::now_ms()), harness: harness_id.clone(),
                 title: format!("Saved {stamp} from {}", f.display()), body: live, enabled: false }),
         }
     }
     let body = reg.prompts.iter().find(|p| p.id == id).map(|p| p.body.clone()).unwrap();
     let out = if ctx.settings.agent_hint { with_hint(&body, &harness_id) } else { body.clone() };
+    ctx.save_registry(reg)?;
     for f in &files {
         write_atomic(f, out.as_bytes())?;
         ctx.db.kv_set(&format!("prompt:{}", f.display()), &body)?;
@@ -952,5 +1021,26 @@ mod hint_tests {
         assert!(oc.contains("arrive by themselves; it has no `harness-manager` MCP tools") && !oc.contains("have its `harness-manager` MCP tools"), "{oc}");
         assert_eq!(super::strip_hint(&oc), "rules");
         assert!(super::with_hint("", "agy").contains("take no messages"));
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    #[cfg(unix)]
+    #[test]
+    fn unix_a_folder_link_that_leads_back_up_ends_the_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("skill");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("SKILL.md"), "x").unwrap();
+        // a link to a folder beside it is copied with what it holds
+        std::fs::create_dir(t.path().join("shared")).unwrap();
+        std::fs::write(t.path().join("shared").join("a.txt"), "a").unwrap();
+        std::os::unix::fs::symlink("../shared", src.join("shared")).unwrap();
+        super::copy_dir(&src, &t.path().join("ok"), &mut (3, 2)).unwrap();
+        assert!(t.path().join("ok").join("shared").join("a.txt").is_file());
+        assert!(super::copy_dir(&src, &t.path().join("bytes"), &mut (3, 1)).is_err());
+        for n in ["up", "again"] { std::os::unix::fs::symlink(".", src.join(n)).unwrap(); }
+        assert!(super::copy_dir(&src, &t.path().join("loop"), &mut (20, 1000)).unwrap_err().to_string().contains("leads back"));
     }
 }

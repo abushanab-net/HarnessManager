@@ -104,7 +104,7 @@ pub(super) struct NewKnock { device: String, msg: String }
 /// A new computer knocks. Counted like a wrong join, right or wrong: only the computer at the door can tell.
 pub(super) async fn knock(State(hub): St, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(b): Json<NewKnock>) -> Reply {
     hub.join_admit(&client(peer, &headers))?;
-    if !safe_name(&b.device) || b.msg.len() > 256 { return Err(fail(StatusCode::BAD_REQUEST, "not a knock")); }
+    if !safe_name(&b.device) || b.device.len() > 80 || b.msg.len() > 256 { return Err(fail(StatusCode::BAD_REQUEST, "not a knock")); }
     let mut door = hub.door();
     let d = door.as_mut().filter(|d| !d.closed && d.expires_at > now_ms()).ok_or_else(|| fail(StatusCode::GONE, "no computer is showing a code now; choose Add a computer… on the other one"))?;
     if d.knocks.len() >= KNOCKS { return Err(fail(StatusCode::TOO_MANY_REQUESTS, "too many computers tried this code; show a new one")); }

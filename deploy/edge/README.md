@@ -1,6 +1,6 @@
 # The owner's edge server
 
-The hub and the push relay run as two Docker Compose projects on the owner's edge server, beside Pangolin. Pangolin's Traefik serves both: `hub.abushanab.net` and `push.abushanab.net`. This folder keeps what that server runs, so a change goes through review first. The owner's infrastructure notes (Obsidian, `Infrastructure/Home Office Private Cloud/Harness Manager Hub and Push Relay.md`) describe the server, the secrets and how to reach them.
+The hub and the push relay run as two Docker Compose projects on the owner's edge server, beside Pangolin. Pangolin's Traefik serves both: `hub.abushanab.net` and `push.abushanab.net`. This folder keeps what that server runs, so a change goes through review first. The owner's private infrastructure notes describe the server, the secrets and how to reach them.
 
 | File | On the server |
 | --- | --- |

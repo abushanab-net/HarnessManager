@@ -1,7 +1,12 @@
 //! Anthropic Messages <-> OpenAI Chat Completions, for requests, responses and streams.
 
 
+use std::time::{Duration, Instant};
+
 use serde_json::{json, Value};
+
+/// A tool that hears nothing for longer gets a `ping`.
+const QUIET: Duration = Duration::from_secs(5);
 
 fn text_of(content: &Value) -> String {
     match content {
@@ -11,8 +16,21 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-/// Anthropic Messages request -> OpenAI Chat Completions request for `model`.
-pub fn anthropic_to_openai(req: &Value, model: &str) -> Value {
+/// A document as text: the provider gets what is text already; of the others the model is told, or it would answer as
+/// if it had read them.
+fn document(b: &Value) -> String {
+    let s = &b["source"];
+    match s["type"].as_str() {
+        Some("text") => s["data"].as_str().unwrap_or("").into(),
+        Some("content") => text_of(&s["content"]),
+        _ => format!("[A document{} was attached, but this provider cannot read it.]", b["title"].as_str().map(|t| format!(" \"{t}\"")).unwrap_or_default()),
+    }
+}
+
+/// Anthropic Messages request -> OpenAI Chat Completions request for `model`. `limit`: the name this server takes
+/// `max_tokens` by. `reasoning`: every earlier answer says what it was thinking, as DeepSeek demands of a request with
+/// tools ("" for one that did not think); other servers refuse the field.
+pub fn anthropic_to_openai(req: &Value, model: &str, limit: &str, reasoning: bool) -> Value {
     let mut msgs = vec![];
     let system = text_of(&req["system"]);
     if !system.is_empty() {
@@ -22,7 +40,9 @@ pub fn anthropic_to_openai(req: &Value, model: &str) -> Value {
         let role = m["role"].as_str().unwrap_or("user");
         let content = &m["content"];
         if let Value::String(s) = content {
-            msgs.push(json!({"role": role, "content": s}));
+            let mut out = json!({"role": role, "content": s});
+            if reasoning && role == "assistant" { out["reasoning_content"] = json!(""); }
+            msgs.push(out);
             continue;
         }
         let blocks = content.as_array().cloned().unwrap_or_default();
@@ -36,6 +56,7 @@ pub fn anthropic_to_openai(req: &Value, model: &str) -> Value {
             if text.is_empty() && calls.is_empty() { continue; }
             let mut out = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text.join("\n")) }});
             if !calls.is_empty() { out["tool_calls"] = json!(calls); }
+            if reasoning { out["reasoning_content"] = json!(blocks.iter().filter_map(|b| b["thinking"].as_str()).collect::<Vec<_>>().join("\n")); }
             msgs.push(out);
             continue;
         }
@@ -45,11 +66,12 @@ pub fn anthropic_to_openai(req: &Value, model: &str) -> Value {
             if b["is_error"] == true { c = format!("Error: {c}"); }
             msgs.push(json!({"role": "tool", "tool_call_id": b["tool_use_id"], "content": c}));
         }
-        // tool messages cannot carry images: those in tool results follow in the user message
+        // tool messages carry text only: images and documents in tool results follow in the user message
         let inner: Vec<Value> = blocks.iter().filter(|b| b["type"] == "tool_result")
-            .flat_map(|b| b["content"].as_array().cloned().unwrap_or_default()).filter(|c| c["type"] == "image").collect();
+            .flat_map(|b| b["content"].as_array().cloned().unwrap_or_default()).filter(|c| c["type"] == "image" || c["type"] == "document").collect();
         let parts: Vec<Value> = blocks.iter().chain(&inner).filter_map(|b| match b["type"].as_str() {
             Some("text") => Some(json!({"type": "text", "text": b["text"]})),
+            Some("document") => Some(json!({"type": "text", "text": document(b)})),
             Some("image") if b["source"]["type"] == "base64" => Some(json!({"type": "image_url", "image_url": {
                 "url": format!("data:{};base64,{}", b["source"]["media_type"].as_str().unwrap_or("image/png"), b["source"]["data"].as_str().unwrap_or(""))}})),
             Some("image") => b["source"]["url"].as_str().map(|u| json!({"type": "image_url", "image_url": {"url": u}})),
@@ -60,7 +82,7 @@ pub fn anthropic_to_openai(req: &Value, model: &str) -> Value {
         }
     }
     let mut out = json!({"model": model, "messages": msgs});
-    if let Some(n) = req["max_tokens"].as_u64() { out["max_tokens"] = json!(n); }
+    if let Some(n) = req["max_tokens"].as_u64() { out[limit] = json!(n); }
     for k in ["temperature", "top_p"] {
         if !req[k].is_null() { out[k] = req[k].clone(); }
     }
@@ -130,6 +152,51 @@ pub fn scrub(req: &mut Value, intro: &str) {
     }
 }
 
+/// Take the thinking out of the earlier answers: all of it, or (`unsigned`) what carries no signature, as an
+/// OpenAI-format provider's has none. Anthropic refuses thinking it did not sign. True when there was any.
+pub fn drop_thinking(req: &mut Value, unsigned: bool) -> bool {
+    let Some(msgs) = req.get_mut("messages").and_then(Value::as_array_mut) else { return false };
+    let last = msgs.iter().rposition(|m| m["role"] == "assistant");
+    let (mut any, mut open) = (false, false);
+    for (i, m) in msgs.iter_mut().enumerate().filter(|(_, m)| m["role"] == "assistant") {
+        let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) else { continue };
+        let n = blocks.len();
+        blocks.retain(|b| match b["type"].as_str() {
+            Some("thinking") => unsigned && b["signature"].as_str().is_some_and(|s| !s.is_empty()),
+            Some("redacted_thinking") => unsigned,
+            _ => true,
+        });
+        if blocks.len() == n { continue; }
+        any = true;
+        open |= Some(i) == last && unthinking(&m["content"]) && calls(&m["content"]);
+    }
+    // a turn that only thought is empty now, which is refused too
+    msgs.retain(|m| m["role"] != "assistant" || m["content"].as_array().is_none_or(|b| !b.is_empty()));
+    // nor may the answers since the user last spoke begin without: a provider that never thinks wrote the first of them.
+    // One of its own later ones may, when the first began with thinking
+    let spoke = msgs.iter().rposition(|m| m["role"] == "user" && !m["content"].as_array().is_some_and(|b| b.iter().any(|b| b["type"] == "tool_result")));
+    let mut turn = msgs[spoke.map_or(0, |i| i + 1)..].iter().filter(|m| m["role"] == "assistant").map(|m| &m["content"]);
+    open |= turn.next().is_some_and(|first| unthinking(first) && calls(turn.last().unwrap_or(first)));
+    // with a thinking budget, a turn still waiting for its tool results must begin with thinking: this request goes
+    // without, and without the context edits, which may name thinking
+    if open && req["thinking"]["type"] == "enabled" {
+        req["thinking"] = json!({"type": "disabled"});
+        if let Some(o) = req.as_object_mut() { o.remove("context_management"); }
+    }
+    any
+}
+
+fn unthinking(content: &Value) -> bool { !matches!(content[0]["type"].as_str(), Some("thinking" | "redacted_thinking")) }
+fn calls(content: &Value) -> bool { content.as_array().into_iter().flatten().any(|b| b["type"] == "tool_use") }
+
+/// A tool call's id as every provider takes it, and no two calls of a conversation the same: one made up when the
+/// provider gave none, and one with other characters than Anthropic allows replaced, the same way each time.
+fn tool_id(id: &str) -> String {
+    if id.is_empty() { return format!("toolu_hrm_{}", &hrm_core::service::random_token()[..24]); }
+    if id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) { return id.into(); }
+    format!("toolu_hrm_{}", &hrm_core::util::sha256_hex(id.as_bytes())[..24])
+}
+
 pub fn stop_reason(finish: &str) -> &'static str {
     match finish {
         "length" => "max_tokens",
@@ -139,11 +206,21 @@ pub fn stop_reason(finish: &str) -> &'static str {
     }
 }
 
-/// Why an OpenAI-format body is no answer, whatever its status: it carries an `error`, or no choice at all.
+/// Why an OpenAI-format body is no answer, whatever its status: it carries an `error`, no choice at all, or a tool call
+/// nobody can run.
 pub fn failure(resp: &Value) -> Option<String> {
     let e = &resp["error"];
     if !e.is_null() { return Some(e["message"].as_str().map(String::from).unwrap_or_else(|| e.to_string())); }
-    resp["choices"][0].is_null().then(|| "the reply has no choices".into())
+    let choice = &resp["choices"][0];
+    if choice.is_null() { return Some("the reply has no choices".into()); }
+    // one cut off by the token limit is left out of the answer instead: the next provider would cut it too
+    let broken = choice["finish_reason"] != "length" && choice["message"]["tool_calls"].as_array().into_iter().flatten().any(|tc| arguments(tc).is_none());
+    broken.then(|| "a tool call's arguments are not JSON".into())
+}
+
+/// A tool call's input; None when its arguments do not parse.
+fn arguments(tc: &Value) -> Option<Value> {
+    match tc["function"]["arguments"].as_str() { None | Some("") => Some(json!({})), Some(a) => serde_json::from_str(a).ok() }
 }
 
 /// The error a stream's chunk reports, as an object or a plain string, or as finish_reason "error".
@@ -164,10 +241,8 @@ pub fn openai_to_anthropic(resp: &Value, model: &str) -> Value {
         if !t.is_empty() { content.push(json!({"type": "text", "text": t})); }
     }
     for tc in msg["tool_calls"].as_array().into_iter().flatten() {
-        let args = tc["function"]["arguments"].as_str().unwrap_or("{}");
-        let id = tc["id"].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| format!("toolu_hrm_{}", content.len()));
-        content.push(json!({"type": "tool_use", "id": id, "name": tc["function"]["name"],
-            "input": serde_json::from_str::<Value>(args).unwrap_or(json!({}))}));
+        let Some(input) = arguments(tc) else { continue };
+        content.push(json!({"type": "tool_use", "id": tool_id(tc["id"].as_str().unwrap_or("")), "name": tc["function"]["name"], "input": input}));
     }
     json!({
         "id": format!("msg_{}", resp["id"].as_str().unwrap_or("hrm")),
@@ -208,12 +283,16 @@ pub struct StreamConv {
     /// Tool calls in order of first appearance: (OpenAI index, id, name, arguments). They are sent as whole
     /// blocks once complete: providers may interleave the chunks of parallel calls, and the id or name may
     /// arrive after the first chunk.
-    tools: Vec<(u64, String, String, String)>,
+    tools: Vec<(Option<u64>, String, String, String)>,
     stop: String,
     /// Every input token, cache hits included (what the log keeps).
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read: i64,
+    /// Bytes of the answer read since the provider last gave its numbers.
+    pub unmetered: usize,
+    /// When the tool last got an event.
+    spoke: Instant,
     done: bool,
     /// The provider said why it stopped: without that, or [DONE], the end of the stream is a cut-off.
     pub stopped: bool,
@@ -223,7 +302,7 @@ pub struct StreamConv {
 
 impl StreamConv {
     pub fn new(model: &str) -> Self {
-        StreamConv { model: model.into(), started: false, open: None, open_kind: "", next: 0, tools: vec![], stop: "end_turn".into(), input_tokens: 0, output_tokens: 0, cache_read: 0, done: false, stopped: false, error: None }
+        StreamConv { model: model.into(), started: false, open: None, open_kind: "", next: 0, tools: vec![], stop: "end_turn".into(), input_tokens: 0, output_tokens: 0, cache_read: 0, unmetered: 0, spoke: Instant::now(), done: false, stopped: false, error: None }
     }
 
     fn start(&mut self, out: &mut Vec<String>, id: &str) {
@@ -259,8 +338,7 @@ impl StreamConv {
         for (_, id, name, args) in std::mem::take(&mut self.tools) {
             let i = self.next;
             self.next += 1;
-            let id = if id.is_empty() { format!("toolu_hrm_{i}") } else { id };
-            out.push(sse("content_block_start", json!({"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}})));
+            out.push(sse("content_block_start", json!({"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": tool_id(&id), "name": name, "input": {}}})));
             if !args.is_empty() {
                 out.push(sse("content_block_delta", json!({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": args}})));
             }
@@ -268,7 +346,16 @@ impl StreamConv {
         }
     }
 
+    /// The events for one chunk, or a `ping` when there was none for a while: a tool call goes out only once it is
+    /// whole, and a client that hears nothing gives up.
     pub fn feed(&mut self, chunk: &Value) -> Vec<String> {
+        let mut out = self.convert(chunk);
+        if out.is_empty() && !self.done && self.spoke.elapsed() > QUIET { out.push(sse("ping", json!({"type": "ping"}))); }
+        if !out.is_empty() { self.spoke = Instant::now(); }
+        out
+    }
+
+    fn convert(&mut self, chunk: &Value) -> Vec<String> {
         let mut out = vec![];
         if self.done { return out; }
         // OpenRouter and others report a provider failure mid-stream as an error chunk or finish_reason "error"
@@ -283,29 +370,34 @@ impl StreamConv {
             self.cache_read = u["cache_read_input_tokens"].as_i64().unwrap_or(0);
             self.input_tokens = u["input_tokens"].as_i64().unwrap_or(0) + self.cache_read;
             self.output_tokens = u["output_tokens"].as_i64().unwrap_or(self.output_tokens);
+            self.unmetered = 0;
         }
         let Some(choice) = chunk["choices"].as_array().and_then(|c| c.first()) else { return out };
         let d = &choice["delta"];
         if let Some(t) = reasoning_of(d) {
+            self.unmetered += t.len();
             self.flush_tools(&mut out);
             let i = self.block(&mut out, "thinking", json!({"type": "thinking", "thinking": "", "signature": ""}));
             out.push(sse("content_block_delta", json!({"type": "content_block_delta", "index": i, "delta": {"type": "thinking_delta", "thinking": t}})));
         }
         if let Some(t) = d["content"].as_str().filter(|t| !t.is_empty()) {
+            self.unmetered += t.len();
             self.flush_tools(&mut out);
             let i = self.block(&mut out, "text", json!({"type": "text", "text": ""}));
             out.push(sse("content_block_delta", json!({"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": t}})));
         }
         for tc in d["tool_calls"].as_array().into_iter().flatten() {
-            let oi = tc["index"].as_u64().unwrap_or(0);
-            let pos = match self.tools.iter().position(|t| t.0 == oi) {
-                Some(p) => p,
-                None => { self.tools.push((oi, String::new(), String::new(), String::new())); self.tools.len() - 1 }
-            };
+            let index = tc["index"].as_u64();
+            let (id, name) = (tc["id"].as_str().unwrap_or(""), tc["function"]["name"].as_str().unwrap_or(""));
+            // the call this chunk goes on with: the newest at its index, or simply the newest when it names none
+            let at = if index.is_some() { self.tools.iter().rposition(|t| t.0 == index) } else { self.tools.len().checked_sub(1) };
+            // some servers leave the index out, or send 0 for every call: a named call with another id is a new one
+            let at = at.filter(|p| { let t = &self.tools[*p]; name.is_empty() || t.2.is_empty() || if id.is_empty() { index.is_some() } else { t.1.is_empty() || t.1 == id } });
+            let pos = at.unwrap_or_else(|| { self.tools.push((index, String::new(), String::new(), String::new())); self.tools.len() - 1 });
             let t = &mut self.tools[pos];
-            if t.1.is_empty() { if let Some(id) = tc["id"].as_str() { t.1 = id.into(); } }
-            if t.2.is_empty() { if let Some(n) = tc["function"]["name"].as_str() { t.2 = n.into(); } }
-            if let Some(a) = tc["function"]["arguments"].as_str() { t.3.push_str(a); }
+            if t.1.is_empty() { t.1 = id.into(); }
+            if t.2.is_empty() { t.2 = name.into(); }
+            if let Some(a) = tc["function"]["arguments"].as_str() { t.3.push_str(a); self.unmetered += a.len(); }
         }
         if let Some(f) = choice["finish_reason"].as_str() {
             self.stop = stop_reason(f).into();
@@ -400,7 +492,7 @@ mod tests {
                 {"role": "user", "content": "hi"},
                 {"role": "assistant", "content": [{"type": "text", "text": "calling"}, {"type": "tool_use", "id": "t1", "name": "ls", "input": {"p": "."}}]},
                 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "a.txt"}, {"type": "text", "text": "and?"}]}]});
-        let o = anthropic_to_openai(&req, "gpt-x");
+        let o = anthropic_to_openai(&req, "gpt-x", "max_tokens", false);
         assert_eq!(o["model"], "gpt-x");
         assert_eq!(o["messages"][0], json!({"role": "system", "content": "Be brief"}));
         assert_eq!(o["messages"][2]["tool_calls"][0]["function"]["arguments"], "{\"p\":\".\"}");
@@ -480,7 +572,7 @@ mod tests {
             {"role": "user", "content": "go"},
             {"role": "assistant", "content": [{"type": "thinking", "thinking": "hmm", "signature": ""}]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "shot"}, img]}]}]});
-        let o = anthropic_to_openai(&req, "m");
+        let o = anthropic_to_openai(&req, "m", "max_tokens", false);
         let msgs = o["messages"].as_array().unwrap();
         assert!(!msgs.iter().any(|m| m["role"] == "assistant"), "a thinking-only turn has nothing OpenAI accepts");
         assert_eq!(msgs.last().unwrap()["content"][0]["image_url"]["url"], "data:image/png;base64,AAA");
@@ -497,9 +589,120 @@ mod tests {
         ev.extend(c.finish());
         let starts: Vec<&String> = ev.iter().filter(|e| e.starts_with("event: content_block_start")).collect();
         assert_eq!(starts.len(), 2);
-        assert!(starts[0].contains("\"name\":\"ls\"") && starts[0].contains("toolu_hrm_0"));
+        assert!(starts[0].contains("\"name\":\"ls\"") && starts[0].contains("toolu_hrm_"));
         assert!(starts[1].contains("\"name\":\"cat\"") && starts[1].contains("call_b"));
         let deltas: Vec<&String> = ev.iter().filter(|e| e.starts_with("event: content_block_delta")).collect();
         assert!(deltas[0].contains(r#"{\"p\":1}"#) && deltas[1].contains(r#"{\"q\":2}"#));
+    }
+
+    #[test]
+    fn every_earlier_answer_carries_its_reasoning_for_a_provider_that_wants_it() {
+        let req = json!({"max_tokens": 9, "messages": [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": [{"type": "thinking", "thinking": "list first", "signature": ""}, {"type": "tool_use", "id": "t1", "name": "ls", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "a.txt"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
+            {"role": "user", "content": "and?"},
+            {"role": "assistant", "content": "nothing"}]});
+        let said = |o: &Value| o["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant").map(|m| m.get("reasoning_content").cloned()).collect::<Vec<_>>();
+        let o = anthropic_to_openai(&req, "m", "max_tokens", true);
+        assert_eq!(said(&o), vec![Some(json!("list first")), Some(json!("")), Some(json!(""))]);
+        assert_eq!(o["messages"][1]["tool_calls"][0]["id"], "t1");
+        let o = anthropic_to_openai(&req, "m", "max_completion_tokens", false);
+        assert_eq!(said(&o), vec![None, None, None], "a field other servers refuse");
+        assert_eq!((o["max_completion_tokens"].as_u64(), o.get("max_tokens")), (Some(9), None));
+    }
+
+    #[test]
+    fn thinking_without_a_signature_is_taken_out_and_the_rest_stays() {
+        let think = |s: &str| json!({"type": "thinking", "thinking": "", "signature": s});
+        let call = json!({"type": "tool_use", "id": "t", "name": "ls", "input": {}});
+        let req = json!({"thinking": {"type": "enabled", "budget_tokens": 2000}, "context_management": {"edits": []}, "messages": [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": [think("sig"), {"type": "text", "text": "a"}]},
+            {"role": "assistant", "content": [think("")]},
+            {"role": "user", "content": "on"},
+            {"role": "assistant", "content": [think(""), call]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]}]});
+        let mut r = req.clone();
+        assert!(drop_thinking(&mut r, true));
+        let m = r["messages"].as_array().unwrap();
+        assert_eq!((m.len(), &m[1]["content"][0], &m[3]["content"]), (5, &think("sig"), &json!([call])), "{r}");
+        assert_eq!((&r["thinking"]["type"], r.get("context_management")), (&json!("disabled"), None), "the open tool call no longer begins with thinking");
+        assert!(!drop_thinking(&mut r, true) && drop_thinking(&mut r, false));
+        assert_eq!(r["messages"][1]["content"], json!([{"type": "text", "text": "a"}]));
+        // with adaptive thinking a turn may begin with anything
+        let mut r = req.clone();
+        r["thinking"] = json!({"type": "adaptive"});
+        assert!(drop_thinking(&mut r, true) && r["thinking"]["type"] == "adaptive" && r["context_management"].is_object());
+        // a provider that never thinks left nothing to take out, and its open call begins without thinking all the same
+        let result = json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]});
+        let budget = |turn: &[Value]| {
+            let mut m = vec![json!({"role": "user", "content": "go"})];
+            for t in turn { m.extend([json!({"role": "assistant", "content": t}), result.clone()]); }
+            let mut r = json!({"thinking": {"type": "enabled"}, "messages": m});
+            assert!(!drop_thinking(&mut r, true));
+            r["thinking"]["type"].clone()
+        };
+        assert_eq!(budget(&[json!([call])]), "disabled");
+        // Anthropic's own turn thinks once, before its first call
+        for t in [think("sig"), json!({"type": "redacted_thinking", "data": "x"})] { assert_eq!(budget(&[json!([t, call]), json!([call])]), "enabled"); }
+    }
+
+    #[test]
+    fn a_tool_calls_id_is_one_every_provider_takes_and_no_two_made_up_are_the_same() {
+        let of = |id: Value| openai_to_anthropic(&json!({"choices": [{"message": {"tool_calls": [{"id": id, "function": {"name": "ls", "arguments": "{}"}}]}}]}), "m")["content"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(of(json!("call_A-1")), "call_A-1");
+        assert_ne!(of(Value::Null), of(json!("")));
+        let odd = of(json!("functions.ls:0"));
+        assert_eq!(odd, of(json!("functions.ls:0")));
+        assert!(odd != of(json!("functions.ls:1")) && odd.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "{odd}");
+    }
+
+    #[test]
+    fn parallel_tool_calls_without_a_usable_index_stay_apart() {
+        for index in [Value::Null, json!(0)] {
+            let mut c = StreamConv::new("m");
+            let mut ev = vec![];
+            for (id, name, args) in [("a", "ls", "{\"p\":"), ("", "", "1}"), ("b", "cat", "{\"q\":"), ("b", "", "2}")] {
+                ev.extend(c.feed(&json!({"choices": [{"delta": {"tool_calls": [{"index": index, "id": id, "function": {"name": name, "arguments": args}}]}}]})));
+            }
+            ev.extend(c.finish());
+            let all = ev.join("");
+            assert!(all.contains(r#""partial_json":"{\"p\":1}""#) && all.contains(r#""partial_json":"{\"q\":2}""#), "{index}: {all}");
+        }
+    }
+
+    #[test]
+    fn a_long_tool_call_sends_a_ping_now_and_then() {
+        let mut c = StreamConv::new("m");
+        let chunk = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "write", "arguments": "x"}}]}}]});
+        c.feed(&chunk);
+        assert!(c.feed(&chunk).is_empty(), "not at every chunk");
+        c.spoke = Instant::now() - QUIET - Duration::from_secs(1);
+        assert_eq!(c.feed(&chunk), vec!["event: ping\ndata: {\"type\":\"ping\"}\n\n"]);
+        assert!(c.feed(&chunk).is_empty());
+    }
+
+    #[test]
+    fn a_document_is_sent_as_text_or_named_as_unread() {
+        let pdf = json!({"type": "document", "title": "plan.pdf", "source": {"type": "base64", "media_type": "application/pdf", "data": "AAA"}});
+        let req = json!({"messages": [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "read"}, pdf]},
+            {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "the notes"}}]}]});
+        let o = anthropic_to_openai(&req, "m", "max_tokens", false);
+        assert_eq!(o["messages"][1]["content"], json!([{"type": "text", "text": "the notes"}, {"type": "text", "text": "[A document \"plan.pdf\" was attached, but this provider cannot read it.]"}]));
+    }
+
+    #[test]
+    fn a_tool_call_that_cannot_be_read_is_never_run_with_an_empty_input() {
+        let reply = |args: &str, finish: &str| json!({"choices": [{"finish_reason": finish, "message": {"tool_calls": [{"id": "x", "function": {"name": "ls", "arguments": args}}]}}]});
+        assert!(failure(&reply("{\"p\":", "tool_calls")).is_some());
+        assert!(failure(&reply("", "tool_calls")).is_none() && failure(&reply("{}", "tool_calls")).is_none());
+        // the token limit cut it: the answer stands without the call and says why it stopped
+        let cut = reply("{\"p\":", "length");
+        assert!(failure(&cut).is_none());
+        let a = openai_to_anthropic(&cut, "m");
+        assert_eq!((&a["content"], &a["stop_reason"]), (&json!([]), &json!("max_tokens")));
     }
 }

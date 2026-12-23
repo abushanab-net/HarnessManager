@@ -3,6 +3,9 @@
 //! and `-- price` on an empty sandbox.
 //! Never the real data: it stops unless HRM_HOME, HRM_PROFILES_HOME and HRM_CRED_PREFIX point at a sandbox.
 
+#[path = "common/sandbox.rs"]
+mod sandbox;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -391,7 +394,7 @@ fn run(ctx: &Ctx, only: Option<String>) -> anyhow::Result<()> {
     time("router: spent today", 5, || hrm_core::dash::spent_today(ctx, "claude-routed").unwrap());
     time("router: live strip (dash::live)", 5, || hrm_core::dash::live(ctx, now).unwrap());
     time("router: request log, newest 40", 5, || ctx.db.route_log(40).unwrap());
-    time("dashboard today", 3, || hrm_core::dash::dashboard(ctx, 0, None, None).unwrap());
+    for (name, hours) in [("today", 0), ("30 days", 720), ("all", 24 * 400)] { time(&format!("dashboard {name}"), 3, || hrm_core::dash::dashboard(ctx, hours, None, None).unwrap()); }
     time("router: the first request logged (ninety days in the log)", 1, || ctx.db.log_route("main", "claude-routed", "one", "deepseek-flash", 200, 900, Some(300), (2_000, 300, 9_000, 0)).unwrap());
     time("router: a request logged", 5, || ctx.db.log_route("main", "claude-routed", "one", "deepseek-flash", 200, 900, Some(300), (2_000, 300, 9_000, 0)).unwrap());
     println!("    router_log: {} rows", ctx.db.read(|c| Ok(c.query_row("select count(*) from router_log", [], |r| r.get::<_, i64>(0))?))?);
@@ -490,9 +493,7 @@ fn run(ctx: &Ctx, only: Option<String>) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
-    for v in ["HRM_HOME", "HRM_PROFILES_HOME", "HRM_CRED_PREFIX"] {
-        if std::env::var_os(v).is_none() { anyhow::bail!("{v} is not set: this example writes a sandbox and never runs on the real data"); }
-    }
+    sandbox::only_a_sandbox()?;
     if std::env::var_os("HRM_AGY_CRED").is_none() { std::env::set_var("HRM_AGY_CRED", format!("{}-agylive", std::env::var("HRM_CRED_PREFIX")?)); }
     let mode = std::env::args().nth(1).unwrap_or_default();
     let data = PathBuf::from(std::env::var_os("HRM_HOME").unwrap());

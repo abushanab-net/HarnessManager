@@ -537,11 +537,16 @@ impl Harness for Claude {
             let Some(pid) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok()) else { continue };
             if !crate::procs::alive(pid) { continue; }
             let v = read_json(&path).unwrap_or(Value::Null);
-            // Claude Code 2.1 writes startedAt (ms) and procStart; older versions procStartFt (FILETIME, 100 ns since 1601)
-            let ft = v["procStart"].as_str().or(v["procStartFt"].as_str()).and_then(|s| s.parse::<i64>().ok()).map(|ft| ft / 10_000 - 11_644_473_600_000);
-            if let (Some(f), Some(real)) = (ft, crate::procs::start_ms(pid)) {
-                if (f - real).abs() > 2_000 { continue; } // the pid now belongs to another program
-            }
+            // Claude Code 2.1 writes startedAt (ms) and procStart; older versions procStartFt (FILETIME, 100 ns since 1601
+            // on Windows; elsewhere the system's own count, which says nothing in ms)
+            let ft = v["procStart"].as_str().or(v["procStartFt"].as_str()).and_then(|s| s.parse::<i64>().ok()).filter(|_| cfg!(windows)).map(|ft| ft / 10_000 - 11_644_473_600_000);
+            // the pid now belongs to another program: one started at another time, or after the file was written
+            let reused = match (ft, v["startedAt"].as_i64(), crate::procs::start_ms(pid)) {
+                (Some(f), _, Some(real)) => (f - real).abs() > 2_000,
+                (None, Some(at), Some(real)) => real > at + 5_000,
+                _ => false,
+            };
+            if reused { continue; }
             let started = v["startedAt"].as_i64().or(ft);
             let cwd = v["cwd"].as_str().map(String::from).or_else(|| crate::procs::cwd_of(pid));
             let session_id = v["sessionId"].as_str().filter(|s| !s.is_empty()).map(String::from);

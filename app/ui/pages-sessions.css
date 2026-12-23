@@ -186,7 +186,7 @@ button.a-fold:active { background: var(--bg-well); box-shadow: var(--inset-sm); 
 .a-pstats { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: var(--fs-small); color: var(--ink-muted); }
 .a-pstats b { color: var(--ink-primary); font-size: var(--fs-body); }
 .a-rename { font: inherit; padding: 0 8px; height: 34px; border-radius: 10px; background: var(--bg-well); box-shadow: var(--inset-sm); border: 0; outline: 2px solid var(--ac); color: var(--ink-primary); min-width: 200px; max-width: 100%; }
-.a-pname[data-name] { cursor: text; }
+.a-pname[data-name] { cursor: text; } a.a-pname[data-name] { cursor: pointer; text-decoration: none; line-height: 28px; }
 .a-about { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 20px; padding: 10px 14px; border-radius: var(--radius-tile); }
 .a-rail-sec { font-size: var(--fs-small); font-weight: 700; color: var(--ink-secondary); padding: 0 0 4px; }
 .a-rail-item { display: flex; align-items: center; gap: 7px; min-height: 28px; border-radius: 8px; font-size: var(--fs-small); color: var(--ink-secondary); text-decoration: none; min-width: 0; }
@@ -373,7 +373,6 @@ svg.a-track rect { fill: var(--ac); }
 .a-pcard { cursor: pointer; transition: background-color .12s; }
 .a-pcard:hover { background: var(--bg-panel-hi); }
 .a-pcard:active { background: var(--bg-well); }
-.a-pcard:focus-visible { outline: 2px solid var(--line-focus); outline-offset: -2px; }
 .a-pwho { display: flex; flex-direction: column; min-width: 0; }
 .a-phd { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 28px; }
 .a-phd .a-pname { font-weight: 700; color: var(--ink-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 40px; }

@@ -83,7 +83,6 @@ case "${1:-}" in
       | openssl x509 -out "$tmp/cert.pem" 2>/dev/null || { echo "Could not open the .p12: wrong password?"; exit 1; }
     read_cert "$tmp/cert.pem"
     set_secrets "$p12"
-    rm -f "$p12"
     ;;
   *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

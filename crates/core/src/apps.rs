@@ -13,7 +13,7 @@
 //!   newest from the npm registry (`opencode-ai` for 1, `@opencode/cli` for 2); `opencode upgrade`; also brew, scoop, choco, npm.
 //! - Antigravity CLI: `irm https://antigravity.google/cli/install.ps1 | iex` / `curl -fsSL https://antigravity.google/cli/install.sh | bash`,
 //!   to `%LOCALAPPDATA%\agy\bin` or `~/.local/bin`; it updates itself in the background and has no update command,
-//!   so a forced update removes the file and runs the installer again; newest from the installer's own manifest.
+//!   so a forced update moves the file aside and runs the installer again; newest from the installer's own manifest.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -242,12 +242,22 @@ fn update_method(id: &str, ins: &Installer, c: &Copy) -> Option<Method> {
         Kind::Choco if !ins.choco.is_empty() => m("choco", "Update with Chocolatey", format!("choco upgrade {} -y", ins.choco)),
         // Pi's own updater refuses its standalone copy on Windows ("only supported for npm and pnpm installs"): its installer runs again there
         _ if !ins.self_update.is_empty() && !(id == "pi" && cfg!(windows)) => m("self", "Run its updater", format!("{} {}", q(&c.path), ins.self_update)),
-        // no update command: the installer is run again, over the file it finds (Antigravity's refuses an existing one, so it goes first)
-        _ if !native_cmd.is_empty() => {
-            let remove = if id == "agy" { if cfg!(windows) { format!("Remove-Item -Force {}; ", psq(&c.path)) } else { format!("rm -f {} && ", q(&c.path)) } } else { String::new() };
-            let command = if cfg!(windows) { if remove.is_empty() { native_cmd } else { ps(&format!("{remove}{}", ins.win_install)) } } else { format!("{remove}{}", ins.unix_install) };
-            m("native", if remove.is_empty() { "Run the vendor's installer again" } else { "Remove it and run the vendor's installer" }, command)
+        // no update command: the installer is run again, over the file it finds (Antigravity's refuses an existing one, so it is put
+        // aside, and back when no new one came: a download that failed)
+        _ if !native_cmd.is_empty() && id == "agy" => {
+            let old = format!("{}.old", c.path);
+            // each step a PowerShell of its own: an installer that exits does not end the ones after it
+            let command = if cfg!(windows) {
+                let (new, old) = (psq(&c.path), psq(&old));
+                format!("{} && {native_cmd} & {}", ps(&format!("$ErrorActionPreference='Stop'; Move-Item -Force -LiteralPath {new} -Destination {old}")),
+                    ps(&format!("if (Test-Path -LiteralPath {new}) {{ Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath {old} }} else {{ Move-Item -LiteralPath {old} -Destination {new} }}")))
+            } else {
+                let (new, old) = (q(&c.path), q(&old));
+                format!("mv -f {new} {old} && {{ {native_cmd}; if [ -e {new} ]; then rm -f {old}; else mv {old} {new}; fi; }}")
+            };
+            m("native", "Run the vendor's installer in its place", command)
         }
+        _ if !native_cmd.is_empty() => m("native", "Run the vendor's installer again", native_cmd),
         _ => None,
     }
 }
@@ -313,7 +323,7 @@ pub fn list() -> Vec<AppInfo> {
     })
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) { (Ok(x), Ok(y)) => x == y, _ => false }
 }
 
@@ -442,6 +452,16 @@ pub fn uninstall(id: &str) -> Result<String> {
     Ok(cmd)
 }
 
+/// The folder npm keeps the global packages of this copy under: another npm on PATH has another, and would uninstall there.
+fn npm_prefix(path: &Path) -> Option<PathBuf> {
+    // Windows: the command is beside `node_modules`; elsewhere it is a link into `<prefix>/lib/node_modules`
+    if let Some(d) = path.parent().filter(|d| d.join("node_modules").is_dir()) { return Some(d.into()); }
+    let real = std::fs::canonicalize(path).ok()?;
+    let up = real.ancestors().filter(|d| d.file_name().is_some_and(|n| n == "node_modules")).last()?.parent()?;
+    let prefix = if up.file_name().is_some_and(|n| n == "lib") { up.parent()? } else { up };
+    Some(prefix.into())
+}
+
 /// The command that removes one copy, by how it was installed. shortcut: a native copy is its file alone (the
 /// version folders some vendors keep beside it stay); upgrade if a vendor ships an uninstaller.
 fn remove_cmd(ins: Option<&Installer>, c: &Copy) -> Result<String> {
@@ -449,7 +469,10 @@ fn remove_cmd(ins: Option<&Installer>, c: &Copy) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!("remove the copy at {} with {name}, which installed it", c.path));
     Ok(match c.kind {
         // npm answers "up to date" to an uninstall that names nothing, and the tool stays
-        Kind::Npm => format!("npm uninstall -g {}", c.package.as_ref().ok_or_else(|| anyhow::anyhow!("no package known for the copy at {}: remove it with npm, which installed it", c.path))?),
+        Kind::Npm => {
+            let (Some(package), Some(prefix)) = (&c.package, npm_prefix(Path::new(&c.path))) else { bail!("no package known for the copy at {}: remove it with npm, which installed it", c.path) };
+            format!("npm uninstall -g {package} --prefix {}", q(&prefix.display().to_string()))
+        }
         Kind::Native | Kind::Unknown => if cfg!(windows) { ps(&format!("Remove-Item -Force {}", psq(&c.path))) } else { format!("rm -f {}", q(&c.path)) },
         Kind::Winget => pm("winget", |i| i.winget, |s| format!("winget uninstall {s}"))?,
         Kind::Brew => pm("Homebrew", |i| i.brew, |s| format!("brew uninstall {s}"))?,
@@ -536,11 +559,11 @@ mod tests {
         assert_eq!(cmd("opencode", &OPENCODE, c(Kind::Scoop, "x", None)), "scoop update opencode");
         assert_eq!(cmd("pi", &PI, c(Kind::Npm, "x", Some("@mariozechner/pi-coding-agent"))), "npm install -g @mariozechner/pi-coding-agent@latest", "an older Pi package name updates in place");
         assert_eq!(install_methods(&OMP).iter().map(|m| m.id.as_str()).filter(|i| *i != "npm").count(), 0, "Oh My Pi installs with npm only");
-        // Codex has no update command: the installer runs again; Antigravity's refuses an existing file, so it is removed first
+        // Codex has no update command: the installer runs again; Antigravity's refuses an existing file, so it is put aside first
         let codex = cmd("codex", &CODEX, c(Kind::Native, "x", None));
         assert!(codex.contains("chatgpt.com/codex/install"), "{codex}");
         let agy = cmd("agy", &AGY, c(Kind::Native, r"C:\u\agy.exe", None));
-        assert!(agy.contains("Remove-Item") || agy.contains("rm -f"), "{agy}");
+        assert!(agy.contains(r"C:\u\agy.exe.old"), "{agy}");
         assert!(agy.contains("antigravity.google/cli/install"), "{agy}");
         let pi = cmd("pi", &PI, c(Kind::Native, r"C:\u\.local\bin\pi.cmd", None));
         if cfg!(windows) { assert!(pi.contains("pi.dev/install.ps1"), "a standalone Pi on Windows runs the installer again: {pi}"); } else { assert_eq!(pi, "\"C:\\u\\.local\\bin\\pi.cmd\" update", "a standalone Pi runs its own updater"); }
@@ -549,8 +572,31 @@ mod tests {
     #[test]
     fn an_apostrophe_in_a_path_stays_inside_its_quotes() {
         let c = Copy { path: r"C:\it's here\agy.exe".into(), version: None, kind: Kind::Native, package: None, runs: true };
-        for cmd in [remove_cmd(Some(&AGY), &c).unwrap(), update_method("agy", &AGY, &c).unwrap().command] {
-            if cfg!(windows) { assert!(cmd.contains(r"Remove-Item -Force 'C:\it''s here\agy.exe'"), "{cmd}"); } else { assert!(cmd.contains("rm -f \"C:\\it's here\\agy.exe\""), "{cmd}"); }
+        let (remove, update) = (remove_cmd(Some(&AGY), &c).unwrap(), update_method("agy", &AGY, &c).unwrap().command);
+        if cfg!(windows) {
+            assert!(remove.contains(r"Remove-Item -Force 'C:\it''s here\agy.exe'"), "{remove}");
+            assert!(update.contains(r"-LiteralPath 'C:\it''s here\agy.exe' -Destination 'C:\it''s here\agy.exe.old'"), "{update}");
+        } else {
+            assert!(remove.contains("rm -f \"C:\\it's here\\agy.exe\""), "{remove}");
+            assert!(update.starts_with("mv -f \"C:\\it's here\\agy.exe\" \"C:\\it's here\\agy.exe.old\""), "{update}");
+        }
+    }
+
+    #[test]
+    fn antigravity_comes_back_when_its_installer_brings_no_new_one() {
+        let t = tempfile::tempdir().unwrap();
+        let exe = t.path().join("agy");
+        let c = Copy { path: exe.display().to_string(), version: None, kind: Kind::Native, package: None, runs: true };
+        for (install, after) in [("exit 1".to_string(), "old"), (if cfg!(windows) { format!("Set-Content -NoNewline -Path '{}' -Value new; exit 0", exe.display()) } else { format!("printf new > '{}'", exe.display()) }, "new")] {
+            std::fs::write(&exe, "old").unwrap();
+            let install: &'static str = Box::leak(if cfg!(windows) || install.starts_with("printf") { install } else { format!("sh -c '{install}'") }.into_boxed_str());
+            let line = update_method("agy", &Installer { win_install: install, unix_install: install, ..AGY }, &c).unwrap().command;
+            #[cfg(windows)]
+            { use std::os::windows::process::CommandExt; std::process::Command::new("cmd.exe").raw_arg(format!("/c \"{line}\"")).status().unwrap(); }
+            #[cfg(not(windows))]
+            std::process::Command::new("sh").args(["-c", &line]).status().unwrap();
+            assert_eq!(std::fs::read_to_string(&exe).unwrap(), after, "{line}");
+            assert!(!t.path().join("agy.old").exists());
         }
     }
 
@@ -575,7 +621,8 @@ mod tests {
             assert_eq!((package.as_str(), version.as_str(), kind_of("opencode", &path)), ("opencode-ai", "1.4.12", Kind::Npm));
             let c = Copy { path: path.display().to_string(), version: None, kind: Kind::Npm, package: Some(package), runs: true };
             assert_eq!(update_method("opencode", &OPENCODE, &c).unwrap().command, "npm install -g opencode-ai@latest", "not the 2.x package, which would claim the same command");
-            assert_eq!(remove_cmd(Some(&OPENCODE), &c).unwrap(), "npm uninstall -g opencode-ai");
+            // from the folder this copy is under, whichever npm is first on PATH
+            assert_eq!(remove_cmd(Some(&OPENCODE), &c).unwrap(), format!("npm uninstall -g opencode-ai --prefix \"{}\"", std::fs::canonicalize(t.path()).unwrap().display()));
         }
         // a package that is not known: no command that names none, or another one
         let c = Copy { path: "x".into(), version: None, kind: Kind::Npm, package: None, runs: true };
@@ -585,7 +632,12 @@ mod tests {
     #[test]
     fn each_kind_uninstalls_with_what_installed_it() {
         let c = |kind: Kind, package: Option<&str>| Copy { path: r"C:\u\tool.exe".into(), version: None, kind, package: package.map(String::from), runs: true };
-        assert_eq!(remove_cmd(Some(&CLAUDE), &c(Kind::Npm, Some("@anthropic-ai/claude-code"))).unwrap(), "npm uninstall -g @anthropic-ai/claude-code");
+        // beside `node_modules`, as npm puts it on Windows; a copy whose npm folder is not found is left to its owner
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join("node_modules")).unwrap();
+        let npm = Copy { path: t.path().join("claude.cmd").display().to_string(), ..c(Kind::Npm, Some("@anthropic-ai/claude-code")) };
+        assert_eq!(remove_cmd(Some(&CLAUDE), &npm).unwrap(), format!("npm uninstall -g @anthropic-ai/claude-code --prefix \"{}\"", t.path().display()));
+        assert!(remove_cmd(Some(&CLAUDE), &c(Kind::Npm, Some("@anthropic-ai/claude-code"))).is_err());
         assert_eq!(remove_cmd(Some(&OPENCODE), &c(Kind::Scoop, None)).unwrap(), "scoop uninstall opencode");
         assert_eq!(remove_cmd(Some(&CLAUDE), &c(Kind::Winget, None)).unwrap(), "winget uninstall Anthropic.ClaudeCode");
         let native = remove_cmd(Some(&AGY), &c(Kind::Native, None)).unwrap();

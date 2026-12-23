@@ -209,18 +209,23 @@ impl Harness for PiLike {
         let mut stored = 0;
         let prices = crate::pricing::load(ctx);
         let files: Vec<PathBuf> = self.session_files(ctx, p).into_iter().map(|t| t.0).collect();
+        // once: the forks stored before their parent's replies were known as copies are read again
+        let mark = format!("migrated:fork-usage:{}:{}", self.id, p.name);
+        let again = ctx.db.kv_get(&mark)?.is_none();
         // whole files, as Codex: the header (session id, cwd) is on line 1 and the files are small
-        type Parsed = Option<(Vec<UsageRow>, String, i64, u64)>;
+        type Parsed = Option<(Vec<UsageRow>, String, i64, u64, Option<String>)>;
         each_file_parallel(&files, |f| -> Result<Parsed> {
             let Some((mtime, len)) = file_sig(f) else { return Ok(None) };
             let key = f.display().to_string();
             if let Some((_, m, l, _)) = ctx.db.cursor(&key)? {
-                if m == mtime && l == len as i64 { return Ok(None); }
+                if m == mtime && l == len as i64 && !again { return Ok(None); }
             }
-            Ok(Some((usage_rows(&crate::harness::parse::read_text(f)?, self.id, &p.name), key, mtime, len)))
+            let fork = header(f).filter(|h| h["parentSession"].is_string()).and_then(|h| h["id"].as_str().map(String::from));
+            Ok(Some((usage_rows(&crate::harness::parse::read_text(f)?, self.id, &p.name), key, mtime, len, fork)))
         }, |r| {
             match r {
-                Ok(Some((rows, key, mtime, len))) => {
+                Ok(Some((rows, key, mtime, len, fork))) => {
+                    if let Some(sid) = fork { ctx.db.trim_fork_usage(self.id, &sid, &rows)?; }
                     stored += ctx.db.insert_usage(&rows, &prices)?;
                     ctx.db.set_cursor(&key, &p.name, len as i64, mtime, len as i64, "")?;
                 }
@@ -229,6 +234,7 @@ impl Harness for PiLike {
             }
             Ok(())
         })?;
+        if again { ctx.db.kv_set(&mark, "1")?; }
         Ok(stored)
     }
 
@@ -312,11 +318,13 @@ fn entry_ts(v: &Value) -> i64 { v["timestamp"].as_str().map(ts_ms).unwrap_or(0) 
 /// Every model call in a session log as usage rows: assistant messages, plus `usage` / `model_usage` entries.
 pub fn usage_rows(text: &str, harness: &str, profile: &str) -> Vec<UsageRow> {
     let mut rows = vec![];
-    let (mut sid, mut cwd) = (String::new(), String::new());
+    let (mut sid, mut cwd, mut forked) = (String::new(), String::new(), 0);
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let kind = v["type"].as_str().unwrap_or("");
         if kind == "session" {
+            // a fork starts with its parent's entries as they were, counted there already
+            if v["parentSession"].is_string() { forked = entry_ts(&v); }
             sid = v["id"].as_str().unwrap_or("").into();
             cwd = v["cwd"].as_str().unwrap_or("").into();
             continue;
@@ -329,6 +337,7 @@ pub fn usage_rows(text: &str, harness: &str, profile: &str) -> Vec<UsageRow> {
         if !usage.is_object() { continue; }
         let Some(id) = v["id"].as_str() else { continue };
         let ts = entry_ts(&v);
+        if ts > 0 && ts < forked { continue; }
         // the message's own ms timestamp is when the reply began; the entry's is when it was written
         let began = m["timestamp"].as_i64().unwrap_or(0);
         rows.push(UsageRow {

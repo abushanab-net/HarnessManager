@@ -89,6 +89,15 @@ impl Runtime {
             if let Some(m) = self.mdns.lock().unwrap_or_else(|e| e.into_inner()).take() { m.stop(); }
             return Ok(ctx.clone());
         }
+        // renamed, or gone on as another computer by a restore: the listener, its certificate and mDNS start again as that
+        let now = crate::ctx::Settings::load(&ctx.data)?;
+        let mut renamed = None;
+        if l.as_ref().is_some_and(|lis| !now.device_id.is_empty() && lis.who != listener::who(&now)) {
+            let lis = l.take().expect("looked at just now");
+            lis.stop();
+            if let Some(m) = self.mdns.lock().unwrap_or_else(|e| e.into_inner()).take() { m.stop(); }
+            renamed = Some(lis.port);
+        }
         if let Some(lis) = l.as_ref() {
             // mDNS that could not start is started again: a phone given the six digits finds the computer through it
             if !self.bind.is_loopback() && self.mdns.lock().unwrap_or_else(|e| e.into_inner()).is_none() { self.start_mdns(ctx, lis.port); }
@@ -100,8 +109,17 @@ impl Runtime {
             }
             return Ok(ctx.clone());
         }
-        let lis = listener::start(ctx.clone(), self.rt.handle(), self.bind, ctx.settings.listen_port)?;
         let mut ctx = ctx.clone();
+        if renamed.is_some() { ctx = Arc::new(Ctx::open_at(&ctx.data, &ctx.home)?); }
+        let start = || listener::start(ctx.clone(), self.rt.handle(), self.bind, renamed.unwrap_or(ctx.settings.listen_port));
+        let mut lis = start();
+        // the one stopped just now gives its port up in a moment
+        for _ in 0..20 {
+            if lis.is_ok() || renamed.is_none() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            lis = start();
+        }
+        let lis = lis?;
         if ctx.settings.listen_port != lis.port {
             crate::ctx::change_settings(&ctx.data, |s| { s.listen_port = lis.port; Ok(()) })?;
             ctx = Arc::new(Ctx::open_at(&ctx.data, &ctx.home)?);
@@ -210,6 +228,12 @@ impl Runtime {
     }
 
     /// The pairing shown now: `{ok, peer?, error?}` once it ended, `null` while it waits; `None` without one.
+    /// The computer and phone pairings under way (`selfupdate::open`): an install now would take their code away.
+    pub fn pairings_open(&self) -> usize {
+        let computer = self.host.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|h| h.result().is_none() && crate::selfupdate::open(&h.status()));
+        computer as usize + self.phone_pair_status().is_some_and(|s| crate::selfupdate::open(&s)) as usize
+    }
+
     pub fn pair_result(&self) -> Option<Option<Value>> { self.host.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|h| h.result()) }
 
     /// Announce the port of the phone pairing shown, or none; the caller holds `phone`, so the port is the attempt's.
@@ -361,10 +385,11 @@ fn peer_id(ctx: &Ctx, id_or_name: &str) -> Result<String> {
 /// is refused, and nothing of it is taken from anywhere else until the owner lets it back (`journal::forgotten`).
 pub fn forget(ctx: &Ctx, id_or_name: &str) -> Result<Value> {
     let id = peer_id(ctx, id_or_name)?;
+    let signed = store::device(ctx, &id).and_then(|d| d["updated_at"].as_i64()).unwrap_or(0);
     ctx.db.with(|c| {
         let tx = c.transaction()?;
         // kept by its id: the folder, the hub and the computers that relay it go on naming it (`journal::forgotten`)
-        tx.execute("insert or replace into forgotten(device_id, name, at) select device_id, coalesce(name, ''), ?2 from peers where device_id=?1", rusqlite::params![id, crate::util::now_ms()])?;
+        tx.execute("insert or replace into forgotten(device_id, name, at, pubkey, signed) select device_id, coalesce(name, ''), ?2, coalesce(pubkey, ''), ?3 from peers where device_id=?1", rusqlite::params![id, crate::util::now_ms(), signed])?;
         tx.execute("delete from peers where device_id=?", [&id])?;
         // let back, its journal is read from the start: what was passed or missed meanwhile comes too
         tx.execute("delete from cursors2 where device_id=?", [&id])?;

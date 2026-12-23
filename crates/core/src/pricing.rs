@@ -43,28 +43,33 @@ fn builtin() -> Prices {
         .into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
-/// Flatten the catalog to model id -> price. Anthropic and OpenAI entries win over resellers' copies, and
-/// the built-in vendor prices win over the catalog.
+/// The catalog's entries of the vendors themselves; those that also resell other vendors' models come last.
+const VENDORS: &[&str] = &["anthropic", "openai", "google", "xai", "deepseek", "mistral", "moonshotai", "minimax", "zai", "zhipuai", "cohere", "perplexity", "llama", "alibaba"];
+
+/// Flatten the catalog to model id -> price. A vendor's own entries win over resellers' copies, a reseller's price over
+/// another's zero (a free offer), and the built-in vendor prices win over the catalog.
 pub fn parse_catalog(v: &Value) -> Prices {
     let mut out = builtin();
-    let mut providers: Vec<(&String, &Value)> = v.as_object().map(|o| o.iter().collect()).unwrap_or_default();
-    providers.sort_by_key(|(k, _)| match k.as_str() { "anthropic" => 0, "openai" => 1, _ => 2 });
-    for (_, p) in providers {
+    let mut all = vec![];
+    for (vendor, p) in v.as_object().into_iter().flatten() {
+        let rank = VENDORS.iter().position(|x| x == vendor);
         for (id, m) in p["models"].as_object().into_iter().flatten() {
             let c = &m["cost"];
             let (Some(i), Some(o)) = (c["input"].as_f64(), c["output"].as_f64()) else { continue };
             // shortcut: base prices only; long-context tiers (over 200-272k tokens) are not applied
             let price = Price { input: i, output: o, cache_read: c["cache_read"].as_f64().unwrap_or(i * 0.1), cache_write: c["cache_write"].as_f64().unwrap_or(i * 1.25) };
-            out.entry(id.to_lowercase()).or_insert(price);
+            all.push((rank.unwrap_or(VENDORS.len() + (i + o == 0.0) as usize), id.to_lowercase(), price));
         }
     }
+    all.sort_by_key(|(rank, ..)| *rank);
+    for (_, id, price) in all { out.entry(id).or_insert(price); }
     out
 }
 
 /// The catalog downloaded again when the stored one is older than a day. Called where a round of work begins
 /// (the usage import of every account), never from a read: the download can take its whole 10 s.
 pub fn refresh(ctx: &Ctx) {
-    if std::env::var_os("HRM_PRICING_FILE").is_some() { return; }
+    if crate::testenv::var("HRM_PRICING_FILE").is_some() { return; }
     let fresh = ctx.db.kv_get("pricing:at").ok().flatten().and_then(|s| s.parse::<i64>().ok()).map(|t| crate::util::now_ms() - t < DAY_MS).unwrap_or(false);
     // a failed download is tried again after 15 minutes, not at every round
     let tried = ctx.db.kv_get("pricing:tried").ok().flatten().and_then(|s| s.parse::<i64>().ok()).map(|t| crate::util::now_ms() - t < 15 * 60_000).unwrap_or(false);
@@ -77,10 +82,10 @@ pub fn refresh(ctx: &Ctx) {
     }
 }
 
-/// Prices from the local cache, as `refresh` last stored them. `HRM_PRICING_FILE` points at a
-/// catalog file instead (tests, offline computers). Without a catalog every cost is unknown, never guessed.
+/// Prices from the local cache, as `refresh` last stored them. The test switch `HRM_PRICING_FILE` points at a
+/// catalog file instead. Without a catalog every cost is unknown, never guessed.
 pub fn load(ctx: &Ctx) -> Prices {
-    if let Ok(f) = std::env::var("HRM_PRICING_FILE") {
+    if let Some(f) = crate::testenv::var("HRM_PRICING_FILE") {
         return std::fs::read_to_string(f).ok().and_then(|s| serde_json::from_str(&s).ok()).map(|v| parse_catalog(&v)).unwrap_or_default();
     }
     // parsed once per stored catalog: the watcher prices every file change, and parsing it each time was most of
@@ -148,6 +153,18 @@ mod tests {
     }
 
     #[test]
+    fn a_vendors_own_price_wins_over_a_resellers_and_any_price_over_a_resellers_zero() {
+        let cost = |i: f64| serde_json::json!({"cost": {"input": i, "output": i}});
+        let p = parse_catalog(&serde_json::json!({
+            "a-free": {"models": {"gemini-x": cost(0.0), "open-y": cost(0.0), "only-free": cost(0.0)}},
+            "alibaba": {"models": {"kimi-z": cost(7.0)}},
+            "b-shop": {"models": {"gemini-x": cost(9.0), "open-y": cost(3.0)}},
+            "google": {"models": {"gemini-x": cost(2.0)}},
+            "moonshotai": {"models": {"kimi-z": cost(1.0)}}}));
+        assert_eq!(["gemini-x", "open-y", "kimi-z", "only-free"].map(|m| find(&p, m).unwrap().input), [2.0, 3.0, 1.0, 0.0]);
+    }
+
+    #[test]
     fn a_read_of_the_price_list_gives_what_is_stored_and_never_starts_a_download() {
         let t = tempfile::tempdir().unwrap();
         let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
@@ -157,7 +174,7 @@ mod tests {
         ctx.db.kv_set("pricing:at", "1").unwrap();
         let stored = load(&ctx);
         // another test of this run may point every read at its own file (they only ever set it); without that, the stored catalog is what a read gives
-        if std::env::var_os("HRM_PRICING_FILE").is_none() {
+        if crate::testenv::var("HRM_PRICING_FILE").is_none() {
             assert_eq!(find(&stored, "gpt-6.1-sol").map(|p| p.output), Some(10.0), "a catalog older than a day still prices, until the round replaces it");
         }
     }

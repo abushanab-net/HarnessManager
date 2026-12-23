@@ -18,8 +18,10 @@ const pj = { list: null, fetched: '', days: '7', sort: 'active', metric: 'tokens
 const onList = () => S.route.view === 'sessions' && S.route.params.list === 'projects';
 const pjHash = () => history.replaceState(null, '', href('sessions', { list: 'projects', days: pj.days === '7' ? '' : pj.days, sort: pj.sort === 'active' ? '' : pj.sort, metric: pj.metric === 'tokens' ? '' : pj.metric, per: pj.per === 10 ? '' : String(pj.per), page: pj.page ? String(pj.page) : '' }));
 async function fetchProjects() {
+  const days = pj.days;
   const [list, tl] = await Promise.all([call('projects', { days: pj.days === 'all' ? null : +pj.days }), call('tag_list').catch(() => []), computersStatus().catch(() => null)]);
-  pj.list = list; pj.fetched = pj.days; S.cache.tags = tl;
+  if (days !== pj.days) return; // another range was chosen meanwhile, and its own read follows
+  pj.list = list; pj.fetched = days; S.cache.tags = tl;
   drawPins(list);
 }
 /** What tells each project of `list` ({ key, name, root, remote }) from another of the same name: a Map from its key
@@ -60,8 +62,8 @@ const pcDots = (p) => {
   if (!syncOn(pcs) || !p.devices || !p.devices.length) return '';
   return `<span class="pc-dots" title="${esc(p.devices.map((d) => `${d.name || nameOf(pcs, d.id)}: ${plural(d.sessions, 'session')}`).join(', '))}" data-testid="pcard-pcs">${p.devices.map((d) => cdot(pcs, d.id, d.name, 'on')).join('')}${p.here === false ? '<span class="muted a-notcloned">not cloned here</span>' : ''}</span>`;
 };
-/** The name of a project, renamed in place by the pencil or a double-click. */
-export const nameEl = (p) => `<span class="a-pname" data-name="${esc(p.key)}" title="Double-click to rename">${esc(p.name)}</span>`;
+/** The name of a project, renamed in place by the pencil or a double-click. In the list it is the way to its sessions (`link`). */
+export const nameEl = (p, link) => { const [tag, a, tip] = link ? ['a', `href="${esc(href('sessions', { project: p.key }))}" draggable="false" data-act="project-open" data-key="${esc(p.key)}"`, 'Its sessions; double-click to rename'] : ['span', '', 'Double-click to rename']; return `<${tag} class="a-pname" ${a} data-name="${esc(p.key)}" title="${tip}">${esc(p.name)}</${tag}>`; };
 
 /** The list of every project with its numbers: a view of Sessions, at #sessions?list=projects (sessions.js calls it). */
 export async function projectsPage(sheet, params) {
@@ -70,12 +72,12 @@ export async function projectsPage(sheet, params) {
   if (!pj.list || pj.fetched !== pj.days) {
     if (!sheet.querySelector('#pj-tiles')) sheet.innerHTML = `<div class="page-body">${detailHead({ back: ['#sessions', 'Sessions'], title: 'Projects', titleAttrs: 'data-testid="page-title"', status: 'Reading projects…' })}</div>`;
     await fetchProjects();
-    if (!sheet.isConnected) return; // the reader moved on
+    if (!sheet.isConnected || pj.fetched !== pj.days) return; // the reader moved on, or chose another range
   }
   // the top bar's search (/) on this page narrows the rows to a name (the lazy user's fix)
   S.pageFind = (v) => { pj.q = (v || '').trim().toLowerCase(); draw(); };
   const find = document.getElementById('find');
-  if (find) { find.placeholder = 'Filter projects'; find.setAttribute('aria-label', find.placeholder); }
+  if (find) { find.placeholder = 'Filter projects'; find.setAttribute('aria-label', find.placeholder); pj.q = find.value.trim().toLowerCase(); }
   draw();
 }
 
@@ -111,8 +113,8 @@ function draw() {
   const shown = sorted.slice(pj.page * pj.per, pj.page * pj.per + pj.per), others = list.filter((p) => !shown.includes(p)), peak = Math.max(1, ...shown.flatMap((p) => p.series));
   const period = pj.days === 'all' ? 'Activity' : pj.days + ' days', apart = tellApart(list);
   const share = (v) => `<span class="a-share"><svg class="a-track" aria-hidden="true"><rect width="${((v / total) * 100).toFixed(1)}%" height="100%" rx="3"/></svg><span class="num">${Math.round((v / total) * 100)}%</span></span>`;
-  const row = (p) => { const a = apart.get(p.key), where = p.remote || p.root || ''; return `<div class="a-prow a-pcard ${p.live ? 'running' : ''}" data-act="project-open" data-key="${esc(p.key)}" role="link" tabindex="0" aria-label="Sessions of ${esc(p.name)}" data-testid="pcard-${esc(p.key)}">
-      <div class="a-pwho"><div class="a-phd">${nameEl(p)}${a.dup && a.hint !== where ? `<span class="a-dup" data-testid="dup-hint">${esc(a.hint)}</span>` : ''}${tagsHtml(p.tags, 'project', p.key, p.name)}${editBtn(p)}${twinOf(p, list) ? `<button class="btn sm quiet" data-act="project-merge" data-key="${esc(p.key)}" data-name="${esc(p.name)}" title="${esc(twinOf(p, list).key)} has the same name" data-testid="merge-${esc(p.key)}">Merge…</button>` : ''}</div><span class="a-path mono" title="${esc(where)}">${esc(where)}</span></div>
+  const row = (p) => { const a = apart.get(p.key), where = p.remote || p.root || ''; return `<div class="a-prow a-pcard ${p.live ? 'running' : ''}" data-act="project-open" data-key="${esc(p.key)}" data-testid="pcard-${esc(p.key)}">
+      <div class="a-pwho"><div class="a-phd">${nameEl(p, true)}${a.dup && a.hint !== where ? `<span class="a-dup" data-testid="dup-hint">${esc(a.hint)}</span>` : ''}${tagsHtml(p.tags, 'project', p.key, p.name)}${editBtn(p)}${twinOf(p, list) ? `<button class="btn sm quiet" data-act="project-merge" data-key="${esc(p.key)}" data-name="${esc(p.name)}" title="${esc(twinOf(p, list).key)} has the same name" data-testid="merge-${esc(p.key)}">Merge…</button>` : ''}</div><span class="a-path mono" title="${esc(where)}">${esc(where)}</span></div>
       ${share(val(p))}
       <span class="num ${on('cost')}">${money(p.cost)}${p.cost != null && p.priced_share < 0.95 ? `<small>${Math.round(p.priced_share * 100)}% priced</small>` : ''}</span><span class="num ${on('tokens')}">${fmt(p.tokens)}</span><span class="num ${on('sessions')}">${p.sessions}<small>${plural(p.accounts.length, 'account')}</small></span>
       <div class="a-spark" title="Tokens a day, ${esc(period.toLowerCase())}; every row on one scale, peak ${fmt(peak)}">${area(p.series, peak)}</div>
@@ -133,7 +135,7 @@ export async function refreshProjects() {
   if (!onList() || !pj.list) return;
   await fetchProjects().catch(() => {});
   if (editing()) { S.dirty = true; return; } // a name being typed (or a dialog) stays as it is; the page catches up when it closes
-  draw();
+  if (pj.fetched === pj.days) draw();
 }
 // an unpin from a shelf: it is off the shelf at once, and the list of projects fetches again (Sessions and Today
 // draw again from their own listeners)
@@ -144,7 +146,7 @@ document.addEventListener('hm:unpinned', (e) => {
 
 action('p-set', async (el) => {
   const k = el.dataset.k, v = el.dataset.v;
-  if (k === 'days') { pj.days = v; pj.page = 0; pjHash(); await fetchProjects(); draw(); return; }
+  if (k === 'days') { pj.days = v; pj.page = 0; pjHash(); await fetchProjects(); if (pj.fetched === v) draw(); return; }
   if (k === 'per') { pj.per = +v; pj.page = 0; } else if (k === 'page') pj.page = +v; else pj[k] = v;
   pjHash(); draw();
 });
@@ -191,7 +193,7 @@ function renameProject(key) {
   };
   inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); finish(true); } if (e.key === 'Escape') { e.preventDefault(); finish(false); } });
   inp.addEventListener('blur', () => finish(true));
-  inp.addEventListener('click', (e) => e.stopPropagation());
+  inp.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); }); // (in the list the name is a link)
 }
 action('project-rename', (el) => renameProject(el.dataset.key));
 document.addEventListener('dblclick', (e) => { const n = e.target.closest('.a-pname[data-name]'); if (n && !n.querySelector('input')) { clearTimeout(openTimer); e.preventDefault(); renameProject(n.dataset.name); } });

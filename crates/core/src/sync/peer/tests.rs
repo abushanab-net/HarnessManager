@@ -261,6 +261,29 @@ fn forget_makes_the_next_hello_fail() {
     assert!(super::forget(&a.ctx, "B").is_err());
 }
 
+/// A renamed computer, and one that went on as another by a restore, answers as it is now, without a restart.
+#[test]
+fn a_renamed_computer_answers_with_its_new_name_and_certificate() {
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    pair(&a, &b);
+    let aid = a.ctx.settings.device_id.clone();
+    let at = port(&a);
+    crate::ctx::change_settings(&a.ctx.data, |s| { s.device_name = "Workstation".into(); Ok(()) }).unwrap();
+    a.rt.tick(&a.ctx);
+    b.rt.tick(&b.ctx);
+    let st = journal::status(&b.ctx).unwrap();
+    assert_eq!((peer(&st, &aid)["name"].as_str(), peer(&st, &aid)["connected"].as_bool(), port(&a)), (Some("Workstation"), Some(true), at), "{st}");
+    // another id, with the key it had
+    crate::secrets::write(&identity::target("adopted"), "hrm", hex::encode([9u8; 32]).as_bytes()).unwrap();
+    crate::ctx::change_settings(&a.ctx.data, |s| { s.device_id = "adopted".into(); Ok(()) }).unwrap();
+    let ctx = a.rt.ensure(&a.ctx).unwrap();
+    assert_eq!(ctx.settings.device_id, "adopted");
+    let me = identity::load(&ctx).unwrap();
+    assert!(super::client::is_own_listener(&me, (Ipv4Addr::LOCALHOST, at).into()));
+    let _ = crate::secrets::delete(&identity::target("adopted"));
+}
+
 /// A computer that is forgotten stays away though another one still relays it, until the owner pairs with it again.
 #[test]
 fn a_forgotten_computer_stays_away_while_another_relays_it_and_comes_back_when_paired() {
@@ -295,20 +318,43 @@ fn a_forgotten_computer_stays_away_while_another_relays_it_and_comes_back_when_p
 }
 
 /// On a hub a forgotten computer stays away while it is still listed; removed there and joined again with a new code,
-/// it is the owner's doing and it is let back.
+/// it is the owner's doing and it is let back. Listed again with the record it had (a hub put back from a backup), it
+/// is not.
 #[test]
 fn a_forgotten_computer_is_let_back_by_a_new_join_on_the_hub_not_by_still_being_there() {
     let t = tempfile::tempdir().unwrap();
     let a = computer(t.path(), "A");
-    a.ctx.db.with(|c| Ok(c.execute("insert into forgotten(device_id, name, at) values('dev-c', 'C', 1)", [])?)).unwrap();
+    let c = computer(t.path(), "C");
+    let key = identity::load(&c.ctx).unwrap();
+    a.ctx.db.with(|db| Ok(db.execute("insert into forgotten(device_id, name, at, pubkey, signed) values('dev-c', 'C', 10, ?, 12)", [key.pubkey()])?)).unwrap();
     let away = || journal::forgotten(&a.ctx, "dev-c").unwrap();
-    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    // each listed computer with when it signed its record, 0 for one that is not signed
+    let on = |ids: &[(&str, i64)]| ids.iter().map(|(i, at)| {
+        let mut rec = json!({"id": i, "updated_at": at});
+        if *at > 0 { key.sign_record(&mut rec); }
+        rec
+    }).collect::<Vec<_>>();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 20)])).unwrap();
     assert!(away(), "it never left");
-    journal::back_on_hub(&a.ctx, "https://two", &["dev-a"]).unwrap();
-    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    journal::back_on_hub(&a.ctx, "https://two", &on(&[("dev-a", 1)])).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 20)])).unwrap();
     assert!(away(), "gone from another hub says nothing about this one");
-    journal::back_on_hub(&a.ctx, "https://one", &["dev-a"]).unwrap();
-    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1)])).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 5)])).unwrap();
+    assert!(away(), "listed again with a record from before it was forgotten");
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 0)])).unwrap();
+    assert!(away(), "nor with none it signed");
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 12)])).unwrap();
+    assert!(away(), "nor with the last one seen, when its clock ran ahead of this one's");
+    let mut other = json!({"id": "dev-c", "updated_at": 20});
+    identity::load(&a.ctx).unwrap().sign_record(&mut other);
+    journal::back_on_hub(&a.ctx, "https://one", &[other]).unwrap();
+    assert!(away(), "nor with one signed by another key");
+    a.ctx.db.with(|db| Ok(db.execute("update forgotten set pubkey = ''", [])?)).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-c", 20)])).unwrap();
+    assert!(away(), "nor when its key was not known: the owner lets it back");
+    a.ctx.db.with(|db| Ok(db.execute("update forgotten set pubkey = ?", [key.pubkey()])?)).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 20)])).unwrap();
     assert!(!away());
 }
 
@@ -791,6 +837,33 @@ fn a_new_address_for_an_account_here_is_shown_and_comes_only_when_agreed_to() {
     assert_eq!((r["skipped"][0]["why"].as_str(), r["updated"].clone(), url.as_str()), (Some("new_address"), json!([]), "https://api.example.com"), "{r}");
     let (r, url) = bring("https://other.example.net");
     assert_eq!((r["updated"].clone(), url.as_str()), (json!(["acct-key"]), "https://other.example.net"), "{r}");
+}
+
+/// The ticks of the offer are for what it showed: an item that changed after that is not brought until it is shown again.
+#[test]
+fn a_library_item_that_changed_after_it_was_shown_is_not_brought() {
+    use crate::sync::accounts;
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (computer(t.path(), "A"), computer(t.path(), "B"));
+    pair(&a, &b);
+    let share = |arg: &str| {
+        let mut reg = a.ctx.registry().unwrap();
+        reg.replace_mcp(serde_json::from_value(json!({"name": "files", "transport": "stdio", "command": "npx", "args": [arg]})).unwrap());
+        reg.library_shared.insert("mcp:files".into());
+        a.ctx.save_registry(&reg).unwrap();
+        b.rt.tick(&b.ctx);
+        accounts::offered(&b.ctx).unwrap()["mcp"][0]["fingerprint"].as_str().unwrap().to_string()
+    };
+    let shown = share("server-fs");
+    let now = share("another-server");
+    let bring = |print: &str| {
+        let r = accounts::bring(&b.ctx, &[], &Default::default(), &[("mcp", vec!["files".into()])], &[("mcp:files".to_string(), print.to_string())].into()).unwrap();
+        (r, b.ctx.registry().unwrap().mcp.iter().find(|m| m.name == "files").map(|m| m.args.clone()))
+    };
+    let (r, here) = bring(&shown);
+    assert_eq!((r["skipped"][0]["why"].as_str(), here), (Some("changed"), None), "{r}");
+    let (r, here) = bring(&now);
+    assert_eq!((&r["library"]["mcp"], here), (&json!(["files"]), Some(vec!["another-server".to_string()])), "{r}");
 }
 
 /// Claude Code session `s-9` of account `claude-main` on `b`; its address as another computer names it.

@@ -6,7 +6,7 @@
 // have a button beside them. Computers is a page of its own (computers-page.js, which draws its rows with the parts
 // exported here). Harness Manager's own update lives here.
 
-import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dialogOpen, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName, asSaved } from './core.js';
+import { S, call, view, go, toast, attempt, mutate, changed, openDialog, closeDialog, dialogOpen, dlgHead, confirmDialog, action, render, pickFolder, saveFile, pickFile, loadState, patch, keyStore, acctName, asSaved, saveInList } from './core.js';
 import { esc, when, icon, kb } from './lib.js';
 import { computersStatus, ringShowDialog } from './computers.js';
 import { pageHead, seg, plural } from './parts.js';
@@ -61,7 +61,7 @@ function sections(st, b, ar, path) {
     ['updates', 'Updates',
       row('self', 'Harness Manager', info('self', 'New versions are looked for at launch and every hour; only signed updates are installed.<br><b>Default: checks at launch and every hour.</b>'), selfText(st),
         selfUpd && selfUpd.version ? '<button class="btn sm tonal" data-act="self-install" data-testid="self-install">Update and restart…</button>' : btn('Check for updates', 'self-check', 'data-testid="self-check"'))
-      + row('autoupd', 'Install updates automatically', info('autoupd', 'A new version of Harness Manager is downloaded in the background and installed once nothing would be cut short: no session started here is open, no <span class="mono">hrm</span> command is running, no phone action is being delivered, Harness Manager is not saving or syncing, and this window is not in front. Until then it waits, looks again every minute, and the row above says what it waits for. It never stops a session to install. The install closes Harness Manager and opens it again; the row above and a message say so at least a minute before.<br><b>Default: off.</b> Update and restart installs at any time.'), 'Download a new version and install it when nothing is running.', toggle('auto_update', s.auto_update === true, 'Install updates automatically', 'st-autoupd'))
+      + row('autoupd', 'Install updates automatically', info('autoupd', 'A new version of Harness Manager is downloaded in the background and installed once nothing would be cut short: no session started here is open, no <span class="mono">hrm</span> command is running, no phone action is being delivered, no sign-in or pairing is under way, Harness Manager is not saving or syncing, and this window is not in front. Until then it waits, looks again every minute, and the row above says what it waits for. It never stops a session to install. The install closes Harness Manager and opens it again; the row above and a message say so at least a minute before.<br><b>Default: off.</b> Update and restart installs at any time.'), 'Download a new version and install it when nothing is running.', toggle('auto_update', s.auto_update === true, 'Install updates automatically', 'st-autoupd'))
       + row('upd', 'New versions of your tools', info('upd', 'Asks each vendor for the newest Claude Code, Codex, OpenCode and Antigravity CLI when Harness Manager starts and every hour; Library in the rail shows how many have one.<br><b>Default: off.</b> Library › Apps › Check for updates looks at any time.'), 'Ask vendors for new versions at launch and every hour.', toggle('check_updates_at_launch', s.check_updates_at_launch, 'Check at launch', 'st-updcheck'))],
     ['limits', 'Limits',
       row('refresh', 'Refresh', info('refresh', 'How often, in minutes, Harness Manager reads new usage from the tools\' logs and the cached limits, in the background.<br><b>Default: 5.</b> A smaller number updates sooner but reads the logs more often. The ↻ at the top reads them at once whatever this is.'), 'Read usage and cached limits in the background.', pick('refresh_minutes', String(s.refresh_minutes), [['1', '1 min'], ['5', '5 min'], ['15', '15 min']], 'st-refresh'))
@@ -161,7 +161,7 @@ window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#se
 function backupsSection(b, s) {
   const folderOn = s.sync_mode === 'folder', shared = b.in_sync_folder || [];
   return row('data', 'Data folder', info('data', 'The account list (unless it lives elsewhere), settings, the usage database, backups and the log.<br><b>Default: this computer\'s app data.</b>'), 'The local usage index and shared setup.', `${pathv(b.data, '')}${btn('Open', 'open-folder', `data-path="${esc(b.data)}"`)}`)
-    + row('bk', 'Automatic backups', info('bk', 'A backup holds the account list, settings, what Harness Manager wrote into each tool, the folders of the skills it manages, and the history: every request, session, limit reading and tag, with the computer each came from, and the archived sessions. API keys and saved logins stay in ' + esc(keyStore()) + ' and are never in a backup.<br><b>Default: every 24 hours, keeping 10.</b>'), 'Registry, usage and limits; keys and logins never enter backups.',
+    + row('bk', 'Automatic backups', info('bk', 'A backup holds the account list, settings, what Harness Manager wrote into each tool, the folders of the skills it manages, and the history: every request, session, limit reading and tag, with the computer each came from, and the archived sessions. API keys and saved logins stay in ' + esc(keyStore()) + ' and are never in a backup.<br>The number kept counts the automatic backups only: one made by hand, imported or made before a restore stays until you delete it.<br><b>Default: every 24 hours, keeping 10.</b>'), 'Registry, usage and limits; keys and logins never enter backups.',
       `${pick('backup_hours', s.backup_hours, [[0, 'Off'], [6, '6 h'], [12, '12 h'], [24, '24 h'], [168, 'Week']], 'st-bkhours')}<label class="chk">Keep <select data-act="set-now" data-key="backup_keep" aria-label="Backups kept" data-testid="st-bkkeep">${[3, 5, 10, 20, 50].map((v) => `<option value="${v}" ${s.backup_keep === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`)
     + (!folderOn ? '' : row('bkfolder', 'Also in the sync folder', info('bkfolder', 'Every backup is also copied to <span class="mono">backups\\&lt;this computer&gt;</span> in the sync folder, keeping as many there as here, so a fresh computer finds its history beside the journal.<br><b>Default: on.</b>'), `Copy backups to ${esc(s.sync_folder)}.`, toggle('backup_in_sync_folder', s.backup_in_sync_folder !== false, 'Copy backups there', 'st-bk-folder')))
     + row('bktr', 'Include transcripts', info('bktr', 'The zip also holds this computer\'s session transcripts, compressed, so a restore brings the conversations back too, including sessions a tool has deleted since. Backups get larger. <b>Transcripts are not encrypted:</b> prompts and tool output can hold keys, code and customer data, and anyone who can read the backups (or the sync folder they are copied to) can read them.<br><b>Default: off.</b>'), 'Include session transcripts in backups.', toggle('backup_transcripts', !!s.backup_transcripts, 'Include transcripts', 'st-bk-transcripts'))
@@ -202,7 +202,8 @@ action('archive-dir-pick', async () => { const p = await pickFolder(); if (p) mu
 action('archive-dir-clear', () => mutate(() => call('settings_set', { key: 'archive_dir', value: '' }), 'Saved'));
 const restored = (r) => {
   const sk = r.restored.skills.length;
-  toast(`Restored${sk ? `, with ${sk} skill ${sk === 1 ? 'folder' : 'folders'} put back` : ''}. The state before is kept as a backup named Before restore.`);
+  const bad = r.sync && r.sync.error;
+  toast(`Restored${sk ? `, with ${sk} skill ${sk === 1 ? 'folder' : 'folders'} put back` : ''}. The state before is kept as a backup named Before restore.${bad ? ' Writing into the tools failed: ' + bad : ''}`, !!bad);
   changed();
 };
 action('backup-now', () => mutate(() => call('backup_create', { label: 'Manual' }), 'Backed up'));
@@ -289,11 +290,20 @@ action('self-install', async (el) => {
   if (!v) { el.disabled = false; el.textContent = 'Update and restart…'; return; }
   if (!v.version) { setSelfUpdate(v); toast(`Harness Manager ${v.current} is the newest version`); render(); }
 });
+/** Archived sessions kept for a shorter time than now: says how many the next daily run deletes, and asks. */
+async function keepLess(days) {
+  const cur = S.state.settings.archive_keep_days || 0;
+  if (!days || (cur && days >= cur)) return true;
+  const at = ((await call('archive_status').catch(() => null)) || {}).times, n = at && at.filter((t) => t < Date.now() - days * 864e5).length;
+  return confirmDialog('Delete older archived sessions', `${n ? `<b>${plural(n, 'archived session')}</b> ${n === 1 ? 'was' : 'were'} archived more than ${days} days ago. The next daily archive run deletes ${n === 1 ? 'it' : 'them'} for good.` : at ? `No archived session is older than ${days} days now.` : ''} From then on, each is deleted for good ${days} days after it was archived. The tools no longer have these conversations.`, 'Delete after ' + days + ' days');
+}
 action('set-now', async (el) => {
   // a box's state, a choice's value, or a dropdown's choice (numbers as numbers)
   const raw = el.tagName === 'SELECT' ? el.value : el.dataset.v;
   const value = raw === undefined ? el.checked : /^\d+$/.test(raw) ? +raw : raw;
-  if (await mutate(() => call('settings_set', { key: el.dataset.key, value }), 'Saved') === undefined && el.type === 'checkbox') asSaved(el);
+  const back = () => { if (el.type === 'checkbox' || el.tagName === 'SELECT') asSaved(el); };
+  if (el.dataset.key === 'archive_keep_days' && !(await keepLess(value))) return back();
+  if (await mutate(() => call('settings_set', { key: el.dataset.key, value }), 'Saved') === undefined) back();
 });
 action('live-now', async (el) => { if (!(await mutate(() => call('live_quota_set', { on: el.checked }), 'Saved'))) asSaved(el); });
 action('autostart', async (el) => {
@@ -346,15 +356,12 @@ function excludeRow(s) {
   return row('archexcl', 'Leave out accounts', info('archexcl', 'The sessions of a ticked account are never archived and never put into a backup: they stay only where the tool keeps them, as for a work account whose conversations must not go to a personal folder or cloud.<br><b>Default: none.</b>'), 'Keep the sessions of these accounts out of the archive and backups.', boxes);
 }
 
-action('archive-exclude', (el) => {
-  const cur = (S.state && S.state.settings && S.state.settings.archive_exclude) || [];
-  const name = el.dataset.name, next = el.checked ? [...new Set([...cur, name])] : cur.filter((n) => n !== name);
-  mutate(() => call('settings_set', { key: 'archive_exclude', value: next }), 'Saved');
-});
+action('archive-exclude', async (el) => { if (await saveInList('archive_exclude', el.dataset.name, el.checked, 'Saved') === undefined) asSaved(el); });
 
 // sealing needs the ring key: the first time, one is made and its recovery key shown, as the copies open with it only
 action('archive-seal', async (el) => {
   const had = el.checked && !!(await call('archive_status').catch(() => null))?.ring;
   const r = await mutate(() => call('settings_set', { key: 'archive_seal', value: el.checked }), el.checked ? 'Copies will be encrypted' : 'Saved');
-  if (r && el.checked && !had) ringShowDialog(true);
+  if (r === undefined) asSaved(el);
+  else if (r && el.checked && !had) ringShowDialog(true);
 });

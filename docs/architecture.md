@@ -42,7 +42,7 @@ own launch environment.
 
 ## The crates
 
-The workspace (`Cargo.toml`) has six members.
+The workspace (`Cargo.toml`) has eight members.
 
 | Crate | Package | What it owns |
 |---|---|---|
@@ -50,6 +50,8 @@ The workspace (`Cargo.toml`) has six members.
 | `crates/cli` | `hrm` | The command line over hrm-core (`main.rs` holds the clap definitions; `router_cmd.rs` the `router` subcommands) |
 | `crates/router` | `hrm-router` | The local router; it runs inside `hrm` as `hrm router serve` |
 | `crates/hub` | `hrm-hub` | The hub service a computer can sync through (`lib.rs`, `main.rs`); `deploy/hub/` runs it in Docker behind Caddy |
+| `crates/companion-proto` | `companion-proto` | What the phone app and the computer share: pairing, the `/c1` API types, the hub mailbox and its sealed messages, relay signing; the phone app pins it by git revision |
+| `crates/push-relay` | `hrm-push-relay` | The push relay that wakes phones through FCM and APNs; `deploy/push-relay/` runs it in Docker |
 | `crates/fakeharness` | `fakeharness` | The test stand-in, copied under each tool's name; it performs a tool's login and records how it was launched |
 | `app/src-tauri` | `hrm-app` | The Tauri 2 desktop app: window, tray, limits popup, updater, background loops |
 
@@ -80,7 +82,11 @@ a file keeps its mode, a file that is a symbolic link stays one and its target i
 hold a login or an MCP value is made with mode 0600 (`write_atomic_config`). Code that loads,
 changes and saves the account list holds a named lock across the three (`Ctx::lock_registry`), so the app and
 `hrm` never lose each other's change. A skill is downloaded before the lock is taken, and a writer that waited 10 s
-for it in vain is refused at its save, since the list it read may be old. The skill store is `~/.agents/skills` (`items::skill_store`).
+for it in vain is refused at its save, since the list it read may be old; so is a change of the settings. An
+operation that also changes a file or a saved key takes it with `Ctx::lock_registry_to_change`, which refuses before
+anything is changed; nothing holds it while it waits for the user or a server. A named lock is a mutex on Windows
+and a locked file in `/tmp` elsewhere (never the folder `TMPDIR` names, which differs between processes of one
+user). The skill store is `~/.agents/skills` (`items::skill_store`).
 
 ## Tool adapters
 
@@ -153,6 +159,11 @@ values), `HarnessManager:agy:<account>` (saved Antigravity logins, `harness/agy.
   secrets go into `secrets.json` in the data folder, written with owner-only permissions, values base64-encoded
   and not encrypted. A value found in the file is moved into the store when a process that reaches the store
   reads it. Under a test prefix the file is used alone, never the real Keychain or Secret Service.
+- **Keys made once** (device, ring and vault keys): `secrets::lookup` tells found, not there, and a store that
+  answered the probe and fails now; on the last no new key is made (it may be the store's own that is not read
+  just now), nor saved to the file. A copy the file holds never replaces another value the store holds for
+  these keys: the store's stays and the file's is dropped. The ring key is also never made again once shown
+  (`hub::ring_first`), nor the vault key while `vault.bin` is there.
 - `hrm secrets check` writes, reads back and deletes a probe credential and names the store in use.
 - **MCP values** (`registry.rs`, `Registry::write`): on save each env and header value goes to the store and
   the list keeps the key with `null`. A value the store refuses stays in `profiles.json`, with a warning in the
@@ -184,7 +195,11 @@ values), `HarnessManager:agy:<account>` (saved Antigravity logins, `harness/agy.
 every ticked tool in its format (Claude JSON, Codex TOML, OpenCode JSON, Antigravity's `mcp_config.json`).
 Skills live once in `~/.agents/skills` and each tool's skills folder links to the store's copy. Prompts are
 written into each account's prompt file. The ledger in `hm.db` records every entry Harness Manager wrote, and
-sync removes only those; a hand-made entry with the same name is reported as a conflict and left alone.
+sync removes only those; a hand-made entry with the same name is reported as a conflict and left alone. An import
+or an adopted skill enters the ledger with the sync that follows the saved list, never before the save, and
+`enable_prompt` saves the list with the texts it replaces before it writes a file. A skill folder that is replaced
+(an import, Replace with links, an install over a different skill of that name) moves to `.hrm-backup` beside it.
+Codex and Antigravity take no SSE server: it is skipped there and the sync says so.
 
 ## Session states
 
@@ -220,8 +235,8 @@ an answer for a request that is no longer open is dropped by its id. Closing the
 its own.
 
 `hrm run` deletes its rows when the tool exits, and the rows of an `hrm run` that is gone are deleted the next time
-the states are read. Codex's events have the same names and the mapping reads them, but Codex is not started with
-hooks yet, so its requests are not held.
+the states are read. Codex's events have the same names and the mapping reads them: Codex is started with
+`hrm hook` on `PermissionRequest` too (`crates/core/src/mail/codex.rs`), so its requests are held the same way.
 
 The app reads the table every second and emits `needs` when it changes: Today leads with the sessions that wait,
 one card each, their rows (and a folded group's head) get an amber mark, the rail counts them, a toast says when
@@ -231,7 +246,8 @@ or file, or the whole input of a tool that has neither, and its description, App
 brings the console window `hrm run` recorded to the front; in Windows Terminal that is the window, not the tab.
 
 Under the conversation of such a session is a reply box: Enter sends one line with `terminal::reply`, and Stop is
-`terminal::stop` (Ctrl+C). `Run::terminal` says whether the run owns its terminal (`own_terminal` when it started);
+`terminal::stop` (Ctrl+C). `hrm reply` typed inside a session reaches no terminal, its own neither (a line can answer a permission request), `hrm stop` there reaches that session alone, and `hrm tell`
+speaks for it: which session that is comes from the process tree (`links::run_above`), then from `HRM_RUN`. A command whose parent has ended (`procs::orphaned`) has no tree to tell it by, so these three refuse it. `Run::terminal` says whether the run owns its terminal (`own_terminal` when it started);
 without it the box is off and says so. A line sent shows as pending until the transcript has it as a prompt.
 
 A Claude subscription account can also start with Claude Code's own `--remote-control` (`Profile::remote_control`), and with `--chrome` for Claude in Chrome (`Profile::chrome`), which a start that names `--chrome` or `--no-chrome` itself overrides.
@@ -275,7 +291,21 @@ request must carry the router token. Failover routes try providers in order; aft
 provider is paused for 60 seconds, and a 400, 413 or 422 answer is returned at once. Aggregate routes pick the
 provider from a `hm-<provider>--<model>` id and never fall back. Providers in OpenAI format get the request
 converted to Chat Completions and the answer converted back, streams included. Subscription logins never pass
-through it.
+through it. The name in the address must be an account of the list.
+
+Servers of one format differ. OpenAI takes `max_completion_tokens` for `max_tokens`, and DeepSeek wants the reasoning of
+every earlier answer back (`reasoning_content`); another server that answers 400 naming one of the two is asked once more
+with it. Anthropic refuses thinking it did not sign: thinking without a signature is not sent there, and an
+Anthropic-format server that refuses a signature is asked once more without any thinking (`convert::drop_thinking`).
+
+Each request runs in a task of its own, so one whose client leaves is still logged (status 499), with an estimate where
+the provider had not given its numbers yet. A daily cap (`Profile::daily_cap_usd`) counts today's log, the usage synced
+from the other computers and what the requests still running asked; a request is refused when the spend cannot be read. A
+model without a list price is not counted, which the cap's line, `hrm router cap` and an event say.
+
+A router notes its process and start time by port (`router:pid:<port>`), so `hrm router stop` also ends one left on a
+port used before. `/health` names its program and version to the token's holder: `service::ensure_router` replaces one of
+another path or an older version.
 
 Codex asks in the OpenAI Responses format (`/v1/responses`): the router passes that on to an OpenAI-format
 provider and back as it is, with no conversion, so the provider must serve `/responses`. Codex gets the
@@ -342,7 +372,8 @@ Four rules sit on top of the entries:
 
 - **Forgotten computers:** the `forgotten` table keeps the id of each computer the owner forgot. Its journal, record,
   accounts and keys are refused on every transport, relays included, until the owner pairs with it again, lets it back
-  (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`).
+  (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`: listed again
+  with a record it signed after it was forgotten, with the key it had then; a hub that only lists it again, put back from a backup, does not).
 
 This computer's own chunk files are kept whole. Chunks older than the newest 100 are joined into files of up to
 1 MB, one run per publish; a reader skips the entries its cursor is past, so a reader of any version takes a
@@ -354,7 +385,9 @@ once a later one of the same session is published, and keeps its number in `outb
 chunks and manifest, `device.json`, `presence.json` and `mail.json`; `archive/<id>/` and `backups/<id>/` beside them.
 Once the owner encrypts it (a new folder is from the start), `encrypted.json` names the recovery (ring) key, without
 giving it away, and `sync/sealed.rs` seals every file: in blocks of 1 MiB, each bound to the file's place in the folder,
-its number and whether it is the last, so no file passes for another computer's or for a shorter one. Archive copies
+its number and whether it is the last, so no file passes for another computer's or for a shorter one. When the folder's
+key changes (two computers each began the same empty folder, and one took the other's key), a computer seals its own
+files again with the one in use (`seal_old`). Archive copies
 keep the archive's own seal; their sealed sidecar holds the copy's hash. A computer without the key stops there, and an
 unsealed file of another computer is not taken. It is turned on once every computer's `device.json` says
 `folder_seal`, by the app of the computer with the lowest id (`sealed::by_default`), or by the owner; the rounds then seal what is there, each file read back before it counts. `mail.json` (messages between computers) is signed: its messages are taken only from the key known for that
@@ -376,7 +409,9 @@ Chunks, presence and transcripts are sealed with the ring key (each bound to its
 signed device records are plain. Each request carries a bearer token: the admin token for the first join, a
 per-computer token minted at join and stored hashed after that. Every other computer comes in by the door
 (`sync/door.rs`, `crates/hub/src/door.rs`): SPAKE2 with a six-digit code only the two computers know, relayed by the
-hub, then the owner's approval, which carries the ring key and the vault key sealed and tells the hub whose record to admit. The token is checked before a request's body is read. While the app runs, `hub::watch` keeps the
+hub, then the owner's approval, which carries the ring key and the vault key sealed and tells the hub whose record to admit. A computer
+that joins beside others with the admin token was given no ring key: it sends nothing until one it holds opens what they
+sealed there, and asks for the recovery key when none does (`hub::sealing_key`). The token is checked before a request's body is read. While the app runs, `hub::watch` keeps the
 hub's events socket open and runs a round on each change, with a round every 30 s as the fallback. The service
 keeps SQLite at `<data>/hub.db` and the bytes under `<data>/blobs/` (`crates/hub/src/lib.rs`); its settings come
 from `HUB_ADMIN_TOKEN`, `HUB_DATA`, `HUB_BIND`, `HUB_MAX_BLOB_MB` and `HUB_RETAIN_MB` (`main.rs`).
@@ -400,7 +435,8 @@ direct connection, one slot per computer on the hub (`GET`/`PUT /v1/vault`, writ
 
 Items are named `key:<account>#<created_at>` or `provider:<id>`; the account's creation time keeps two accounts
 of one name on computers without a shared list apart. Each item carries a counter, and the higher `(counter,
-computer id)` wins, so clocks do not matter and every computer ends the same. A deleted key stays as a marker, so a
+computer id)` wins, so clocks do not matter and every computer ends the same. A key a computer only brings along when it
+turns sync on counts 0: any change made anywhere is above it, and of two such the one noted first stays. A deleted key stays as a marker, so a
 computer that was away deletes it too and an older snapshot cannot bring it back. Every computer publishes what it
 merged, which carries keys on through any computer. `vault::note` records each change made here (`service.rs`:
 adding and removing accounts and providers, `key set`, `key delete`, the PowerShell import); turning sync on adds
@@ -415,7 +451,7 @@ back.
 
 `crates/core/src/sweep.rs`. Harness Manager names its own temporary files (`write_atomic`'s
 `.hrm-tmp-<pid>-<n>`, a backup's `.zip.part`, a skill's `.<name>.new` and `.<name>.old`, the skill download
-staging folder, the macOS `.command` files). The sweep removes only those names, only once they are an hour
+folders, the macOS `.command` files). The sweep removes only those names, only once they are an hour
 old, only in folders Harness Manager writes to, and never through a link; a skill replacement that stopped
 halfway is put right. The app runs it from its background loop at the first round and then at most once an
 hour (`sweep::hourly`); `hrm cleanup [--dry-run]` runs it by hand.
@@ -445,7 +481,7 @@ at launch and every hour. With `auto_update` on, that thread (`watch_self_update
 finds and, every minute, asks `selfupdate::blockers` whether an install would cut anything short: an `hrm run`
 that is alive (`run_state`), another `hrm` process from the file beside the app (the router aside), a phone
 action still `pending`, a round or a change in progress (the `WORKING` count in `main.rs`), the window in
-front. It installs at the second look in a row that finds none, so the first one is shown in the window a minute
+front, a sign-in whose tool still waits for its code or a computer or phone pairing under way (`selfupdate::open`). It installs at the second look in a row that finds none, so the first one is shown in the window a minute
 before; the state travels on the `self-update` event and `self_latest`. On Windows the installer can move a
 running `hrm.exe` aside (`installer-hooks.nsh`), but an open session's hooks start `hrm.exe` by its path at
 every step, and its `hrm run` would go on as the old version beside the new app, so an automatic install waits
@@ -508,7 +544,7 @@ one running (`selfupdate::since`), and the window shows them once.
 - **Test switches** (`crates/core/src/testenv.rs`): environment variables that point Harness Manager at a mock
   server, a fake tool, a recorded terminal or a test credential prefix (`HRM_CRED_PREFIX`, `HRM_UPDATE_URL`,
   `HRM_DEVTOOLS_PORT`, `HRM_TERMINAL_LOG`, `HRM_AUTOSTART_KEY`, `HRM_GITHUB_CODELOAD`, `HRM_ANTHROPIC_USAGE_URL`,
-  `HRM_AGY_CRED`, `HRM_EXE`). They are read only through `testenv::var`, which honours them in a debug build, in
+  `HRM_AGY_CRED`, `HRM_EXE`, `HRM_PRICING_FILE`). They are read only through `testenv::var`, which honours them in a debug build, in
   the crate's own tests, or when `HRM_HOME` is set.
 - **UI:** `e2e/app.e2e.mjs` starts the real app in a sandbox (its own data and home folders, fake tools, a
   private credential prefix) and drives it with `playwright-core` over the WebView2 DevTools protocol; it
@@ -526,7 +562,8 @@ one running (`selfupdate::since`), and the window shows them once.
 The Windows job builds once and runs the Rust tests and the UI suite in parallel; the macOS job checks the
 workspace builds and runs the tests of `hrm-core` and `hrm-hub`; the Linux job runs the same tests. Each job runs
 on a self-hosted runner named by a `RUNNER_*` repository variable and fails when the variable is missing; a pull
-request from a fork runs on GitHub-hosted runners instead. A pull request can change that line of its own copy of the
+request from a fork or from Dependabot runs on GitHub-hosted runners instead, since the self-hosted ones are not
+wiped between jobs and also build releases. The Linux job also runs the push relay's tests. A pull request can change that line of its own copy of the
 workflow, so what keeps outside code off the project's machines is set on GitHub: every run of an outside contributor
 waits for approval (read a change to `.github/` before approving it), and the runner groups should admit only this
 repository's own workflows. `RUNNER_MAC` can name another Mac for these jobs than the one that signs releases.
@@ -534,12 +571,17 @@ repository's own workflows. `RUNNER_MAC` can name another Mac for these jobs tha
 `.github/workflows/release.yml` starts on a `vX.Y.Z` tag. It calls `ci.yml` first; only when that passes does it
 create a draft release and build Windows x64, Windows ARM64 (cross-compiled, allowed to fail), macOS (`.app`,
 then a `.dmg` made with `hdiutil`) and Linux (AppImage and deb) one after the other, because each build rewrites
-the release's `latest.json`. The version is taken from the tag and the updater files are signed. `CHANGELOG.md`
+the release's `latest.json`. The draft job first checks that the tag is the version in `Cargo.toml` and
+`tauri.conf.json`, and the updater files are signed. The Windows x64 build also runs
+`scripts/installer-hooks-test.ps1` against the `hrm.exe` it bundles. When the release runner lacks the MSVC ARM64
+build tools, the ARM64 build fails with that message and `publish` warns that the release has no ARM64 installer.
+Every job's token can only read, except in the jobs that write the release (`draft`, `build`, `android`,
+`publish`, `discard`, `images`), and checkouts keep no token in `.git/config`. `CHANGELOG.md`
 must hold that version's entry before the tag: `the_changelog_has_the_version_being_built` fails in `ci.yml`
 otherwise, and nothing is built. The builds start from a clean checkout. The Docker images of the hub and the
 push relay go to `ghcr.io` from the `homek8-general` runner under the version only. The release is then
 published with its `latest.json`, and all but the newest 2 releases are deleted (their tags stay). When a build
-fails or is cancelled, the draft is deleted. After the release is out, the `images` job puts the digest of each
+fails or is cancelled, the draft is deleted, so a failed release is run again with Re-run all jobs. After the release is out, the `images` job puts the digest of each
 image on it (`image-hub.digest`, `image-relay.digest`) and moves `latest` to them; the edge server runs only the
 image a release names (`deploy/edge/hrm-deploy.sh`).
 
@@ -560,7 +602,6 @@ image a release names (`deploy/edge/hrm-deploy.sh`).
 - macOS and Linux builds are made by every release, but only the core and the hub are tested there. Launch at
   sign-in and the Antigravity account swap are Windows only, and on Linux the terminal launcher tries only
   `x-terminal-emulator`.
-- OpenCode, Pi and Oh My Pi show no limits; Antigravity shows no usage. GitHub Copilot shows no limits, usage or
-  sessions yet: its accounts, MCP servers, skills and prompt file are managed.
+- OpenCode, Pi and Oh My Pi show no limits; Antigravity shows no usage.
 - Logins do not travel between computers: each computer signs in on its own. Whether a copied login survives
   the other computer renewing it is still to be measured per tool (issue #3); key sync covers API keys only.

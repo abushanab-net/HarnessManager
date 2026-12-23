@@ -300,7 +300,7 @@ pub fn add_profile(ctx: &Ctx, req: AddRequest) -> Result<ProfileView> {
         Kind::Subscription if req.intro.is_some() => bail!("{}", NO_INTRO),
         _ => {}
     }
-    let _lock = ctx.lock_registry();
+    let _lock = ctx.lock_registry_to_change()?;
     let mut reg = ctx.registry()?;
     if let Some(r) = &req.route {
         if !reg.routes.iter().any(|x| &x.id == r) { bail!("no route named '{r}'"); }
@@ -348,13 +348,14 @@ pub fn add_profile(ctx: &Ctx, req: AddRequest) -> Result<ProfileView> {
     let own_key = req.api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
     let targets: Vec<(String, &str)> = keys.iter().map(|(id, k)| (crate::secrets::provider_target(id), k.as_str()))
         .chain(own_key.iter().map(|k| (crate::secrets::key_target(&p.name), k.as_str()))).collect();
+    let before: Vec<Option<String>> = targets.iter().map(|(target, _)| crate::secrets::get_key(target)).collect();
     let saved = (|| {
         for (target, k) in &targets { crate::secrets::set_key(target, k)?; }
         h.prepare(ctx, &p)?;
         ctx.save_registry(&reg)
     })();
     if let Err(e) = saved {
-        for (target, _) in &targets { let _ = crate::secrets::delete(target); }
+        for ((target, _), was) in targets.iter().zip(&before) { let _ = match was { Some(k) => crate::secrets::set_key(target, k), None => crate::secrets::delete(target) }; }
         return Err(e);
     }
     // as the list keeps it: `add_profile` stamps its creation time, which the vault item is named by
@@ -1283,7 +1284,8 @@ pub struct ProjectStat {
     pub here: bool,
 }
 
-/// Every project with sessions in the last `days` days (None: all time), busiest first; `scope` "here" keeps to this computer, a computer's id to that one.
+/// Every project with sessions in the last `days` days (None: all time), busiest first, and every pinned one, also with
+/// none; `scope` "here" keeps to this computer, a computer's id to that one.
 pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec<ProjectStat>> {
     ensure_index(ctx)?;
     let reg = ctx.registry()?;
@@ -1334,6 +1336,8 @@ pub fn projects(ctx: &Ctx, days: Option<i64>, scope: Option<&str>) -> Result<Vec
     }
     // a pinned project merged into another pins that one
     let pins: Vec<String> = ctx.settings.pinned_projects.iter().map(|k| crate::projects::merged(&reg.projects, k)).collect();
+    // a pinned one stays on the shelves after a quiet month, with nothing counted
+    for k in &pins { if !index.contains_key(k) { index.insert(k.clone(), groups.len()); groups.push((k.clone(), vec![])); } }
     let ptags = ctx.db.tags_of("project").unwrap_or_default();
     let mut out: Vec<ProjectStat> = groups.into_iter().map(|(key, ss)| {
         let (cost, priced, all, series) = by_key.remove(&key).unwrap_or((None, 0, 0, vec![0; day_list.len()]));
@@ -1499,7 +1503,7 @@ pub fn mcp_save(ctx: &Ctx, mut server: McpServer, replace: bool, tools: Option<&
 /// in step, so the tool's other accounts have them at once: the names imported, the names left alone because the
 /// store has a different skill by that name, and what the sync did.
 pub fn skill_import(ctx: &Ctx, harness_id: &str) -> Result<(Vec<String>, Vec<String>, crate::items::SyncReport)> {
-    let _lock = ctx.lock_registry();
+    let _lock = ctx.lock_registry_to_change()?;
     let mut reg = ctx.registry()?;
     let (added, kept) = crate::items::import_skills(ctx, &mut reg, harness_id)?;
     ctx.save_registry(&reg)?;
@@ -1553,11 +1557,17 @@ pub struct LoginStatus {
 struct Flow {
     child: Child,
     status: Arc<Mutex<LoginStatus>>,
+    at: i64,
 }
 
 static FLOWS: std::sync::OnceLock<Mutex<HashMap<String, Flow>>> = std::sync::OnceLock::new();
 
 fn flows() -> &'static Mutex<HashMap<String, Flow>> { FLOWS.get_or_init(|| Mutex::new(HashMap::new())) }
+
+/// Sign-ins started here in the last half hour whose tool still runs: it waits for the code the browser gives.
+pub fn logins_open() -> usize {
+    flows().lock().unwrap().values_mut().filter(|f| now_ms() - f.at < 1_800_000).filter_map(|f| f.child.try_wait().ok()).filter(Option::is_none).count()
+}
 
 /// Start a login for a profile with its output captured; the authorize link is picked out for the UI.
 /// For harnesses whose login is a full-screen prompt, the caller opens a terminal instead.
@@ -1590,7 +1600,7 @@ pub fn login_start(ctx: &Ctx, name: &str) -> Result<LoginStatus> {
         });
     }
     let snapshot = status.lock().unwrap().clone();
-    flows().lock().unwrap().insert(id, Flow { child, status });
+    flows().lock().unwrap().insert(id, Flow { child, status, at: now_ms() });
     Ok(snapshot)
 }
 
@@ -1662,9 +1672,18 @@ pub fn endpoint_context(p: &Profile) -> Option<u64> {
     context_at(&format!("{}{}/models", base.trim_end_matches('/'), if p.harness == "codex" { "" } else { "/v1" }), &key, model)
 }
 
+/// Redirects within the provider's own host only (a path, or http to https): the key goes along with each, and no other
+/// host may have it.
+pub fn same_host() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|a| {
+        let same = a.previous().last().is_some_and(|from| from.host_str() == a.url().host_str() && (from.scheme() == a.url().scheme() || a.url().scheme() == "https"));
+        if same && a.previous().len() <= 5 { a.follow() } else { a.stop() }
+    })
+}
+
 /// The context window a model list at `url` gives for `model`, when it answers in three seconds and says.
 fn context_at(url: &str, key: &str, model: &str) -> Option<u64> {
-    let v: serde_json::Value = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).build().ok()?
+    let v: serde_json::Value = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).redirect(same_host()).build().ok()?
         .get(url).headers(key_headers(key, true, true)).send().ok()?.error_for_status().ok()?.json().ok()?;
     let m = v["data"].as_array()?.iter().find(|m| m["id"] == model)?;
     ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m[*k].as_u64())
@@ -1700,9 +1719,9 @@ pub fn launch_model(ctx: &Ctx, p: &Profile) -> (Option<String>, Option<u64>) {
 
 pub fn router_token(ctx: &Ctx) -> Result<String> {
     if let Some(t) = ctx.db.kv_get("router:token")? { return Ok(t); }
-    let t = random_token();
-    ctx.db.kv_set("router:token", &t)?;
-    Ok(t)
+    // two processes can both find none: the first one written stays, and both use it
+    ctx.db.with(|c| Ok(c.execute("insert or ignore into kv values('router:token', ?)", [random_token()])?))?;
+    ctx.db.kv_get("router:token")?.context("the router token was not saved")
 }
 
 /// 64 hex characters from the system's random source.
@@ -1720,6 +1739,18 @@ fn health(answer: &str) -> Option<String> {
     let body = answer.split_once("\r\n\r\n")?.1;
     let rest = body.strip_prefix("ok")?;
     (rest.is_empty() || rest.starts_with('\n')).then(|| rest.trim().to_string())
+}
+
+/// The header a router names its version in to the token's holder; the body stays as older versions read it.
+pub const ROUTER_VERSION_HEADER: &str = "x-hrm-version";
+pub const ROUTER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A router's answer comes from an older version than this one: an update in place keeps the program's path while the
+/// old process goes on. A newer one is left alone, or an app still open from before an update would end it.
+fn is_older(answer: &str) -> bool {
+    let head = answer.split("\r\n\r\n").next().unwrap_or("");
+    head.lines().filter_map(|l| l.split_once(": ")).find(|(k, _)| k.eq_ignore_ascii_case(ROUTER_VERSION_HEADER))
+        .is_none_or(|(_, v)| crate::apps::newer(ROUTER_VERSION, v.trim()))
 }
 
 /// The router this app would start: the same program file (an older install or a dev build is another).
@@ -1752,38 +1783,75 @@ fn router_answer(ctx: &Ctx) -> Option<String> {
     ask(&format!("Authorization: Bearer {token}\r\n")).or(Some(plain))
 }
 
-/// Stop the background router. Returns false when it was not running. The saved process id is checked to
-/// still be an `hrm` process first: after a crash or reboot Windows may have given it to another program.
-pub fn router_stop(ctx: &Ctx) -> Result<bool> {
-    let pid = ctx.db.kv_get("router:pid")?.and_then(|p| p.parse::<u32>().ok());
-    let ours = pid.filter(|p| crate::procs::by_name(&["hrm"], None).iter().any(|(q, _, _)| q == p));
-    if let Some(p) = ours { crate::procs::kill(p)?; }
+/// What a router notes once it listens: its process and when that started, by port. One left on a port that was changed
+/// since keeps its note, so it can still be stopped.
+pub fn router_started(ctx: &Ctx, port: u16) -> Result<()> {
+    let pid = std::process::id();
+    ctx.db.kv_set(&format!("router:pid:{port}"), &format!("{pid}:{}", crate::procs::start_ms(pid).unwrap_or(0)))?;
+    // the one note older versions know
+    ctx.db.kv_set("router:pid", &pid.to_string())
+}
+
+/// Every router noted: (port, process id, start time).
+pub(crate) fn router_notes(ctx: &Ctx) -> Result<Vec<(u16, u32, i64)>> {
+    let notes: Vec<(String, String)> = ctx.db.read(|c| Ok(c.prepare("select substr(k, 12), v from kv where k like 'router:pid:%'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))?;
+    Ok(notes.iter().filter_map(|(port, v)| { let (pid, at) = v.split_once(':')?; Some((port.parse().ok()?, pid.parse().ok()?, at.parse().ok()?)) }).collect())
+}
+
+/// Stop the background router, also one still on a port used before. Returns false when none was running.
+pub fn router_stop(ctx: &Ctx) -> Result<bool> { stop_routers(ctx, None) }
+
+/// Whether a process is an `hrm router serve`, by its command line. Linux counts a start time from the boot time, which
+/// moves when the clock is set, so a router's no longer is the noted one then.
+fn serves_router(pid: u32) -> bool {
+    if !cfg!(target_os = "linux") { return false; }
+    let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let mut args = line.split(|b| *b == 0);
+    let exe = args.next().unwrap_or_default().rsplit(|b| *b == b'/').next().unwrap_or_default();
+    exe.starts_with(b"hrm") && args.next() == Some(b"router") && args.next() == Some(b"serve")
+}
+
+/// Stop the routers noted, or the one on `port` alone. After a crash or a reboot another program may have a noted process
+/// id, so its start time must be the noted one too.
+fn stop_routers(ctx: &Ctx, port: Option<u16>) -> Result<bool> {
+    let notes = router_notes(ctx)?;
+    let mut stopped = false;
+    for (at, pid, started) in notes.iter().filter(|(at, ..)| port.is_none_or(|p| p == *at)) {
+        if crate::procs::start_ms(*pid) == Some(*started) || serves_router(*pid) { crate::procs::kill(*pid)?; stopped = true; }
+        ctx.db.with(|c| Ok(c.execute("delete from kv where k = ?", [format!("router:pid:{at}")])?))?;
+    }
+    // an older version noted its process id alone: that must still be an `hrm` process
+    let old = ctx.db.kv_get("router:pid")?.and_then(|p| p.parse::<u32>().ok()).filter(|p| !notes.iter().any(|(_, pid, _)| pid == p));
+    if let Some(p) = old.filter(|p| crate::procs::by_name(&["hrm"], None).iter().any(|(q, _, _)| q == p)) { crate::procs::kill(p)?; stopped = true; }
     ctx.db.kv_set("router:pid", "")?;
-    Ok(ours.is_some())
+    Ok(stopped)
 }
 
 /// Start `hrm router serve` in the background when nothing listens on the router port yet.
 pub fn ensure_router(ctx: &Ctx) -> Result<()> {
     let ours = |ctx: &Ctx| router_answer(ctx).and_then(|a| health(&a)).map(|exe| router_is_ours(&exe)).unwrap_or(false);
-    match router_answer(ctx).map(|a| health(&a)) {
-        Some(Some(exe)) if router_is_ours(&exe) => return Ok(()),
-        // a router from another build (an older install, a dev build) on the live data: this build's replaces it
-        Some(Some(exe)) => {
+    match router_answer(ctx).map(|a| (health(&a), is_older(&a))) {
+        Some((Some(exe), false)) if router_is_ours(&exe) => return Ok(()),
+        // a router from another build (an older version, a dev build) on the live data: this build's replaces it
+        Some((Some(exe), _)) => {
             crate::log::info(&format!("router: replacing the one from {}", if exe.is_empty() { "an older version" } else { &exe }));
-            router_stop(ctx)?;
+            stop_routers(ctx, Some(ctx.settings.router_port))?;
             for _ in 0..50 { if router_answer(ctx).is_none() { break; } std::thread::sleep(std::time::Duration::from_millis(100)); }
             if router_answer(ctx).is_some() { bail!("a router from another build runs on port {} and could not be stopped; end it in Task Manager", ctx.settings.router_port); }
         }
         // something else answers on the port: a router started now could not bind it, and the tools' requests
         // (with the router token) would go to that program
-        Some(None) => bail!("another program is using port {}; choose another router port in Settings", ctx.settings.router_port),
+        Some((None, _)) => bail!("another program is using port {}; choose another router port in Settings", ctx.settings.router_port),
         None => {}
     }
     let mut c = std::process::Command::new(crate::launch::hrm_exe());
     c.args(["router", "serve"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
-    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000 | 0x0000_0008); } // no window, detached
-    without_inherited_std(|| c.spawn()).context("start the router")?;
+    let started = without_inherited_std(|| crate::launch::spawn_apart(&mut c, 0x0800_0000 | 0x0000_0008)); // no window, detached
+    #[cfg(not(windows))]
+    let started = without_inherited_std(|| c.spawn());
+    started.context("start the router")?;
     for _ in 0..150 { // fifteen seconds: a loaded computer (the CI runner tests two suites at once) starts a process slowly
         if ours(ctx) { return Ok(()); }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1845,7 +1913,7 @@ pub struct Served {
 pub fn provider_models(base_url: &str, format: &str, key: &str) -> Result<Served> {
     let base = base_url.trim().trim_end_matches('/');
     provider_check("x", if format.is_empty() { "openai" } else { format }, base)?;
-    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(4)).timeout(std::time::Duration::from_secs(15)).build()?;
+    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(4)).timeout(std::time::Duration::from_secs(15)).redirect(same_host()).build()?;
     let with_v1 = format!("{base}/v1");
     let bases: Vec<&str> = if format.is_empty() && !base.ends_with("/v1") { vec![&with_v1, base] } else { vec![base] };
     let mut why = String::new();
@@ -1895,6 +1963,10 @@ pub fn provider_test_for(p: &Provider, key: Option<&str>, harness: &str) -> Resu
     }
 }
 
+/// The name an OpenAI-format server takes the answer's limit by. OpenAI's reasoning models refuse `max_tokens`; many other
+/// servers know nothing else.
+pub fn max_tokens_name(base_url: &str) -> &'static str { if base_url.contains("api.openai.com") { "max_completion_tokens" } else { "max_tokens" } }
+
 /// What `provider_test` says, and whether `/responses` is served (None when that was not asked).
 fn provider_try(p: &Provider, key: Option<&str>) -> Result<(String, Option<bool>)> {
     provider_check(&p.id, &p.format, &p.base_url)?;
@@ -1903,20 +1975,27 @@ fn provider_try(p: &Provider, key: Option<&str>) -> Result<(String, Option<bool>
     let (base, anthropic) = (p.base_url.trim_end_matches('/'), p.format == "anthropic");
     let model = p.models.iter().map(|m| m.trim()).find(|m| !m.is_empty());
     // a local server may load the model on the first request, so the answer is given time; the connection is not
-    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(60)).build()?;
+    let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(60)).redirect(same_host()).build()?;
     let url = format!("{base}{}", match (anthropic, model.is_some()) { (true, true) => "/v1/messages", (true, false) => "/v1/models", (false, true) => "/chat/completions", (false, false) => "/models" });
-    let mut req = match model {
-        Some(m) => http.post(&url).json(&serde_json::json!({"model": m, "max_tokens": 16, "messages": [{"role": "user", "content": "Reply with: ok"}]})),
-        None => http.get(&url),
+    let ask = |limit: &str| {
+        let mut req = match model {
+            Some(m) => http.post(&url).json(&serde_json::json!({"model": m, limit: 16, "messages": [{"role": "user", "content": "Reply with: ok"}]})),
+            None => http.get(&url),
+        };
+        if anthropic { req = req.header("anthropic-version", "2023-06-01"); }
+        // as the router sends it: Anthropic takes a bearer for a login, never for a key
+        req = req.headers(key_headers(&key, anthropic, !anthropic || !base.contains("anthropic.com")));
+        let r = req.send().map_err(|e| anyhow::anyhow!("could not reach {url}: {}", if e.is_timeout() { "no answer in time" } else if e.is_connect() { "the connection failed" } else { "the request failed" }))?;
+        let status = r.status();
+        anyhow::Ok((status, if status.is_success() { String::new() } else { r.text().unwrap_or_default() }))
     };
-    if anthropic { req = req.header("anthropic-version", "2023-06-01"); }
-    // as the router sends it: Anthropic takes a bearer for a login, never for a key
-    req = req.headers(key_headers(&key, anthropic, !anthropic || !base.contains("anthropic.com")));
     let t = std::time::Instant::now();
-    let r = req.send().map_err(|e| anyhow::anyhow!("could not reach {url}: {}", if e.is_timeout() { "no answer in time" } else if e.is_connect() { "the connection failed" } else { "the request failed" }))?;
-    let status = r.status();
+    let limit = if anthropic { "max_tokens" } else { max_tokens_name(base) };
+    let (mut status, mut body) = ask(limit)?;
+    // as the router does when a server names the other field
+    if status.as_u16() == 400 && limit == "max_tokens" && body.contains("max_completion_tokens") { (status, body) = ask("max_completion_tokens")?; }
     if !status.is_success() {
-        let body: String = r.text().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
+        let body: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
         bail!("{url} answered {}{}", status.as_u16(), if body.is_empty() { String::new() } else { format!(": {body}") });
     }
     let Some(m) = model else { return Ok(("The endpoint answered; no model was tried, since none is listed".into(), None)) };
@@ -1936,22 +2015,31 @@ pub fn provider_add(ctx: &Ctx, mut p: Provider, key: Option<&str>) -> Result<()>
     let _lock = ctx.lock_registry();
     let mut reg = ctx.registry()?;
     p.models = models_of(&p.models);
+    let (id, target) = (p.id.clone(), crate::secrets::provider_target(&p.id));
+    let before = crate::secrets::get_key(&target);
+    let mut changed = None;
     if let Some(k) = key.map(str::trim).filter(|k| !k.is_empty()) {
         p.no_key = false;
-        crate::secrets::set_key(&crate::secrets::provider_target(&p.id), k)?;
-        crate::sync::vault::note_provider(ctx, &p.id, Some(k));
+        crate::secrets::set_key(&target, k)?;
+        changed = Some(Some(k));
     }
     // a key saved before is not sent to a server that takes none
     else if p.no_key {
-        if crate::secrets::get_key(&crate::secrets::provider_target(&p.id)).is_some() {
-            crate::secrets::delete(&crate::secrets::provider_target(&p.id))?;
-            crate::sync::vault::note_provider(ctx, &p.id, None);
+        if before.is_some() {
+            crate::secrets::delete(&target)?;
+            changed = Some(None);
         }
     }
-    else if crate::secrets::get_key(&crate::secrets::provider_target(&p.id)).is_none() { bail!("enter the provider's key"); }
+    else if before.is_none() { bail!("enter the provider's key"); }
     reg.providers.retain(|x| x.id != p.id);
     reg.providers.push(p);
-    ctx.save_registry(&reg)
+    if let Err(e) = ctx.save_registry(&reg) {
+        // the list stays as it was, and so does the key it goes with
+        if changed.is_some() { let _ = match &before { Some(k) => crate::secrets::set_key(&target, k), None => crate::secrets::delete(&target) }; }
+        return Err(e);
+    }
+    if let Some(k) = changed { crate::sync::vault::note_provider(ctx, &id, k); }
+    Ok(())
 }
 
 /// Remove a provider and its saved key; refused while a route uses it.
@@ -1959,9 +2047,11 @@ pub fn provider_remove(ctx: &Ctx, id: &str) -> Result<()> {
     let _lock = ctx.lock_registry();
     let mut reg = ctx.registry()?;
     reg.remove_provider(id)?;
+    // the list first: one that cannot be saved keeps the provider, and so its key, here and on the other computers
+    ctx.save_registry(&reg)?;
     crate::secrets::delete(&crate::secrets::provider_target(id))?;
     crate::sync::vault::note_provider(ctx, id, None);
-    ctx.save_registry(&reg)
+    Ok(())
 }
 
 /// Add a route, or replace the one with its id: "failover" tries its providers in order, "aggregate" offers one
@@ -1995,6 +2085,8 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
         bail!("{key} is not changed here: the mode, the folder and the direct connection go through `hrm computers set`, a hub through `hrm hub join`, key sync through `hrm computers keys`, and this computer's ids are made once");
     }
     if key == "text_size" && !matches!(value.as_str(), Some("compact" | "comfortable" | "large")) { bail!("text_size is compact, comfortable or large"); }
+    // a list saved at the old place while it is copied to the new one would be left behind
+    let _list = if key == "registry_path" { Some(ctx.lock_registry_to_change()?) } else { None };
     crate::ctx::change_settings(&ctx.data, |s| {
         let mut v = serde_json::to_value(&*s)?;
         if v.get(key).is_none() { bail!("no setting named {key}"); }
@@ -2339,6 +2431,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_project_is_listed_without_a_session_in_the_range() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = ctx(&t);
+        let ctx = settings_set(&ctx, "pinned_projects", serde_json::json!(["github.com/example/quiet"])).unwrap();
+        let p = projects(&ctx, Some(7), None).unwrap();
+        assert_eq!(p.iter().map(|p| (p.key.as_str(), p.pinned, p.sessions)).collect::<Vec<_>>(), [("github.com/example/quiet", true, 0)]);
+    }
+
+    #[test]
+    fn a_provider_whose_list_cannot_be_saved_keeps_its_key() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = ctx(&t);
+        let id = format!("keep{}", std::process::id());
+        let p = Provider { id: id.clone(), name: "Keep".into(), base_url: "https://keep.example".into(), format: "openai".into(), models: vec![], no_key: false };
+        let key = || crate::secrets::get_key(&crate::secrets::provider_target(&id));
+        provider_add(&ctx, p.clone(), Some("k1")).unwrap();
+        // a list a newer version wrote is not saved from here: the key stays as it was
+        let (path, text) = (ctx.registry_path(), std::fs::read_to_string(ctx.registry_path()).unwrap());
+        std::fs::write(&path, text.replacen("\"version\": 2", "\"version\": 99", 1)).unwrap();
+        assert!(refused(provider_remove(&ctx, &id)).contains("newer"));
+        assert!(refused(provider_add(&ctx, p, Some("k2"))).contains("newer"));
+        assert_eq!(key().as_deref(), Some("k1"));
+        std::fs::write(&path, text).unwrap();
+        provider_remove(&ctx, &id).unwrap();
+        assert_eq!(key(), None);
+    }
+
+    #[test]
     fn a_route_is_checked_the_same_for_the_window_and_the_command_line() {
         let t = tempfile::tempdir().unwrap();
         let ctx = ctx(&t);
@@ -2376,7 +2496,7 @@ mod tests {
                     let len = got.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
                     if n == 0 || got.len() >= end + 4 + len { break; }
                 }
-                let body = r#"{"error": "said  no"}"#;
+                let body = if status.starts_with("400") { r#"{"error": "Use 'max_completion_tokens' instead."}"# } else { r#"{"error": "said  no"}"# };
                 write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
                 got.to_lowercase()
             }).collect::<Vec<_>>().join("\n--\n"));
@@ -2400,6 +2520,13 @@ mod tests {
         let (port, t) = serve_all(&["200 OK", "200 OK"]);
         assert!(provider_test(&prov("openai", port, "/v1", &["gpt"]), Some("k")).unwrap().ends_with("it also serves /responses, so Codex can use it"));
         t.join().unwrap();
+        // a server whose model refuses `max_tokens` by naming the other field is asked again with that one
+        let (port, t) = serve_all(&["400 Bad Request", "200 OK", "200 OK"]);
+        assert!(provider_test(&prov("openai", port, "/v1", &["gpt"]), Some("k")).unwrap().starts_with("gpt answered in "));
+        let got = t.join().unwrap();
+        let sent: Vec<&str> = got.split("\n--\n").collect();
+        assert!(sent[0].contains(r#""max_tokens":16"#) && sent[1].contains(r#""max_completion_tokens":16"#) && !sent[1].contains("max_tokens"), "{got}");
+        assert_eq!((max_tokens_name("https://api.openai.com/v1"), max_tokens_name("https://openrouter.ai/api/v1")), ("max_completion_tokens", "max_tokens"));
         // no model listed: the model list is asked for, and the answer says no model was tried
         let (port, t) = serve("200 OK");
         assert!(provider_test(&prov("openai", port, "/v1", &[]), Some("k")).unwrap().contains("no model was tried"));
@@ -2432,6 +2559,20 @@ mod tests {
             write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
             got.to_lowercase()
         }).collect()))
+    }
+
+    #[test]
+    fn a_check_of_a_provider_takes_its_key_to_no_other_host() {
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        other.set_nonblocking(true).unwrap();
+        let away: &'static str = Box::leak(format!("307 Temporary Redirect\r\nlocation: http://localhost:{}/v1/models", other.local_addr().unwrap().port()).into_boxed_str());
+        let (at, t) = answers(vec![(away, "{}"); 3]);
+        assert_eq!(context_at(&format!("{at}/v1/models"), "k", "m"), None);
+        assert!(provider_models(&at, "anthropic", "k").is_err());
+        let p = Provider { id: "x".into(), name: "x".into(), base_url: at, format: "anthropic".into(), models: vec!["m".into()], no_key: false };
+        assert!(provider_try(&p, Some("k")).is_err());
+        assert!(t.join().unwrap().iter().all(|r| r.contains("x-api-key: k")));
+        assert!(other.accept().is_err(), "nothing was sent there");
     }
 
     #[test]
@@ -2479,6 +2620,11 @@ mod tests {
         std::fs::write(&home, "a file in the way").unwrap();
         assert!(add_profile(&ctx, req("one", "m1", &[&a], vec![new(&a, Some("k"), false)])).is_err());
         assert!(clean(&ctx) && key(&a).is_none(), "a failed account leaves nothing");
+        // a key that was under that name before is there again
+        crate::secrets::set_key(&crate::secrets::provider_target(&a), "older").unwrap();
+        assert!(add_profile(&ctx, req("one", "m1", &[&a], vec![new(&a, Some("k"), false)])).is_err());
+        assert_eq!(key(&a).as_deref(), Some("older"));
+        crate::secrets::delete(&crate::secrets::provider_target(&a)).unwrap();
         std::fs::remove_file(&home).unwrap();
 
         add_profile(&ctx, req("one", "m1", &[&a, &b], vec![new(&a, Some(" k "), false), new(&b, None, true)])).unwrap();

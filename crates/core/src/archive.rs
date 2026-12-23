@@ -99,12 +99,22 @@ pub(crate) fn is_sealed(path: &Path) -> bool {
     std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_ok() && b == SEALED
 }
 
-/// A readable copy in an encrypted sync folder sealed where it is, then its sidecar with the sealed copy's hash; or a
-/// sidecar alone. Stopped between the two, the copy still opens to what the sidecar says it was made from.
+/// Whether a sealed copy or sidecar was sealed with `key`.
+pub(crate) fn opens_with(path: &Path, key: &[u8; 32]) -> Result<bool> {
+    use base64::Engine;
+    let raw = if path.extension().is_some_and(|x| x == "json") {
+        base64::engine::general_purpose::STANDARD.decode(crate::util::read_json(path).context("it does not read")?["sealed"].as_str().unwrap_or(""))?
+    } else { std::fs::read(path)? };
+    Ok(raw.strip_prefix(SEALED).is_some_and(|b| crate::sync::hub::decrypt(key, b, AAD).is_ok()))
+}
+
+/// A copy in an encrypted sync folder that is readable, or sealed with an earlier key, sealed where it is with `key`,
+/// then its sidecar with the sealed copy's hash; or a sidecar alone. Stopped between the two, the
+/// copy still opens to what the sidecar says it was made from.
 pub(crate) fn seal_in_place(ctx: &Ctx, path: &Path, key: &[u8; 32]) -> Result<()> {
     if path.extension().is_some_and(|x| x == "json") {
         let copy = path.with_extension("jsonl.zst");
-        let mut info = crate::util::read_json(path).context("it does not read")?;
+        let mut info = read_sidecar(ctx, path).context("it does not read")?;
         if copy.is_file() {
             // the copy first: a sealed sidecar beside a readable copy would never be looked at again
             if !is_sealed(&copy) { bail!("its copy is not encrypted yet"); }
@@ -115,9 +125,10 @@ pub(crate) fn seal_in_place(ctx: &Ctx, path: &Path, key: &[u8; 32]) -> Result<()
         }
         return write_sidecar_with(Some(key), path, &info);
     }
-    let raw = std::fs::read(path)?;
+    let stored = std::fs::read(path)?;
     let side = sidecar(path);
-    if side.is_file() && read_sidecar(ctx, &side).context("its sidecar does not read")?["sha256"].as_str().is_some_and(|sha| sha256_hex(&raw) != sha) { bail!("it is not what was archived (a partial sync?)"); }
+    if side.is_file() && read_sidecar(ctx, &side).context("its sidecar does not read")?["sha256"].as_str().is_some_and(|sha| sha256_hex(&stored) != sha) { bail!("it is not what was archived (a partial sync?)"); }
+    let raw = unseal_copy(ctx, stored)?;
     // it may be the only copy of the session: the sealed one is read back and opened before it takes its place
     let tmp = path.with_extension("zst.part");
     let done = (|| -> Result<()> {
@@ -130,7 +141,7 @@ pub(crate) fn seal_in_place(ctx: &Ctx, path: &Path, key: &[u8; 32]) -> Result<()
     })();
     if done.is_err() { let _ = std::fs::remove_file(&tmp); }
     done?;
-    if side.is_file() && !is_sealed(&side) { seal_in_place(ctx, &side, key)?; }
+    if side.is_file() { seal_in_place(ctx, &side, key)?; }
     Ok(())
 }
 
@@ -311,12 +322,18 @@ pub fn archive_now(ctx: &Ctx) -> Result<Value> { run(ctx, days(ctx)) }
 pub fn days(ctx: &Ctx) -> u32 { if ctx.settings.archive_on { ctx.settings.archive_days } else { 0 } }
 
 /// The daily step: once a day while the app runs, with the setting's age; 0 means never. Then the copies past
-/// `archive_keep_days` go.
+/// `archive_keep_days` go, once a day too: also those archived by hand while the automatic archive is off.
 pub fn daily(ctx: &Ctx) -> Result<()> {
-    if days(ctx) == 0 { return Ok(()); }
     let last = ctx.db.kv_get("archive:last")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).and_then(|v| v["at"].as_i64()).unwrap_or(0);
-    if now_ms() - last < 86_400_000 { return Ok(()); }
-    run(ctx, days(ctx))?;
+    // a stamp from the future was written while the clock was wrong and says nothing
+    const DAY: i64 = 86_400_000;
+    if days(ctx) > 0 && !(0..DAY).contains(&(now_ms() - last)) { run(ctx, days(ctx))?; }
+    let expired = ctx.db.kv_get("archive:expired")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let since = now_ms() - expired;
+    if (0..DAY).contains(&since) { return Ok(()); }
+    ctx.db.kv_set("archive:expired", &now_ms().to_string())?;
+    // days after the last time, or before it: the app was closed, or the clock is wrong, and what goes now is gone for good
+    if !(0..4 * DAY).contains(&since) { return Ok(()); }
     expire(ctx).map(|_| ())
 }
 
@@ -487,11 +504,12 @@ pub fn cleanup_risks(ctx: &Ctx) -> Vec<Value> {
     }).collect()
 }
 
-/// `{days, archived, bytes, last: {at, archived, bytes} | null, locations: [{path, kind, sessions, bytes}], cleanup: [..]}`:
-/// each location counted from its files, so both say what they hold.
+/// `{days, archived, bytes, last: {at, archived, bytes} | null, locations: [{path, kind, sessions, bytes}], cleanup: [..], times: [ms]}`:
+/// each location counted from its files, so both say what they hold; `times` is when each session `expire` looks at was archived.
 pub fn status(ctx: &Ctx) -> Result<Value> {
     let last = ctx.db.kv_get("archive:last")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).unwrap_or(Value::Null);
     let (n, bytes): (i64, i64) = ctx.db.with(|c| { tables(c)?; Ok(c.query_row("select count(*), coalesce(sum(bytes), 0) from archived", [], |r| Ok((r.get(0)?, r.get(1)?)))?) })?;
+    let times: Vec<i64> = ctx.db.with(|c| Ok(c.prepare("select at from archived where device = ?")?.query_map([&ctx.db.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))?;
     let s = &ctx.settings;
     let sync = (s.sync_mode == "folder" && !s.sync_folder.is_empty()).then(|| Path::new(&s.sync_folder).join("archive").join(&s.device_id));
     let locations: Vec<Value> = [(sync, "sync_folder", s.archive_in_sync_folder), ((!s.archive_dir.is_empty()).then(|| PathBuf::from(&s.archive_dir)), "folder", true)].into_iter()
@@ -502,7 +520,7 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
             let bytes: u64 = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
             Some(json!({"path": p, "kind": kind, "on": on, "sessions": files.len(), "bytes": bytes}))
         }).collect();
-    Ok(json!({"days": days(ctx), "archived": n, "bytes": bytes, "last": last, "locations": locations, "cleanup": cleanup_risks(ctx), "ring": crate::sync::hub::has_ring(ctx)}))
+    Ok(json!({"days": days(ctx), "archived": n, "bytes": bytes, "last": last, "locations": locations, "cleanup": cleanup_risks(ctx), "ring": crate::sync::hub::has_ring(ctx), "times": times}))
 }
 
 #[cfg(test)]
@@ -566,6 +584,7 @@ mod tests {
         assert_eq!(crate::service::resume(&ctx, "claude-main", "old", None).unwrap_err().to_string(), REFUSAL);
         let st = status(&ctx).unwrap();
         assert_eq!((st["archived"].as_i64(), st["locations"][0]["sessions"].as_i64(), st["locations"][1]["sessions"].as_i64()), (Some(1), Some(1), Some(1)), "{st}");
+        assert!(st["times"].as_array().is_some_and(|v| v.len() == 1 && now_ms() - v[0].as_i64().unwrap() < 600_000), "when it was archived: {st}");
         // again: nothing more to move
         assert_eq!(run(&ctx, 30).unwrap()["archived"], 0);
     }
@@ -790,7 +809,17 @@ mod tests {
         }).unwrap();
         let copy = |id: &str| { let mut f = vec![]; walk_files(&chosen, &|p| p.to_string_lossy().contains(&format!("-{id}.")), &mut f); f.len() };
         assert_eq!((copy("older"), copy("old")), (2, 2), "a copy and its sidecar each");
-        assert_eq!(expire(&ctx).unwrap(), 1);
+        // the daily step deletes them also while the automatic archive is set to Never
+        let ctx = crate::service::settings_set(&ctx, "archive_days", json!(0)).unwrap();
+        // not when the clock jumped since the last time: it is looked at again the next day
+        for days in [-300, 300] {
+            ctx.db.kv_set("archive:expired", &(now_ms() - days * 86_400_000).to_string()).unwrap();
+            daily(&ctx).unwrap();
+            daily(&ctx).unwrap();
+            assert_eq!((copy("older"), copy("old")), (2, 2), "{days}");
+        }
+        ctx.db.kv_set("archive:expired", &(now_ms() - 86_400_000).to_string()).unwrap();
+        daily(&ctx).unwrap();
         assert_eq!((copy("older"), copy("old")), (0, 2));
         assert!(!is_archived(&ctx, "claude-main", "older") && is_archived(&ctx, "claude-main", "old") && is_archived(&ctx, "claude-main", "far"));
     }

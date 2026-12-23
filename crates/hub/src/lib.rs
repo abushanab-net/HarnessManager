@@ -20,7 +20,7 @@ use std::path::{Path as FsPath, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use axum::body::{Bytes, HttpBody};
@@ -43,6 +43,8 @@ mod door;
 
 const MB: u64 = 1024 * 1024;
 const INVITE_MS: i64 = 10 * 60 * 1000;
+/// Phone invites one computer holds open at once: an owner shows one at a time.
+const INVITES_OPEN: i64 = 5;
 /// Wrong join attempts a minute from one address, and from everyone together: at this pace a phone's six-digit code
 /// holds for its ten minutes (at most 600 tries of a million). Past it a code waits for the minute's end; a flood can delay a
 /// join by code, not guess one, and never delays a join with a strong admin token.
@@ -54,7 +56,7 @@ const JOIN_FAILS_A_MINUTE_ALL: u32 = 60;
 const STRONG_TOKEN: usize = 32;
 const WEAK_TOKEN_GUESSES_A_MINUTE: u32 = 30;
 /// The joins are the only requests read before anyone is known: a small body (a computer's record lists its project
-/// folders, a phone sends a code), that arrives in time, and only so many of them at once.
+/// folders, a knock and a phone's join a few short fields), that arrives in time, and only so many of them at once.
 const JOIN_BODY_MAX: usize = 256 * 1024;
 const PHONE_JOIN_BODY_MAX: usize = 4 * 1024;
 const JOIN_BODY_TIME: Duration = Duration::from_secs(15);
@@ -81,10 +83,14 @@ pub struct Config {
     pub retain_mb: u64,
 }
 
-/// Wrong attempts in the current minute: when it began, how many, and which minute that is (numbered, so two minutes
-/// starting at the same millisecond are still two), and of them how many came from each address.
+/// Wrong attempts in the current minute: when it began (the monotonic clock: a wall clock set back would stretch it),
+/// how many, and which minute that is (numbered, so two minutes starting at the same instant are still two), and of
+/// them how many came from each address.
 #[derive(Default)]
-struct Attempts { began: i64, all: u32, minute: u64, by: HashMap<String, u32> }
+struct Attempts { began: Option<Instant>, all: u32, minute: u64, by: HashMap<String, u32> }
+
+/// Whether a minute that began at `began` (never, for `None`) is over.
+fn minute_over(began: Option<Instant>) -> bool { began.is_none_or(|b| b.elapsed() >= Duration::from_secs(60)) }
 
 /// What the hub keeps. One lock around the database; the bytes of a chunk or a transcript are written before it is
 /// taken, and only moved into place under it.
@@ -96,7 +102,7 @@ struct Hub {
     /// Join attempts that did not succeed (or are under way).
     join_fails: Mutex<Attempts>,
     /// Unknown bearer tokens this minute (when it began, how many): counted only against a short admin token.
-    guesses: Mutex<(i64, u32)>,
+    guesses: Mutex<(Option<Instant>, u32)>,
     joins: Semaphore,
     /// The computer adding another one now, if any.
     door: Mutex<Option<door::Door>>,
@@ -182,7 +188,7 @@ pub async fn serve(cfg: Config) -> Result<(SocketAddr, axum_server::Handle<Socke
     let hub = Arc::new(Hub { admin_hash: sha_hex(cfg.admin_token.as_bytes()), cfg, db: Mutex::new(db), events: broadcast::channel(64).0, join_fails: Mutex::default(), guesses: Mutex::default(), joins: Semaphore::new(JOINS_AT_ONCE), door: Mutex::default() });
     let open = Router::new()
         .route("/v1/join", post(join).layer(DefaultBodyLimit::max(JOIN_BODY_MAX)))
-        .route("/v1/join/knock", post(door::knock))
+        .route("/v1/join/knock", post(door::knock).layer(DefaultBodyLimit::max(PHONE_JOIN_BODY_MAX)))
         .route("/v1/join/knock/{id}", get(door::knocked).put(door::show).delete(door::walk_away).layer(DefaultBodyLimit::max(JOIN_BODY_MAX)))
         .route("/v1/phones/join", post(phone_join).layer(DefaultBodyLimit::max(PHONE_JOIN_BODY_MAX)))
         .route_layer(from_fn_with_state(hub.clone(), join_gate));
@@ -348,7 +354,7 @@ impl Hub {
     fn guess_allowed(&self, wrong: bool) -> bool {
         if self.strong_admin() { return true; }
         let mut g = self.guesses.lock().unwrap_or_else(|e| e.into_inner());
-        if now_ms() - g.0 >= 60_000 { *g = (now_ms(), 0); }
+        if minute_over(g.0) { *g = (Some(Instant::now()), 0); }
         if wrong { g.1 = g.1.saturating_add(1); }
         g.1 < WEAK_TOKEN_GUESSES_A_MINUTE
     }
@@ -408,7 +414,7 @@ impl Hub {
     /// (`join_ok` with what this returned), never to a later one.
     fn join_admit(&self, from: &str) -> Result<u64, Response> {
         let mut f = self.join_fails.lock().unwrap_or_else(|e| e.into_inner());
-        if now_ms() - f.began >= 60_000 { *f = Attempts { began: now_ms(), minute: f.minute + 1, ..Default::default() }; }
+        if minute_over(f.began) { *f = Attempts { began: Some(Instant::now()), minute: f.minute + 1, ..Default::default() }; }
         // only an attempt let in is remembered, so the addresses held are at most as many as those
         if f.all >= JOIN_FAILS_A_MINUTE_ALL || f.by.get(from).is_some_and(|n| *n >= JOIN_FAILS_A_MINUTE) {
             return Err(fail(StatusCode::TOO_MANY_REQUESTS, "too many wrong attempts; try again in a minute"));
@@ -513,15 +519,16 @@ const UPDATE: &str = "computers now join with an approval: update Harness Manage
 /// What versions up to 1.28 call for a code.
 async fn old_invite() -> Response { fail(StatusCode::GONE, UPDATE) }
 
-/// Six digits no live phone invite holds.
+/// Six digits no live phone invite holds, in a bounded number of draws: the database lock is held meanwhile.
 fn fresh_code(db: &Connection, mut draw: impl FnMut() -> Result<u32, Response>) -> Result<String, Response> {
     let now = now_ms();
-    loop {
+    for _ in 0..100 {
         let c = format!("{:06}", draw()? % 1_000_000);
         let taken = db.query_row("select exists(select 1 from phones where code = ?1 and token_hash is null and expires_at > ?2)",
             params![c, now], |r| r.get::<_, bool>(0)).map_err(internal)?;
         if !taken { return Ok(c); }
     }
+    Err(fail(StatusCode::SERVICE_UNAVAILABLE, "too many phone invites are open; try again in a few minutes"))
 }
 
 fn draw() -> Result<u32, Response> { getrandom::u32().map_err(internal) }
@@ -544,6 +551,7 @@ async fn put_device(State(hub): St, headers: HeaderMap, Path(id): Path<String>, 
 /// Forget a computer: its token, record, chunks, presence, transcripts, addresses and the phones it invited. Own, or
 /// the admin.
 async fn delete_device(State(hub): St, headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    if !safe_name(&id) { return Err(fail(StatusCode::BAD_REQUEST, "not a computer's id")); }
     match hub.who(&headers)? {
         Who::Admin => {}
         Who::Device(me) if me == id => {}
@@ -798,6 +806,11 @@ async fn phone_invite(State(hub): St, headers: HeaderMap) -> Reply {
     after_auth(&hub).await;
     let db = hub.lock();
     db.execute("delete from phones where token_hash is null and expires_at < ?", [now_ms()]).map_err(internal)?;
+    let open: i64 = db.query_row("select count(*) from phones where device = ? and token_hash is null", [&device], |r| r.get(0)).map_err(internal)?;
+    // a computer shows one invite at a time: its oldest, one it could not cancel (stopped by Ctrl+C), makes room
+    if open >= INVITES_OPEN {
+        db.execute("delete from phones where id = (select id from phones where device = ? and token_hash is null order by expires_at limit 1)", [&device]).map_err(internal)?;
+    }
     db.execute("delete from mail where phone not in (select id from phones)", []).map_err(internal)?;
     let code = fresh_code(&db, draw)?;
     let mut raw = [0u8; 16];

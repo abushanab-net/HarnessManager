@@ -66,7 +66,12 @@ pub struct Listener {
     pub port: u16,
     data: std::path::PathBuf,
     stopped: Arc<std::sync::atomic::AtomicBool>,
+    /// Who it says this computer is, from its start on.
+    pub(super) who: [String; 3],
 }
+
+/// What a listener and its certificate tell of this computer.
+pub(super) fn who(s: &crate::ctx::Settings) -> [String; 3] { [s.device_id.clone(), s.device_name.clone(), s.incarnation.clone()] }
 
 /// Every paired computer asks for this computer's record and presence every ten seconds, and each costs a scan
 /// of usage, the credential store and a signature, or a look at the processes: one making serves them this long.
@@ -146,7 +151,7 @@ pub fn start(ctx: Arc<Ctx>, rt: &tokio::runtime::Handle, bind: IpAddr, port: u16
     // this listener holds the phones' connections: it cuts those revoked or paired again from any process
     crate::companion::conn::listening(&ctx.data, true);
     let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (s2, data) = (stopped.clone(), ctx.data.clone());
+    let (s2, data, who) = (stopped.clone(), ctx.data.clone(), who(&ctx.settings));
     rt.spawn(async move {
         while !s2.load(std::sync::atomic::Ordering::SeqCst) {
             let c = ctx.clone();
@@ -154,7 +159,7 @@ pub fn start(ctx: Arc<Ctx>, rt: &tokio::runtime::Handle, bind: IpAddr, port: u16
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
-    Ok(Listener { handle, port, data, stopped })
+    Ok(Listener { handle, port, data, stopped, who })
 }
 
 /// The database and process scans are blocking work: off the runtime's threads.

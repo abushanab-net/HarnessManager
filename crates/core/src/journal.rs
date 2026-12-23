@@ -275,7 +275,9 @@ fn mirror(f: &folder::Folder) -> Result<()> {
     let there = f.get_json(&f.own("manifest.json"));
     if there.as_ref().map(|t| t["incarnation"] == man["incarnation"] && t["last_seq"] == man["last_seq"] && t["chunks"] == man["chunks"]).unwrap_or(false) { return Ok(()); }
     // a file there counts as this chunk unless the list there gives that name another content (a chunk cut again)
-    let other = |ch: &Value| there.iter().flat_map(|t| t["chunks"].as_array().into_iter().flatten()).any(|c| c["file"] == ch["file"] && c["sha256"] != ch["sha256"]);
+    // a list there that does not open: what is beside it was sealed with another key too
+    let unread = there.is_none() && dir.join("manifest.json").is_file();
+    let other = |ch: &Value| unread || there.iter().flat_map(|t| t["chunks"].as_array().into_iter().flatten()).any(|c| c["file"] == ch["file"] && c["sha256"] != ch["sha256"]);
     for ch in man["chunks"].as_array().into_iter().flatten() {
         let file = ch["file"].as_str().unwrap_or("");
         if dir.join("journal").join(file).is_file() && !other(ch) { continue; }
@@ -288,6 +290,18 @@ fn mirror(f: &folder::Folder) -> Result<()> {
         if let Some(f) = f.as_str().filter(|f| store::safe_file(f)) { let _ = std::fs::remove_file(dir.join("journal").join(f)); }
     }
     Ok(())
+}
+
+/// A path that names a server (`\\host\share`, `//host/share`): on Windows a mere look at it signs in there.
+pub(crate) fn names_server(path: &str) -> bool { path.bytes().take(2).filter(|b| matches!(b, b'\\' | b'/')).count() == 2 }
+
+/// Another computer's session as this one may keep it, the same for the sync merge and a restore: its path is that
+/// computer's, never opened here, and one that names a server loses its leading slashes; an archived copy is only
+/// ever one of this computer's. None: its key is not its plain names.
+pub(crate) fn foreign_session(key: &str, mut m: SessionMeta) -> Option<SessionMeta> {
+    if names_server(&m.source_path) { m.source_path = m.source_path.trim_start_matches(['\\', '/']).to_string(); }
+    m.archived = false;
+    (session_key_ok(key) && key == crate::db::session_key(&m)).then_some(m)
 }
 
 /// A session's journal key, `<tool>/<account>/<id>`, as another computer may send it: the three become path parts
@@ -311,9 +325,13 @@ fn tag_newer(tx: &Connection, kind: &str, key: &str, ts: i64, device: &str) -> R
 /// made after another carries its time plus one, and past the largest number there would be none.
 pub(crate) const LATEST: i64 = 4_102_444_800_000;
 
+/// A time another computer wrote on a document of its own, to tell the newer of two. One more than a day ahead of this
+/// computer's clock was written while that computer's was wrong: any other comes after it.
+pub(crate) fn stamp(at: i64) -> (bool, i64) { (at <= now_ms() + 86_400_000, at) }
+
 /// One entry of another computer's (`device`) journal into this database, on the computer `here`. `Ok(false)`:
 /// its kind is one this version does not know (a newer version wrote it), and nothing was done.
-fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::ProjectAlias], e: &Entry) -> Result<bool> {
+pub(crate) fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::ProjectAlias], e: &Entry) -> Result<bool> {
     let at = e.ts.min(LATEST);
     match e.op.as_str() {
         "usage" => {
@@ -324,12 +342,8 @@ fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::
             upsert_usage(tx, &r, device, e.data["cost_usd"].as_f64(), e.data["price_rev"].as_str())?;
         }
         "session" => {
-            let mut m: SessionMeta = serde_json::from_value(e.data.clone()).context("session entry")?;
-            // a path of that computer, never opened here; one that names a server is kept without its leading slashes,
-            // since a mere look at it would sign in there. An archived copy is only ever one of this computer's
-            if m.source_path.bytes().take(2).filter(|b| matches!(b, b'\\' | b'/')).count() == 2 { m.source_path = m.source_path.trim_start_matches(['\\', '/']).to_string(); }
-            m.archived = false;
-            if !session_key_ok(&e.key) || e.key != crate::db::session_key(&m) { bail!("session entry with names that cannot be used here"); }
+            let m: SessionMeta = serde_json::from_value(e.data.clone()).context("session entry")?;
+            let Some(m) = foreign_session(&e.key, m) else { bail!("session entry with names that cannot be used here") };
             // a session this computer holds as its own (one continued here) is never another computer's to take over
             if tx.query_row("select 1 from sessions where key=? and device=?", [e.key.as_str(), here], |_| Ok(())).optional()?.is_some() { bail!("session entry for a session of this computer"); }
             upsert_session(tx, &e.key, &m, device)?;
@@ -566,15 +580,17 @@ pub fn remember(ctx: &Ctx, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// A hub's list (`listed`, the ids on hub `base`) against the forgotten computers: one that was gone from that hub
-/// since and is on it again joined anew, with a code from a computer there, so it is let back. One that never left
-/// the hub stays forgotten.
-pub fn back_on_hub(ctx: &Ctx, base: &str, listed: &[&str]) -> Result<()> {
-    let gone: Vec<(String, String)> = ctx.db.with(|c| { let v = c.prepare("select device_id, left_hub from forgotten")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
-    for (id, left) in gone {
-        match (listed.contains(&id.as_str()), left == base) {
-            (true, true) => remember(ctx, &id)?,
-            (false, false) => { ctx.db.with(|c| Ok(c.execute("update forgotten set left_hub = ?2 where device_id = ?1", [id.as_str(), base])?))?; }
+/// A hub's list (`listed`: the record of each computer on hub `base`) against the forgotten computers: one that was gone
+/// from that hub since and is on it again with a record signed after it was forgotten joined anew, with a code from a
+/// computer there, so it is let back. Signed with the key known when it was forgotten: any other is not that computer's
+/// (without one known, the owner lets it back by hand). One that never left the hub stays forgotten, and so does one the
+/// hub merely lists again (a hub put back from a backup made before it was removed).
+pub fn back_on_hub(ctx: &Ctx, base: &str, listed: &[Value]) -> Result<()> {
+    let gone: Vec<(String, String, String, i64)> = ctx.db.with(|c| { let v = c.prepare("select device_id, left_hub, pubkey, max(at, signed) from forgotten")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
+    for (id, left, key, at) in gone {
+        match (listed.iter().find(|rec| rec["id"] == id.as_str()), left == base) {
+            (Some(rec), true) if !key.is_empty() && rec["pubkey"] == key.as_str() && identity::record_ok(rec) && rec["updated_at"].as_i64().unwrap_or(0) > at => remember(ctx, &id)?,
+            (None, false) => { ctx.db.with(|c| Ok(c.execute("update forgotten set left_hub = ?2 where device_id = ?1", [id.as_str(), base])?))?; }
             _ => {}
         }
     }
@@ -593,7 +609,7 @@ pub fn learn_device(ctx: &Ctx, id: &str, dev: &Value) -> Result<bool> {
     }
     // that computer's own record too, from before the one kept (a relay's copy from before a rename or a restore):
     // it says nothing new, and taking it would set the name and the incarnation back
-    if !known.is_empty() && store::device(ctx, id).is_some_and(|kept| kept["updated_at"].as_i64().unwrap_or(0) > dev["updated_at"].as_i64().unwrap_or(0)) { return Ok(true); }
+    if !known.is_empty() && store::device(ctx, id).is_some_and(|kept| stamp(kept["updated_at"].as_i64().unwrap_or(0)) > stamp(dev["updated_at"].as_i64().unwrap_or(0))) { return Ok(true); }
     ctx.db.with(|c| {
         c.execute("insert into peers(device_id, name, os, app_version, incarnation, roots, pubkey, transport) select ?1,?2,?3,?4,?5,?6,?7,'relay' where not exists (select 1 from forgotten where device_id=?1)
             on conflict(device_id) do update set name=coalesce(?2, name), os=coalesce(?3, os), app_version=coalesce(?4, app_version), incarnation=coalesce(?5, incarnation),
@@ -1864,6 +1880,10 @@ mod tests {
         assert_eq!(store::device(&ctx, "peer-1").unwrap()["updated_at"], 2_000);
         assert!(learn_device(&ctx, "peer-1", &record("LAPTOP-3", "i2", 3_000)).unwrap());
         assert_eq!(kept().0, "LAPTOP-3");
+        // written while its clock ran a year ahead: what it says once the clock is right counts
+        assert!(learn_device(&ctx, "peer-1", &record("AHEAD", "i2", now_ms() + 365 * 86_400_000)).unwrap());
+        assert!(learn_device(&ctx, "peer-1", &record("LAPTOP-4", "i2", now_ms())).unwrap());
+        assert_eq!(kept().0, "LAPTOP-4");
         let _ = crate::secrets::delete(&identity::target(&ctx.settings.device_id));
     }
 

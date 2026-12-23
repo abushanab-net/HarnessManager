@@ -1,8 +1,8 @@
 //! The phones paired through the owner's hub, from this computer's side (docs/plans/mobile/PLAN.md, "the hub, for
 //! phones"). Pairing: this computer invites a phone on the hub (a one-use code and the phone's mailbox there), the
-//! phone runs the same SPAKE2 exchange as on the LAN through its mailbox, the owner sees its name and the three words
-//! and approves or refuses here; nothing is sealed back before the approval, and the approval is the one direct
-//! pairing makes (the phone stored with its grants as a new enrollment), signed by this computer's identity over the
+//! phone runs the same SPAKE2 exchange as on the LAN through its mailbox, with a secret this computer drew and the hub
+//! never sees, the owner sees its name and the three words and approves or refuses here; nothing is sealed back
+//! before the approval, and the approval is the one direct pairing makes (the phone stored with its grants as a new enrollment), signed by this computer's identity over the
 //! exchange, the mailbox, both ends' keys and the grants, and kept with the enrollment until it is on the hub. Slots
 //! 1 and 2 down are the pairing's; nothing else goes down before the decision is there.
 //!
@@ -94,6 +94,20 @@ thread_local! {
 #[cfg(test)]
 fn seam(s: &'static std::thread::LocalKey<Seam>) { if let Some(f) = s.with(|b| b.borrow_mut().take()) { f(); } }
 
+/// Warnings about one mailbox that each pass would repeat (every two seconds while the hub refuses): the last text
+/// logged for each key.
+static WARNED: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+
+/// Logs `msg` unless it is the last one logged under `key`; `None` forgets the key. Whether it logged.
+pub(super) fn warn_changed(key: &str, msg: Option<String>) -> bool {
+    let mut w = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(msg) = msg else { w.remove(key); return false };
+    if w.get(key) == Some(&msg) { return false; }
+    crate::log::warn(&msg);
+    w.insert(key.into(), msg);
+    true
+}
+
 // ---------- deletions owed on the hub ----------
 
 /// A mailbox the hub at `hub_url` is to delete (`phone_id` and `generation` name the enrollment it belonged to, empty
@@ -109,9 +123,10 @@ pub(crate) fn delete_now(ctx: &Ctx, mailbox: &str) -> bool {
         |r| Ok((r.get(0)?, r.get(1)?))).optional()?)).ok().flatten();
     let Some((phone_id, generation)) = row else { return false };
     if let Err(e) = Hub::open(ctx).and_then(|h| h.delete(&format!("/v1/phones/{mailbox}"))) {
-        crate::log::warn(&format!("phones: the hub did not delete mailbox {mailbox} yet: {e:#}"));
+        warn_changed(&format!("delete {mailbox}"), Some(format!("phones: the hub did not delete mailbox {mailbox} yet: {e:#}")));
         return false;
     }
+    warn_changed(&format!("delete {mailbox}"), None);
     ctx.db.with(|c| {
         let tx = c.transaction()?;
         tx.execute("delete from phone_hub_deletes where hub_url = ? and mailbox = ?", params![ctx.settings.hub_url, mailbox])?;
@@ -285,11 +300,14 @@ pub fn pass(ctx: &Ctx) -> Result<()> {
 }
 
 /// Down slot 2 holds the decision: put now, or found there already, byte for byte.
-fn put_decision(hub: &Hub, mailbox: &str, decision: &str) -> Result<()> {
-    let path = format!("/v1/mail/{mailbox}/down/2");
-    match hub.put(&path, decision.as_bytes().to_vec(), &[]) {
+fn put_decision(hub: &Hub, mailbox: &str, decision: &str) -> Result<()> { put_once(hub, &format!("/v1/mail/{mailbox}/down/2"), decision.as_bytes()) }
+
+/// `bytes` put in the slot at `path` once: a slot that already holds them (the hub's answer was lost on the way back)
+/// is done, one holding anything else is an error.
+fn put_once(hub: &Hub, path: &str, bytes: &[u8]) -> Result<()> {
+    match hub.put(path, bytes.to_vec(), &[]) {
         Err(e) if format!("{e:#}").contains("answered 409") => {
-            if hub.get_opt_bytes(&path, MAIL_MAX)?.as_deref() != Some(decision.as_bytes()) { bail!("slot 2 of {mailbox} holds something other than the decision"); }
+            if hub.get_opt_bytes(path, MAIL_MAX)?.as_deref() != Some(bytes) { bail!("{path} holds something other than what this computer put there"); }
             Ok(())
         }
         r => r,
@@ -341,13 +359,15 @@ fn consume(ctx: &Ctx, hub: &Hub, me: &Keys, p: &Paired) -> Result<()> {
         // a slot that fails to come is passed over this time, not the slots after it
         let bytes = match hub.get_opt_bytes(&format!("/v1/mail/{}/up/{seq}", p.mailbox), MAIL_MAX) {
             Ok(b) => b,
-            Err(e) => { crate::log::warn(&format!("phones: slot {seq} of {} did not come; it is fetched again later ({e:#})", p.phone.name)); continue; }
+            Err(e) => { warn_changed(&format!("fetch {}", p.mailbox), Some(format!("phones: slot {seq} of {} did not come; it is fetched again later ({e:#})", p.phone.name))); continue; }
         };
         let opened = bytes.as_deref().map(|b| open_mail(&me.x_secret, &p.pubkey, &p.mailbox, &p.phone.generation, "up", seq, b));
         let Some(Ok(body)) = opened else {
-            if let Some(Err(e)) = &opened { crate::log::warn(&format!("phones: a message for {} does not open; it is fetched again later ({e:#})", p.phone.name)); }
+            if let Some(Err(e)) = &opened { warn_changed(&format!("open {}", p.mailbox), Some(format!("phones: a message for {} does not open; it is fetched again later ({e:#})", p.phone.name))); }
             continue;
         };
+        // only the phone could seal it: as a request on /c1 does, it says the phone is in use
+        phones::seen(ctx, &p.phone.id);
         // nothing is decided without the lease: one that lapsed may be another drainer's now
         if !lease.renew()? { return Ok(()); }
         let reply = match handle(ctx, p, &body)? {
@@ -478,7 +498,7 @@ pub(crate) fn age_sent(mailbox: &str, ms: i64) { if let Some(s) = SENT.lock().un
 /// answered, and not sent when it changed (grants, revocation, a new pairing) before the very PUT that would carry it.
 fn publish(ctx: &Ctx, hub: &Hub, me: &Keys, at_pass: &Paired) -> Result<()> {
     let Some(p) = reload(ctx, at_pass)? else { return Ok(()) };
-    let look = super::events::look(ctx, &p.phone);
+    let look = super::events::look(ctx, &p.phone)?;
     let usage = look.as_ref().map(|l| l.changed).unwrap_or_default();
     let stamp = format!("{:?}|{:?}|{}", look.map(|l| (l.needs, l.runs)), p.phone.grants, p.phone.generation);
     let now = now_ms();
@@ -504,6 +524,8 @@ struct PairSt {
     /// The phone's id and the key from its first message.
     phone_id: Option<String>,
     key: Option<Keyed>,
+    /// This computer's half of the exchange and its message, until the hub took it: sent again as it was.
+    answer: Option<(Keyed, Vec<u8>)>,
     phone: Option<PhonePayload>,
     /// The exchange as this computer saw it: the phone's first message, the answer, the phone's sealed payload.
     transcript: [Vec<u8>; 3],
@@ -518,7 +540,8 @@ struct PairSt {
 
 struct Shared {
     ctx: Arc<Ctx>,
-    code: String,
+    /// The exchange's password: drawn here and shown, never given to the hub (whose code only opens the mailbox).
+    secret: String,
     mailbox: String,
     expires_at: i64,
     /// `{attempt, route: "hub", code, expires_at, hub_url, qr}`.
@@ -532,6 +555,9 @@ struct Shared {
     /// Tests: the computer stopped dead: the pairing leaves without cleaning up.
     #[cfg(test)]
     crashed: AtomicBool,
+    /// Tests: the hub keeps the next answer to the phone, and its reply is lost.
+    #[cfg(test)]
+    lose_answer: AtomicBool,
 }
 
 /// A phone pairing through the hub: the same states, words, grants and `attempt` as a direct one
@@ -574,9 +600,23 @@ impl Shared {
             let Some(up1) = hub.get_opt_bytes(&self.mail("up", 1), MAIL_MAX)? else { return Ok(()) };
             let v: Value = serde_json::from_slice(&up1)?;
             let phone_id = v["id"].as_str().filter(|s| !s.is_empty()).context("the phone's first message names no phone")?.to_string();
-            let (key, back) = pairing::answer(&self.code, &phone_id, &self.ctx.settings.device_id, v["msg"].as_str().unwrap_or(""))?;
-            let down1 = json!({"kind": "pair-start", "msg": back}).to_string().into_bytes();
-            hub.put(&self.mail("down", 1), down1.clone(), &[])?;
+            // a phone that pairs with the hub's code as the password could be the hub itself
+            if v["v"] != 2 {
+                self.set(&["waiting"], |st| { st.state = "failed"; st.error = Some("the phone paired with the hub's six digits alone; type all fourteen, or update the app if it takes only six, then show a new invite".into()); });
+                return Ok(());
+            }
+            let kept = self.lock().answer.take();
+            let (key, down1) = match kept {
+                Some(kept) => kept,
+                None => {
+                    let (key, back) = pairing::answer(&self.secret, &phone_id, &self.ctx.settings.device_id, v["msg"].as_str().unwrap_or(""))?;
+                    (key, json!({"kind": "pair-start", "msg": back}).to_string().into_bytes())
+                }
+            };
+            let put = put_once(hub, &self.mail("down", 1), &down1);
+            #[cfg(test)]
+            let put = put.and_then(|()| if self.lose_answer.swap(false, Ordering::SeqCst) { bail!("the hub's answer was lost") } else { Ok(()) });
+            if let Err(e) = put { self.lock().answer = Some((key, down1)); return Err(e); }
             let mut st = self.lock();
             (st.phone_id, st.key) = (Some(phone_id), Some(key));
             st.transcript[0] = up1;
@@ -658,7 +698,8 @@ impl Shared {
 }
 
 /// Invite a phone through the hub for ten minutes: `{attempt, route: "hub", code, expires_at, hub_url, qr, state}`; the
-/// QR code says `hm-hub:1?c=<code>&f=<this computer's certificate fingerprint>&u=<hub url>`. Every change of state is
+/// QR code says `hm-hub:1?c=<the hub's code>&s=<secret>&f=<this computer's certificate fingerprint>&u=<hub url>`, and
+/// `code` is what is typed instead: the hub's six digits, then the secret's eight. Every change of state is
 /// told as `phones-pairing`, as a direct pairing's.
 pub fn pair_start(ctx: Arc<Ctx>, on_event: OnEvent) -> Result<HubPairing> {
     let id = identity::load(&ctx)?;
@@ -667,15 +708,18 @@ pub fn pair_start(ctx: Arc<Ctx>, on_event: OnEvent) -> Result<HubPairing> {
     let (code, mailbox) = (inv["code"].as_str().unwrap_or("").to_string(), inv["phone_id"].as_str().unwrap_or("").to_string());
     let expires_at = inv["expires_at"].as_i64().unwrap_or(0).clamp(now, now + LONGEST_INVITE_MS);
     if code.len() != 6 || mailbox.is_empty() { bail!("the hub answered without an invite"); }
+    let secret = format!("{:08}", getrandom::u32().map_err(|e| anyhow::anyhow!("random bytes: {e}"))? % 100_000_000);
     // kept from now: a computer that stops before the pairing ends still owes the hub this invite's deletion
     ctx.db.with(|c| Ok(c.execute("insert or replace into phone_hub_invites(hub_url, mailbox, expires_at) values(?, ?, ?)", params![ctx.settings.hub_url, mailbox, expires_at])?))?;
-    let qr = hub_qr(&ctx.settings.hub_url, &code, &pairing::fingerprint(&id.cert_der));
-    let shown = json!({"attempt": crate::util::uuid4(), "route": "hub", "code": code, "expires_at": expires_at, "hub_url": ctx.settings.hub_url, "qr": qr});
-    let shared = Arc::new(Shared { ctx, code, mailbox, expires_at, shown, st: Mutex::new(PairSt { state: "waiting", ..Default::default() }), on_event, ended: AtomicBool::new(false),
+    let qr = hub_qr(&ctx.settings.hub_url, &code, &secret, &pairing::fingerprint(&id.cert_der));
+    let shown = json!({"attempt": crate::util::uuid4(), "route": "hub", "code": format!("{code}{secret}"), "expires_at": expires_at, "hub_url": ctx.settings.hub_url, "qr": qr});
+    let shared = Arc::new(Shared { ctx, secret, mailbox, expires_at, shown, st: Mutex::new(PairSt { state: "waiting", ..Default::default() }), on_event, ended: AtomicBool::new(false),
         #[cfg(test)]
         hold: AtomicBool::new(false),
         #[cfg(test)]
-        crashed: AtomicBool::new(false) });
+        crashed: AtomicBool::new(false),
+        #[cfg(test)]
+        lose_answer: AtomicBool::new(false) });
     let s = shared.clone();
     std::thread::spawn(move || s.run());
     Ok(HubPairing { shared })
@@ -696,6 +740,10 @@ impl HubPairing {
     /// Tests: the computer stops dead now: the pairing ends with nothing cleaned up.
     #[cfg(test)]
     pub(crate) fn crash(&self) { self.shared.crashed.store(true, Ordering::SeqCst); }
+
+    /// Tests: the hub's reply to this computer's answer to the phone is lost, once.
+    #[cfg(test)]
+    pub(crate) fn lose_answer(&self) { self.shared.lose_answer.store(true, Ordering::SeqCst); }
 
     /// The owner approved the phone shown, with these grants: it is stored as a new enrollment with its mailbox and
     /// this computer's payload (its certificate, its keys, its direct address when it has one), sealed for the phone

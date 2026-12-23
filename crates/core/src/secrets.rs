@@ -73,7 +73,7 @@ mod imp {
             if unsafe { CredWriteW(&cred, 0) } == 0 {
                 bail!("could not save credential {target} (error {})", unsafe { GetLastError() });
             }
-            if read(target).map(|(_, b)| b == secret).unwrap_or(false) {
+            if super::read(target).map(|(_, b)| b == secret).unwrap_or(false) {
                 return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(40));
@@ -81,11 +81,13 @@ mod imp {
         bail!("could not save credential {target}: it did not read back")
     }
 
-    pub fn read(target: &str) -> Option<(String, Vec<u8>)> {
+    pub fn lookup(target: &str) -> Result<Option<(String, Vec<u8>)>> {
         let t = wide(target);
         let mut p: *mut CREDENTIALW = std::ptr::null_mut();
         if unsafe { CredReadW(t.as_ptr(), CRED_TYPE_GENERIC, 0, &mut p) } == 0 {
-            return None;
+            // anything but "not found" (a logon session without credentials, as over SSH) is a store that cannot answer
+            let e = unsafe { GetLastError() };
+            return if e == ERROR_NOT_FOUND { Ok(None) } else { bail!("could not read credential {target} (error {e})") };
         }
         let out = unsafe {
             let c = &*p;
@@ -101,7 +103,7 @@ mod imp {
             CredFree(p as *const _);
             (user, blob)
         };
-        Some(out)
+        Ok(Some(out))
     }
 
     pub fn delete(target: &str) -> Result<()> {
@@ -115,7 +117,7 @@ mod imp {
                     bail!("could not delete credential {target} (error {e})");
                 }
             }
-            if read(target).is_none() { return Ok(()); }
+            if super::read(target).is_none() { return Ok(()); }
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
         bail!("could not delete credential {target}: it still reads back")
@@ -200,9 +202,10 @@ mod file {
 #[cfg(not(windows))]
 mod imp {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
-    use anyhow::{anyhow, Context, Result};
+    use anyhow::{anyhow, bail, Context, Result};
 
     use super::file;
 
@@ -212,6 +215,22 @@ mod imp {
     /// at the first call. A store that fails later joins it, so a locked keychain costs one wait, not one per call.
     // shortcut: a store that failed stays out until the process ends (the app has to be restarted to use it again); probe again after a while if that shows
     static DOWN: Mutex<Option<Option<String>>> = Mutex::new(None);
+    /// The store answered the probe and failed later: what it holds cannot be read, so a missing item is not known
+    /// to be missing. A store down from the probe on (a headless box) leaves the file the only store.
+    static LOST: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(test)]
+    thread_local! { /** A system store for one test thread: its items, and whether it is locked now. */ pub(super) static FAKE: std::cell::RefCell<Option<(std::collections::BTreeMap<String, Vec<u8>>, bool)>> = const { std::cell::RefCell::new(None) }; }
+
+    fn lost() -> bool {
+        #[cfg(test)]
+        if let Some(locked) = FAKE.with_borrow(|f| f.as_ref().map(|f| f.1)) { return locked; }
+        LOST.load(Ordering::Relaxed)
+    }
+
+    /// Keys made once and never again (`sync::peer::identity`, `sync::hub`, `sync::vault`): other computers and sealed
+    /// data know the store's own value, so a copy the file took while the store was away never replaces it.
+    fn kept(target: &str) -> bool { [":device-key:", ":ring-key:", ":ring-old:", ":vault-key:"].iter().any(|k| target.contains(k)) }
 
     /// Tests never touch the real Keychain or Secret Service: under their prefix, and in this crate's own tests, the file alone.
     fn tests_only() -> bool { cfg!(test) || crate::testenv::var("HRM_CRED_PREFIX").is_some() }
@@ -244,17 +263,31 @@ mod imp {
     fn os_name() -> &'static str { if cfg!(target_os = "macos") { "the Keychain" } else { "the system keyring (Secret Service)" } }
     fn file_name() -> String { format!("a private file ({})", path().display()) }
 
+    enum Op<'a> { Get, Set(&'a [u8]), Delete }
+
     /// One call to the system store. None: this process uses the file. Ok(None): the store has no such item.
-    fn os<T>(target: &str, f: impl FnOnce(&keyring::Entry) -> keyring::Result<T>) -> Option<Result<Option<T>>> {
+    fn os(target: &str, op: Op) -> Option<Result<Option<Vec<u8>>>> {
         use keyring::Error::{NoDefaultStore, NoEntry, NoStorageAccess, PlatformFailure};
+        #[cfg(test)]
+        if let Some(r) = FAKE.with_borrow_mut(|f| f.as_mut().map(|(items, locked)| (!*locked).then(|| Ok(match op {
+            Op::Get => items.get(target).cloned(),
+            Op::Set(s) => { items.insert(target.into(), s.to_vec()); Some(vec![]) }
+            Op::Delete => items.remove(target),
+        })))) { return r; }
         if down().is_some() { return None; }
-        match keyring::Entry::new(SERVICE, target).and_then(|e| f(&e)) {
+        let r = keyring::Entry::new(SERVICE, target).and_then(|e| match op {
+            Op::Get => e.get_secret(),
+            Op::Set(s) => e.set_secret(s).map(|_| vec![]),
+            Op::Delete => e.delete_credential().map(|_| vec![]),
+        });
+        match r {
             Ok(v) => Some(Ok(Some(v))),
             Err(NoEntry) => Some(Ok(None)),
             // locked, no way to ask the owner, the service gone: the file from here on
             Err(e @ (NoStorageAccess(_) | PlatformFailure(_) | NoDefaultStore)) => {
                 crate::log::warn(&gone(&e.to_string()));
                 *DOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(e.to_string()));
+                LOST.store(true, Ordering::Relaxed);
                 None
             }
             // the store works and refuses this one (too long, a name it does not take): the caller hears it
@@ -270,29 +303,42 @@ mod imp {
 
     pub fn write(target: &str, user: &str, secret: &[u8]) -> Result<()> {
         let raw = [user.as_bytes(), &[0], secret].concat();
-        match os(target, |e| e.set_secret(&raw)) {
+        match os(target, Op::Set(&raw)) {
             // a copy the file took earlier would be read as the newer one
             Some(Ok(_)) => file::remove(&path(), target),
             Some(Err(e)) => Err(e).with_context(|| format!("could not save credential {target}")),
+            None if kept(target) && lost() => bail!("could not save credential {target}: the system credential store cannot be reached just now"),
             None => file::put(&path(), target, &raw),
         }
     }
 
-    pub fn read(target: &str) -> Option<(String, Vec<u8>)> {
+    pub fn lookup(target: &str) -> Result<Option<(String, Vec<u8>)>> {
+        let filed = file::get(&path(), target);
+        if kept(target) && filed.is_some() {
+            if let Some(Ok(Some(raw))) = os(target, Op::Get) {
+                if filed.as_ref() != Some(&raw) { crate::log::warn(&format!("credentials: {target} kept in the system store stays; the other value written while the store was away is dropped")); }
+                file::remove(&path(), target)?;
+                return Ok(Some(split(&raw)));
+            }
+        }
         // the file holds only what was written while the system store was away, so its copy is the newer one: it moves
         // to the store, and leaves the file once it reads back from there
-        if let Some(raw) = file::get(&path(), target) {
-            if matches!(os(target, |e| e.set_secret(&raw)), Some(Ok(_))) && matches!(os(target, |e| e.get_secret()), Some(Ok(Some(b))) if b == raw) {
+        if let Some(raw) = filed {
+            if matches!(os(target, Op::Set(&raw)), Some(Ok(_))) && matches!(os(target, Op::Get), Some(Ok(Some(b))) if b == raw) {
                 let _ = file::remove(&path(), target);
             }
-            return Some(split(&raw));
+            return Ok(Some(split(&raw)));
         }
-        os(target, |e| e.get_secret())?.ok().flatten().map(|raw| split(&raw))
+        match os(target, Op::Get) {
+            Some(found) => found.map(|raw| raw.map(|raw| split(&raw))),
+            None if lost() => bail!("{target}: the system credential store cannot be reached just now"),
+            None => Ok(None),
+        }
     }
 
     pub fn delete(target: &str) -> Result<()> {
         // shortcut: deleted while the system store is away, the store's own copy stays and is read again once it is back; keep a "deleted" mark in the file if that shows
-        let stored = match os(target, |e| e.delete_credential()) { Some(Err(e)) => Err(e).with_context(|| format!("could not delete credential {target}")), _ => Ok(()) };
+        let stored = match os(target, Op::Delete) { Some(Err(e)) => Err(e).with_context(|| format!("could not delete credential {target}")), _ => Ok(()) };
         file::remove(&path(), target)?;
         stored
     }
@@ -305,7 +351,16 @@ mod imp {
     }
 }
 
-pub use imp::{delete, read, write};
+pub use imp::{delete, lookup, write};
+
+/// What `lookup` found, a store that cannot answer just now read as none: for values that are fine to be without.
+pub fn read(target: &str) -> Option<(String, Vec<u8>)> { lookup(target).ok().flatten() }
+
+/// Tests: a system store of this thread's own, locked or not, in place of the private file; None: the file again.
+#[cfg(all(test, not(windows)))]
+pub(crate) fn fake_store(locked: Option<bool>) {
+    imp::FAKE.with_borrow_mut(|f| match locked { Some(l) => f.get_or_insert_with(Default::default).1 = l, None => *f = None });
+}
 
 /// Where this computer keeps credentials. `kind`: "windows", "keychain", "secret-service" or "file"; `name` as a
 /// sentence takes it ("the Keychain"); `reason`: why it is the private file and no system store.
@@ -330,15 +385,15 @@ pub fn check() -> Result<Store> {
 
 /// A secret an earlier version kept as a file in the data folder, where a computer had no credential store: the
 /// store's value, else the file's, which moves into the store. The file goes once the store holds what it held.
-pub fn read_moving(target: &str, old: &std::path::Path) -> Option<Vec<u8>> {
-    let stored = read(target).map(|(_, b)| b);
-    let Ok(filed) = std::fs::read(old) else { return stored };
+pub fn read_moving(target: &str, old: &std::path::Path) -> Result<Option<Vec<u8>>> {
+    let stored = lookup(target)?.map(|(_, b)| b);
+    let Ok(filed) = std::fs::read(old) else { return Ok(stored) };
     if stored.is_none() {
         crate::util::make_private(old);
         if let Err(e) = write(target, "hrm", &filed) { crate::log::warn(&format!("{} stays a file: {e:#}", old.display())); }
     }
     if read(target).is_some_and(|(_, b)| b == filed) { let _ = std::fs::remove_file(old); }
-    stored.or(Some(filed))
+    Ok(stored.or(Some(filed)))
 }
 
 /// Decrypt a PowerShell `ConvertFrom-SecureString` string (DPAPI, current user), for importing
@@ -420,16 +475,42 @@ mod tests {
         own_prefix();
         let d = tempfile::tempdir().unwrap();
         let (old, t) = (d.path().join("ring.key"), format!("{}:moving:{}", prefix(), crate::util::uuid4()));
-        assert_eq!(read_moving(&t, &old), None);
+        assert_eq!(read_moving(&t, &old).unwrap(), None);
         std::fs::write(&old, b"SEED").unwrap();
-        assert_eq!(read_moving(&t, &old).as_deref(), Some(b"SEED".as_slice()));
+        assert_eq!(read_moving(&t, &old).unwrap().as_deref(), Some(b"SEED".as_slice()));
         assert!(!old.exists(), "the file is gone");
         assert_eq!(read(&t), Some(("hrm".to_string(), b"SEED".to_vec())), "and the store holds its value");
         // the store's value wins, and a file that holds another one is left alone
         std::fs::write(&old, b"OTHER").unwrap();
-        assert_eq!(read_moving(&t, &old).as_deref(), Some(b"SEED".as_slice()));
+        assert_eq!(read_moving(&t, &old).unwrap().as_deref(), Some(b"SEED".as_slice()));
         assert_eq!(std::fs::read(&old).unwrap(), b"OTHER");
         delete(&t).unwrap();
+    }
+
+    /// A store that locks after it answered: a key made once reads neither as found nor as missing, and no copy kept
+    /// meanwhile ever goes over the value the store holds.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_key_made_once_is_never_read_as_missing_nor_replaced_while_the_store_is_away() {
+        own_prefix();
+        let lock = |on: bool| fake_store(Some(on));
+        lock(false);
+        let (t, k) = (format!("{}:device-key:{}", prefix(), crate::util::uuid4()), format!("{}:key:{}", prefix(), crate::util::uuid4()));
+        write(&t, "hrm", b"FIRST").unwrap();
+        lock(true);
+        assert!(lookup(&t).is_err() && read(&t).is_none(), "unknown, not missing");
+        assert!(write(&t, "hrm", b"SECOND").is_err(), "nothing kept aside to come back later");
+        lock(false);
+        // a copy the file took all the same (a store that was down from the start of a run) stays out
+        file::put(&imp::path(), &t, b"hrm\0SECOND").unwrap();
+        assert_eq!(lookup(&t).unwrap(), Some(("hrm".to_string(), b"FIRST".to_vec())));
+        assert_eq!(file::get(&imp::path(), &t), None);
+        // an API key written while the store was away is the newer one, as before
+        set_key(&k, "sk-old").unwrap();
+        file::put(&imp::path(), &k, b"hrm\0sk-new").unwrap();
+        assert_eq!(get_key(&k).as_deref(), Some("sk-new"));
+        assert_eq!((file::get(&imp::path(), &k), get_key(&k).as_deref()), (None, Some("sk-new")), "and it moved to the store");
+        fake_store(None);
     }
 
     #[test]

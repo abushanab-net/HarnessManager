@@ -40,7 +40,7 @@ Download the installer from the [latest release](https://github.com/abushanab-ne
 | System | File | Notes |
 |---|---|---|
 | **Windows 10/11** | `Harness.Manager_<version>_x64-setup.exe` | The primary platform, tested on every change. Installs `HarnessManager.exe` and `hrm.exe` for the current user. |
-| Windows on ARM | `Harness.Manager_<version>_arm64-setup.exe` | Cross-compiled on the x64 release runner, as an experimental build: when it fails, the release goes out without it. Not tested on an ARM device. |
+| Windows on ARM | `Harness.Manager_<version>_arm64-setup.exe` | Experimental, and missing from recent releases: the x64 release runner it is cross-compiled on lacks the MSVC ARM64 build tools, and a release goes out without it. A computer with an earlier ARM64 build gets no update until an ARM64 build is published again. Windows 11 on ARM can also run the x64 installer under its x64 emulation. Neither is tested on an ARM device. |
 | macOS | `Harness.Manager_<version>_<arch>.dmg` | Built on the release Mac; the core passes its tests on macOS, the app is not tested there. Signed with a Developer ID and notarized when the release has the Apple signing secrets, otherwise signed ad hoc (macOS then asks for Open Anyway at the first start). |
 | Linux | `.AppImage` or `.deb` | Built on the release Linux runner; the core passes its tests on Linux, the app is not tested there. |
 
@@ -64,8 +64,8 @@ one you had, read from the [CHANGELOG.md](CHANGELOG.md) the app carries, so it n
 
 **Install updates automatically** (Settings › Updates, off by default; `hrm settings auto_update true`) downloads
 a new version in the background and installs it once nothing would be cut short: no session started from
-Harness Manager is open, no `hrm` command is running, no phone action is being delivered, the app is not saving
-or syncing, and its window is not in front. It looks again every minute and never stops a session to install.
+Harness Manager is open, no `hrm` command is running, no phone action is being delivered, no sign-in or pairing
+is under way, the app is not saving or syncing, and its window is not in front. It looks again every minute and never stops a session to install.
 Until then Settings › Updates says what it waits for. The install closes Harness Manager and opens it again, and
 the window says so at least a minute before.
 
@@ -157,8 +157,10 @@ you are on. The **?** button replays the page's tour.
   last asked and answered while it is open, what it reported, and the day's messages; `hrm family <session>` prints the same.
   **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
   Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
-  each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). A session of
-  another tool takes no message yet, and one sent to it is refused at once. `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours. Sessions Harness Manager starts also get its
+  each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). GitHub Copilot,
+  OpenCode, Pi and Oh My Pi sessions take one too, and DeepSeek Harness while its web server runs from Harness
+  Manager. A session of Antigravity or of the main OpenCode account takes none, and one sent to it is refused at once
+  (known limit KL-26). `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours; `hrm reply` typed there reaches no terminal and `hrm stop` that session alone, and a command whose parent program has ended is refused. Sessions Harness Manager starts also get its
   `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
   unless `hrm settings messages_any_session true`, and at most 30 messages an hour from one session), `inbox` and
   `report`. A message always reads as coming
@@ -168,7 +170,8 @@ you are on. The **?** button replays the page's tour.
   minute (sealed with the ring key on a hub, signed by the computer that wrote it in the folder, where only a paired computer or one that was known when you turned this on is listened to); until it is taken, the message waits here and is offered again. A message waits a day for its session; `hrm mail` lists the last day's as queued, delivered (its session took it), answered (its session replied to the sender), expired or failed. The rows are deleted after a week. A session's `send` answers before a slow delivery ran (to Codex, to another computer); when that delivery fails, Harness Manager tells the sending session in a message of its own. A message left queued because the process that carried it ended first is carried again the next time a session starts or calls one of these tools.
 - **MCP servers, skills and prompts, kept once:** each MCP server is written into every tool you tick.
   Skills live once in `~/.agents/skills` and are linked into each tool; Discover installs skills from
-  GitHub repositories. A ledger records what Harness Manager wrote, so it only ever removes its own entries.
+  GitHub repositories. A different skill of the same name that was in the store, and the folders Import skills takes
+  over, are kept in `.hrm-backup` beside them. A ledger records what Harness Manager wrote, so it only ever removes its own entries.
   A switch on System prompts (`hrm settings agent_hint true`; off by default) adds a short block to the end of
   every account's prompt file, between Harness Manager's own marks: how an agent reads `hrm list`, and that it
   uses another account only when you allow it. Off takes the block out; your own text is never changed.
@@ -200,7 +203,8 @@ you are on. The **?** button replays the page's tour.
   requests, tokens, sessions, limit history, archived transcripts, the newest date) and merges it by the same
   rules sync uses, so nothing is counted twice and restoring again adds nothing. When the source names this
   computer, "Restore and continue as <name>" takes over that identity (its id, a new incarnation, so the other
-  computers see a continuation); otherwise the restored computer stays a past computer in the lists. Restoring
+  computers see a continuation); otherwise the restored computer stays a past computer in the lists. A restore never
+  brings a pairing back: pair the computers again. Restoring
   a backup from the list itself puts the account list and settings back too, but never the sync or archive
   settings: those stay as this computer has them, and an account left out here or in the backup stays left out. **The
   archive** is off until you choose an age (Never by default, since it deletes the tools' files); then it moves
@@ -422,7 +426,8 @@ hrm run mirbad-codex
 ## FAQ
 
 **Where are my logins and keys?** Logins stay where each tool saved them, in that account's folder.
-Harness Manager never refreshes a subscription login or sends it anywhere. Antigravity is the one exception to
+Harness Manager never refreshes a subscription login. It sends one nowhere, except that with live Claude limits on, a
+Claude account's access token goes to Anthropic to read that account's limits. Antigravity is the one exception to
 "never copies": it has a single login for the whole computer, so on Windows a copy per account is kept in the
 credential store and put in place when that account starts; on macOS and Linux Antigravity runs as its one
 account.
@@ -431,7 +436,8 @@ API keys, router provider keys, the env and header values of your MCP servers, a
 ring key and hub token are in the system credential store: Windows Credential Manager, the Keychain on macOS,
 the Secret Service on Linux (GNOME Keyring, KWallet). They are not in command-line arguments, logs or backups.
 The account list keeps each MCP value's name with `null` in place of the value. One exception: a value the
-store refuses (too large for it, for example) stays in the account list, and the log says so.
+store refuses (too large for it, for example) stays in the account list, and the log says so. Each tool you tick
+for an MCP server also gets its real values in that tool's own config file, since the tool reads them there.
 
 What happens on a macOS or Linux computer where that store cannot be reached, for example a Linux server
 without a desktop session? There the same secrets go into one file, `secrets.json` in the data folder, which
@@ -444,13 +450,18 @@ and deletes a probe credential and tells you which of the two a computer uses.
 `~/Library/Application Support/HarnessManager` on macOS and `~/.local/share/HarnessManager` on Linux. It holds
 `profiles.json` (the account list), `settings.json` (this computer's settings), `hm.db` (usage, sessions, the
 ledger, the journal), `backups/`, `logs/`, and with sync on `device.crt`, `journal-cache/` and `transcripts/`.
-In Settings you can point the account list at a OneDrive folder to share accounts between computers. Logins never
-leave the computer, and API keys only with Sync API keys on, sealed.
+In Settings you can point the account list at a OneDrive folder to share accounts between computers. Logins are
+not synced, and API keys only with Sync API keys on, sealed. With live Claude limits on, a Claude account's access
+token goes to Anthropic to read its limits.
 
 **What goes over the network?** Update checks for Harness Manager (GitHub releases, every hour) and for the tools
 on the Apps page, the model price list (models.dev, once a day), and the skill repositories you browse in
-Discover. Live Claude limits are off unless you turn them on. The router only sends what an API-key account
-asks it to send. The shared folder, the direct connection and the hub carry data only when you turn them on.
+Discover. Live Claude limits are off unless you turn them on. A DeepSeek API-key account's balance is read from
+DeepSeek with that account's key. An API-key account or router provider with its own address has that endpoint's
+model list read when a session starts (for the model's context window) and when you test the provider. With phone
+alerts on, the computer asks the push relay to wake the phone: the relay gets the phone's handle and the kind of
+alert, nothing of what happened. The router only sends what an API-key account asks it to send. The shared folder,
+the direct connection and the hub carry data only when you turn them on.
 
 **Does it change my existing setup?** It adds its own entries and records them in a ledger. It never removes
 your own MCP servers, skills or settings.
@@ -541,16 +552,18 @@ data, set `HRM_HOME` and `HRM_PROFILES_HOME` to empty folders and `HRM_CRED_PREF
 **CI and releases.** `.github/workflows/ci.yml` runs on every pull request and every push to `develop` that
 changes more than documentation. On Windows it builds once, then runs the Rust tests and the UI tests (with the
 three across-computers switches) at the same time; on macOS and Linux it runs the tests of `hrm-core` and the
-hub. The jobs run on the project's self-hosted runners, named by the `RUNNER_*` repository variables; a missing
-variable fails the job. Pull requests from forks run on GitHub's own runners, and wait for the owner's approval.
+hub (and on Linux the push relay's too). The jobs run on the project's self-hosted runners, named by the
+`RUNNER_*` repository variables; a missing variable fails the job. Pull requests from forks and from Dependabot
+run on GitHub's own runners, and those from forks wait for the owner's approval.
 Before a release, the commit that sets the version gives it an entry in
 [CHANGELOG.md](CHANGELOG.md) (the file says how): the app shows those entries after the update, and a test
-fails when the version has none. To release, tag a commit on `develop` (`git tag v1.0.1; git push origin v1.0.1`):
+fails when the version has none. To release, tag the commit on `develop` whose `Cargo.toml` and `tauri.conf.json` have that version
+(`git tag v1.0.1; git push origin v1.0.1`); a tag that differs builds nothing.
 `.github/workflows/release.yml` runs `ci.yml` first and builds nothing unless it passes. It then builds
 Windows (x64, and ARM64 as an experimental build), macOS and Linux into a draft release, signs the update
 files, pushes the hub's image to `ghcr.io`, publishes the release with the `latest.json` that installed copies
 check, and keeps only the newest two releases (their tags stay). A failed or cancelled build discards the
-draft. Only maintainers can push release tags.
+draft: run the release again with Re-run all jobs, since Re-run failed jobs would build for the deleted draft. Only maintainers can push release tags.
 
 The phone app lives in a private repository and shares the desktop's version. Each release also carries its signed
 Android APKs (`harness-manager-android-<version>-<abi>.apk`) and `android.json`, which the phone app reads to update

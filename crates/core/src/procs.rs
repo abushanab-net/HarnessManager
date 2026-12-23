@@ -56,6 +56,20 @@ fn names_now() -> Names {
     v
 }
 
+/// Whether this process lost its parent: it ended (a process holding its id now started later), or, on Unix, init
+/// or a session's systemd adopted this one. Its process tree then no longer tells which session started it.
+/// shortcut: a Unix subreaper other than systemd and launchd is taken for a living parent; name more if one shows up.
+pub fn orphaned() -> bool {
+    let names = names_now();
+    let me = std::process::id();
+    let Some(up) = names.iter().find(|(p, ..)| *p == me).and_then(|(_, _, up)| *up) else { return false };
+    match names.iter().find(|(p, ..)| *p == up) {
+        None => true,
+        Some((_, name, _)) if cfg!(not(windows)) && (up == 1 || name == "systemd" || name == "launchd") => true,
+        Some(_) => matches!((start_ms(up), start_ms(me)), (Some(p), Some(c)) if p > c),
+    }
+}
+
 /// For a few processes, one variable of each one's environment (the name in any case; read for these alone, the
 /// costly part), and every process's parent (from the shared scan).
 /// shortcut: a parent that exited and whose pid was given to another program is taken as the parent; a start-time check would need every process's times.
@@ -142,5 +156,6 @@ mod tests {
     fn this_process_is_alive_and_a_pid_nobody_has_is_not() {
         assert!(super::alive(std::process::id()));
         assert!(!super::alive(i32::MAX as u32));
+        assert!(!super::orphaned(), "the test runner still runs");
     }
 }

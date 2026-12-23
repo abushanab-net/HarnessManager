@@ -12,7 +12,7 @@
 //!
 //! An item's tool and account choices (its targets) come with it, for the tools and the accounts this computer has.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use anyhow::{bail, Context, Result};
@@ -160,10 +160,10 @@ fn dismissed_kv(kind: &str, name: &str) -> String { format!("accounts:dismissed:
 fn fingerprint(it: &Item) -> String { crate::util::sha256_hex(it.entry.to_string().as_bytes()) }
 
 /// What the other computers share that is not here as they have it: `{mcp: [...], prompts: [...], skills: [...]}`,
-/// each item `{name, from: {id, name}, seen_at, state, differs, dismissed}` and
+/// each item `{name, from: {id, name}, seen_at, state, differs, dismissed, fingerprint}` (`fingerprint`: for `bring`) and
 /// - mcp: `transport, command, args, url, secret_keys: [name], values_via_vault` (key sync on both sides: the values
-///   come through the vault; else the server arrives with those fields empty), and `here: {command, args, url}` for one
-///   that is here and differs: what it runs, or where it connects, is shown before it is brought;
+///   come through the vault; else the server arrives with those fields empty), and `here: {command, args, url, keys}` for
+///   one that is here and differs: what it runs, where it connects and the names it sets are shown before it is brought;
 /// - prompts: `id` (the name), `title, tool, tool_label, chars`;
 /// - skills: `source, size, files` (true: its files come; false: its source alone, `installable` when from GitHub).
 pub fn offered(ctx: &Ctx, reg: &Registry, docs: &[(String, String, i64, Value)]) -> Result<Value> {
@@ -174,13 +174,13 @@ pub fn offered(ctx: &Ctx, reg: &Registry, docs: &[(String, String, i64, Value)])
         let Some((st, d)) = state(ctx, reg, &it) else { continue };
         let e = &it.entry;
         let dismissed = ctx.db.kv_get(&dismissed_kv(it.kind, &it.name))?.as_deref() == Some(&fingerprint(&it));
-        let mut v = json!({"name": it.name, "from": {"id": it.from, "name": it.from_name}, "seen_at": it.seen_at, "state": st, "differs": d, "dismissed": dismissed});
+        let mut v = json!({"name": it.name, "from": {"id": it.from, "name": it.from_name}, "seen_at": it.seen_at, "state": st, "differs": d, "dismissed": dismissed, "fingerprint": fingerprint(&it)});
         match it.kind {
             "mcp" => {
                 let s = &e["server"];
                 let keys: Vec<&String> = s["env"].as_object().into_iter().chain(s["headers"].as_object()).flat_map(|m| m.keys()).collect();
                 (v["transport"], v["command"], v["args"], v["url"], v["secret_keys"]) = (s["transport"].clone(), s["command"].clone(), s["args"].clone(), s["url"].clone(), json!(keys));
-                if let Some(m) = reg.mcp.iter().find(|m| m.name == it.name) { v["here"] = json!({"command": m.command, "args": m.args, "url": m.url}); }
+                if let Some(m) = reg.mcp.iter().find(|m| m.name == it.name) { v["here"] = json!({"command": m.command, "args": m.args, "url": m.url, "keys": m.env.keys().chain(m.headers.keys()).collect::<Vec<_>>()}); }
                 v["values_via_vault"] = json!(!keys.is_empty() && it.vault && ctx.settings.sync_keys);
                 mcp.push(v);
             }
@@ -248,8 +248,9 @@ pub fn stage(ctx: &Ctx, reg: &Registry, docs: &[(String, String, i64, Value)], w
 pub type Staged = std::collections::HashMap<String, Result<items::StagedSkill>>;
 
 /// The picked items into `reg` (saved by the caller): `new` ones added, `differs` ones updated to that computer's.
+/// `seen`: `kind:name` → the `fingerprint` the owner was shown; one that is another now is skipped (`changed`).
 /// Each brought item is shared here too. Returns `(brought by kind, skipped [{kind, name, why}])`.
-pub fn bring(ctx: &Ctx, reg: &mut Registry, docs: &[(String, String, i64, Value)], want: &[(&str, Vec<String>)], mut staged: Staged) -> (Value, Vec<Value>) {
+pub fn bring(ctx: &Ctx, reg: &mut Registry, docs: &[(String, String, i64, Value)], want: &[(&str, Vec<String>)], seen: &BTreeMap<String, String>, mut staged: Staged) -> (Value, Vec<Value>) {
     let all = items_of(docs);
     let mut brought = json!({"mcp": [], "prompts": [], "skills": []});
     let mut skipped = vec![];
@@ -259,6 +260,10 @@ pub fn bring(ctx: &Ctx, reg: &mut Registry, docs: &[(String, String, i64, Value)
                 skipped.push(json!({"kind": kind, "name": name, "why": "not_offered"}));
                 continue;
             };
+            if seen.get(&format!("{kind}:{name}")).is_some_and(|f| *f != fingerprint(it)) {
+                skipped.push(json!({"kind": kind, "name": name, "why": "changed"}));
+                continue;
+            }
             let r = match *kind {
                 "mcp" => bring_mcp(reg, it),
                 "prompt" => bring_prompt(ctx, reg, it),

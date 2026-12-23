@@ -8,6 +8,15 @@ use hrm_core::registry::{Kind, McpServer, Provider, Route};
 use hrm_core::service::{self, AddRequest, SessionFilter};
 use hrm_core::{harness, items, Ctx};
 
+/// `text` with its control characters written out, line ends and tabs aside: a session's text, a name from another
+/// computer, must not steer the terminal it is shown in.
+fn inert(text: &str) -> String {
+    text.replace("\r\n", "\n").chars().map(|c| if c.is_control() && !matches!(c, '\n' | '\t') { c.escape_unicode().to_string() } else { c.into() }).collect()
+}
+
+// every line for a person goes through `inert`; JSON, and a text to be kept as it is, use `std::println!`
+macro_rules! println { ($($a:tt)*) => { std::println!("{}", crate::inert(&format!($($a)*))) } }
+
 mod router_cmd;
 
 #[derive(Parser)]
@@ -411,7 +420,10 @@ enum ProjectCmd {
 
 #[derive(Subcommand)]
 enum McpCmd {
-    List { #[command(flatten)] j: Json },
+    /// The servers and the tools each is on for; --json also says which env and header values are set
+    List { #[command(flatten)] j: Json,
+        /// With --json: the env and header values themselves, which are often secrets
+        #[arg(long, requires = "json")] show_values: bool },
     /// Add a stdio server (--command) or an http/sse server (--url)
     Add {
         name: String,
@@ -419,10 +431,8 @@ enum McpCmd {
         #[arg(long, num_args = 0.., allow_hyphen_values = true)] args: Vec<String>,
         #[arg(long)] url: Option<String>,
         #[arg(long, default_value = "")] transport: String,
-        /// KEY=VALUE, repeatable
-        #[arg(long = "env")] env: Vec<String>,
-        /// Name: value, repeatable
-        #[arg(long = "header")] headers: Vec<String>,
+        #[arg(long = "env", help = "KEY=VALUE, repeatable. Give a secret's KEY alone to be asked for its value (or to pipe it in, a line for each): safer, since a value typed as an argument stays in the shell history")] env: Vec<String>,
+        #[arg(long = "header", help = "\"Name: value\", repeatable. The name alone asks for the value, as --env does")] headers: Vec<String>,
     },
     Remove { name: String },
     /// Enable for a tool (all its accounts) or one account with --profile
@@ -503,7 +513,7 @@ fn main_body() {
             match r {
                 // the waiting hook: exit code 2 wakes the session, with what it wrote to stderr
                 Ok(Some(mail)) if wait => { eprintln!("{mail}"); std::process::exit(2); }
-                Ok(Some(decision)) => println!("{decision}"),
+                Ok(Some(decision)) => std::println!("{decision}"),
                 Ok(None) => {}
                 Err(e) => {
                     hrm_core::log::init(&hrm_core::ctx::data_dir(), true, "info");
@@ -523,7 +533,7 @@ fn main_body() {
 }
 
 fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(v)?);
+    std::println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
 }
 
@@ -583,7 +593,7 @@ fn secret_input(prompt: &str) -> Result<String> {
 fn accounts_cmd(ctx: hrm_core::Ctx, cmd: AccountsCmd) -> Result<i32> {
     use hrm_core::sync::accounts;
     // the commands that change the list hold its lock, as every other one does (`bring` takes it itself, after its downloads)
-    let _l = (!matches!(cmd, AccountsCmd::Status { .. } | AccountsCmd::Offered { .. } | AccountsCmd::Dismiss { .. } | AccountsCmd::Bring { .. })).then(|| ctx.lock_registry());
+    let _l = (!matches!(cmd, AccountsCmd::Status { .. } | AccountsCmd::Offered { .. } | AccountsCmd::Dismiss { .. } | AccountsCmd::Bring { .. })).then(|| ctx.lock_registry_to_change()).transpose()?;
     let shown = |v: &serde_json::Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     match cmd {
         AccountsCmd::Status { j } => {
@@ -716,17 +726,38 @@ fn secret_line(prompt: &str) -> Result<String> {
     Ok(l)
 }
 
+/// `KEY<sep>VALUE` each; a KEY alone is asked for its value.
 fn parse_pairs(items: &[String], sep: char) -> Result<std::collections::BTreeMap<String, String>> {
     items.iter().map(|s| {
-        let (k, v) = s.split_once(sep).with_context(|| format!("'{s}' should look like KEY{sep}VALUE"))?;
-        Ok((k.trim().to_string(), v.trim().to_string()))
+        let (k, v) = match s.split_once(sep) { Some((k, v)) => (k.trim(), v.trim().to_string()), None => (s.trim(), secret_line(&format!("{}: ", s.trim()))?.trim().to_string()) };
+        if v.is_empty() && !s.contains(sep) { bail!("no value given for {k}"); }
+        Ok((k.to_string(), v))
     }).collect()
 }
 
+/// Whether a command changes the account list and holds its lock from start to end: refused before it changes a file or a
+/// key beside it. The others only read it, or take the lock themselves once they have what they wait for (the user, a
+/// download, a sign-in): one held meanwhile would have every other change refused.
+fn changes_list(cmd: &Cmd) -> bool {
+    match cmd {
+        Cmd::Remove { .. } | Cmd::Sync { .. } | Cmd::Import { .. } | Cmd::Init { .. } | Cmd::Settings { value: Some(_), .. } | Cmd::Restore { preview: false, .. } => true,
+        Cmd::Projects { cmd } => !matches!(cmd, ProjectCmd::List { .. }),
+        Cmd::Mcp { cmd } => !matches!(cmd, McpCmd::List { .. } | McpCmd::Add { .. }),
+        Cmd::Skills { cmd } => !matches!(cmd, SkillCmd::List { .. } | SkillCmd::Install { .. } | SkillCmd::Check),
+        Cmd::Prompts { cmd } => !matches!(cmd, PromptCmd::List { .. } | PromptCmd::Show { .. }),
+        Cmd::Provider { cmd } => matches!(cmd, ProviderCmd::Remove { .. }),
+        Cmd::Route { cmd } => !matches!(cmd, RouteCmd::List { .. }),
+        _ => false,
+    }
+}
+
+/// The `hrm run` this command was typed under: by the process tree, else by `HRM_RUN` (a program between them ended).
+fn caller(ctx: &Ctx) -> Option<String> { hrm_core::links::run_above(ctx).or_else(|| std::env::var(hrm_core::hooks::RUN_VAR).ok()) }
+
 fn real_main(cli: Cli) -> Result<i32> {
     match &cli.cmd {
-        Cmd::Reply { run, text } => return hrm_core::terminal::reply(&hrm_core::ctx::data_dir(), run, text).map(|_| 0),
-        Cmd::Stop { run } => return hrm_core::terminal::stop(&hrm_core::ctx::data_dir(), run).map(|_| 0),
+        Cmd::Reply { run, text } => { let ctx = Ctx::open()?; hrm_core::mail::mcp::own_terminal_only(&ctx, caller(&ctx).as_deref(), run, true)?; return hrm_core::terminal::reply(&hrm_core::ctx::data_dir(), run, text).map(|_| 0) }
+        Cmd::Stop { run } => { let ctx = Ctx::open()?; hrm_core::mail::mcp::own_terminal_only(&ctx, caller(&ctx).as_deref(), run, false)?; return hrm_core::terminal::stop(&hrm_core::ctx::data_dir(), run).map(|_| 0) }
         #[cfg(windows)]
         Cmd::TerminalShim { argv } => return hrm_core::terminal::run_shim(argv),
         _ => {}
@@ -740,15 +771,12 @@ fn real_main(cli: Cli) -> Result<i32> {
     let ctx = Ctx::open()?;
     // runs as long as its session: no lock, no first-run setup
     if matches!(cli.cmd, Cmd::Mcp { cmd: McpCmd::Serve }) { return hrm_core::mail::mcp::serve(&ctx).map(|_| 0); }
-    // commands that may change the registry hold its lock; ones that wait on the user or run long do not
-    // (`add` takes the lock inside add_profile, before its sign-in; a skill's install takes it after its download;
-    // the ones that only read can import usage first, minutes on a first run, and a change made meanwhile would be refused)
-    let _reg_lock = (!matches!(cli.cmd, Cmd::Run { .. } | Cmd::Login { .. } | Cmd::Add { .. } | Cmd::Key { .. } | Cmd::Router { .. } | Cmd::Quota { .. } | Cmd::Start { .. } | Cmd::Code { .. } | Cmd::Resume { .. } | Cmd::Open | Cmd::Computers { .. } | Cmd::Phones { .. } | Cmd::ResumeHere { .. } | Cmd::Hub { .. } | Cmd::Ring { .. } | Cmd::Tell { .. } | Cmd::Family { .. } | Cmd::Mail { .. } | Cmd::Skills { cmd: SkillCmd::Install { .. } | SkillCmd::Check }
-        | Cmd::List { .. } | Cmd::Show { .. } | Cmd::Usage { .. } | Cmd::Overview { .. } | Cmd::Requests { .. } | Cmd::Sessions { .. } | Cmd::Session { .. } | Cmd::Transcripts { .. } | Cmd::Index { .. } | Cmd::Archive { .. }))
-        .then(|| ctx.lock_registry());
+    let _reg_lock = changes_list(&cli.cmd).then(|| ctx.lock_registry_to_change()).transpose()?;
     if !matches!(cli.cmd, Cmd::Init { .. } | Cmd::Run { .. }) {
-        let _l = ctx.lock_registry();
-        if let Err(e) = hrm_core::import::first_run(&ctx) { eprintln!("first-run setup: {e:#}"); }
+        // a list busy for that long is there already: what is left to set up waits for the next command
+        if let Ok(_l) = ctx.lock_registry_to_change() {
+            if let Err(e) = hrm_core::import::first_run(&ctx) { eprintln!("first-run setup: {e:#}"); }
+        }
     }
     match cli.cmd {
         #[cfg(windows)]
@@ -813,7 +841,7 @@ fn real_main(cli: Cli) -> Result<i32> {
             for line in switched.iter().flat_map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone()) { eprintln!("Harness Manager: {line}"); }
             return code;
         }
-        Cmd::Reply { .. } | Cmd::Stop { .. } => unreachable!("answered before opening the context"),
+        Cmd::Reply { .. } | Cmd::Stop { .. } => unreachable!("answered before the first-run setup"),
         #[cfg(windows)]
         Cmd::TerminalShim { .. } => unreachable!("answered before opening the context"),
         Cmd::Hook { .. } => unreachable!("answered in main"),
@@ -960,7 +988,7 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Cmd::Tell { session, text, j } => {
             // in the shell of a session Harness Manager runs, it is that session's message
-            let m = hrm_core::mail::mcp::tell(&ctx, std::env::var(hrm_core::hooks::RUN_VAR).ok().as_deref(), &session, &text)?;
+            let m = hrm_core::mail::mcp::tell(&ctx, caller(&ctx).as_deref(), &session, &text)?;
             if j.json { return print_json(&m).map(|_| 0); }
             println!("{} {}{}{}", m.id, m.state, if m.route.is_empty() { String::new() } else { format!(" ({})", m.route) }, if m.note.is_empty() { String::new() } else { format!(": {}", m.note) });
             if m.state == "failed" { return Ok(1); }
@@ -1020,6 +1048,8 @@ fn real_main(cli: Cli) -> Result<i32> {
                     let key = if no_key { None } else { Some(secret_input(&format!("Key for {id}: "))?) };
                     let p = Provider { name: name.unwrap_or_else(|| id.clone()), id: id.clone(), base_url, format, models, no_key };
                     if !no_test { println!("{}", service::provider_test(&p, key.as_deref()).context("not added (add --no-test to save it anyway)")?); }
+                    // only now, after the prompt and the test, and before its key is saved
+                    let _l = ctx.lock_registry_to_change()?;
                     service::provider_add(&ctx, p, key.as_deref())?;
                     println!("Added provider {id}");
                 }
@@ -1079,10 +1109,16 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Cmd::Open => {
             let app = hrm_core::cli_path::desktop_exe(&ctx)?;
-            std::process::Command::new(&app).spawn().with_context(|| format!("start {}", app.display()))?;
+            let mut c = std::process::Command::new(&app);
+            #[cfg(windows)]
+            let started = hrm_core::launch::spawn_apart(&mut c, 0);
+            #[cfg(not(windows))]
+            let started = c.spawn();
+            started.with_context(|| format!("start {}", app.display()))?;
         }
         Cmd::Phones { cmd } => return phones(ctx, cmd),
         Cmd::Computers { cmd } => {
+            let now = matches!(cmd, ComputersCmd::Now { .. });
             let (st, j) = match cmd {
                 ComputersCmd::Status { j } => (hrm_core::journal::status(&ctx)?, j),
                 ComputersCmd::Now { j } => (hrm_core::journal::round(&ctx)?, j),
@@ -1166,7 +1202,9 @@ fn real_main(cli: Cli) -> Result<i32> {
                     return Ok(0);
                 }
             };
-            if j.json { return print_json(&st).map(|_| 0); }
+            // a round keeps its error in the status: `now` is the command that was asked for the round itself
+            let code = i32::from(now && st["error"].is_string());
+            if j.json { return print_json(&st).map(|_| code); }
             let t = &st["this"];
             println!("{}  ({})  mode {}{}", t["name"].as_str().unwrap_or(""), t["id"].as_str().unwrap_or(""), st["mode"].as_str().unwrap_or("off"),
                 st["folder"].as_str().filter(|f| !f.is_empty()).map(|f| format!("  folder {f}")).unwrap_or_default());
@@ -1182,6 +1220,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                     _ => {}
                 }
             }
+            return Ok(code);
         }
         Cmd::ResumeHere { session, cwd } => {
             let parts: Vec<&str> = session.splitn(4, '/').collect();
@@ -1417,7 +1456,14 @@ fn ask_yes(prompt: &str, default: bool) -> Result<bool> {
 fn ack(v: &serde_json::Value) -> &'static str { match v.as_bool() { Some(true) => "confirmed", Some(false) => "not confirmed", None => "not used yet" } }
 
 /// "481920" -> "481 920", as the dialog shows it.
-fn fmt_code(c: &str) -> String { if c.len() == 6 && c.is_ascii() { format!("{} {}", &c[..3], &c[3..]) } else { c.into() } }
+fn fmt_code(c: &str) -> String {
+    match c.len() {
+        6 if c.is_ascii() => format!("{} {}", &c[..3], &c[3..]),
+        // a hub invite: the hub's six digits, then the computer's secret
+        14 if c.is_ascii() => format!("{} {}  {} {}", &c[..3], &c[3..6], &c[6..10], &c[10..]),
+        _ => c.into(),
+    }
+}
 
 fn phones(ctx: Ctx, cmd: PhonesCmd) -> Result<i32> {
     match cmd {
@@ -1526,7 +1572,7 @@ fn phones_pair_hub(ctx: Ctx) -> Result<i32> {
     println!("{}", qrcode::QrCode::new(v["qr"].as_str().unwrap_or(""))?.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build());
     println!("code     {}", fmt_code(v["code"].as_str().unwrap_or("")));
     println!("hub      {}", v["hub_url"].as_str().unwrap_or(""));
-    println!("On the phone: Harness Manager > Connect through my hub, then scan the code, or type the six digits and the hub's address.");
+    println!("On the phone: Harness Manager > Connect through my hub, then scan the code, or type its fourteen digits and the hub's address.");
     println!("waiting ten minutes for the phone");
     let code = loop {
         let st = h.status();
@@ -1583,8 +1629,11 @@ fn login(ctx: &Ctx, name: &str) -> Result<i32> {
         if let (Some(want), Some(got)) = (&p.email, &h.identity(ctx, &p).email) {
             if !want.eq_ignore_ascii_case(got) { eprintln!("warning: you entered {want} but logged in as {got}"); }
         }
+        return Ok(code);
     }
-    Ok(code)
+    eprintln!("{name} is not logged in");
+    // the tool can end well with its sign-in left unfinished
+    Ok(if code == 0 { 1 } else { code })
 }
 
 fn targets_for(reg: &hrm_core::Registry, kind: &str, item: &str) -> String {
@@ -1595,8 +1644,14 @@ fn targets_for(reg: &hrm_core::Registry, kind: &str, item: &str) -> String {
 fn mcp(ctx: &Ctx, cmd: McpCmd) -> Result<i32> {
     let mut reg = ctx.registry()?;
     match cmd {
-        McpCmd::List { j } => {
-            if j.json { return print_json(&serde_json::json!({"servers": reg.mcp, "targets": reg.targets.iter().filter(|t| t.kind == "mcp").collect::<Vec<_>>()})).map(|_| 0); }
+        McpCmd::List { j, show_values } => {
+            let mut servers = serde_json::to_value(&reg.mcp)?;
+            if !show_values {
+                for s in servers.as_array_mut().into_iter().flatten() {
+                    for k in ["env", "headers"] { for v in s[k].as_object_mut().into_iter().flatten().map(|(_, v)| v) { *v = serde_json::json!(v.as_str().is_some_and(|v| !v.is_empty())); } }
+                }
+            }
+            if j.json { return print_json(&serde_json::json!({"servers": servers, "targets": reg.targets.iter().filter(|t| t.kind == "mcp").collect::<Vec<_>>()})).map(|_| 0); }
             for s in &reg.mcp { println!("{:<20} {:<6} {:<40} {}", s.name, s.transport, s.command.clone().or(s.url.clone()).unwrap_or_default(), targets_for(&reg, "mcp", &s.name)); }
             return Ok(0);
         }
@@ -1675,7 +1730,7 @@ fn prompts(ctx: &Ctx, cmd: PromptCmd) -> Result<i32> {
         }
         PromptCmd::Add { harness: h, title, file } => { let id = items::add_prompt(&mut reg, &h, &title, &std::fs::read_to_string(file)?)?; println!("Added {id}"); }
         PromptCmd::Enable { id } => { items::enable_prompt(ctx, &mut reg, &id)?; println!("Enabled {id}"); }
-        PromptCmd::Show { id } => { println!("{}", reg.prompts.iter().find(|p| p.id == id).context("no such prompt")?.body); return Ok(0); }
+        PromptCmd::Show { id } => { std::println!("{}", reg.prompts.iter().find(|p| p.id == id).context("no such prompt")?.body); return Ok(0); }
     }
     ctx.save_registry(&reg)?;
     Ok(0)

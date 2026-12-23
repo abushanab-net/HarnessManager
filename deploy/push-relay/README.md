@@ -77,14 +77,9 @@ On Kubernetes the relay is one Deployment with exactly one replica (`strategy: R
 
 The relay must be reachable from the phones wherever they are and from each desktop. It calls out to `oauth2.googleapis.com` and `fcm.googleapis.com` (and `api.push.apple.com` once Apple is set up).
 
-## Owner credentials
+## Credentials
 
-The owner's copies live in Infisical at secrets.example.com, project `your-project`, environment `prod`, in the same layout as the other apps on the home cluster:
-
-- `/apps/harness-manager/push-relay`: `FIREBASE_SERVICE_ACCOUNT_JSON` (becomes `firebase.json`), `RELAY_SIGNING_KEY` (`relay.key`) and `RELAY_CONFIG_JSON` (`config.json`).
-- `/apps/harness-manager/android`: `GOOGLE_SERVICES_JSON`, which the phone builds read as the GitHub secret `ANDROID_GOOGLE_SERVICES_JSON`.
-
-The relay's Kubernetes Secret is built from the first folder. `setup-firebase.ps1` makes the files; after a new key or project, store them there again.
+The relay reads three files from `/etc/hrm-push`: `config.json`, `relay.key` and `firebase.json`. The Android builds read the app's `google-services.json` from the GitHub secret `ANDROID_GOOGLE_SERVICES_JSON`. `setup-firebase.ps1` makes all four. Keep copies in a secret manager, never in a repository, and store them again after a new key or project.
 
 The example starts without provider accounts. Health, registration and removal work in this configuration. A wake for an unconfigured provider returns HTTP 503 and keeps the registration.
 
@@ -103,4 +98,4 @@ Keep keys outside the repository and readable by the container's UID/GID 65532. 
 
 SQLite persists only the random handle, platform and device token. The relay derives each handle's secret with HMAC-SHA256 under the signing key. Run one instance per database so one replay and rate-limit window covers every wake.
 
-Registering the same device token rotates its handle and secret. The device's wake limit survives rotation. At 10,000 registrations the relay first drops those made more than 7 days ago that no push ever reached. If there are none, it returns 429 for a new token and still allows rotation and removal. An upgrade retains the newest handle for each token. An older database already over capacity can shrink or rotate its existing registrations. Failed signatures are limited to 30 per minute per in-memory bucket, shared by signed wakes and deletions. A right signature is accepted whatever the bucket holds.
+Registering the same device token rotates its handle and secret. The device's wake limit survives rotation. New registrations are limited to 10 a minute from one address and 600 a minute in all (429 past that), the address being the last one the proxy in front adds to X-Forwarded-For. An Android token is first checked with Firebase (a dry run that reaches no phone): one Firebase does not know gets 400 and takes no place in the minute's 600; one that cannot be checked at that moment is let in. At 10,000 registrations the relay drops the oldest one that no push ever reached, a token registered again counting from its latest registration. If a push reached every one, it returns 429 for a new token and still allows rotation and removal. An upgrade retains the newest handle for each token. An older database already over capacity can shrink or rotate its existing registrations. Failed signatures are limited to 30 per minute per in-memory bucket, shared by signed wakes and deletions. A right signature is accepted whatever the bucket holds.

@@ -158,6 +158,12 @@ fn an_open_claude_console_names_its_session() {
     assert_eq!(open[0].session_id.as_deref(), Some("8a304efa"));
     assert_eq!(open[0].started_at, Some(started));
     assert_eq!(open[0].cwd.as_deref(), Some(r"D:\work"));
+    // elsewhere procStart is the system's own count of the process start (clock ticks since boot on Linux)
+    #[cfg(not(windows))]
+    {
+        std::fs::write(&file, format!(r#"{{"sessionId":"8a304efa","startedAt":{started},"procStart":"1234567"}}"#)).unwrap();
+        assert_eq!(harness::claude::Claude.running(&ctx, &p).len(), 1);
+    }
     // a file left by a Claude Code that crashed, whose pid Windows has since given to another program
     std::fs::write(&file, r#"{"sessionId":"old","startedAt":1793485333513,"procStart":"134379589320629346"}"#).unwrap();
     assert!(harness::claude::Claude.running(&ctx, &p).is_empty());
@@ -201,6 +207,81 @@ fn router_stop_never_kills_a_process_that_is_not_the_router() {
     ctx.db.kv_set("router:pid", &std::process::id().to_string()).unwrap();
     assert!(!hrm_core::service::router_stop(&ctx).unwrap());
     assert_eq!(ctx.db.kv_get("router:pid").unwrap().as_deref(), Some(""));
+}
+
+/// A program that runs for a while, standing in for a router.
+fn sleeper() -> std::process::Child {
+    let mut c = if cfg!(windows) { let mut c = std::process::Command::new("ping"); c.args(["-n", "60", "127.0.0.1"]); c } else { let mut c = std::process::Command::new("sleep"); c.arg("60"); c };
+    c.stdout(std::process::Stdio::null()).spawn().unwrap()
+}
+
+#[test]
+fn router_stop_ends_the_routers_of_every_port_and_no_process_that_got_an_old_id() {
+    let (_dir, ctx) = ctx();
+    let (mut now, mut before, mut other) = (sleeper(), sleeper(), sleeper());
+    let started = |c: &std::process::Child| hrm_core::procs::start_ms(c.id()).unwrap();
+    for (port, c, at) in [(15731, &now, started(&now)), (15800, &before, started(&before)), (15900, &other, started(&other) - 60_000)] {
+        ctx.db.kv_set(&format!("router:pid:{port}"), &format!("{}:{at}", c.id())).unwrap();
+    }
+    ctx.db.kv_set("router:pid", &other.id().to_string()).unwrap();
+    assert!(hrm_core::service::router_stop(&ctx).unwrap());
+    now.wait().unwrap();
+    before.wait().unwrap();
+    assert!(other.try_wait().unwrap().is_none(), "its process id was a router's once, its start time was not");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(!hrm_core::service::router_stop(&ctx).unwrap(), "nothing is noted any more");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_router_is_stopped_after_the_clock_was_set() {
+    use std::os::unix::process::CommandExt;
+    let (dir, ctx) = ctx();
+    // `hrm router serve` by its command line: a shell that runs the file "router"
+    std::fs::write(dir.path().join("router"), "sleep 60\n").unwrap();
+    let mut router = std::process::Command::new("/bin/sh").arg0("/opt/hm/hrm").args(["router", "serve"]).current_dir(dir.path()).spawn().unwrap();
+    let started = hrm_core::procs::start_ms(router.id()).unwrap();
+    ctx.db.kv_set("router:pid:15731", &format!("{}:{}", router.id(), started - 3_600_000)).unwrap();
+    assert!(hrm_core::service::router_stop(&ctx).unwrap());
+    router.wait().unwrap();
+}
+
+#[test]
+fn a_list_at_a_chosen_place_that_is_missing_for_a_moment_is_not_made_anew() {
+    let (dir, ctx) = ctx();
+    let path = dir.path().join("cloud").join("profiles.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    hrm_core::import::first_run(&ctx).unwrap();
+    let ctx = hrm_core::service::settings_set(&ctx, "registry_path", serde_json::json!(path)).unwrap();
+    hrm_core::backup::create(&ctx, "Manual").unwrap();
+    let away = path.with_extension("away");
+    std::fs::rename(&path, &away).unwrap();
+    for empty in [false, true] {
+        if empty { std::fs::write(&path, "").unwrap(); }
+        assert!(hrm_core::import::first_run(&ctx).unwrap_err().to_string().contains("not there"));
+        assert!(hrm_core::service::add_profile(&ctx, serde_json::from_value(serde_json::json!({"name": "new", "harness": "claude", "kind": "subscription"})).unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), "", "nothing was written there");
+    }
+    // a backup puts it back
+    let name = hrm_core::backup::list(&ctx).iter().find(|b| b.label == "Manual").unwrap().name.clone();
+    hrm_core::backup::restore(&ctx, &name).unwrap();
+    assert!(ctx.registry().is_ok());
+}
+
+#[test]
+fn processes_that_ask_for_the_first_router_token_together_get_the_same_one() {
+    let (dir, first) = ctx();
+    let all: Vec<Ctx> = (0..4).map(|_| Ctx::open_at(&dir.path().join("data"), &dir.path().join("home")).unwrap()).collect();
+    for _ in 0..20 {
+        first.db.with(|c| Ok(c.execute("delete from kv where k = 'router:token'", [])?)).unwrap();
+        let gate = std::sync::Barrier::new(all.len());
+        let got: Vec<String> = std::thread::scope(|s| {
+            let jobs: Vec<_> = all.iter().map(|c| { let gate = &gate; s.spawn(move || { gate.wait(); hrm_core::service::router_token(c).unwrap() }) }).collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        assert!(got.iter().all(|t| *t == got[0]), "{got:?}");
+    }
 }
 
 #[test]
@@ -307,6 +388,33 @@ fn a_router_from_another_build_is_not_kept() {
     assert!(hrm_core::service::router_running(&ctx), "it is a router");
     let err = hrm_core::service::ensure_router(&ctx).unwrap_err();
     assert!(format!("{err:#}").contains("from another build"), "{err:#}");
+}
+
+#[test]
+fn a_router_of_an_older_version_at_the_same_path_is_replaced_and_one_of_this_version_kept() {
+    use std::io::{Read, Write};
+    // the file only has to exist: both sides name it
+    let exe = std::env::current_exe().unwrap();
+    std::env::set_var("HRM_EXE", &exe);
+    let serve = |version: Option<&'static str>| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let body = format!("ok\n{}", exe.display());
+        std::thread::spawn(move || for mut s in l.incoming().flatten().take(200) {
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf);
+            let named = version.map(|v| format!("x-hrm-version: {v}\r\n")).unwrap_or_default();
+            // the bare "ok" first: only the token's holder is told the program
+            let body = if String::from_utf8_lossy(&buf).contains("Bearer") { &body } else { "ok" };
+            let _ = write!(s, "HTTP/1.1 200 OK\r\n{named}content-length: {}\r\n\r\n{body}", body.len());
+        });
+        port
+    };
+    let (_dir, mut ctx) = ctx();
+    for (version, kept) in [(None, false), (Some("1.0.0"), false), (Some(env!("CARGO_PKG_VERSION")), true), (Some("999.0.0"), true)] {
+        ctx.settings.router_port = serve(version);
+        assert_eq!(hrm_core::service::ensure_router(&ctx).is_ok(), kept, "{version:?}");
+    }
 }
 
 #[test]
@@ -629,7 +737,7 @@ fn a_backup_brings_back_a_lost_skill_and_the_list_and_keeps_the_state_before() {
     let all = backup::list(&ctx);
     assert!(all.iter().any(|x| x.label == "Before restore"), "the state before was kept: {all:?}");
     backup::prune(&ctx, 1).unwrap();
-    assert_eq!(backup::list(&ctx).len(), 1);
+    assert_eq!(backup::list(&ctx).len(), all.len(), "none of them automatic: all stay");
     assert!(backup::restore(&ctx, "../evil.zip").is_err());
 }
 
@@ -714,4 +822,154 @@ fn a_prompt_enabled_with_the_hrm_block_on_is_written_with_it_and_never_saved_wit
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "other rules");
     hrm_core::service::settings_set(&off, "agent_hint", serde_json::json!(true)).unwrap();
     assert_eq!(items::strip_hint(&std::fs::read_to_string(&f).unwrap()), "other rules");
+}
+
+/// A skill of the store, with its text.
+fn store_skill(ctx: &Ctx, name: &str, text: &str) -> std::path::PathBuf {
+    let d = items::skill_store(ctx).join(name);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("SKILL.md"), text).unwrap();
+    d
+}
+
+#[test]
+fn importing_from_a_tool_whose_skills_folder_is_the_store_keeps_every_skill() {
+    let (_d, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("claude-main", "claude", true)).unwrap();
+    ctx.save_registry(&reg).unwrap();
+    let pdf = store_skill(&ctx, "pdf", "read PDFs");
+    let own = ctx.home.join(".claude").join("skills");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    hrm_core::shared::link_dir(&items::skill_store(&ctx), &own).unwrap();
+    let kept = || assert_eq!(std::fs::read_to_string(pdf.join("SKILL.md")).ok().as_deref(), Some("read PDFs"), "the store's only copy stays");
+
+    let (added, _, _) = hrm_core::service::skill_import(&ctx, "claude").unwrap();
+    kept();
+    assert!(added.is_empty(), "nothing in it is the tool's own: {added:?}");
+    // listed and ticked, it is in the tool already: no conflict, nothing to replace, and unticked it stays in the store
+    let mut reg = ctx.registry().unwrap();
+    items::adopt_skills(&ctx, &mut reg, &[]).unwrap();
+    items::set_target(&mut reg, "skill", "pdf", "claude", None, true).unwrap();
+    assert!(items::sync(&ctx, &reg).unwrap().conflicts.is_empty());
+    assert!(items::takeover_skills(&ctx, &reg, &[]).unwrap().is_empty());
+    kept();
+    items::set_target(&mut reg, "skill", "pdf", "claude", None, false).unwrap();
+    items::sync(&ctx, &reg).unwrap();
+    kept();
+}
+
+#[test]
+fn turning_on_another_prompt_never_puts_an_accounts_own_file_in_the_place_of_the_one_that_was_on() {
+    let (_dir, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("codex", "codex", true)).unwrap();
+    let file = |reg: &Registry, n: &str| { let p = reg.get(n).unwrap(); let f = harness::of(p).item_paths(&ctx, p).prompt.unwrap(); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); f };
+    file(&reg, "codex");
+    let a = items::add_prompt(&mut reg, "codex", "A", "rules A").unwrap();
+    items::enable_prompt(&ctx, &mut reg, &a).unwrap();
+    // a second account comes with a file of its own
+    reg.add_profile(profile("work", "codex", false)).unwrap();
+    let work = file(&reg, "work");
+    std::fs::write(&work, "work's own rules").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5)); // ids are made from the time
+    let b = items::add_prompt(&mut reg, "codex", "B", "rules B").unwrap();
+    items::enable_prompt(&ctx, &mut reg, &b).unwrap();
+    let body = |reg: &Registry, id: &str| reg.prompts.iter().find(|p| p.id == id).unwrap().body.clone();
+    assert_eq!(body(&reg, &a), "rules A");
+    assert!(reg.prompts.iter().any(|p| p.body == "work's own rules" && p.title.starts_with("Saved ")), "the account's own text is kept beside it");
+    // an edit of the file Harness Manager wrote still updates the prompt it holds
+    std::fs::write(&work, "rules B, edited").unwrap();
+    items::enable_prompt(&ctx, &mut reg, &a).unwrap();
+    assert_eq!((body(&reg, &a), body(&reg, &b)), ("rules A".into(), "rules B, edited".into()));
+}
+
+#[test]
+fn an_import_whose_list_was_not_saved_leaves_the_tools_servers_and_skills_theirs() {
+    let (_d, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("claude-main", "claude", true)).unwrap();
+    ctx.save_registry(&reg).unwrap();
+    let conf = ctx.home.join(".claude.json");
+    std::fs::create_dir_all(&ctx.home).unwrap();
+    std::fs::write(&conf, r#"{"mcpServers":{"mine":{"type":"stdio","command":"x","args":["TOKEN"]}}}"#).unwrap();
+    let store = store_skill(&ctx, "linked", "text");
+    let link = ctx.home.join(".claude").join("skills").join("linked");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    hrm_core::shared::link_dir(&store, &link).unwrap();
+    assert_eq!(items::import_mcp(&ctx, &mut reg, "claude").unwrap().0, ["mine"]);
+    assert_eq!(items::adopt_skills(&ctx, &mut reg, &[]).unwrap(), ["linked"]);
+    // the save failed: the next sync works from the list as it was
+    items::sync(&ctx, &ctx.registry().unwrap()).unwrap();
+    assert!(std::fs::read_to_string(&conf).unwrap().contains("TOKEN"));
+    assert!(link.join("SKILL.md").exists());
+    // saved, they are Harness Manager's: unticked, they leave the tool
+    ctx.save_registry(&reg).unwrap();
+    items::sync(&ctx, &reg).unwrap();
+    reg.targets.clear();
+    items::sync(&ctx, &reg).unwrap();
+    assert!(!std::fs::read_to_string(&conf).unwrap().contains("TOKEN") && !link.exists());
+}
+
+#[test]
+fn a_prompt_replaces_no_file_when_the_list_cannot_keep_its_text() {
+    let (_d, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("codex", "codex", true)).unwrap();
+    let f = harness::of(&reg.profiles[0]).item_paths(&ctx, &reg.profiles[0]).prompt.unwrap();
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, "my own rules").unwrap();
+    let id = items::add_prompt(&mut reg, "codex", "Shared", "shared rules").unwrap();
+    // a folder where the list should be: the save fails
+    std::fs::create_dir_all(ctx.registry_path()).unwrap();
+    assert!(items::enable_prompt(&ctx, &mut reg, &id).is_err());
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "my own rules");
+}
+
+#[test]
+fn an_imported_skill_keeps_its_original_and_one_that_cannot_be_copied_whole_stays_as_it_is() {
+    let (_d, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("claude-main", "claude", true)).unwrap();
+    ctx.save_registry(&reg).unwrap();
+    let own = ctx.home.join(".claude").join("skills");
+    std::fs::create_dir_all(own.join("pdf")).unwrap();
+    std::fs::write(own.join("pdf").join("SKILL.md"), "read PDFs").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("nowhere", own.join("pdf").join("gone.txt")).unwrap();
+    #[cfg(unix)]
+    {
+        assert!(items::import_skills(&ctx, &mut reg, "claude").is_err());
+        assert!(!hrm_core::shared::is_link(&own.join("pdf")) && own.join("pdf").join("SKILL.md").exists());
+        assert!(!items::skill_store(&ctx).join("pdf").exists(), "no half copy in the store");
+        std::fs::remove_file(own.join("pdf").join("gone.txt")).unwrap();
+    }
+    assert_eq!(items::import_skills(&ctx, &mut reg, "claude").unwrap().0, ["pdf"]);
+    assert!(hrm_core::shared::is_link(&own.join("pdf")));
+    for d in [own.join("pdf"), own.join(".hrm-backup").join("pdf"), items::skill_store(&ctx).join("pdf")] { assert_eq!(std::fs::read_to_string(d.join("SKILL.md")).unwrap(), "read PDFs"); }
+}
+
+#[test]
+fn installing_a_skill_over_a_different_one_keeps_that_one_aside() {
+    let (dir, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    store_skill(&ctx, "pdf", "written by hand");
+    let src = dir.path().join("from").join("pdf");
+    std::fs::create_dir_all(&src).unwrap();
+    let backup = items::skill_store(&ctx).join(".hrm-backup");
+    for text in ["first", "second"] {
+        std::fs::write(src.join("SKILL.md"), text).unwrap();
+        items::install_skill(&ctx, &mut reg, &src.display().to_string(), None).unwrap();
+        assert_eq!(std::fs::read_to_string(items::skill_store(&ctx).join("pdf").join("SKILL.md")).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(backup.join("pdf").join("SKILL.md")).unwrap(), "written by hand");
+        assert_eq!(std::fs::read_dir(&backup).unwrap().count(), 1, "an update from the same source keeps no copy");
+    }
+    // a newer version as another computer sends it: written to a folder of its own first
+    let arriving = dir.path().join("data").join("skill-arriving").join("pdf");
+    std::fs::create_dir_all(&arriving).unwrap();
+    std::fs::write(arriving.join("SKILL.md"), "third").unwrap();
+    items::install_skill(&ctx, &mut reg, &arriving.display().to_string(), Some("pdf")).unwrap();
+    assert_eq!(std::fs::read_to_string(items::skill_store(&ctx).join("pdf").join("SKILL.md")).unwrap(), "third");
+    assert_eq!(std::fs::read_dir(&backup).unwrap().count(), 1, "the skill the list manages is updated, not kept aside");
+    assert!(ctx.db.events(5).unwrap().iter().any(|e| e["text"].as_str().unwrap().contains(".hrm-backup")), "it is told");
 }

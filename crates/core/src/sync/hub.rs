@@ -39,7 +39,7 @@ const NO_FILE: &str = "hub.token.per-hub";
 
 /// `file`: where a version before the credential store on macOS and Linux kept this secret, in the data folder.
 fn read_secret(ctx: &Ctx, target: &str, file: &str) -> Option<String> {
-    secrets::read_moving(target, &ctx.data.join(file)).map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty())
+    secrets::read_moving(target, &ctx.data.join(file)).ok().flatten().map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// The store takes the new value, and the file an earlier version kept the one before it in goes.
@@ -343,8 +343,46 @@ pub fn join(ctx: &Ctx, url: &str, admin_token: &str) -> Result<Ctx> {
     // with a ring of its own beside computers already there it could read nothing of theirs, nor they of it
     let others = r["devices"].as_array().into_iter().flatten().any(|d| split_device(d).0["id"].as_str().is_some_and(|i| i != ctx.settings.device_id));
     let fresh = joined(ctx, &base, &r)?;
-    if !others { ring_first(ctx)?; }
+    if !others { ring_first(ctx)?; return Ok(fresh); }
+    ctx.db.kv_set(RING_UNSEEN, &base)?;
+    // the next round looks again, and says what is missing
+    if let Err(e) = Hub::open(&fresh).and_then(|h| sealing_key(&fresh, &h)) { crate::log::warn(&format!("hub: {e:#}")); }
     Ok(fresh)
+}
+
+/// The hub this computer joined beside others without being given their ring key, until one it holds opened what they
+/// sealed there: until then it sends nothing, which nobody could open.
+const RING_UNSEEN: &str = "hub:ring_unseen";
+
+fn ring_unseen(ctx: &Ctx) -> bool { ctx.db.kv_get(RING_UNSEEN).ok().flatten().is_some_and(|b| !b.is_empty() && normalize_url(&ctx.settings.hub_url).is_ok_and(|u| u == b)) }
+
+/// The ring key for what goes to `hub`; an earlier one of this computer that is the others' becomes the one in use.
+fn sealing_key(ctx: &Ctx, hub: &Hub) -> Result<[u8; 32]> {
+    let key = ring_key(ctx)?;
+    if !ring_unseen(ctx) { return Ok(key); }
+    let me = &ctx.settings.device_id;
+    let all = hub.get_json("/v1/presence")?.unwrap_or(Value::Null);
+    let mut there: Vec<(i64, Vec<u8>, Vec<u8>)> = all.as_object().into_iter().flatten().filter(|(id, _)| *id != me)
+        .filter_map(|(id, v)| Some((v["at"].as_i64().unwrap_or(0), base64::engine::general_purpose::STANDARD.decode(v["blob"].as_str()?).ok()?, bound(id, "presence", "")))).collect();
+    // presence may be off on all of them: the newest chunk of each
+    if there.is_empty() {
+        for d in hub.get_json("/v1/devices")?.unwrap_or(Value::Null).as_array().into_iter().flatten().map(|d| split_device(d).0) {
+            let Some(id) = d["id"].as_str().filter(|i| i != me && !i.contains(['/', '\\'])) else { continue };
+            let list = hub.get_json(&format!("/v1/chunks/{id}?since=0&incarnation={}", d["incarnation"].as_str().unwrap_or("")))?.unwrap_or(Value::Null);
+            let Some(file) = list["chunks"].as_array().and_then(|c| c.last()).and_then(|c| c["file"].as_str()).filter(|f| super::peer::store::safe_file(f)) else { continue };
+            there.push((d["updated_at"].as_i64().unwrap_or(0), hub.get_bytes(&format!("/v1/chunk/{id}/{file}"), journal::MAX_CHUNK_READ)?, bound(id, "chunk", file)));
+        }
+    }
+    there.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
+    let seeds = ring_seeds(ctx);
+    let opens = |s: &&String| seed_key(s).is_ok_and(|k| there.iter().any(|(_, b, name)| decrypt(&k, b, name).is_ok()));
+    match seeds.iter().find(opens) {
+        Some(s) if *s != seeds[0] => { ring_take(ctx, std::slice::from_ref(s))?; crate::log::info("hub: an earlier recovery key of this computer is the one of the computers there; it is in use again"); }
+        None if !there.is_empty() => bail!("the computers on this hub use another recovery key than this one: enter the recovery key shown on one of them (hrm ring enter)"),
+        _ => {}
+    }
+    ctx.db.kv_set(RING_UNSEEN, "")?;
+    ring_key(ctx)
 }
 
 fn setup_refused(e: anyhow::Error) -> anyhow::Error { if e.chain().any(|c| c.is::<Refused>()) { anyhow!("the hub did not accept the setup key; check it and try again") } else { e } }
@@ -513,7 +551,7 @@ fn split_device(d: &Value) -> (Value, Option<i64>, Option<i64>) {
 pub fn push_presence(ctx: &Ctx) -> Result<()> {
     if !ctx.settings.sync_presence { return Ok(()); }
     let hub = Hub::open(ctx)?;
-    hub.put("/v1/presence", encrypt(&ring_key(ctx)?, folder::presence(ctx)?.to_string().as_bytes(), &bound(&ctx.settings.device_id, "presence", ""))?, &[])?;
+    hub.put("/v1/presence", encrypt(&sealing_key(ctx, &hub)?, folder::presence(ctx)?.to_string().as_bytes(), &bound(&ctx.settings.device_id, "presence", ""))?, &[])?;
     note(ctx, "hub:presence_at");
     Ok(())
 }
@@ -553,7 +591,7 @@ pub fn round(ctx: &Ctx) -> Result<()> {
 
 fn exchange(ctx: &Ctx) -> Result<()> {
     let hub = Hub::open(ctx)?;
-    let key = ring_key(ctx)?;
+    let key = sealing_key(ctx, &hub)?;
     let me = ctx.settings.device_id.clone();
     let n = push_chunks(ctx, &hub, &key)?;
     push_device(ctx, &hub)?;
@@ -569,7 +607,9 @@ fn exchange(ctx: &Ctx) -> Result<()> {
     let src = Sealed { hub: &hub, key: &key, me: &me };
     let ids: Vec<&str> = list.iter().filter_map(|d| d["id"].as_str().or(d["device"]["id"].as_str())).collect();
     // a list without this computer is not the whole one: nothing is read from who is missing in it
-    if ids.contains(&me.as_str()) { journal::back_on_hub(ctx, &hub.base, &ids)?; }
+    if ids.contains(&me.as_str()) {
+        journal::back_on_hub(ctx, &hub.base, &list.iter().map(|d| split_device(d).0).collect::<Vec<_>>())?;
+    }
     for d in &list {
         let (rec, seen, last_seq) = split_device(d);
         let Some(id) = rec["id"].as_str().map(String::from).filter(|i| *i != me && !i.contains(['/', '\\'])) else { continue };
@@ -663,7 +703,7 @@ fn mail_round(ctx: &Ctx, hub: &Hub, key: &[u8; 32]) -> Result<()> {
 /// The minute's tick: messages between computers through the hub.
 pub fn mail_tick(ctx: &Ctx) -> Result<()> {
     let hub = Hub::open(ctx)?;
-    mail_round(ctx, &hub, &ring_key(ctx)?)
+    mail_round(ctx, &hub, &sealing_key(ctx, &hub)?)
 }
 
 // ---------- transcripts ----------
@@ -675,8 +715,9 @@ fn transcript_path(origin: &str, key: &str) -> String { format!("/v1/transcripts
 pub fn carry(ctx: &Ctx) -> Result<()> {
     if !ctx.settings.sync_transcripts { return Ok(()); }
     let hub = Hub::open(ctx)?;
-    let key = ring_key(ctx)?;
+    let key = sealing_key(ctx, &hub)?;
     let me = ctx.settings.device_id.clone();
+    super::transcripts::carry_into(ctx, &hub.base)?;
     super::transcripts::carry_to(ctx, crate::transcripts::CAP_BYTES,
         &|k, _, bytes| hub.put(&transcript_path(&me, k), encrypt(&key, bytes, &bound(&me, "transcript", k))?, &[("X-Sha256", crate::util::sha256_hex(bytes)), ("X-Bytes", bytes.len().to_string())]),
         &|k, _| hub.delete(&transcript_path(&me, k)))
@@ -700,7 +741,7 @@ pub fn status(ctx: &Ctx) -> Value {
     json!({"url": ctx.settings.hub_url, "joined": joined, "rejoin": rejoin, "rejoin_text": if rejoin { json!(if refused { REFUSED_TEXT } else { REJOIN }) } else { Value::Null }, "leave_owed": if joined { None } else { leave_owed(ctx) }, "devices": if joined { devices + 1 } else { 0 },
         "last_push": kv("hub:last_push").and_then(|v| v.parse::<i64>().ok()), "last_pull": kv("hub:last_pull").and_then(|v| v.parse::<i64>().ok()),
         "ws": kv("hub:ws").as_deref() == Some("1"), "error": if ctx.settings.sync_mode == "hub" { last["error"].clone() } else { Value::Null },
-        "ring": has_ring(ctx), "ring_shown": kv("ring:shown").as_deref() != Some("0")})
+        "ring": has_ring(ctx) && !ring_unseen(ctx), "ring_shown": kv("ring:shown").as_deref() != Some("0")})
 }
 
 // ---------- the events socket ----------

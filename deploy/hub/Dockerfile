@@ -3,7 +3,7 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
-RUN cargo build --release -p hrm-hub && mkdir -p /data
+RUN cargo build --locked --release -p hrm-hub && mkdir -p /data
 
 # distroless: libc and libgcc only, no shell; runs as the unprivileged `nonroot` user, which owns /data
 FROM gcr.io/distroless/cc-debian12:nonroot

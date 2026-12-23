@@ -54,18 +54,31 @@ fn project_name(p: &str) -> String {
 /// What one account spent since local midnight, at API list prices (models without a price count 0): this
 /// computer's router log, and what the account's sessions on the other computers used, as their usage synced
 /// here. The cap travels with the account list, so it is one budget for every computer, not one each.
-pub fn spent_today(ctx: &Ctx, profile: &str) -> Result<f64> {
+pub fn spent_today(ctx: &Ctx, profile: &str) -> Result<f64> { spend_today(ctx, profile).map(|(usd, _)| usd) }
+
+/// `spent_today`, and the models used today that have no list price, so that it does not count them.
+pub fn spend_today(ctx: &Ctx, profile: &str) -> Result<(f64, Vec<String>)> {
     let prices = crate::pricing::load(ctx);
-    let midnight = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(chrono::Local).earliest()).map(|t| t.timestamp_millis()).unwrap_or(0);
-    let (rows, elsewhere): (Vec<(String, i64, i64, i64, i64)>, f64) = ctx.db.read(|c| {
+    let midnight = crate::util::today_start();
+    type Row = (String, i64, i64, i64, i64);
+    let (rows, elsewhere, mut unpriced): (Vec<Row>, f64, Vec<String>) = ctx.db.read(|c| {
         let mut st = c.prepare("select model, sum(input), sum(output), sum(cache_read), sum(cache_write) from router_log where profile = ? and ts >= ? group by model")?;
         let v = st.query_map(rusqlite::params![profile, midnight], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
-        let far: f64 = c.query_row("select coalesce(sum(cost_usd), 0) from usage where profile = ? and ts >= ? and device <> ?",
-            rusqlite::params![profile, midnight, ctx.db.device], |r| r.get(0))?;
-        Ok((v, far))
+        let far = rusqlite::params![profile, midnight, ctx.db.device];
+        let usd = c.query_row("select coalesce(sum(cost_usd), 0) from usage where profile = ? and ts >= ? and device <> ?", far, |r| r.get(0))?;
+        let mut st = c.prepare("select distinct model from usage where profile = ? and ts >= ? and device <> ? and cost_usd is null and input + output + cache_read + cache_write > 0")?;
+        let none = st.query_map(far, |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok((v, usd, none))
     })?;
-    // + 0.0: an empty sum of floats is -0.0, which would read "$-0.00"
-    Ok(rows.iter().map(|(m, i, o, cr, cw)| crate::pricing::find(&prices, m).map(|p| p.cost(*i, *o, *cr, *cw)).unwrap_or(0.0)).sum::<f64>() + elsewhere + 0.0)
+    let mut here = 0.0;
+    for (m, i, o, cr, cw) in rows {
+        match crate::pricing::find(&prices, &m) {
+            Some(p) => here += p.cost(i, o, cr, cw),
+            None if i + o + cr + cw > 0 && !unpriced.contains(&m) => unpriced.push(m),
+            None => {}
+        }
+    }
+    Ok((here + elsewhere, unpriced))
 }
 
 /// Everything the Overview shows for the last `hours`, optionally for one tool; `scope` "here" keeps to this computer.
@@ -79,30 +92,35 @@ pub fn dashboard(ctx: &Ctx, hours: i64, harness: Option<&str>, scope: Option<&st
     let caps = caps(ctx, &reg);
     let h = harness.unwrap_or("");
     let dev = crate::service::scope_device(ctx, scope).unwrap_or("");
-    type Row = (i64, String, i64, i64, i64, i64, Option<i64>, Option<f64>, String);
-    let rows: Vec<Row> = ctx.db.read(|c| {
-        let mut st = c.prepare("select ts, profile, input, output, cache_read, cache_write, ttft_ms, cost_usd, device from usage where ts >= ?1 and (?2 = '' or harness = ?2) and (?3 = '' or device = ?3)")?;
-        let v = st.query_map(rusqlite::params![since - span, h, dev], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(v)
-    })?;
     let (mut cur, mut prev) = (Agg::default(), Agg::default());
     let mut spark = vec![Agg::default(); BUCKETS];
-    let mut by_device: HashMap<&str, Agg> = HashMap::new();
-    for (ts, profile, i, o, cr, cw, ttft, cost, device) in &rows {
-        let b = billed.contains(profile.as_str());
-        if *ts < since { prev.add(*cost, b, *i, *o, *cr, *cw, *ttft); continue; }
-        cur.add(*cost, b, *i, *o, *cr, *cw, *ttft);
-        by_device.entry(device.as_str()).or_default().add(*cost, b, *i, *o, *cr, *cw, *ttft);
-        let k = (((ts - since) * BUCKETS as i64) / span).clamp(0, BUCKETS as i64 - 1) as usize;
-        spark[k].add(*cost, b, *i, *o, *cr, *cw, *ttft);
-    }
+    let mut by_device: HashMap<String, Agg> = HashMap::new();
+    // added up while it is read: "All" is every request there is, over a million rows after a year. A long range is read
+    // from the table as it lies, which is many times faster than going to each row through the index
+    let by = if hours > 7 * 24 { "not indexed" } else { "" };
+    ctx.db.read(|c| {
+        let mut st = c.prepare(&format!("select ts, profile, input, output, cache_read, cache_write, ttft_ms, cost_usd, device from usage {by} where ts >= ?1 and (?2 = '' or harness = ?2) and (?3 = '' or device = ?3)"))?;
+        let mut rows = st.query(rusqlite::params![since - span, h, dev])?;
+        while let Some(r) = rows.next()? {
+            let (ts, i, o, cr, cw, ttft, cost): (i64, i64, i64, i64, i64, Option<i64>, Option<f64>) = (r.get(0)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?);
+            let b = billed.contains(r.get_ref(1)?.as_str()?);
+            if ts < since { prev.add(cost, b, i, o, cr, cw, ttft); continue; }
+            cur.add(cost, b, i, o, cr, cw, ttft);
+            let device = r.get_ref(8)?.as_str()?;
+            if !by_device.contains_key(device) { by_device.insert(device.into(), Agg::default()); }
+            // the tiles show no reply times
+            by_device.get_mut(device).unwrap().add(cost, b, i, o, cr, cw, None);
+            let k = (((ts - since) * BUCKETS as i64) / span).clamp(0, BUCKETS as i64 - 1) as usize;
+            spark[k].add(cost, b, i, o, cr, cw, ttft);
+        }
+        Ok(())
+    })?;
     // the four tiles split by computer: [{id, name, value}] each, biggest first
     let names = crate::journal::device_names(ctx);
-    let mut devs: Vec<(&str, Agg)> = by_device.into_iter().collect();
+    let mut devs: Vec<(String, Agg)> = by_device.into_iter().collect();
     devs.sort_by_key(|(_, a)| std::cmp::Reverse(a.tokens));
     let tile = |f: &dyn Fn(&Agg) -> Value| -> Value {
-        json!({"by_device": devs.iter().map(|(id, a)| json!({"id": id, "name": names.get(*id).cloned().unwrap_or_else(|| id.to_string()), "value": f(a)})).collect::<Vec<_>>()})
+        json!({"by_device": devs.iter().map(|(id, a)| json!({"id": id, "name": names.get(id).cloned().unwrap_or_else(|| id.clone()), "value": f(a)})).collect::<Vec<_>>()})
     };
     let tiles = json!({"tokens": tile(&|a| json!(a.tokens)), "requests": tile(&|a| json!(a.requests)), "cost": tile(&|a| json!(a.priced.then_some(a.cost))), "hit": tile(&|a| json!(a.hit()))});
 
@@ -184,10 +202,10 @@ pub fn session_stats(ctx: &Ctx, profile: &str, session: &str) -> Result<Value> {
     Ok(a.json())
 }
 
-/// Each capped account's cap and what the router spent for it today.
+/// Each capped account's cap, what the router spent for it today, and the models it used that have no list price.
 pub fn caps(ctx: &Ctx, reg: &crate::Registry) -> serde_json::Map<String, Value> {
     reg.profiles.iter().filter_map(|p| p.daily_cap_usd.map(|c| (p.name.clone(), c)))
-        .map(|(n, c)| { let s = spent_today(ctx, &n).unwrap_or(0.0); (n, json!({"cap": c, "spent": s})) }).collect()
+        .map(|(n, c)| { let (s, unpriced) = spend_today(ctx, &n).unwrap_or_default(); (n, json!({"cap": c, "spent": s, "unpriced": unpriced})) }).collect()
 }
 
 /// For each limit with two or more readings in its current window: the level it reaches at the reset at this pace,
@@ -310,6 +328,35 @@ mod tests {
         }).unwrap();
         assert!((spent_today(&ctx, "routed").unwrap() - 3.0).abs() < 1e-9);
         assert_eq!(spent_today(&ctx, "other").unwrap(), 0.0);
+        // a model without a list price is named, here or there: the amount does not hold it
+        ctx.db.log_route("r", "other", "p", "gateway-model", 200, 1, None, (10, 1, 0, 0)).unwrap();
+        ctx.db.log_route("r", "other", "p", "refused-model", 500, 1, None, (0, 0, 0, 0)).unwrap();
+        ctx.db.with(|c| { crate::db::upsert_usage(c, &crate::model::UsageRow { profile: "other".into(), model: "far-model".into(), ..row("far2") }, "laptop", None, None)?; Ok(()) }).unwrap();
+        assert_eq!(spend_today(&ctx, "other").unwrap(), (0.0, vec!["far-model".to_string(), "gateway-model".into()]));
+    }
+
+    #[test]
+    fn the_overview_adds_up_the_period_the_one_before_and_each_computer() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&d.path().join("data"), &d.path().join("home")).unwrap();
+        let hour = 3_600_000;
+        ctx.db.with(|c| {
+            for (i, (ago, device, cost)) in [(1, "here", Some(1.0)), (21, "here", None), (23, "laptop", Some(2.0)), (30, "here", Some(4.0)), (24 * 20, "here", Some(8.0)), (24 * 900, "here", Some(16.0))].into_iter().enumerate() {
+                let r = crate::model::UsageRow { request_id: i.to_string(), profile: "a".into(), harness: "claude".into(), ts: now_ms() - ago * hour, model: "m".into(), project: "p".into(), session_id: "s".into(),
+                    input: 10, output: 1, cache_read: 30, cache_write: 0, ttft_ms: Some(ago * 10), gen_ms: None };
+                crate::db::upsert_usage(c, &r, device, cost, None)?;
+            }
+            Ok(())
+        }).unwrap();
+        let v = dashboard(&ctx, 24, None, None).unwrap();
+        assert_eq!((&v["cur"]["requests"], &v["cur"]["tokens"], &v["cur"]["cost"], &v["cur"]["p50"], &v["cur"]["replies"]), (&json!(3), &json!(123), &json!(3.0), &json!(210), &json!(3)), "{v}");
+        assert_eq!((&v["prev"]["requests"], &v["prev"]["cost"], &v["cur"]["hit"]), (&json!(1), &json!(4.0), &json!(0.75)));
+        assert_eq!(v["tiles"]["requests"]["by_device"].as_array().unwrap().iter().map(|d| (d["id"].as_str().unwrap(), d["value"].as_i64().unwrap())).collect::<Vec<_>>(), vec![("here", 2), ("laptop", 1)]);
+        assert_eq!(v["spark"]["requests"], json!([1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]));
+        // the long ranges, read another way
+        assert_eq!(dashboard(&ctx, 720, None, None).unwrap()["cur"]["requests"], 5);
+        assert_eq!(dashboard(&ctx, 24 * 400, None, None).unwrap()["cur"]["cost"], 15.0);
+        assert_eq!(dashboard(&ctx, 24 * 400, Some("codex"), None).unwrap()["cur"]["requests"], 0);
     }
 
     #[test]

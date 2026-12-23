@@ -144,16 +144,17 @@ pub fn connected(ctx: &Ctx, phone_id: &str) -> bool {
     live().iter().any(|e| e.data == ctx.data && e.phone == phone_id && e.flag.upgrade().is_some_and(|f| !f.cut.load(Ordering::SeqCst)))
 }
 
-/// The enrollment still stands: not revoked, not replaced by a pairing again.
-fn current(ctx: &Ctx, phone: &str, generation: &str) -> bool {
-    crate::phones::get(ctx, phone).ok().flatten().is_some_and(|p| p.revoked_at.is_none() && p.generation == generation)
+/// The enrollment still stands: not revoked, not replaced by a pairing again; an error when that could not be read.
+fn current(ctx: &Ctx, phone: &str, generation: &str) -> anyhow::Result<bool> {
+    Ok(crate::phones::get(ctx, phone)?.is_some_and(|p| p.revoked_at.is_none() && p.generation == generation))
 }
 
 /// Every second, from the listener: the connections of phones revoked or paired again since (from any process) are
 /// cut, and each revocation is acknowledged once this listener holds no connection of that phone.
 pub(crate) fn sweep(ctx: &Ctx) {
     let held: Vec<(String, String)> = live().iter().filter(|e| e.data == ctx.data && e.flag.strong_count() > 0).map(|e| (e.phone.clone(), e.generation.clone())).collect();
-    let stale: Vec<(String, String)> = held.into_iter().filter(|(p, g)| !current(ctx, p, g)).collect();
+    // a read that failed cuts nobody: the next sweep looks again
+    let stale: Vec<(String, String)> = held.into_iter().filter(|(p, g)| current(ctx, p, g).is_ok_and(|c| !c)).collect();
     cut_where(&ctx.data, |e| stale.iter().any(|(p, g)| &e.phone == p && &e.generation == g));
     let unacked: Vec<String> = ctx.db.read(|c| Ok(c.prepare("select phone_id from phones where revoked_at is not null and cut_at is null")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)).unwrap_or_default();
     if !unacked.is_empty() {
@@ -200,7 +201,7 @@ where
                 if let Caller::Phone { id, generation } = &caller {
                     register(&ctx.data, id, generation, &f2);
                     // registered first, then looked at again: a revocation either cut it or is seen here
-                    if !current(&ctx, id, generation) { return None; }
+                    if !current(&ctx, id, generation).unwrap_or(false) { return None; }
                 }
                 Some(caller)
             }).await.ok().flatten().ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "not a paired computer or phone"))?;

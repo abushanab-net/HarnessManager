@@ -3,8 +3,11 @@ name: release
 # Linux one after the other, signed for the updater and published as release X.Y.Z with latest.json (what installed
 # copies check). Only the newest 2 releases are kept. Every job runs on the self-hosted runners named by the
 # RUNNER_* variables: a missing variable fails the job, it never falls back to a GitHub-hosted runner.
-# Before the tag: CHANGELOG.md holds an entry for X.Y.Z (the app is built with the file inside it and shows the
-# entries after the update). The test job fails when the version in Cargo.toml has none, and nothing is built.
+# Before the tag: Cargo.toml and tauri.conf.json say X.Y.Z (the draft job fails otherwise, and nothing is built), and
+# CHANGELOG.md holds an entry for it (the app is built with the file inside it and shows the entries after the
+# update). The test job fails when the version in Cargo.toml has none.
+# A failed release is re-run with Re-run all jobs: the draft is deleted when a build fails, so Re-run failed jobs
+# would build for a draft that is gone.
 # The phone app's signed APKs and android.json ride on the same release (the android job), built from the app
 # repository at the same tag: tag the app repository first, then this one.
 on:
@@ -15,8 +18,11 @@ on:
   workflow_dispatch:
     inputs:
       tag: { description: 'The published release (vX.Y.Z) whose Android assets are rebuilt', required: true }
-permissions: { contents: write }
-concurrency: { group: release, cancel-in-progress: false }
+# read by default: only the jobs that write the release get write, each on its own
+permissions: { contents: read }
+# one run per tag: GitHub keeps only one waiting run per group, so a shared group would drop a third release queued
+# behind two. publish and images, which move "latest", share one group of their own
+concurrency: { group: 'release-${{ inputs.tag || github.ref_name }}', cancel-in-progress: false }
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
@@ -29,9 +35,25 @@ jobs:
   draft:
     needs: test
     runs-on: ${{ vars.RUNNER_LINUX }}
+    permissions: { contents: write }
+    timeout-minutes: 10
     outputs: { id: '${{ steps.r.outputs.id }}' }
     env: { GH_TOKEN: '${{ github.token }}' }
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Cargo.toml
+            /app/src-tauri/tauri.conf.json
+      - name: The tag is the version in the repository
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          cargo=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' Cargo.toml)
+          tauri=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' app/src-tauri/tauri.conf.json | head -n1)
+          [ "$cargo" = "$v" ] && [ "$tauri" = "$v" ] ||
+            { echo "::error::the tag is $v, but Cargo.toml says '$cargo' and tauri.conf.json '$tauri': tag the commit that bumps the version"; exit 1; }
       - id: r
         run: |
           id=$(gh api -X POST "repos/$GH_REPO/releases" -f tag_name="$GITHUB_REF_NAME" -f name="Harness Manager ${GITHUB_REF_NAME#v}" \
@@ -59,11 +81,14 @@ jobs:
           # RUNNER_LINUX_RELEASE decides that (it was Ubuntu 22.04's when this was written)
           - { os: linux, runner: "${{ vars.RUNNER_LINUX_RELEASE }}", bundles: 'appimage,deb', ext: '' }
     runs-on: ${{ matrix.runner }}
+    permissions: { contents: write }   # the assets go on the draft
     continue-on-error: ${{ matrix.experimental || false }}
     timeout-minutes: 90   # a full build each time
     steps:
       - uses: actions/checkout@v5
-        # clean: a release is built from the tag alone, never on top of what an earlier run left in target/
+        # clean: a release is built from the tag alone, never on top of what an earlier run left in target/. No token
+        # left in .git/config for the build's scripts and packages to read
+        with: { persist-credentials: false }
       - if: matrix.os == 'linux'
         run: |
           sudo apt-get update -qq
@@ -91,22 +116,10 @@ jobs:
         shell: bash
         run: |
           linker="${VCToolsInstallDir}bin/Hostx64/arm64/link.exe"
-          test -f "$linker"
+          test -f "$linker" || { echo "::error title=No Windows ARM64 build::the release runner has no MSVC ARM64 build tools ($linker is missing). Install the Visual Studio component 'MSVC Build Tools for ARM64' on it; this release goes out without the ARM64 installer"; exit 1; }
           echo "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=$linker" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v5
         with: { node-version: 24, cache: "${{ runner.environment == 'github-hosted' && 'npm' || '' }}", cache-dependency-path: app/package-lock.json }
-      - name: Version from the tag
-        shell: bash
-        run: |
-          v="${GITHUB_REF_NAME#v}"
-          # shellcheck disable=SC2016 # the script is JavaScript, quoted on purpose
-          node -e '
-            const fs = require("fs"), v = process.argv[1];
-            const c = JSON.parse(fs.readFileSync("app/src-tauri/tauri.conf.json")); c.version = v;
-            fs.writeFileSync("app/src-tauri/tauri.conf.json", JSON.stringify(c, null, 2));
-            const t = fs.readFileSync("Cargo.toml", "utf8").replace(/(\[workspace\.package\][^\[]*?version = )"[^"]*"/, `$1"${v}"`);
-            fs.writeFileSync("Cargo.toml", t);' "$v"
-          grep -n "^version" Cargo.toml
       - name: hrm, bundled next to the app
         shell: bash
         run: |
@@ -122,6 +135,16 @@ jobs:
           mkdir -p app/src-tauri/binaries
           cp "$out/hrm${{ matrix.ext }}" "app/src-tauri/binaries/hrm-${triple}${{ matrix.ext }}"
       - run: npm ci --prefix app --no-audit --no-fund
+      # every dependency's build script and proc macro runs here, before the signing secrets are set and with no token
+      # in reach; the tauri-action step below then bundles, signs and uploads what is already compiled
+      - name: Compile the app, without the token or the signing keys
+        shell: bash
+        working-directory: app
+        run: >-
+          npx tauri build --no-bundle
+          ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+          --config src-tauri/tauri.release.conf.json
+          --config src-tauri/tauri.updater.conf.json
       # Developer ID signing and notarization when the Apple secrets are set; without them the app is signed
       # ad hoc (tauri.release.conf.json) and needs Open Anyway the first time. Only set variables are exported:
       # an empty APPLE_SIGNING_IDENTITY would replace the ad hoc identity
@@ -189,6 +212,12 @@ jobs:
           $files = @(Get-ChildItem target -Recurse -Filter "*_$($env:GITHUB_REF_NAME.TrimStart('v'))_*-setup.exe") + @(Get-ChildItem app/src-tauri/binaries -Filter "hrm-*${{ matrix.target || 'x86_64' }}*.exe")
           if ($files.Count -lt 2) { throw "expected an installer and hrm.exe, found $($files.Count)" }
           foreach ($f in $files) { $s = Get-AuthenticodeSignature -LiteralPath $f.FullName; "$($s.Status)  $($f.FullName)"; if ($s.Status -ne 'Valid') { exit 1 } }
+      # the installer's own hooks (moving a running hrm.exe aside, the user's PATH) with this hrm.exe, before the
+      # update reaches anyone; the build above leaves Tauri's NSIS on the runner
+      - name: The installer hooks
+        if: matrix.os == 'windows' && !matrix.target
+        shell: pwsh
+        run: ./scripts/installer-hooks-test.ps1 -Sidecar (Get-ChildItem app/src-tauri/binaries -Filter 'hrm-x86_64-*.exe')[0].FullName
       - name: .dmg (hdiutil, no Finder)
         if: matrix.os == 'macos'
         shell: bash
@@ -212,14 +241,16 @@ jobs:
   hub:
     # the hub's image, ghcr.io/<owner>/hrm-hub:<X.Y.Z> (:latest moves in the job images). The job needs the docker CLI and a daemon
     # (or buildx) on the homek8-general runners; if they have none, give them Docker rather than moving this
-    # job to a GitHub-hosted runner. It waits for the build: no image is pushed for a release that failed
-    needs: build
+    # job to a GitHub-hosted runner. It waits for the builds, the phone app's too: no image is pushed for a release
+    # that failed
+    needs: [build, android]
     runs-on: homek8-general
     permissions: { contents: read, packages: write }
     timeout-minutes: 30
     outputs: { digest: '${{ steps.push.outputs.digest }}' }
     steps:
       - uses: actions/checkout@v5   # clean: the image holds only what the tag does
+        with: { persist-credentials: false }
       - name: Build and push
         id: push
         shell: bash
@@ -237,14 +268,15 @@ jobs:
   push-relay:
     # the phone push relay's image, ghcr.io/<owner>/hrm-push-relay:<X.Y.Z>, built as the hub's is and on
     # the same home office runners. It holds no secret: the relay reads its signing key and the Firebase and Apple
-    # keys from the files its config names, mounted where it runs (deploy/push-relay/README.md)
-    needs: build
+    # keys from the files its config names, mounted where it runs (deploy/push-relay/README.md). It waits as the hub's
+    needs: [build, android]
     runs-on: homek8-general
     permissions: { contents: read, packages: write }
     timeout-minutes: 30
     outputs: { digest: '${{ steps.push.outputs.digest }}' }
     steps:
       - uses: actions/checkout@v5   # clean: the image holds only what the tag does
+        with: { persist-credentials: false }
       - name: Build and push
         id: push
         shell: bash
@@ -267,10 +299,11 @@ jobs:
     if: ${{ !cancelled() && (needs.draft.result == 'success' || github.event_name == 'workflow_dispatch') }}
     # the home office scale set with Flutter, the Android SDK and NDK and Rust's Android targets
     runs-on: homek8-mobile
+    permissions: { contents: write }   # the APKs and android.json go on the release
     timeout-minutes: 60
     defaults: { run: { shell: bash } }   # with pipefail: a failed curl in a pipe fails the step
+    # the token only in the two steps that call the API: the Flutter and cargo builds never see it
     env:
-      GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag || github.ref_name }}
       RELEASE_ID: ${{ needs.draft.outputs.id }}
       APP_REPO: abushanab-net/HarnessManager-mobile
@@ -279,7 +312,7 @@ jobs:
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
     steps:
       - name: The release and the app repository at its tag
-        env: { DEPLOY_KEY: '${{ secrets.MOBILE_REPO_DEPLOY_KEY }}' }
+        env: { DEPLOY_KEY: '${{ secrets.MOBILE_REPO_DEPLOY_KEY }}', GH_TOKEN: '${{ github.token }}' }
         run: |
           [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "::error::$TAG is not vX.Y.Z"; exit 1; }
           major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
@@ -346,6 +379,7 @@ jobs:
       # versionCode is the tag's major*10000 + minor*100 + patch, the same in every split APK
       - name: android.json, then the assets on the release (a previous upload of the same names is replaced)
         working-directory: ${{ runner.temp }}/dist
+        env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           api="https://api.github.com/repos/$GH_REPO/releases/$RELEASE_ID" auth="Authorization: Bearer $GH_TOKEN"
           published=$(curl -sSf -H "$auth" "$api" | jq -r '.published_at // empty')
@@ -360,26 +394,45 @@ jobs:
             --arg notes "https://github.com/$GH_REPO/releases/tag/$TAG" --argjson apks "$apks" --argjson min "$(cat "$RUNNER_TEMP/min_sdk")" \
             '{version: $v, versionCode: $code, published_at: $at, notes_url: $notes, apks: $apks, min_sdk: $min}' > android.json
           cat android.json
-          curl -sSf -H "$auth" "$api/assets?per_page=100" |
-            jq -r '.[] | select(.name == "android.json" or (.name | startswith("harness-manager-android-"))) | .id' |
-            while read -r id; do curl -sSf -X DELETE -H "$auth" "https://api.github.com/repos/$GH_REPO/releases/assets/$id"; done
+          # every new file goes up under a temporary name first; a published asset is replaced only once all of them
+          # are there, each by its new one at once, android.json last. A failure before that leaves the old ones whole
+          assets() { curl -sSf --retry 3 -H "$auth" "$api/assets?per_page=100"; }
+          drop() { curl -sSf --retry 3 -X DELETE -H "$auth" "https://api.github.com/repos/$GH_REPO/releases/assets/$1"; }
+          assets | jq -r '.[] | select(.name | startswith("new-")) | .id' | while read -r id; do drop "$id"; done
+          declare -A new
           for f in harness-manager-android-*.apk android.json; do
             type=application/vnd.android.package-archive; [ "$f" = android.json ] && type=application/json
-            curl -sSf -X POST -H "$auth" -H "Content-Type: $type" --data-binary @"$f" \
-              "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=$f" > /dev/null
+            new[$f]=$(curl -sSf --retry 3 -X POST -H "$auth" -H "Content-Type: $type" --data-binary @"$f" \
+              "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=new-$f" | jq -r .id)
+            [[ "${new[$f]}" =~ ^[0-9]+$ ]] || { echo "::error::$f was not uploaded"; exit 1; }
+          done
+          old=$(assets)
+          for f in harness-manager-android-*.apk android.json; do
+            jq -r --arg n "$f" '.[] | select(.name == $n) | .id' <<< "$old" | while read -r id; do drop "$id"; done
+            curl -sSf --retry 3 -X PATCH -H "$auth" "https://api.github.com/repos/$GH_REPO/releases/assets/${new[$f]}" \
+              -d "$(jq -n --arg n "$f" '{name: $n}')" > /dev/null
             echo "uploaded $f"
           done
+          # an APK of an earlier version that is no longer listed
+          jq -r --arg v "$VERSION" '.[] | select((.name | startswith("harness-manager-android-")) and (.name | startswith("harness-manager-android-" + $v + "-") | not)) | .id' <<< "$old" |
+            while read -r id; do drop "$id"; done
       - name: Clean up
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
 
   publish:
     needs: [draft, build, android]
+    concurrency: { group: release-latest, cancel-in-progress: false }
     runs-on: ${{ vars.RUNNER_LINUX }}
+    permissions: { contents: write }
+    timeout-minutes: 10
     env: { GH_TOKEN: '${{ github.token }}' }
     steps:
       - name: Publish, then keep only the newest 2 releases
         run: |
+          # the ARM64 build may fail without failing the release: said here too, where the release goes out
+          gh api "repos/$GH_REPO/releases/${{ needs.draft.outputs.id }}/assets?per_page=100" --jq '.[].name' | grep -q 'arm64-setup\.exe$' ||
+            echo "::warning title=No Windows ARM64 installer::this release goes out without it; see the ARM64 build's log"
           gh api -X PATCH "repos/$GH_REPO/releases/${{ needs.draft.outputs.id }}" -F draft=false -f make_latest=true --silent
           gh release list --limit 100 --exclude-drafts --json tagName,publishedAt \
             --jq 'sort_by(.publishedAt) | reverse | .[2:][] | .tagName' |
@@ -391,6 +444,7 @@ jobs:
     # to the same images. Someone who can only write the packages cannot change what a release names
     needs: [draft, publish, hub, push-relay]
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    concurrency: { group: 'release-latest-${{ matrix.service }}', cancel-in-progress: false }
     strategy:
       fail-fast: false
       matrix:
@@ -418,11 +472,14 @@ jobs:
           docker tag "$image@$DIGEST" "$image:latest"
           docker push "$image:latest"
 
-  # a build that failed or was cancelled leaves no draft behind: a re-run of the tag starts from a clean slate
+  # a build that failed or was cancelled leaves no draft behind: Re-run all jobs starts from a clean slate (Re-run
+  # failed jobs would keep the deleted draft's id)
   discard:
     needs: [draft, build, android]
     if: ${{ always() && needs.draft.result == 'success' && (needs.build.result != 'success' || needs.android.result != 'success') }}
     runs-on: ${{ vars.RUNNER_LINUX }}
+    permissions: { contents: write }
+    timeout-minutes: 10
     env: { GH_TOKEN: '${{ github.token }}' }
     steps:
       - run: gh api -X DELETE "repos/$GH_REPO/releases/${{ needs.draft.outputs.id }}" --silent

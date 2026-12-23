@@ -3,16 +3,17 @@ mod providers;
 mod tests;
 
 use std::{
-    net::SocketAddr,
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post},
     Json, Router,
@@ -28,8 +29,10 @@ const WINDOW_MS: u64 = 60_000;
 const CLOCK_SKEW_MS: u64 = 5_000;
 const WAKES_PER_MINUTE: i64 = 10;
 const MAX_REGISTRATIONS: i64 = 10_000;
-/// When the table is full, a registration this old that no push ever reached gives its place to a new phone.
-const UNUSED_KEPT_MS: u64 = 7 * 24 * 3_600_000;
+/// Registrations a minute from one address, and from everyone together: a phone registers once per new token. Made-up
+/// Android tokens are refused by Firebase before they count in all.
+const REGISTERS_PER_MINUTE: u32 = 10;
+const REGISTERS_PER_MINUTE_ALL: u32 = 600;
 const AUTH_FAILURES_PER_MINUTE: u32 = 30;
 type HttpResult<T> = Result<T, StatusCode>;
 
@@ -57,12 +60,23 @@ struct Register {
     token: String,
 }
 
+/// This minute's registrations: when it began (the monotonic clock: a wall clock set back would stretch it), which
+/// minute it is, how many in all, and how many from each address let in.
+#[derive(Default)]
+struct Registers {
+    began: Option<Instant>,
+    minute: u64,
+    all: u32,
+    by: HashMap<String, u32>,
+}
+
 struct Relay<P> {
     db: Mutex<Connection>,
     key: [u8; 32],
     replay_floor: u64,
     // Fixed buckets prevent guessed handles from allocating unbounded failure counters.
-    failures: Mutex<[(u64, u32); 256]>,
+    failures: Mutex<[(Option<Instant>, u32); 256]>,
+    registers: Mutex<Registers>,
     provider: P,
 }
 
@@ -98,7 +112,7 @@ impl<P: Provider> Relay<P> {
         let has_handles: bool = db.query_row("select exists(select 1 from registrations)", [], |r| r.get(0))?;
         // Cover even future-dated signatures the previous instance could have accepted.
         let replay_floor = if has_handles { now_ms() + CLOCK_SKEW_MS } else { 0 };
-        Ok(Arc::new(Self { db: Mutex::new(db), key, provider, replay_floor, failures: Mutex::new([(0, 0); 256]) }))
+        Ok(Arc::new(Self { db: Mutex::new(db), key, provider, replay_floor, failures: Mutex::new([(None, 0); 256]), registers: Mutex::default() }))
     }
 
     fn secret(&self, handle: &str) -> [u8; 32] {
@@ -137,14 +151,39 @@ impl<P: Provider> Relay<P> {
         };
         let mut failures = self.failures.lock().map_err(internal)?;
         let bucket = &mut failures[key[0] as usize];
-        if now.saturating_sub(bucket.0) >= WINDOW_MS {
-            *bucket = (now, 0);
+        if bucket.0.is_none_or(|began| began.elapsed().as_millis() >= u128::from(WINDOW_MS)) {
+            *bucket = (Some(Instant::now()), 0);
         }
         if bucket.1 >= AUTH_FAILURES_PER_MINUTE {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
         bucket.1 += 1;
         Err(refused)
+    }
+
+    /// A registration is let in while the minute's budget lasts, its own address's and everyone's; only addresses let in
+    /// are remembered. Returns the minute it counts in, for `register_refused`.
+    fn register_admit(&self, from: String) -> HttpResult<u64> {
+        let mut r = self.registers.lock().map_err(internal)?;
+        if r.began.is_none_or(|began| began.elapsed().as_millis() >= u128::from(WINDOW_MS)) {
+            *r = Registers { began: Some(Instant::now()), minute: r.minute + 1, ..Default::default() };
+        }
+        if r.all >= REGISTERS_PER_MINUTE_ALL || r.by.get(&from).is_some_and(|n| *n >= REGISTERS_PER_MINUTE) {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        r.all += 1;
+        *r.by.entry(from).or_default() += 1;
+        Ok(r.minute)
+    }
+
+    /// A token the provider refused gives its place in everyone's budget back to the minute it was let in; its address
+    /// keeps the count, so one address still makes only so many checks.
+    fn register_refused(&self, minute: u64) {
+        if let Ok(mut r) = self.registers.lock() {
+            if r.minute == minute {
+                r.all = r.all.saturating_sub(1);
+            }
+        }
     }
 
     fn check_signature(
@@ -177,8 +216,31 @@ fn fresh(timestamp: u64, now: u64) -> bool {
     timestamp <= now + CLOCK_SKEW_MS && now.saturating_sub(timestamp) < WINDOW_MS
 }
 
+/// Who a registration counts against, as the hub tells it: the address the proxy in front saw (the last it added to
+/// X-Forwarded-For), believed only from a private address, where that proxy is; else the connection's own. An IPv6
+/// host has a whole /64.
+fn client(peer: SocketAddr, headers: &HeaderMap) -> String {
+    let near = match peer.ip().to_canonical() {
+        IpAddr::V4(a) => a.is_loopback() || a.is_private(),
+        IpAddr::V6(a) => a.is_loopback() || (a.segments()[0] & 0xfe00) == 0xfc00,
+    };
+    let told = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok());
+    match told.filter(|_| near).unwrap_or(peer.ip()).to_canonical() {
+        IpAddr::V4(a) => a.to_string(),
+        IpAddr::V6(a) => hex::encode(&a.octets()[..8]),
+    }
+}
+
 async fn register<P: Provider>(
     State(relay): State<Arc<Relay<P>>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(mut r): Json<Register>,
 ) -> HttpResult<(StatusCode, Json<Registration>)> {
     if r.token.is_empty()
@@ -187,6 +249,12 @@ async fn register<P: Provider>(
         || matches!(r.platform, Platform::Ios)
             && (r.token.len() % 2 != 0 || !r.token.bytes().all(|b| b.is_ascii_hexdigit()))
     {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let minute = relay.register_admit(client(peer, &headers))?;
+    // A made-up token takes no place and leaves the minute to real phones. One that cannot be checked now is let in.
+    if let Ok(Delivery::InvalidToken) = relay.provider.check(r.platform, &r.token).await {
+        relay.register_refused(minute);
         return Err(StatusCode::BAD_REQUEST);
     }
     let mut bytes = [0; 24];
@@ -203,18 +271,19 @@ async fn register<P: Provider>(
     relay
         .access(move |db| {
             let now = now_ms();
-            // Only when it is full, and only what no push ever reached: a phone in use is never dropped.
+            // Only when it is full, and only the oldest no push ever reached: a phone in use is never dropped, and a
+            // flood of made-up tokens cannot keep a new phone out. A phone registering again counts as new.
             db.execute(
-                "delete from registrations where woken is null and created < ?1
-                and (select count(*) from registrations) >= ?2 and not exists(select 1 from registrations where token=?3)",
-                params![now.saturating_sub(UNUSED_KEPT_MS) as i64, MAX_REGISTRATIONS, r.token],
+                "delete from registrations where rowid=(select rowid from registrations where woken is null order by created, rowid limit 1)
+                and (select count(*) from registrations) >= ?1 and not exists(select 1 from registrations where token=?2)",
+                params![MAX_REGISTRATIONS, r.token],
             )
             .map_err(internal)?;
             let n = db
                 .execute(
                     "insert into registrations(handle,platform,token,created) select ?1,?2,?3,?5
                 where exists(select 1 from registrations where token=?3) or (select count(*) from registrations) < ?4
-                on conflict(token) do update set handle=excluded.handle, platform=excluded.platform",
+                on conflict(token) do update set handle=excluded.handle, platform=excluded.platform, created=excluded.created",
                     params![handle, platform, r.token, MAX_REGISTRATIONS, now as i64],
                 )
                 .map_err(internal)?;
@@ -352,6 +421,6 @@ async fn main() -> Result<()> {
     let relay = Relay::new(Connection::open(config.database)?, key, provider)?;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     eprintln!("Push relay listening on {}", listener.local_addr()?);
-    axum::serve(listener, router(relay)).await?;
+    axum::serve(listener, router(relay).into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }

@@ -154,6 +154,9 @@ pub fn open_terminal(terminal: &str, title: &str, hrm_args: &[String], cwd: Opti
                 c.arg("-d").arg(esc(&d.display().to_string()));
             }
             c.arg(&hrm).args(hrm_args.iter().map(|a| a.replace(';', "\\;")));
+            #[cfg(windows)]
+            spawn_apart(&mut c, 0).context("start Windows Terminal")?;
+            #[cfg(not(windows))]
             c.spawn().context("start Windows Terminal")?;
             return Ok(());
         }
@@ -161,17 +164,25 @@ pub fn open_terminal(terminal: &str, title: &str, hrm_args: &[String], cwd: Opti
     new_console(&hrm, hrm_args, cwd)
 }
 
+/// Start `c` outside the job of a session that owns its terminal: typed in that session, `hrm start` would otherwise
+/// open a window that ends with it. A job of another program can refuse that; then `c` starts inside it.
+#[cfg(windows)]
+pub fn spawn_apart(c: &mut Command, flags: u32) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    c.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn().or_else(|_| c.creation_flags(flags).spawn())
+}
+
 #[cfg(windows)]
 fn new_console(hrm: &Path, args: &[String], cwd: Option<&Path>) -> Result<()> {
-    use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x10;
     let mut c = Command::new(hrm);
-    c.args(args).creation_flags(CREATE_NEW_CONSOLE);
+    c.args(args);
     // not the app's own folder (System32 when Explorer starts it): the home folder, as a terminal profile would
     if let Some(d) = cwd.map(Path::to_path_buf).or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)) {
         c.current_dir(d);
     }
-    c.spawn().context("open a console window")?;
+    spawn_apart(&mut c, CREATE_NEW_CONSOLE).context("open a console window")?;
     Ok(())
 }
 

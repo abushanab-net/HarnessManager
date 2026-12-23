@@ -31,6 +31,7 @@ issue with the label `known-limit`.
 | KL-30 | Sync | The journal of a computer that syncs keeps each request once more in full | Fixable | — |
 | KL-32 | Sync | An encrypted sync folder still shows file names, and cannot be made readable again | By design | — |
 | KL-21 | Usage | Sub-agent spend another computer synced before this version stays filed under the parent | Workaround | — |
+| KL-33 | Usage | A Pi, Oh My Pi or DeepSeek fork's copied replies, synced before this version, stay counted twice on the other computers | Cannot for what was sent; workaround | — |
 | KL-22 | Messages | Through a shared folder, a message for another computer takes up to a minute | Workaround | — |
 | KL-23 | Messages | A Codex session at work is handed a message at its next tool call, which is built but not yet seen in a live turn | Fixable; workaround | — |
 | KL-24 | Messages | A Claude Code sub-agent takes no message of its own | Cannot; workaround | — |
@@ -127,6 +128,15 @@ parent, so the sub-agent's own readouts show nothing for it. Totals by account, 
 
 **Workaround today.** Update the other computer: what it syncs from then on is filed under the sub-agent.
 
+### KL-33. A Pi, Oh My Pi or DeepSeek fork's copied replies, synced before this version, stay counted twice on the other computers
+
+**What happens.** A fork starts with its parent's replies. Versions before this one counted them again under the
+fork. This version counts them once, and each computer takes its own extra rows out at its first import. Rows that
+already went to another computer through sync stay there: the journal has no way to take a reply back, and a new
+kind of entry would stop computers on older versions from reading the rest of the journal (KL-20).
+
+**Workaround today.** None for the other computers' readouts of those days; this computer's own are right.
+
 ## Account sync
 
 ### KL-14. A computer on an older version drops the sharing choices when it saves the account list
@@ -163,7 +173,7 @@ computer without key sync cannot open it, so it is offered nothing from that com
 
 **Verdict.** By design.
 
-**Workaround today.** Turn key sync on there too (Computers › Sync API keys, with the recovery key), or turn it off on
+**Workaround today.** Turn key sync on there too (Computers › Sync API keys, with the vault key from the other computer), or turn it off on
 the computer that shares.
 
 ### KL-32. An encrypted sync folder still shows file names, and cannot be made readable again

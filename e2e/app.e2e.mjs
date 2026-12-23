@@ -3456,6 +3456,28 @@ description: Bulk skill ${i}
     await nav('#apps');
     await click('[data-testid=app-show-opencode]');
     await waitFor(() => !(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).hidden_tools || []).includes('opencode'), 'shown again');
+    // a server saved from the form stays in a hidden tool, which the form does not list
+    const hidden = () => JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).hidden_tools || [];
+    const inCodex = () => fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8').includes('[mcp_servers.fs]');
+    await nav('#mcp');
+    await click('[data-testid=t-mcp-fs-codex]');
+    await waitFor(inCodex, 'fs in config.toml');
+    await nav('#apps');
+    await click('[data-testid=app-show-codex]');
+    await waitFor(() => hidden().includes('codex'), 'Codex hidden');
+    await nav('#mcp');
+    await click('[data-testid=mcp-edit-fs]');
+    await $('[data-testid=mcp-form]');
+    assert.ok(!(await exec(`return !!document.querySelector('[data-testid=mc-to-codex]')`)), 'the form does not list Codex');
+    await click('[data-testid=mc-save]');
+    await waitFor(async () => !(await exec("return !!document.querySelector('#dialog-root .modal-card')")), 'saved');
+    assert.ok(inCodex(), 'fs is still in config.toml');
+    await nav('#apps');
+    await click('[data-testid=app-show-codex]');
+    await waitFor(() => !hidden().includes('codex'), 'Codex shown again');
+    await nav('#mcp');
+    await click('[data-testid=t-mcp-fs-codex]');
+    await waitFor(() => !inCodex(), 'fs off for Codex again');
   });
 
   if (!process.env.HRM_E2E_APP_DIR) await test('a new Harness Manager: found at launch, offered in Settings > Updates', async () => {
@@ -4643,6 +4665,69 @@ description: Bulk skill ${i}
     await nav('#home');
   });
 
+  await test('a slip costs nothing: a drag out of a dialog, a shorter time in the archive, two quick ticks, a refused switch, a message that was not sent, a list that could not be read', async () => {
+    const fake = `const lists = window.__lists ||= { archive_exclude: [], archive_keep_days: 0 };
+      if (op === 'archive_status') return { archived: 2, bytes: 1, last: null, locations: [], cleanup: [], ring: true, times: [Date.now() - 100 * 864e5, Date.now()] };
+      if (op === 'settings_set' && a.key in lists) return new Promise((ok) => setTimeout(() => { lists[a.key] = a.value; ok(true); }, 200));
+      if (op === 'settings_set' && a.key === 'archive_seal') return Promise.reject('Error: refused');
+      if (op === 'session_tell') return { state: 'failed', note: 'nobody there' };
+      if (op === 'discover') return window.__repos ? [] : Promise.reject('Error: offline');
+      return undefined;`;
+    const change = "if (op === 'state') Object.assign(r.settings, window.__lists || {});";
+    await withOps(async () => {
+      await nav('#settings?tab=archive');
+      // a shorter time to keep says what it deletes; Cancel saves nothing
+      const saved = (k) => exec('return window.__lists[arguments[0]]', [k]);
+      await click('[data-testid=st-archive-keep] [data-v="90"]');
+      await hasText('.modal-card', '1 archived session');
+      await exec("document.querySelector('.modal-foot [data-act=dialog-close]').click()");
+      await sleep(400);
+      assert.equal(await saved('archive_keep_days'), 0);
+      await click('[data-testid=st-archive-keep] [data-v="90"]');
+      await click('#confirm-ok');
+      await waitFor(async () => (await saved('archive_keep_days')) === 90, 'saved once agreed to');
+      // two accounts ticked before the first is saved: both are left out
+      const names = await exec("const b = [...document.querySelectorAll('[data-act=archive-exclude]')].slice(0, 2); b.forEach((x) => x.click()); return b.map((x) => x.dataset.name)");
+      await waitFor(async () => (await saved('archive_exclude')).length === names.length, 'every tick is saved');
+      const seal = () => exec("return document.querySelector('[data-testid=st-archive-seal]').checked"), was = await seal();
+      await page.focus('[data-testid=st-archive-seal]'); await page.keyboard.press('Space');
+      await hasText('#notice', 'refused');
+      await waitFor(async () => (await seal()) === was, 'the switch, focus still on it, shows what is saved');
+
+      await exec("return import('./sessions.js').then((m) => m.tellSession('pi/pi-main/x', 'A session', 'pi'))");
+      await hasText('.modal-card', 'Pi takes it');
+      await page.fill('[data-testid=tl-in]', 'use the v2 schema');
+      const b = await page.locator('[data-testid=tl-in]').boundingBox();
+      await page.mouse.move(b.x + 40, b.y + 12); await page.mouse.down(); await page.mouse.move(5, b.y + 12, { steps: 4 }); await page.mouse.up();
+      await click('[data-testid=tl-ok]');
+      await hasText('.modal-card', 'Not sent: nobody there');
+      assert.equal(await exec("return document.querySelector('[data-testid=tl-in]').value"), 'use the v2 schema', 'the message is still there');
+      await page.mouse.click(5, 300);
+      await waitFor(() => exec("return !document.querySelector('.modal-card')"), 'a click on the backdrop closes it');
+
+      await nav('#library?tab=skills');
+      await click('[data-testid=sk-tab-discover]');
+      if (await page.$('[data-testid=disc-refresh]')) await click('[data-testid=disc-refresh]');
+      await hasText('[data-testid=discover]', 'could not be read: offline');
+      await exec('window.__repos = 1');
+      await click('[data-testid=disc-refresh]');
+      await waitFor(async () => !(await text('[data-testid=discover]')).includes('offline'), 'Refresh reads them again');
+      await click('[data-testid=sk-tab-installed]');
+
+      // the tour: a refresh leaves the focus where it is, and closing gives it back to the ?
+      await nav('#accounts');
+      await click('[data-testid=tour-start]');
+      await page.focus('[data-testid=tour-skip]');
+      const n = await exec("window.__drawn = 0; document.addEventListener('rendered', () => window.__drawn++); return 0");
+      await exec("return window.__TAURI__.event.emit('refreshed', { new_rows: 0 })");
+      await waitFor(async () => (await exec('return window.__drawn')) > n, 'the background redraw', 15000);
+      assert.equal(await exec('return document.activeElement.dataset.testid'), 'tour-skip');
+      await page.keyboard.press('Escape');
+      assert.equal(await exec('return document.activeElement.dataset.testid'), 'tour-start');
+    }, change, fake);
+    await nav('#home');
+  });
+
   await test('a long session draws its last 60 turns, and the earlier ones when asked, with the reader kept in place', async () => {
     await withOps(async () => {
       await nav('#session?profile=claude-main&id=long-1&device=dev-b');
@@ -4680,7 +4765,7 @@ description: Bulk skill ${i}
   await test('resume here: a remote session is read from the folder and resumed as a fork in the local clone', async () => {
     const { createHash } = await import('node:crypto');
     const sync = path.join(sb, 'sync-resume'), dev = 'e2e-laptop-7777', inc = 'inc-e2e-7', devDir = path.join(sync, 'devices', dev);
-    const key = 'github.com/example/platform-gitops', cwd = 'C:\laptop\Projects\platform-gitops', t0 = Date.now() - 7200000, iso = new Date(t0).toISOString();
+    const key = 'github.com/example/platform-gitops', cwd = 'C:\\laptop\\Projects\\platform-gitops', t0 = Date.now() - 7200000, iso = new Date(t0).toISOString();
     // the transcript as Claude Code wrote it on the laptop, compressed as the folder carries it
     const log = jl([
       { type: 'user', sessionId: 'laptop-s7', cwd, timestamp: iso, message: { role: 'user', content: 'Rotate the staging certificates on the laptop' } },
@@ -4689,7 +4774,7 @@ description: Bulk skill ${i}
     const packed = zlib.zstdCompressSync(Buffer.from(log));
     const file = 'transcripts/claude/claude-main/laptop-s7.jsonl.zst';
     write(path.join(devDir, file), packed);
-    const session = (id, title, pkey, pname) => ({ harness: 'claude', profile: 'claude-main', id, title, cwd, started_at: t0, last_active_at: t0 + 60000, prompts: 1, tool_calls: 0, failed: 0, messages: 2, model: 'claude-opus-5-5', tokens: 120, source_path: `C:\laptop\.claude\projects\C--laptop-Projects-platform-gitops\${id}.jsonl`, project_key: pkey, project_name: pname, open: false, tags: [] });
+    const session = (id, title, pkey, pname) => ({ harness: 'claude', profile: 'claude-main', id, title, cwd, started_at: t0, last_active_at: t0 + 60000, prompts: 1, tool_calls: 0, failed: 0, messages: 2, model: 'claude-opus-5-5', tokens: 120, source_path: `C:\\laptop\\.claude\\projects\\C--laptop-Projects-platform-gitops\\${id}.jsonl`, project_key: pkey, project_name: pname, open: false, tags: [] });
     const chunk = jl([
       { seq: 1, ts: t0, op: 'session', key: 'claude/claude-main/laptop-s7', data: session('laptop-s7', 'Rotate the staging certificates (laptop)', key, 'platform-gitops') },
       { seq: 2, ts: t0, op: 'session', key: 'claude/claude-main/laptop-s8', data: session('laptop-s8', 'A project only the laptop has', 'github.com/example/elsewhere', 'elsewhere') },
@@ -5083,6 +5168,12 @@ description: Bulk skill ${i}
     assert.equal(await exec("return document.getElementById('pf-email').value"), 'typed@example.com', 'what was typed is still in the field');
     await click('[data-act=save-email]');
     await waitFor(() => JSON.parse(hrm('list', '--json')).find((p) => p.name === name).expected_email === 'typed@example.com', 'the typed email saved');
+    // a save of one field keeps what was typed in another and not saved yet
+    await page.fill('#pf-email', 'second@example.com');
+    await click('[data-testid=rename-save]');
+    await hasText('#toast', 'Renamed');
+    await sleep(500);
+    assert.equal(await exec("return document.getElementById('pf-email').value"), 'second@example.com', 'the other field keeps what was typed');
     // moving to another account shows that account's own value, not the one typed here
     await page.fill('#pf-label', 'Typed and left');
     await page.press('#pf-label', 'Tab');
@@ -5275,21 +5366,31 @@ description: Bulk skill ${i}
     const name = await exec("return document.querySelector('.acct-row [data-act=start]').dataset.name");
     const launches = () => readLines(termLog).filter((t) => JSON.stringify(t.args) === JSON.stringify(['run', name])).length;
     const before = launches();
-    // the keyboard's way there: the row, then Tab to its Start
-    await page.focus(`[data-testid="row-${name}"]`);
+    // the keyboard's way there: the name, the row's link, then Tab to its Start
+    await page.focus(`[data-testid="open-${name}"]`);
     for (let i = 0; i < 4 && (await exec('return document.activeElement.dataset.act')) !== 'start'; i++) await page.keyboard.press('Tab');
     assert.equal(await exec('return document.activeElement.dataset.testid'), 'start-' + name, 'Tab reached the row\'s Start');
     await page.keyboard.press('Enter');
     await waitFor(async () => launches() === before + 1 || (await exec('return location.hash')) !== '#accounts', 'Enter did something');
     assert.equal(await exec('return location.hash'), '#accounts', 'the page did not move to the account');
     assert.equal(launches(), before + 1, 'the terminal log got the launch');
-    // the row itself still answers Enter: it selects the row (as a click does), and Enter on the selected row opens the account
-    await page.focus(`[data-testid="row-${name}"]`);
+    // the row holds buttons, so it is no button itself: its name stands for it. Space selects the row (as a click does), Enter opens the account
+    assert.deepEqual(await exec('const r = document.querySelector(arguments[0]); return [r.getAttribute("role"), r.getAttribute("tabindex")]', [`[data-testid="row-${name}"]`]), [null, null]);
+    await page.focus(`[data-testid="open-${name}"]`);
+    await page.keyboard.press('Space');
+    await waitFor(async () => (await exec('return location.hash')) === '#accounts?sel=' + name, 'Space on the name selects the row');
+    await waitFor(async () => (await exec("const a = document.activeElement, r = a.closest('[data-sel]'); return r && r.getAttribute('aria-current') && a.dataset.testid")) === 'open-' + name, 'the row is drawn as the selected one, with the focus on its name');
     await page.keyboard.press('Enter');
-    await waitFor(async () => (await exec('return location.hash')) === '#accounts?sel=' + name, 'Enter on the row selects it');
-    await waitFor(async () => (await exec("const a = document.activeElement; return a.getAttribute('aria-current') && a.dataset.sel")) === name, 'the row is drawn as the selected one, with the focus on it');
+    await waitFor(async () => (await exec('return location.hash')).startsWith('#account?name='), 'Enter on the name opens the account');
+    // a click on the name does too, and a project's row in the list is a link by its name
+    await nav('#accounts');
+    await click(`[data-testid="open-${name}"]`);
+    await waitFor(async () => (await exec('return location.hash')).startsWith('#account?name='), 'a click on the name opens the account');
+    await nav('#sessions?list=projects&days=all');
+    await $('a.a-pname');
+    await page.focus('a.a-pname');
     await page.keyboard.press('Enter');
-    await waitFor(async () => (await exec('return location.hash')).startsWith('#account?name='), 'Enter on the selected row opens the account');
+    await waitFor(async () => (await exec('return location.hash')).startsWith('#sessions?project='), 'Enter on a project opens its sessions');
   });
 
   await test('Enter opens a Needs attention item, and a chosen filter chip says it is pressed', async () => {
@@ -5444,6 +5545,8 @@ description: Bulk skill ${i}
     } finally { for (const f of files) fs.rmSync(f, { force: true }); if (key) hrm('projects', 'reset', key); hrm('index', 'refresh'); }
   });
 
+  /** The top bar's search emptied: what an earlier test typed into it stays in it from page to page. */
+  const clearFind = () => exec("const f = document.getElementById('find'); if (f.value) { f.value = ''; f.dispatchEvent(new Event('input')); }");
   // (last: its two folders are projects of every later list)
   await test('two projects of one name are told apart: in the Sessions groups, the Project picker and the Projects rows', async () => {
     // two folders named api, neither a repository: nothing but their paths tells them apart
@@ -5477,6 +5580,7 @@ description: Bulk skill ${i}
       await page.keyboard.press('Escape');
       // Projects: each on its own row, the folders beside the name and its own path under it
       await nav('#projects?days=all&per=50');
+      await clearFind();
       const rows = () => exec("return [...document.querySelectorAll('.a-pcard')].filter((r) => r.querySelector('.a-pname').textContent === 'api').map((r) => [(r.querySelector('[data-testid=dup-hint]') || {}).textContent || '', r.querySelector('.a-path').textContent])");
       await waitFor(async () => (await rows()).length === 2, 'two rows named api');
       const r = await rows();
@@ -5496,8 +5600,6 @@ description: Bulk skill ${i}
   const palChosen = () => exec("return [...document.querySelectorAll('[data-testid=pal-row]')].findIndex((r) => r.classList.contains('on'))");
   const palType = (t) => page.fill('[data-testid=pal-q]', t);
   const addressIs = (h) => waitFor(async () => (await exec('return location.hash')) === h, 'the address ' + h);
-  /** The top bar's search emptied: what an earlier test typed into it stays in it from page to page. */
-  const clearFind = () => exec("const f = document.getElementById('find'); if (f.value) { f.value = ''; f.dispatchEvent(new Event('input')); }");
 
   await test('command palette: Ctrl K opens it, also from a field, as a dialog with a listbox; arrows move, a resting pointer does not; Esc returns the focus; / moves to the page filter and is a character in a field', async () => {
     await nav('#accounts');

@@ -28,8 +28,9 @@ fn write(level: &str, msg: &str) {
     }
 }
 
-pub fn error(msg: &str) { eprintln!("{msg}"); write("error", msg); }
-pub fn warn(msg: &str) { eprintln!("{msg}"); write("warn", msg); }
+// never eprintln!: it panics when stderr is closed (a pipe into `head`), and a warning must not stop the work it reports on
+pub fn error(msg: &str) { let _ = writeln!(std::io::stderr(), "{msg}"); write("error", msg); }
+pub fn warn(msg: &str) { let _ = writeln!(std::io::stderr(), "{msg}"); write("warn", msg); }
 pub fn info(msg: &str) { write("info", msg); }
 
 /// Panics go to the log too, with the place, then to the default hook: the app and the detached router have no

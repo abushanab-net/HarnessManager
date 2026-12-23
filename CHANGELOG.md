@@ -16,6 +16,113 @@ How it is kept:
 
 ## Unreleased
 
+## 1.32.0 - 2026-12-24
+
+### Changes
+
+- Pairing a phone through the hub uses a secret your computer makes and the hub never sees: the QR code carries it, and the code to type now has fourteen digits. It needs version 1.32.0 of the phone app; with a computer on 1.31 or older, scan its QR code instead.
+- `hrm tell` and `hrm stop` typed inside a session act as that session, and stop reaches only that session. `hrm reply` typed inside a session is refused, because it could answer that session's own permission question. All three are refused when the shell they were typed in has already ended.
+- After a restore, pair directly connected computers again: a restore no longer brings those pairings back.
+- `hrm mcp add` asks for a secret when you give only its name (`--env TOKEN`, `--header Authorization`), so it stays out of the shell history.
+- `hrm mcp list --json` now says which env and header values are set (true or false) instead of printing them; add `--show-values` for the values. Scripts that read the values need the new option.
+
+### Fixes
+
+- Turning on Sync API keys on another computer no longer puts its old keys over the newer ones of your other computers.
+- Restoring from the sync folder now brings the other computers' transcripts, tags, links and removals too.
+- Import skills no longer deletes the shared skills when a tool's skills folder is a link to the shared store, and it keeps each original in `.hrm-backup`.
+- Turning on another prompt no longer replaces the saved text of the one that was on with another account's own file.
+- When the Keychain or Secret Service is locked or out of reach, Harness Manager no longer makes a new device, recovery or key-sync key; it asks you to unlock it and restart, and a key kept aside meanwhile never replaces the one the store holds.
+- Deleting an account's or a provider's key on one computer no longer removes the key of one on a Windows computer whose name differs only in letter case.
+- Restoring from a backup or a sync folder applies the same checks as sync: another computer's sessions never take over this computer's own, and paths that name a network server are never looked at.
+- A forgotten computer is no longer let back only because a hub restored from an older backup lists it again; it must join the hub again.
+- Only automatic backups count toward 'Keep N': backups made by hand, imported, or saved before a restore stay until you delete them.
+- A backup made in the hour when the clocks go back is listed and can be restored.
+- 'Keep archived sessions' now deletes old archived sessions also while automatic archiving is set to Never.
+- Removing or replacing a router provider no longer loses or changes its key when the account list cannot be saved.
+- Two settings changed at the same moment no longer silently undo each other, and moving the account list no longer misses an account added at the same time.
+- On macOS and Linux, the app and hrm share their locks even when they run with different temp folders.
+- On macOS and Linux, the app no longer hangs at start when the shell profile leaves a program running, and hrm no longer stops when its output is piped into a command that ends early, such as head.
+- An interrupted first install of a skill is no longer put in place half copied, and removing a skill also removes copies an interrupted update left.
+- An empty entry in PATH no longer lets Harness Manager start a program from the current folder.
+- Claude Code keeps working after its first tool call on a DeepSeek connection.
+- OpenAI's reasoning models work through the router, and their connection test passes.
+- After an update, the router of the older version is replaced by the new one.
+- A session that was answered by another provider for a while goes on when Anthropic answers again.
+- Parallel tool calls from servers that do not number them arrive as separate calls, and a long tool call no longer leaves the tool without a sign of life.
+- An answer a provider breaks off is reported as an error and counts toward pausing that provider, in every format.
+- A daily cap counts requests that are still running and those you interrupt, refuses when it cannot read the day's spend, and names the models it cannot count because they have no list price.
+- A daily cap no longer blocks an account all day where the clocks go forward at midnight.
+- The router refuses names that are not in your account list.
+- `hrm router stop` also ends a router left on a port you used before, and never another hrm process that got its old process id.
+- A model that gets a PDF its provider cannot read is told so.
+- Prices come from a model's own vendor before any reseller.
+- Overview opens faster on 30 days and All when there is a lot of history.
+- Installing a skill over a different one with the same name keeps the old one in `.hrm-backup`.
+- A server or skill import that could not be saved no longer makes the next sync remove them from the tool.
+- A session in its own terminal is no longer ended by a failed remote connection or window resize, and terminals opened from inside it stay open when it ends.
+- A failed Antigravity update puts the old program back.
+- Removing an npm copy of a tool uninstalls that copy, not the one npm finds first.
+- A DeepSeek key account without an address of its own no longer sends its key to a `DEEPSEEK_BASE_URL` set in the environment.
+- Codex is not given SSE servers, which it cannot use, and the sync says so.
+- A skill at the top of a GitHub repository installs under the repository's name, and skill downloads have a size limit.
+- A Codex config with a mistake in it is reported by line number, without the text of the line.
+- The session list shows an Antigravity conversation's latest activity.
+- `hrm` commands that change the account list stop before they change anything when another part of the app is using it; `hrm prompts enable` no longer replaces CLAUDE.md or AGENTS.md then, and `hrm provider remove` keeps the key.
+- Back up now, `hrm backup` and `hrm provider add` no longer block other changes while they run.
+- `hrm computers now` ends with an error code when the sync failed, `hrm login` when no login was saved, and `hrm provider remove` and `hrm route remove` when the name does not exist.
+- `hrm hub invite` keeps waiting when a request to the hub gets no answer.
+- `hrm` shows control characters in session text and names as text, so they cannot act on your terminal.
+- The firewall notice also works when the network adapter's name has letters outside plain English.
+- Add repository takes a GitHub address with or without https://, and branches with a slash in their name.
+- Alt+F4 on the limits popup closes the popup, not the app, and opening it no longer holds up the window.
+- An MCP server, prompt or skill that changed on the other computer after you opened Bring accounts is not brought until you have seen the new version.
+- Choosing a shorter time to keep archived sessions asks first, and says how many would be deleted.
+- Saving one field on an account's settings keeps what you typed in the others.
+- A drag that starts in a dialog and ends outside no longer closes it.
+- Tell keeps your message when it could not be sent, and a double Enter sends a reply once.
+- Your own answer to a session's question stays open while the page refreshes.
+- A switch, tick, pin or key that could not be saved shows what is saved, and the key you pasted stays in its field.
+- Ticking two accounts or apps quickly saves both.
+- A session's page and the Sessions pane no longer miss a reply written while they were loading.
+- Usage, Projects and Skills > Discover show only what was asked for last, and say when it could not be read.
+- Accounts and Projects work better with a keyboard and a screen reader: the name of each row is its link, and on Accounts Space selects the row.
+- The page tour keeps the focus where it is, and gives it back when it closes.
+- Small text in the VektraGrid look is easier to read.
+- The push relay limits new phone registrations from one address, and when it is full it makes room for a new phone by dropping the oldest registration no alert ever reached.
+- When two computers each began the same sync folder with a key of their own, entering the recovery key now makes all files readable again.
+- Joining a hub with the setup key now asks for the recovery key when this computer has another one.
+- After a move to another sync folder or hub, your carried transcripts move along.
+- A renamed or restored computer shows its new name to the paired ones without a restart.
+- If the account list in a cloud folder is missing for a moment, Harness Manager waits for it instead of starting a new one.
+- A wrong clock no longer stops the automatic backup or the daily archive, and no longer deletes archived sessions early.
+- On Linux, the router can be stopped after the clock was changed, and a credential store that is locked at the start no longer leads to a new device key.
+- Routed answers no longer end with a false 'cut off' error, and the token estimate for pictures and PDFs is closer.
+- Adding an account that fails keeps the key that was stored before.
+- Claude Code consoles on Linux and macOS are no longer dropped as ended when their file holds the system's own start count.
+- Automatic updates wait while a sign-in or a pairing is under way.
+- Saving an MCP server keeps it in the tools hidden from the screen.
+- A skill update from another computer replaces the managed skill in place.
+- A GitHub skill link with an empty, '.' or '..' part, or a drive, is refused.
+- Antigravity conversations keep their start time after a checkpoint.
+- Switch at a limit no longer walks every Codex rollout every few seconds.
+- A restore that worked is reported as done, with a warning when a tool's file could not be written.
+- A GitHub link with ?tab= or #readme adds the right repository, and adding a listed one says so or moves it to the new branch.
+- The firewall check and fix work for an install folder with a typographic apostrophe.
+- Pinned projects stay on the shelf without recent sessions.
+- Bring your accounts names the environment variables and headers an item sets.
+- Add account stays on its first step with a message when the saved connections cannot be read.
+- Exported sessions with a title in Arabic or another script keep that title as the file name.
+- A refused or failed settings change puts the control back to the saved value.
+- A second click on Save in the MCP form no longer sends the server twice.
+- A phone paired through the hub shows when it was last seen.
+- Pairing a phone through the hub finishes even when the connection to the hub drops for a moment.
+- Starting `hrm phones pair --hub` again after stopping it no longer says too many invites are open.
+- A phone no longer says its access was removed when the computer briefly cannot read its list of phones.
+- The hub refuses oversized join knocks and forgets only real computer ids.
+- The push relay refuses Android tokens Firebase does not know, so a flood of made-up ones no longer keeps real phones from registering.
+- A forked Pi, Oh My Pi or DeepSeek session no longer counts the replies it copied a second time, and the double counts of earlier forks are removed on this computer. Your other computers keep the copies they already received (known limit KL-33).
+
 ## 1.31.0 - 2026-12-23
 
 ### Changes

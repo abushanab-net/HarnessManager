@@ -329,6 +329,9 @@ impl Db {
             ("run_ask", "push_claimed", "integer not null default 0"),
             // the computer a tie or untie of yours was made on: it decides between two made at the same moment (links.rs)
             ("session_link", "device", "text not null default ''"),
+            // the key a forgotten computer signed with, and the time on its last record, by its own clock (journal.rs `back_on_hub`)
+            ("forgotten", "pubkey", "text not null default ''"),
+            ("forgotten", "signed", "integer not null default 0"),
         ] {
             if !conn.prepare("select 1 from pragma_table_info(?1) where name = ?2")?.exists([table, col])? {
                 add_column(&conn, table, col, ty)?;
@@ -530,6 +533,21 @@ impl Db {
                     crate::journal::record(&tx, "usage", &r.request_id, &data)?;
                 }
             }
+            tx.commit()?;
+            Ok(n)
+        })
+    }
+
+    /// A fork's rows here are what its log gives (`keep`): the copies of its parent's replies that this computer
+    /// stored before they were known as copies go. The other computers keep what they were sent (KL-33).
+    pub fn trim_fork_usage(&self, harness: &str, session_id: &str, keep: &[UsageRow]) -> Result<usize> {
+        let keep: std::collections::HashSet<&str> = keep.iter().map(|r| r.request_id.as_str()).collect();
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let ids: Vec<String> = tx.prepare("select request_id from usage where harness = ? and session_id = ? and device in (?, '')")?
+                .query_map(params![harness, session_id, self.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let mut n = 0;
+            for id in ids.iter().filter(|id| !keep.contains(id.as_str())) { n += tx.execute("delete from usage where request_id = ?", [id])?; }
             tx.commit()?;
             Ok(n)
         })

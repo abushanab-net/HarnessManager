@@ -49,11 +49,11 @@ html[data-brand="hm"][data-theme="dark"] {
 html[data-brand="vg"][data-theme="dark"] {
   --bg-canvas: #061412; --bg-rail: #081916; --bg-panel: #0b1f1d; --bg-card: #0f2724; --bg-card-hover: #132f2c; --bg-elevated: #15332f; --bg-input: #071715;
   --line-subtle: #16302d; --line-default: #1e3d39; --line-strong: #2b524c; --line-focus: #4fbfb0;
-  --ink-primary: #f1ebdd; --ink-secondary: #c9c2b0; --ink-muted: #8c978f; --ink-dim: #7a877f;
+  --ink-primary: #f1ebdd; --ink-secondary: #c9c2b0; --ink-muted: #8d9890; --ink-dim: #8d9890;
   --ac: #4fbfb0; --ac-soft: rgba(79, 191, 176, 0.14); --ac-border: rgba(79, 191, 176, 0.38); --on-ac: #061412;
   --pos: #7fcf9a; --pos-soft: rgba(127, 207, 154, 0.14);
   --warn: #d4b064; --warn-soft: rgba(212, 176, 100, 0.15); --warn-border: rgba(212, 176, 100, 0.42);
-  --neg: #e56a62; --neg-soft: rgba(229, 106, 98, 0.16); --neg-border: rgba(229, 106, 98, 0.45);
+  --neg: #ee8880; --neg-soft: rgba(229, 106, 98, 0.16); --neg-border: rgba(229, 106, 98, 0.45);
   --r2: #d0618f; --sand: #d4b064;
   --track-bg: #05110f; --track-grid: rgba(201, 194, 176, 0.10);
   --starve-stripe: repeating-linear-gradient(-45deg, rgba(229, 106, 98, 0.24), rgba(229, 106, 98, 0.24) 5px, rgba(229, 106, 98, 0.06) 5px, rgba(229, 106, 98, 0.06) 10px);
@@ -62,10 +62,10 @@ html[data-brand="vg"][data-theme="dark"] {
 html[data-brand="vg"][data-theme="light"] {
   --bg-canvas: #efe9de; --bg-rail: #e8e1d4; --bg-panel: #fcfaf6; --bg-card: #faf7f2; --bg-card-hover: #f3eee4; --bg-elevated: #ffffff; --bg-input: #f5f1e9;
   --line-subtle: #e3dccd; --line-default: #d3cbb9; --line-strong: #b5ac98; --line-focus: #0f6863;
-  --ink-primary: #0b1f1d; --ink-secondary: #2f4745; --ink-muted: #566662; --ink-dim: #6a7a76;
+  --ink-primary: #0b1f1d; --ink-secondary: #2f4745; --ink-muted: #566662; --ink-dim: #586864;
   --ac: #0f6863; --ac-soft: rgba(15, 104, 99, 0.10); --ac-border: rgba(15, 104, 99, 0.36); --on-ac: #ffffff;
   --pos: #1f6f4a; --pos-soft: rgba(31, 111, 74, 0.11);
-  --warn: #8a6a1c; --warn-soft: rgba(212, 176, 100, 0.20); --warn-border: rgba(154, 117, 32, 0.35);
+  --warn: #7a5c14; --warn-soft: rgba(212, 176, 100, 0.20); --warn-border: rgba(154, 117, 32, 0.35);
   --neg: #a8323c; --neg-soft: rgba(168, 50, 60, 0.10); --neg-border: rgba(168, 50, 60, 0.35);
   --r2: #7b1e4b; --sand: #9a7520;
   --track-bg: #ece6da; --track-grid: rgba(11, 31, 29, 0.08);

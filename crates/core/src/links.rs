@@ -180,6 +180,28 @@ pub fn settle_runs(c: &Connection) -> rusqlite::Result<usize> {
 /// later. A start time that cannot be read decides nothing.
 fn born_before(parent: Option<i64>, child: Option<i64>) -> bool { !matches!((parent, child), (Some(p), Some(c)) if p > c) }
 
+/// The processes above `pid`, the nearest first, as far as each parent still runs. A "parent" that started after its
+/// child holds a reused id: the real one has ended (KL-7).
+fn above(pid: u32, parents: &HashMap<u32, u32>) -> impl Iterator<Item = u32> + '_ {
+    let mut seen = HashSet::from([pid]);
+    std::iter::successors(Some(pid), move |p| {
+        let up = *parents.get(p)?;
+        (seen.insert(up) && born_before(crate::procs::start_ms(up), crate::procs::start_ms(*p))).then_some(up)
+    }).skip(1)
+}
+
+/// The `hrm run` this process was started under, whatever its environment says; None in a shell of the user's own.
+pub fn run_above(ctx: &Ctx) -> Option<String> {
+    let runs: HashMap<u32, (String, i64)> = ctx.db.read(|c| {
+        let mut st = c.prepare("select pid, run, started from run_state")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.flatten().collect();
+        Ok(v)
+    }).ok().filter(|r: &HashMap<_, _>| !r.is_empty())?;
+    let (_, parents) = crate::procs::lineage(&[], "");
+    let run = above(std::process::id(), &parents).find_map(|p| runs.get(&p).filter(|(_, started)| *started == 0 || crate::procs::start_ms(p) == Some(*started)));
+    run.map(|(run, _)| run.clone())
+}
+
 pub fn note_seen(ctx: &Ctx, consoles: &[(String, String, RunningConsole)]) {
     if !ctx.settings.related_inside { return; }
     if let Err(e) = ctx.db.with(|c| Ok(settle_runs(c)?)) { crate::log::warn(&format!("links: runs: {e:#}")); }
@@ -205,17 +227,7 @@ pub fn note_seen(ctx: &Ctx, consoles: &[(String, String, RunningConsole)]) {
         let own = |k: &str| k == key || by_pid.get(pid).is_some_and(|v| v.contains(&k));
         let run = env.get(pid);
         let by_env = run.and_then(|r| runs.get(r)).filter(|k| !own(k)).cloned();
-        let by_tree = || {
-            let (mut p, mut seen) = (*pid, HashSet::from([*pid]));
-            while let Some(&up) = parents.get(&p) {
-                if !seen.insert(up) { break; }
-                // a "parent" that started after its child holds a reused id: the real one has ended (KL-7)
-                if !born_before(crate::procs::start_ms(up), crate::procs::start_ms(p)) { break; }
-                if let Some([k]) = by_pid.get(&up).map(|v| v.as_slice()) { return Some(k.to_string()).filter(|k| !own(k)); }
-                p = up;
-            }
-            None
-        };
+        let by_tree = || above(*pid, &parents).find_map(|up| match by_pid.get(&up).map(|v| v.as_slice()) { Some([k]) => Some(k.to_string()), _ => None }).filter(|k| !own(k));
         if let Some(parent) = by_env.or_else(by_tree) {
             let r = ctx.db.with(|c| Ok(c.execute("insert into session_link(child, parent, kind, source, at) values(?, ?, 'inside', 'seen', ?) on conflict(child) do nothing", params![key, parent, now_ms()])?));
             if let Err(e) = r { crate::log::warn(&format!("links: {key}: {e:#}")); continue; }
@@ -234,6 +246,23 @@ mod tests {
     fn node(key: &str, link: Option<Link>) -> Node { Node { key: key.into(), local: true, link, tokens: 10, open: false, started: 0 } }
     fn ctx(t: &tempfile::TempDir) -> Ctx { Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap() }
     fn tool(parent: &str) -> Option<Link> { Some(Link::new("subagent", "tool", parent.into())) }
+
+    #[test]
+    fn the_run_a_command_was_typed_under_is_read_from_the_process_tree() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = ctx(&t);
+        assert_eq!(run_above(&ctx), None);
+        let (_, parents) = crate::procs::lineage(&[], "");
+        let parent = parents[&std::process::id()];
+        let started = crate::procs::start_ms(parent).unwrap();
+        let put = |run: &str, pid: u32, started: i64| ctx.db.with(|c| Ok(c.execute("insert or replace into run_state(run, pid, started, profile, harness) values(?, ?, ?, 'a', 'claude')", params![run, pid, started])?)).unwrap();
+        put("self", std::process::id(), 0);
+        put("reused", parent, started - 60_000);
+        assert_eq!(run_above(&ctx), None, "neither this process nor an ended run whose id was given again");
+        ctx.db.with(|c| Ok(c.execute("delete from run_state where run = 'reused'", [])?)).unwrap();
+        put("outer", parent, started);
+        assert_eq!(run_above(&ctx).as_deref(), Some("outer"));
+    }
 
     #[test]
     fn you_then_the_tool_then_harness_manager_then_what_was_seen_and_a_detach_hides_them_all() {
