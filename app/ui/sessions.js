@@ -271,7 +271,7 @@ function draw(sheet) {
   // a project is named with what tells it from another of the same name: its remote, or the last folders of its path
   const byProject = group === 'project', apart = byProject ? tellApart([...new Map([...plist, ...groups].map((p) => [p.key, p])).values()]) : null;
   // what a project's ⋯ carries: the menu opens, pins, renames, merges and tags it
-  const pmenu = (p, name) => `<button class="btn sm icon quiet" data-act="project-menu" data-key="${esc(p.key)}" data-name="${esc(name)}" data-pinned="${pinned.has(p.key) ? 1 : ''}" data-tags="${esc(JSON.stringify(p.tags || []))}" aria-label="Open, rename, merge or tag ${esc(name)}" title="More" aria-haspopup="menu" data-testid="project-menu">${icon('more', true)}</button>`;
+  const pmenu = (p, name) => `<button class="btn sm icon quiet" data-act="project-menu" data-key="${esc(p.key)}" data-name="${esc(name)}" data-root="${esc(p.root || '')}" data-pinned="${pinned.has(p.key) ? 1 : ''}" data-tags="${esc(JSON.stringify(p.tags || []))}" aria-label="Open, rename, merge or tag ${esc(name)}" title="More" aria-haspopup="menu" data-testid="project-menu">${icon('more', true)}</button>`;
   const newHere = (root, name, profile) => (root ? `<button class="btn sm quiet a-newhere" data-act="project-new" data-dir="${esc(root)}" data-name="${esc(name)}" data-profile="${esc(profile || '')}" title="New session in ${esc(root)}" data-testid="project-new">${icon('plus', true)}<span class="lbl">New session here</span></button>` : '');
   const pinTag = (key) => (pinned.has(key) ? `<span class="pill acc a-pinned" data-testid="pinned-tag">${icon('pinned', true)}Pinned</span>` : '');
   // the names of the columns, on the rows' own grid; they stay in sight while the list scrolls

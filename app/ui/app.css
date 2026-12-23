@@ -1208,3 +1208,23 @@ html[data-theme="light"] .b-page { color-scheme:light; }
 .clibox { font: .75rem/1.7 var(--font-mono); background: var(--track-bg); border-radius: var(--radS); padding: .75rem 1rem; overflow-wrap: anywhere; color: var(--ink-secondary); }
 .num { text-align: right; }
 .fold { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+
+/* ---------- a folder in VS Code (vscode.js) ---------- */
+.vs-where { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0 6px; }
+.vs-where .seg button { display: inline-flex; align-items: center; gap: 6px; }
+.vs-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0 10px; }
+.vs-line > .ic { width: 17px; height: 17px; color: var(--ink-secondary); }
+.vs-line .small, .vs-line .btn { white-space: nowrap; }
+.vs-warn { padding: 10px 12px; display: grid; gap: 3px; }
+.vs-list { display: grid; gap: 4px; }
+.vs-acct { display: grid; grid-template-columns: 20px minmax(0, auto) 1fr 16px; gap: 10px; align-items: center; padding: 8px 12px; border-radius: 12px; text-align: left; background: transparent; color: var(--ink-primary); }
+.vs-acct .muted { text-align: right; }
+.vs-acct.on { background: var(--bg-well); box-shadow: var(--inset-sm); }
+.vs-acct.on b, .vs-acct .ic { color: var(--ac-ink); }
+.vs-acct:disabled, .td-unit:disabled { opacity: .55; cursor: default; }
+.vs-rst { padding: 14px 18px; margin-bottom: 14px; }
+.vs-rst header { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
+.vs-rst p { margin: 2px 0 6px; color: var(--ink-secondary); }
+.vs-rst ul { list-style: none; margin: 0; padding: 0; }
+.vs-rst li { display: grid; grid-template-columns: 150px 1fr auto auto; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.vs-ch { display: flex; flex-wrap: wrap; gap: 6px; }

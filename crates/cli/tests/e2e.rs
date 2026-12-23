@@ -105,6 +105,32 @@ impl Drop for Env {
     }
 }
 
+#[test]
+fn code_opens_a_folder_in_vs_code_with_the_chosen_accounts_and_remembers_them() {
+    let e = Env::new();
+    e.ok(&["add", "team-alex"]);
+    e.ok(&["add", "codex-team", "--harness", "codex", "--no-login"]);
+    e.ok(&["add", "by-key", "--api-key", "--no-login"]);
+    let dir = e.home.join("web console");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.display().to_string();
+    assert!(e.fail(&["code", &dir, "--claude", "team-alex"]).contains("extension is not installed"));
+    write(&e.home.join(".vscode").join("extensions").join("extensions.json"), r#"[{"identifier":{"id":"Anthropic.claude-code"}},{"identifier":{"id":"openai.chatgpt"}}]"#);
+    assert!(e.fail(&["code", &dir]).contains("choose a Claude Code or a Codex account"));
+    assert!(e.fail(&["code", &dir, "--claude", "codex-team"]).contains("is not a Claude Code account"));
+    assert!(e.fail(&["code", &dir, "--claude", "by-key"]).contains("is not a subscription account"));
+    e.ok(&["code", &dir, "--claude", "team-alex", "--codex", "codex-team"]);
+    let t = e.terminals().pop().unwrap();
+    assert_eq!(t["vscode"], json!(dir));
+    assert_eq!(t["plain_first"], true, "VS Code is started without accounts first, or its other windows would inherit these");
+    assert_eq!(t["env"]["CLAUDE_CONFIG_DIR"], e.home.join(".claude-team-alex").display().to_string());
+    assert_eq!(t["env"]["CODEX_HOME"], e.home.join(".codex-codex-team").display().to_string());
+    // without accounts: the remembered ones
+    let r = e.json(&["code", &dir]);
+    assert_eq!((&r["state"], &r["claude"], &r["codex"]), (&json!("opened"), &json!("team-alex"), &json!("codex-team")));
+    assert_eq!(e.terminals().pop().unwrap()["env"], t["env"]);
+}
+
 /// A child process that is killed when the test ends, also when an assertion fails first.
 struct KillOnDrop(std::process::Child);
 
