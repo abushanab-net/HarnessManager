@@ -118,9 +118,18 @@ pub(crate) fn seal_in_place(ctx: &Ctx, path: &Path, key: &[u8; 32]) -> Result<()
     let raw = std::fs::read(path)?;
     let side = sidecar(path);
     if side.is_file() && read_sidecar(ctx, &side).context("its sidecar does not read")?["sha256"].as_str().is_some_and(|sha| sha256_hex(&raw) != sha) { bail!("it is not what was archived (a partial sync?)"); }
-    let stored = seal_with(key, &raw)?;
-    write_atomic(path, &stored)?;
-    if std::fs::read(path)? != stored { bail!("the encrypted copy does not read back as written"); }
+    // it may be the only copy of the session: the sealed one is read back and opened before it takes its place
+    let tmp = path.with_extension("zst.part");
+    let done = (|| -> Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, &seal_with(key, &raw)?)?;
+        f.sync_all()?;
+        drop(f);
+        if unseal_copy(ctx, std::fs::read(&tmp)?)? != raw { bail!("the encrypted copy does not read back as written"); }
+        Ok(std::fs::rename(&tmp, path)?)
+    })();
+    if done.is_err() { let _ = std::fs::remove_file(&tmp); }
+    done?;
     if side.is_file() && !is_sealed(&side) { seal_in_place(ctx, &side, key)?; }
     Ok(())
 }
