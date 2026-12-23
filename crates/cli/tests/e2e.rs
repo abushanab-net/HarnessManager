@@ -1471,7 +1471,9 @@ fn a_sign_in_that_ends_without_a_login_is_a_failure() {
     let mut e = Env::new();
     e.ok(&["add", "acct", "--harness", "codex", "--no-login"]);
     // a tool that ends well and signs nobody in
-    e.extra.push(("HRM_BIN_CODEX".into(), target_dir().join("fakeharness.exe").display().to_string()));
+    let left = e.bin.join("left.cmd");
+    write(&left, "@exit /b 0\r\n");
+    e.extra.push(("HRM_BIN_CODEX".into(), left.display().to_string()));
     assert!(e.fail(&["login", "acct"]).contains("acct is not logged in"));
 }
 
