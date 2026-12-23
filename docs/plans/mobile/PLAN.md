@@ -268,7 +268,8 @@ before it is turned on by default is WP-M5b below.
 
 - `POST /v1/phones/invite` (a joined computer's token; the admin owns no phone) → `{code, phone_id, expires_at}`: a
   one-use six-digit code for ten minutes, and the phone's id on the hub (`ph-<hex>`, one per invite: a phone paired
-  with two computers has two mailboxes). No live invite holds the same digits, a computer's or a phone's. The computer
+  with two computers has two mailboxes). No live invite holds the same digits, a computer's or a phone's. A computer holds
+  at most five unredeemed: a sixth replaces its oldest. The computer
   draws an eight-digit secret of its own and shows `hm-hub:1?c=<code>&s=<secret>&f=<its certificate fingerprint>&u=<hub
   url>`, and to type instead, the six digits then the eight; only the six go to the hub. `POST /v1/phones/join
   {code}` → `{phone_id, token, computer: {id, name}, expires_at}`. Join attempts, computers' and phones', are counted
@@ -293,7 +294,8 @@ before it is turned on by default is WP-M5b below.
   in the same transaction.
 - Pairing through the mailbox is the direct pairing's exchange: up 1 `{kind: "pair-start", id, msg, v: 2}` (SPAKE2, the
   computer's secret as password, the phone is A; a first message without `v: 2`, an app up to 1.31 using the hub's code
-  as password, fails the pairing with a message to type all fourteen digits or update the app), down 1 `{kind: "pair-start", msg}`, up 2 `{kind: "pair-finish", payload}` (the
+  as password, fails the pairing with a message to type all fourteen digits or update the app; the app sends
+  the six alone, to a computer up to 1.31, only from a scanned invite, whose fingerprint pins the computer), down 1 `{kind: "pair-start", msg}`, up 2 `{kind: "pair-finish", payload}` (the
   phone's payload sealed under the SPAKE2 key). The computer shows the phone's name and the three words. Down slots 1
   and 2 are the pairing's: down 2 `{kind: "pair-result", state: "approved" | "refused", payload?, sig?}` is written only
   once the owner decided, and nothing else goes down before it. An approval carries the desktop payload sealed under

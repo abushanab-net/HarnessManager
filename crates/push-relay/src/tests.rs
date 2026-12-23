@@ -14,6 +14,14 @@ impl Provider for FakeProvider {
             _ => Ok(Delivery::Sent),
         }
     }
+
+    async fn check(&self, _: Platform, token: &str) -> Result<Delivery> {
+        match token {
+            t if t.starts_with("made-up") => Ok(Delivery::InvalidToken),
+            "unchecked" => anyhow::bail!("unavailable"),
+            _ => Ok(Delivery::Sent),
+        }
+    }
 }
 
 struct Server {
@@ -202,7 +210,7 @@ async fn a_full_relay_gives_the_oldest_place_never_used_to_a_new_phone() {
                     "with recursive n(i) as (values(1) union all select i+1 from n where i<?1)
                     insert or replace into registrations select 'h'||i,'android','t'||i,?2,{woken} from n"
                 ),
-                params![MAX_REGISTRATIONS, now_ms() as i64],
+                params![MAX_REGISTRATIONS, now_ms() as i64 - 1000],
             )
             .unwrap();
     };
@@ -217,6 +225,10 @@ async fn a_full_relay_gives_the_oldest_place_never_used_to_a_new_phone() {
         db.query_row("select exists(select 1 from registrations where token=?)", [token], |r| r.get(0)).unwrap()
     };
     assert!(left("t1") && left("phone") && !left("t2") && left("t3"), "the oldest never used goes; a phone a push reached keeps its place");
+    // a phone registering again counts as new: the next to go is the oldest after it
+    assert!(new("t3").await.is_ok());
+    assert!(new("phone-2").await.is_ok());
+    assert!(left("t3") && !left("t4"), "the phone that registered again kept its place");
     fill("1");
     assert_eq!(new("other").await.err(), Some(StatusCode::TOO_MANY_REQUESTS), "every place is a phone in use");
 }
@@ -236,10 +248,18 @@ async fn registrations_are_limited_per_address_and_in_all() {
     }
     assert_eq!(from("203.0.113.7", "flood-x".into()).await.err(), Some(StatusCode::TOO_MANY_REQUESTS));
     assert!(from("198.51.100.1", "phone".into()).await.is_ok(), "another address has its own budget");
+    let spread = |n: u32| format!("203.0.{}.{}", 1 + n / 200, n % 200);
+    // tokens the provider does not know take no place and leave everyone's budget to real phones
     for n in 0..REGISTERS_PER_MINUTE_ALL {
-        let _ = from(&format!("203.0.113.{}", 100 + n), format!("spread-{n}")).await;
+        assert_eq!(from(&spread(n), format!("made-up-{n}")).await.err(), Some(StatusCode::BAD_REQUEST));
     }
-    assert_eq!(from("198.51.100.2", "late".into()).await.err(), Some(StatusCode::TOO_MANY_REQUESTS), "the minute's budget for all is spent");
+    assert!(from("198.51.100.2", "phone-2".into()).await.is_ok(), "made-up tokens spent nothing of the minute's budget for all");
+    assert!(from("198.51.100.3", "unchecked".into()).await.is_ok(), "a token that cannot be checked now is let in");
+    for n in 0..REGISTERS_PER_MINUTE_ALL {
+        let _ = from(&spread(n), format!("spread-{n}")).await;
+    }
+    assert_eq!(from("198.51.100.4", "late".into()).await.err(), Some(StatusCode::TOO_MANY_REQUESTS), "the minute's budget for all is spent");
+    assert_eq!(relay.db.lock().unwrap().query_row("select count(*) from registrations where token like 'made-up%'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
 
 #[tokio::test]

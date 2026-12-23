@@ -3,6 +3,9 @@
 //! and `-- price` on an empty sandbox.
 //! Never the real data: it stops unless HRM_HOME, HRM_PROFILES_HOME and HRM_CRED_PREFIX point at a sandbox.
 
+#[path = "common/sandbox.rs"]
+mod sandbox;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -490,9 +493,7 @@ fn run(ctx: &Ctx, only: Option<String>) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
-    for v in ["HRM_HOME", "HRM_PROFILES_HOME", "HRM_CRED_PREFIX"] {
-        if std::env::var_os(v).is_none() { anyhow::bail!("{v} is not set: this example writes a sandbox and never runs on the real data"); }
-    }
+    sandbox::only_a_sandbox()?;
     if std::env::var_os("HRM_AGY_CRED").is_none() { std::env::set_var("HRM_AGY_CRED", format!("{}-agylive", std::env::var("HRM_CRED_PREFIX")?)); }
     let mode = std::env::args().nth(1).unwrap_or_default();
     let data = PathBuf::from(std::env::var_os("HRM_HOME").unwrap());

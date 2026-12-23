@@ -4765,7 +4765,7 @@ description: Bulk skill ${i}
   await test('resume here: a remote session is read from the folder and resumed as a fork in the local clone', async () => {
     const { createHash } = await import('node:crypto');
     const sync = path.join(sb, 'sync-resume'), dev = 'e2e-laptop-7777', inc = 'inc-e2e-7', devDir = path.join(sync, 'devices', dev);
-    const key = 'github.com/example/platform-gitops', cwd = 'C:\laptop\Projects\platform-gitops', t0 = Date.now() - 7200000, iso = new Date(t0).toISOString();
+    const key = 'github.com/example/platform-gitops', cwd = 'C:\\laptop\\Projects\\platform-gitops', t0 = Date.now() - 7200000, iso = new Date(t0).toISOString();
     // the transcript as Claude Code wrote it on the laptop, compressed as the folder carries it
     const log = jl([
       { type: 'user', sessionId: 'laptop-s7', cwd, timestamp: iso, message: { role: 'user', content: 'Rotate the staging certificates on the laptop' } },
@@ -4774,7 +4774,7 @@ description: Bulk skill ${i}
     const packed = zlib.zstdCompressSync(Buffer.from(log));
     const file = 'transcripts/claude/claude-main/laptop-s7.jsonl.zst';
     write(path.join(devDir, file), packed);
-    const session = (id, title, pkey, pname) => ({ harness: 'claude', profile: 'claude-main', id, title, cwd, started_at: t0, last_active_at: t0 + 60000, prompts: 1, tool_calls: 0, failed: 0, messages: 2, model: 'claude-opus-5-5', tokens: 120, source_path: `C:\laptop\.claude\projects\C--laptop-Projects-platform-gitops\${id}.jsonl`, project_key: pkey, project_name: pname, open: false, tags: [] });
+    const session = (id, title, pkey, pname) => ({ harness: 'claude', profile: 'claude-main', id, title, cwd, started_at: t0, last_active_at: t0 + 60000, prompts: 1, tool_calls: 0, failed: 0, messages: 2, model: 'claude-opus-5-5', tokens: 120, source_path: `C:\\laptop\\.claude\\projects\\C--laptop-Projects-platform-gitops\\${id}.jsonl`, project_key: pkey, project_name: pname, open: false, tags: [] });
     const chunk = jl([
       { seq: 1, ts: t0, op: 'session', key: 'claude/claude-main/laptop-s7', data: session('laptop-s7', 'Rotate the staging certificates (laptop)', key, 'platform-gitops') },
       { seq: 2, ts: t0, op: 'session', key: 'claude/claude-main/laptop-s8', data: session('laptop-s8', 'A project only the laptop has', 'github.com/example/elsewhere', 'elsewhere') },

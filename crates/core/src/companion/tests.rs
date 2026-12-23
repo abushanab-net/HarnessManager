@@ -1592,6 +1592,20 @@ fn the_revoked_event_says_when_and_why() {
     assert_eq!((e.update().unwrap(), e.revoked_at()), (Update::Revoked, v["revoked_at"].as_i64()));
 }
 
+/// A read of the phones that fails says nothing about the phone: the events socket is not told it was removed, it
+/// looks again.
+#[test]
+fn a_failed_read_does_not_say_the_phone_was_removed() {
+    let t = tempfile::tempdir().unwrap();
+    let ctx = Ctx::open_at(&t.path().join("data"), &t.path().join("home")).unwrap();
+    let p = enrolled(&ctx, true);
+    assert!(super::events::look(&ctx, &p).unwrap().is_some());
+    ctx.db.with(|c| Ok(c.execute_batch("alter table phones rename to phones_away")?)).unwrap();
+    assert!(super::events::look(&ctx, &p).is_err(), "an error, not 'may no longer listen'");
+    ctx.db.with(|c| Ok(c.execute_batch("alter table phones_away rename to phones")?)).unwrap();
+    assert!(super::events::look(&ctx, &p).unwrap().is_some());
+}
+
 /// Gap 3 and 9: a request carries when it opened, its session (id, folder, title and Claude's last line from the
 /// transcript, the last line only with Transcripts) and a permission's own description, and still nothing else of
 /// the tool's input; a session with no transcript is still named; a question whose window ended stays listed, as

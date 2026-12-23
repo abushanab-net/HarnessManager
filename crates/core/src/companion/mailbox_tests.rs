@@ -135,7 +135,7 @@ fn a_phone_answers_a_request_through_the_hub_within_its_grants_and_is_cut_off_wh
     let me = PhoneIdentity::generate().unwrap();
     let (j, desk, m) = paired(&w, &me, Grants { summaries: true, transcripts: true, control: true });
     let row = &crate::phones::list(&w.ctx).unwrap()[0];
-    assert_eq!((row["phone_id"].as_str(), row["route"].as_str()), (Some(me.id.as_str()), Some("hub")));
+    assert_eq!((row["phone_id"].as_str(), row["route"].as_str(), row["last_seen"].as_i64()), (Some(me.id.as_str()), Some("hub"), None));
     let _desk = desk_loop(&w.ctx);
 
     // the snapshot shows what /c1 would: the request with the version an answer names
@@ -152,6 +152,7 @@ fn a_phone_answers_a_request_through_the_hub_within_its_grants_and_is_cut_off_wh
     let first = w.rt.block_on(m.act(&answer(&run, &ask, v, "h-1"))).unwrap();
     assert_eq!((first.status, first.detail.as_str()), (Status::Accepted, super::actions::ACCEPTED));
     assert_eq!(ask_state(&w.ctx, &ask), ("answered".into(), "allow".into()));
+    assert!(crate::phones::list(&w.ctx).unwrap()[0]["last_seen"].is_i64(), "the computer heard from the phone through the hub");
     w.ctx.db.with(|c| Ok(c.execute("update run_ask set answer = 'deny-marker' where id = ?", [&ask])?)).unwrap();
     assert_eq!(w.rt.block_on(m.act(&answer(&run, &ask, v, "h-1"))).unwrap(), first);
     assert_eq!(ask_state(&w.ctx, &ask).1, "deny-marker", "nothing done again");
@@ -329,6 +330,29 @@ fn an_approval_not_signed_by_the_computer_is_refused() {
     assert!(format!("{e:#}").contains("not signed by the computer"), "{e:#}");
 }
 
+/// The hub took this computer's answer to the phone but its reply was lost: the same answer goes again and the pairing
+/// goes on, rather than a new one the hub refuses for the rest of the invite.
+#[test]
+fn a_lost_reply_to_the_answer_does_not_end_the_pairing() {
+    let w = world();
+    let p = pair_start(w.ctx.clone(), Arc::new(|_: &str, _| {})).unwrap();
+    p.lose_answer();
+    let (me, qr) = (PhoneIdentity::generate().unwrap(), p.status()["qr"].as_str().unwrap().to_string());
+    let j = w.rt.block_on(mailbox::join_hub_qr(&qr, &me, "Pixel 9", "android")).unwrap();
+    eventually(&format!("the owner is shown the phone ({})", p.status()), || (p.status()["state"] == "confirm").then_some(()));
+    assert_eq!(p.status()["words"], json!(j.words()));
+}
+
+/// A warning each pass would repeat (a hub refusing for a day) is logged once until its text changes, and again once
+/// it was forgotten.
+#[test]
+fn a_repeated_mailbox_warning_is_logged_once() {
+    let w = |m: Option<&str>| super::mailbox::warn_changed("test ph-x", m.map(String::from));
+    assert!(w(Some("down")) && !w(Some("down")) && w(Some("refused")));
+    w(None);
+    assert!(w(Some("refused")));
+}
+
 /// The hub knows its own code: a phone pairing with that code as the password, which the hub could answer for or be
 /// itself, is refused before the owner is shown anything. The password is the secret the computer drew, beside it.
 #[test]
@@ -336,8 +360,13 @@ fn a_phone_that_pairs_with_the_hubs_own_code_is_refused() {
     let w = world();
     let p = pair_start(w.ctx.clone(), Arc::new(|_: &str, _| {})).unwrap();
     let code = p.status()["code"].as_str().unwrap()[..6].to_string();
-    let (url, hubs_own) = (w.url.clone(), PhoneIdentity::generate().unwrap());
-    let _joining = w.rt.spawn(async move { mailbox::join_hub(&url, &code, None, &hubs_own, "Pixel 9", "android").await });
+    let hubs_own = PhoneIdentity::generate().unwrap();
+    // what an app up to 1.31, or the hub itself, sends: the code redeemed and used as the password, no "v"
+    let r: Value = reqwest::blocking::Client::new().post(format!("{}/v1/phones/join", w.url)).json(&json!({"code": code})).send().unwrap().json().unwrap();
+    let (tok, mb) = (r["token"].as_str().unwrap(), r["phone_id"].as_str().unwrap());
+    let (_, msg) = companion_proto::pairing::Pairing::start(&code, &hubs_own.id, &w.ctx.settings.device_id).unwrap();
+    let up1 = json!({"kind": "pair-start", "id": hubs_own.id, "msg": msg}).to_string().into_bytes();
+    assert_eq!(raw(&w, tok, reqwest::Method::PUT, &format!("/v1/mail/{mb}/up/1"), Some(up1)), 204);
     let st = eventually("the computer answers the phone", || { let st = p.status(); (st["state"] != "waiting").then_some(st) });
     assert_eq!(st["state"], "failed", "{st}");
     assert!(st["error"].as_str().unwrap_or("").contains("six digits alone"), "{st}");
