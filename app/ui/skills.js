@@ -162,7 +162,7 @@ action('import-from', async () => {
   const hs = shownTools(S.state || await call('state')).filter((h) => h.caps.skills);
   const card = openDialog(`${dlgHead('Import skills')}<div class="b-dialog-content">
     <div class="form-field"><label for="im-h">From</label><select id="im-h">${hs.map((h) => `<option value="${h.id}">${esc(h.label)} (main profile)</option>`).join('')}</select></div>
-    <span class="muted">Its skill folders move to the shared store and are linked back.</span></div>${dlgFoot('Import', 'im-ok')}`, { label: 'Import skills', size: 'sm' });
+    <span class="muted">Its skill folders are copied to the shared store and links to it take their place. The originals are kept in <span class="mono">.hrm-backup</span> beside them.</span></div>${dlgFoot('Import', 'im-ok')}`, { label: 'Import skills', size: 'sm' });
   action('im-ok', async () => {
     let r;
     try { r = await call('skill_import', { harness: document.getElementById('im-h').value }); } catch (e) { return showErr(card, String(e).replace(/^Error: /, '')); }

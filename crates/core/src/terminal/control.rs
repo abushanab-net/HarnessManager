@@ -111,7 +111,8 @@ impl Control {
                 })?);
             }
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            // nobody there, or somebody who left before being let in
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted) => {}
             Err(e) => return Err(e),
         }
         Ok(())

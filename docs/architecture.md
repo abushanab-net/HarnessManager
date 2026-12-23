@@ -193,7 +193,11 @@ values), `HarnessManager:agy:<account>` (saved Antigravity logins, `harness/agy.
 every ticked tool in its format (Claude JSON, Codex TOML, OpenCode JSON, Antigravity's `mcp_config.json`).
 Skills live once in `~/.agents/skills` and each tool's skills folder links to the store's copy. Prompts are
 written into each account's prompt file. The ledger in `hm.db` records every entry Harness Manager wrote, and
-sync removes only those; a hand-made entry with the same name is reported as a conflict and left alone.
+sync removes only those; a hand-made entry with the same name is reported as a conflict and left alone. An import
+or an adopted skill enters the ledger with the sync that follows the saved list, never before the save, and
+`enable_prompt` saves the list with the texts it replaces before it writes a file. A skill folder that is replaced
+(an import, Replace with links, an install over a different skill of that name) moves to `.hrm-backup` beside it.
+Codex and Antigravity take no SSE server: it is skipped there and the sync says so.
 
 ## Session states
 
@@ -240,7 +244,8 @@ or file, or the whole input of a tool that has neither, and its description, App
 brings the console window `hrm run` recorded to the front; in Windows Terminal that is the window, not the tab.
 
 Under the conversation of such a session is a reply box: Enter sends one line with `terminal::reply`, and Stop is
-`terminal::stop` (Ctrl+C). `Run::terminal` says whether the run owns its terminal (`own_terminal` when it started);
+`terminal::stop` (Ctrl+C). `hrm reply` and `hrm stop` typed inside a session reach that session alone, and `hrm tell`
+speaks for it: which session that is comes from the process tree (`links::run_above`), then from `HRM_RUN`. `Run::terminal` says whether the run owns its terminal (`own_terminal` when it started);
 without it the box is off and says so. A line sent shows as pending until the transcript has it as a prompt.
 
 A Claude subscription account can also start with Claude Code's own `--remote-control` (`Profile::remote_control`), and with `--chrome` for Claude in Chrome (`Profile::chrome`), which a start that names `--chrome` or `--no-chrome` itself overrides.
@@ -439,7 +444,7 @@ back.
 
 `crates/core/src/sweep.rs`. Harness Manager names its own temporary files (`write_atomic`'s
 `.hrm-tmp-<pid>-<n>`, a backup's `.zip.part`, a skill's `.<name>.new` and `.<name>.old`, the skill download
-staging folder, the macOS `.command` files). The sweep removes only those names, only once they are an hour
+folders, the macOS `.command` files). The sweep removes only those names, only once they are an hour
 old, only in folders Harness Manager writes to, and never through a link; a skill replacement that stopped
 halfway is put right. The app runs it from its background loop at the first round and then at most once an
 hour (`sweep::hourly`); `hrm cleanup [--dry-run]` runs it by hand.

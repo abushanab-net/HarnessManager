@@ -26,6 +26,16 @@ fn zip_of(links: &[(&str, &str)]) -> Vec<u8> {
     buf.into_inner()
 }
 
+/// A repository that is one skill, at its top; `extra` empty files beside it.
+fn zip_at_top(extra: usize) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    z.start_file("repo-main/SKILL.md", o).unwrap();
+    z.write_all(b"---\nname: x\n---").unwrap();
+    for i in 0..extra { z.start_file(format!("repo-main/f/{i}"), o.compression_method(zip::CompressionMethod::Stored)).unwrap(); }
+    z.finish().unwrap().into_inner()
+}
+
 fn server() -> &'static Server {
     static S: OnceLock<Server> = OnceLock::new();
     S.get_or_init(|| {
@@ -48,7 +58,7 @@ fn server() -> &'static Server {
                 }
                 let slow = asked.starts_with("GET /o/slow/");
                 if slow { asked_tx.send(()).unwrap(); let _ = go_rx.lock().unwrap().recv(); }
-                let body = zip_of(if slow { &[] } else { &[("repo-main/CLAUDE.md", "AGENTS.md"), ("repo-main/notes.md", "../../notes.md")] });
+                let body = if asked.starts_with("GET /o/pdf-skill/") { zip_at_top(0) } else if asked.starts_with("GET /o/many/") { zip_at_top(100_000) } else { zip_of(if slow { &[] } else { &[("repo-main/CLAUDE.md", "AGENTS.md"), ("repo-main/notes.md", "../../notes.md")] }) };
                 let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/zip\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
                 let _ = s.write_all(&body);
             });
@@ -110,4 +120,38 @@ fn a_repositorys_branch_is_the_longest_start_of_its_link_that_is_one() {
     }
     let r = hrm_core::registry::SkillRepo { owner: "o".into(), name: "branches".into(), branch: "gone".into() };
     assert!(hrm_core::items::repo_skills(&mut repos, &r).is_err());
+}
+
+#[test]
+fn a_skill_at_the_top_of_a_repository_has_the_repositorys_name() {
+    server();
+    let (_d, ctx) = ctx();
+    let s = service::skill_install(&ctx, "https://github.com/o/pdf-skill", None, &[]).unwrap().0;
+    assert_eq!(s.name, "pdf-skill");
+    let r = hrm_core::registry::SkillRepo { owner: "o".into(), name: "pdf-skill".into(), branch: "HEAD".into() };
+    let mut repos = hrm_core::items::Repos::new(ctx.data.join("discover"));
+    assert_eq!(hrm_core::items::repo_skills(&mut repos, &r).unwrap()[0]["folder"], "pdf-skill", "Discover offers it by that name too");
+}
+
+#[test]
+fn two_downloads_at_once_leave_each_other_alone() {
+    server();
+    let (_d, ctx) = ctx();
+    let new = || hrm_core::items::Repos::new(ctx.data.join("skill-check"));
+    let mut a = new();
+    let top = a.top("o", "pdf-skill", "HEAD").unwrap();
+    let mut b = new();
+    b.top("o", "pdf-skill", "HEAD").unwrap();
+    drop(b);
+    assert!(top.join("SKILL.md").exists());
+    drop(a);
+    assert!(!ctx.data.join("skill-check").exists(), "nothing is left");
+}
+
+#[test]
+fn a_repository_that_unpacks_to_too_much_is_refused() {
+    server();
+    let (_d, ctx) = ctx();
+    let e = service::skill_install(&ctx, "https://github.com/o/many", None, &[]).err().unwrap();
+    assert!(format!("{e:#}").contains("too large"), "{e:#}");
 }

@@ -130,8 +130,9 @@ fn sweep_older(ctx: &Ctx, older_ms: i64, dry: bool) -> Swept {
     dirs.dedup();
     for (d, depth, parts) in dirs { files(&d, depth, parts, older_ms, dry, &mut s); }
     skills(&crate::items::skill_store(ctx), older_ms, dry, &mut s);
-    let staging = ctx.data.join("skill-staging");
-    if staging.is_dir() && !crate::shared::is_link(&staging) && age_ms(&staging) >= older_ms { remove_dir(&staging, dry, &mut s); }
+    for staging in ["skill-staging", "skill-check", "discover"].map(|d| ctx.data.join(d)) {
+        if staging.is_dir() && !crate::shared::is_link(&staging) && age_ms(&staging) >= older_ms { remove_dir(&staging, dry, &mut s); }
+    }
     // macOS: the `.command` file each terminal window was opened with (`hrm-<pid>-<n>.command`)
     if let Ok(rd) = std::fs::read_dir(std::env::temp_dir()) {
         for e in rd.flatten() {
@@ -226,9 +227,10 @@ mod tests {
     #[test]
     fn the_staging_folder_of_a_skill_download_goes_when_it_is_old() {
         let (_t, ctx) = ctx();
-        put(&ctx.data.join("skill-staging").join("repo").join("SKILL.md"));
+        let all = ["skill-staging", "skill-check", "discover"].map(|d| ctx.data.join(d));
+        for d in &all { put(&d.join("1-0").join("SKILL.md")); }
         assert_eq!(sweep_older(&ctx, OLD_MS, false).files, 0);
-        assert_eq!(sweep_older(&ctx, 0, false).files, 1);
-        assert!(!ctx.data.join("skill-staging").exists());
+        assert_eq!(sweep_older(&ctx, 0, false).files, 3);
+        assert!(all.iter().all(|d| !d.exists()));
     }
 }

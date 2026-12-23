@@ -781,3 +781,146 @@ fn a_prompt_enabled_with_the_hrm_block_on_is_written_with_it_and_never_saved_wit
     hrm_core::service::settings_set(&off, "agent_hint", serde_json::json!(true)).unwrap();
     assert_eq!(items::strip_hint(&std::fs::read_to_string(&f).unwrap()), "other rules");
 }
+
+/// A skill of the store, with its text.
+fn store_skill(ctx: &Ctx, name: &str, text: &str) -> std::path::PathBuf {
+    let d = items::skill_store(ctx).join(name);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("SKILL.md"), text).unwrap();
+    d
+}
+
+#[test]
+fn importing_from_a_tool_whose_skills_folder_is_the_store_keeps_every_skill() {
+    let (_d, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("claude-main", "claude", true)).unwrap();
+    ctx.save_registry(&reg).unwrap();
+    let pdf = store_skill(&ctx, "pdf", "read PDFs");
+    let own = ctx.home.join(".claude").join("skills");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    hrm_core::shared::link_dir(&items::skill_store(&ctx), &own).unwrap();
+    let kept = || assert_eq!(std::fs::read_to_string(pdf.join("SKILL.md")).ok().as_deref(), Some("read PDFs"), "the store's only copy stays");
+
+    let (added, _, _) = hrm_core::service::skill_import(&ctx, "claude").unwrap();
+    kept();
+    assert!(added.is_empty(), "nothing in it is the tool's own: {added:?}");
+    // listed and ticked, it is in the tool already: no conflict, nothing to replace, and unticked it stays in the store
+    let mut reg = ctx.registry().unwrap();
+    items::adopt_skills(&ctx, &mut reg, &[]).unwrap();
+    items::set_target(&mut reg, "skill", "pdf", "claude", None, true).unwrap();
+    assert!(items::sync(&ctx, &reg).unwrap().conflicts.is_empty());
+    assert!(items::takeover_skills(&ctx, &reg, &[]).unwrap().is_empty());
+    kept();
+    items::set_target(&mut reg, "skill", "pdf", "claude", None, false).unwrap();
+    items::sync(&ctx, &reg).unwrap();
+    kept();
+}
+
+#[test]
+fn turning_on_another_prompt_never_puts_an_accounts_own_file_in_the_place_of_the_one_that_was_on() {
+    let (_dir, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("codex", "codex", true)).unwrap();
+    let file = |reg: &Registry, n: &str| { let p = reg.get(n).unwrap(); let f = harness::of(p).item_paths(&ctx, p).prompt.unwrap(); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); f };
+    file(&reg, "codex");
+    let a = items::add_prompt(&mut reg, "codex", "A", "rules A").unwrap();
+    items::enable_prompt(&ctx, &mut reg, &a).unwrap();
+    // a second account comes with a file of its own
+    reg.add_profile(profile("work", "codex", false)).unwrap();
+    let work = file(&reg, "work");
+    std::fs::write(&work, "work's own rules").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5)); // ids are made from the time
+    let b = items::add_prompt(&mut reg, "codex", "B", "rules B").unwrap();
+    items::enable_prompt(&ctx, &mut reg, &b).unwrap();
+    let body = |reg: &Registry, id: &str| reg.prompts.iter().find(|p| p.id == id).unwrap().body.clone();
+    assert_eq!(body(&reg, &a), "rules A");
+    assert!(reg.prompts.iter().any(|p| p.body == "work's own rules" && p.title.starts_with("Saved ")), "the account's own text is kept beside it");
+    // an edit of the file Harness Manager wrote still updates the prompt it holds
+    std::fs::write(&work, "rules B, edited").unwrap();
+    items::enable_prompt(&ctx, &mut reg, &a).unwrap();
+    assert_eq!((body(&reg, &a), body(&reg, &b)), ("rules A".into(), "rules B, edited".into()));
+}
+
+#[test]
+fn an_import_whose_list_was_not_saved_leaves_the_tools_servers_and_skills_theirs() {
+    let (_d, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("claude-main", "claude", true)).unwrap();
+    ctx.save_registry(&reg).unwrap();
+    let conf = ctx.home.join(".claude.json");
+    std::fs::create_dir_all(&ctx.home).unwrap();
+    std::fs::write(&conf, r#"{"mcpServers":{"mine":{"type":"stdio","command":"x","args":["TOKEN"]}}}"#).unwrap();
+    let store = store_skill(&ctx, "linked", "text");
+    let link = ctx.home.join(".claude").join("skills").join("linked");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    hrm_core::shared::link_dir(&store, &link).unwrap();
+    assert_eq!(items::import_mcp(&ctx, &mut reg, "claude").unwrap().0, ["mine"]);
+    assert_eq!(items::adopt_skills(&ctx, &mut reg, &[]).unwrap(), ["linked"]);
+    // the save failed: the next sync works from the list as it was
+    items::sync(&ctx, &ctx.registry().unwrap()).unwrap();
+    assert!(std::fs::read_to_string(&conf).unwrap().contains("TOKEN"));
+    assert!(link.join("SKILL.md").exists());
+    // saved, they are Harness Manager's: unticked, they leave the tool
+    ctx.save_registry(&reg).unwrap();
+    items::sync(&ctx, &reg).unwrap();
+    reg.targets.clear();
+    items::sync(&ctx, &reg).unwrap();
+    assert!(!std::fs::read_to_string(&conf).unwrap().contains("TOKEN") && !link.exists());
+}
+
+#[test]
+fn a_prompt_replaces_no_file_when_the_list_cannot_keep_its_text() {
+    let (_d, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("codex", "codex", true)).unwrap();
+    let f = harness::of(&reg.profiles[0]).item_paths(&ctx, &reg.profiles[0]).prompt.unwrap();
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, "my own rules").unwrap();
+    let id = items::add_prompt(&mut reg, "codex", "Shared", "shared rules").unwrap();
+    // a folder where the list should be: the save fails
+    std::fs::create_dir_all(ctx.registry_path()).unwrap();
+    assert!(items::enable_prompt(&ctx, &mut reg, &id).is_err());
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "my own rules");
+}
+
+#[test]
+fn an_imported_skill_keeps_its_original_and_one_that_cannot_be_copied_whole_stays_as_it_is() {
+    let (_d, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    reg.add_profile(profile("claude-main", "claude", true)).unwrap();
+    ctx.save_registry(&reg).unwrap();
+    let own = ctx.home.join(".claude").join("skills");
+    std::fs::create_dir_all(own.join("pdf")).unwrap();
+    std::fs::write(own.join("pdf").join("SKILL.md"), "read PDFs").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("nowhere", own.join("pdf").join("gone.txt")).unwrap();
+    #[cfg(unix)]
+    {
+        assert!(items::import_skills(&ctx, &mut reg, "claude").is_err());
+        assert!(!hrm_core::shared::is_link(&own.join("pdf")) && own.join("pdf").join("SKILL.md").exists());
+        assert!(!items::skill_store(&ctx).join("pdf").exists(), "no half copy in the store");
+        std::fs::remove_file(own.join("pdf").join("gone.txt")).unwrap();
+    }
+    assert_eq!(items::import_skills(&ctx, &mut reg, "claude").unwrap().0, ["pdf"]);
+    assert!(hrm_core::shared::is_link(&own.join("pdf")));
+    for d in [own.join("pdf"), own.join(".hrm-backup").join("pdf"), items::skill_store(&ctx).join("pdf")] { assert_eq!(std::fs::read_to_string(d.join("SKILL.md")).unwrap(), "read PDFs"); }
+}
+
+#[test]
+fn installing_a_skill_over_a_different_one_keeps_that_one_aside() {
+    let (dir, ctx) = ctx();
+    let mut reg = ctx.registry().unwrap();
+    store_skill(&ctx, "pdf", "written by hand");
+    let src = dir.path().join("from").join("pdf");
+    std::fs::create_dir_all(&src).unwrap();
+    let backup = items::skill_store(&ctx).join(".hrm-backup");
+    for text in ["first", "second"] {
+        std::fs::write(src.join("SKILL.md"), text).unwrap();
+        items::install_skill(&ctx, &mut reg, &src.display().to_string(), None).unwrap();
+        assert_eq!(std::fs::read_to_string(items::skill_store(&ctx).join("pdf").join("SKILL.md")).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(backup.join("pdf").join("SKILL.md")).unwrap(), "written by hand");
+        assert_eq!(std::fs::read_dir(&backup).unwrap().count(), 1, "an update from the same source keeps no copy");
+    }
+    assert!(ctx.db.events(5).unwrap().iter().any(|e| e["text"].as_str().unwrap().contains(".hrm-backup")), "it is told");
+}

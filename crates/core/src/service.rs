@@ -1499,7 +1499,7 @@ pub fn mcp_save(ctx: &Ctx, mut server: McpServer, replace: bool, tools: Option<&
 /// in step, so the tool's other accounts have them at once: the names imported, the names left alone because the
 /// store has a different skill by that name, and what the sync did.
 pub fn skill_import(ctx: &Ctx, harness_id: &str) -> Result<(Vec<String>, Vec<String>, crate::items::SyncReport)> {
-    let _lock = ctx.lock_registry();
+    let _lock = ctx.lock_registry_to_change()?;
     let mut reg = ctx.registry()?;
     let (added, kept) = crate::items::import_skills(ctx, &mut reg, harness_id)?;
     ctx.save_registry(&reg)?;
@@ -1819,8 +1819,10 @@ pub fn ensure_router(ctx: &Ctx) -> Result<()> {
     let mut c = std::process::Command::new(crate::launch::hrm_exe());
     c.args(["router", "serve"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
-    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000 | 0x0000_0008); } // no window, detached
-    without_inherited_std(|| c.spawn()).context("start the router")?;
+    let started = without_inherited_std(|| crate::launch::spawn_apart(&mut c, 0x0800_0000 | 0x0000_0008)); // no window, detached
+    #[cfg(not(windows))]
+    let started = without_inherited_std(|| c.spawn());
+    started.context("start the router")?;
     for _ in 0..150 { // fifteen seconds: a loaded computer (the CI runner tests two suites at once) starts a process slowly
         if ours(ctx) { return Ok(()); }
         std::thread::sleep(std::time::Duration::from_millis(100));
