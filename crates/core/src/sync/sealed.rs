@@ -233,7 +233,7 @@ pub fn turn_on(ctx: &Ctx) -> Result<Option<String>> {
     if key(ctx, &root)?.is_some() { return Ok(None); }
     let old = waiting_for(ctx, &root);
     if !old.is_empty() { bail!("update Harness Manager on {} first, then let it sync once; forget a computer you no longer use", old.join(", ")); }
-    let made = if hub::has_ring(ctx) { None } else { Some(hub::ring_make(ctx)?) };
+    let made = hub::ring_first(ctx)?;
     let kid = kid(&hub::ring_key(ctx)?);
     write_marker(&root, &kid, &ctx.settings.device_id)?;
     keep(ctx, &root, &kid)?;
@@ -423,6 +423,22 @@ mod tests {
             assert!(p["unreadable"].as_array().is_none_or(|u| u.is_empty()), "{p}");
         }
         assert_eq!(files(&b.data.join("restore-open")).len(), 0, "the opened copy goes with the read");
+    }
+
+    #[test]
+    fn a_recovery_key_that_does_not_read_just_now_is_not_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let (shared, a, _b, _k) = two(t.path());
+        round(&a).unwrap();
+        hub::ring_make(&a).unwrap();
+        let (target, was) = (hub::ring_target(&a.settings.device_id), hub::ring_key(&a).unwrap());
+        let (user, kept) = crate::secrets::read(&target).unwrap();
+        crate::secrets::delete(&target).unwrap(); // a locked keychain reads the same
+        assert!(turn_on(&a).unwrap_err().to_string().contains("cannot be read just now"));
+        assert!(!hub::has_ring(&a) && !shared.join(MARKER).exists(), "no new key, and the folder stays as it was");
+        crate::secrets::write(&target, &user, &kept).unwrap();
+        assert!(turn_on(&a).unwrap().is_none(), "with the key back, it is the one used");
+        assert_eq!(hub::ring_key(&a).unwrap(), was);
     }
 
     #[test]

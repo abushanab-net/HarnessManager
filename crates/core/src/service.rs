@@ -2012,7 +2012,7 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
             if to.exists() { Registry::load(&to)?; } else { Registry::load(&from)?.save(&to).with_context(|| format!("could not put the account list at {}; it stays where it was", to.display()))?; }
         }
         // sealing needs the ring key: the first computer to turn it on makes one (the window then shows its recovery key)
-        if key == "archive_seal" && s.archive_seal && !crate::sync::hub::has_ring(ctx) { crate::sync::hub::ring_make(ctx)?; }
+        if key == "archive_seal" && s.archive_seal { crate::sync::hub::ring_first(ctx)?; }
         Ok(())
     })?;
     let fresh = Ctx::open_at(&ctx.data, &ctx.home)?;
