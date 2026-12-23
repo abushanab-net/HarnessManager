@@ -4,6 +4,9 @@
 //! live session would take. With no key it picks a
 //! Claude Code family of three and the largest one.
 
+#[path = "common/sandbox.rs"]
+mod sandbox;
+
 use std::time::Instant;
 
 use serde_json::{json, Value};
@@ -18,10 +21,7 @@ fn time<T>(mut f: impl FnMut() -> T) -> (f64, f64, T) {
 }
 
 fn main() -> anyhow::Result<()> {
-    for v in ["HRM_HOME", "HRM_PROFILES_HOME", "HRM_CRED_PREFIX"] {
-        if std::env::var_os(v).is_none() { anyhow::bail!("{v} is not set: this example sends messages and runs only on a copy of the data"); }
-    }
-    if dirs::data_dir().map(|d| d.join("HarnessManager")) == std::env::var_os("HRM_HOME").map(std::path::PathBuf::from) { anyhow::bail!("HRM_HOME is the real data folder: point it at a copy"); }
+    sandbox::only_a_sandbox()?;
     let ctx = hrm_core::Ctx::open()?;
     let (min, mid, g) = time(|| hrm_core::service::family_graph(&ctx));
     let g = g?;

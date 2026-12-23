@@ -539,7 +539,7 @@ one running (`selfupdate::since`), and the window shows them once.
 - **Test switches** (`crates/core/src/testenv.rs`): environment variables that point Harness Manager at a mock
   server, a fake tool, a recorded terminal or a test credential prefix (`HRM_CRED_PREFIX`, `HRM_UPDATE_URL`,
   `HRM_DEVTOOLS_PORT`, `HRM_TERMINAL_LOG`, `HRM_AUTOSTART_KEY`, `HRM_GITHUB_CODELOAD`, `HRM_ANTHROPIC_USAGE_URL`,
-  `HRM_AGY_CRED`, `HRM_EXE`). They are read only through `testenv::var`, which honours them in a debug build, in
+  `HRM_AGY_CRED`, `HRM_EXE`, `HRM_PRICING_FILE`). They are read only through `testenv::var`, which honours them in a debug build, in
   the crate's own tests, or when `HRM_HOME` is set.
 - **UI:** `e2e/app.e2e.mjs` starts the real app in a sandbox (its own data and home folders, fake tools, a
   private credential prefix) and drives it with `playwright-core` over the WebView2 DevTools protocol; it
