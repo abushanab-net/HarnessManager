@@ -1936,22 +1936,31 @@ pub fn provider_add(ctx: &Ctx, mut p: Provider, key: Option<&str>) -> Result<()>
     let _lock = ctx.lock_registry();
     let mut reg = ctx.registry()?;
     p.models = models_of(&p.models);
+    let (id, target) = (p.id.clone(), crate::secrets::provider_target(&p.id));
+    let before = crate::secrets::get_key(&target);
+    let mut changed = None;
     if let Some(k) = key.map(str::trim).filter(|k| !k.is_empty()) {
         p.no_key = false;
-        crate::secrets::set_key(&crate::secrets::provider_target(&p.id), k)?;
-        crate::sync::vault::note_provider(ctx, &p.id, Some(k));
+        crate::secrets::set_key(&target, k)?;
+        changed = Some(Some(k));
     }
     // a key saved before is not sent to a server that takes none
     else if p.no_key {
-        if crate::secrets::get_key(&crate::secrets::provider_target(&p.id)).is_some() {
-            crate::secrets::delete(&crate::secrets::provider_target(&p.id))?;
-            crate::sync::vault::note_provider(ctx, &p.id, None);
+        if before.is_some() {
+            crate::secrets::delete(&target)?;
+            changed = Some(None);
         }
     }
-    else if crate::secrets::get_key(&crate::secrets::provider_target(&p.id)).is_none() { bail!("enter the provider's key"); }
+    else if before.is_none() { bail!("enter the provider's key"); }
     reg.providers.retain(|x| x.id != p.id);
     reg.providers.push(p);
-    ctx.save_registry(&reg)
+    if let Err(e) = ctx.save_registry(&reg) {
+        // the list stays as it was, and so does the key it goes with
+        if changed.is_some() { let _ = match &before { Some(k) => crate::secrets::set_key(&target, k), None => crate::secrets::delete(&target) }; }
+        return Err(e);
+    }
+    if let Some(k) = changed { crate::sync::vault::note_provider(ctx, &id, k); }
+    Ok(())
 }
 
 /// Remove a provider and its saved key; refused while a route uses it.
@@ -1959,9 +1968,11 @@ pub fn provider_remove(ctx: &Ctx, id: &str) -> Result<()> {
     let _lock = ctx.lock_registry();
     let mut reg = ctx.registry()?;
     reg.remove_provider(id)?;
+    // the list first: one that cannot be saved keeps the provider, and so its key, here and on the other computers
+    ctx.save_registry(&reg)?;
     crate::secrets::delete(&crate::secrets::provider_target(id))?;
     crate::sync::vault::note_provider(ctx, id, None);
-    ctx.save_registry(&reg)
+    Ok(())
 }
 
 /// Add a route, or replace the one with its id: "failover" tries its providers in order, "aggregate" offers one
@@ -1995,6 +2006,8 @@ pub fn settings_set(ctx: &Ctx, key: &str, value: serde_json::Value) -> Result<Ct
         bail!("{key} is not changed here: the mode, the folder and the direct connection go through `hrm computers set`, a hub through `hrm hub join`, key sync through `hrm computers keys`, and this computer's ids are made once");
     }
     if key == "text_size" && !matches!(value.as_str(), Some("compact" | "comfortable" | "large")) { bail!("text_size is compact, comfortable or large"); }
+    // a list saved at the old place while it is copied to the new one would be left behind
+    let _list = if key == "registry_path" { Some(ctx.lock_registry_to_change()?) } else { None };
     crate::ctx::change_settings(&ctx.data, |s| {
         let mut v = serde_json::to_value(&*s)?;
         if v.get(key).is_none() { bail!("no setting named {key}"); }
@@ -2336,6 +2349,25 @@ mod tests {
     fn the_tool_list_names_every_tool_and_whether_its_program_is_found_the_same_at_every_ask() {
         let found: Vec<(String, bool)> = harness::all().iter().map(|h| (h.id().to_string(), crate::launch::resolve_program(h.id(), h.binary()).is_ok())).collect();
         for _ in 0..2 { assert_eq!(harnesses().into_iter().map(|h| (h.id, h.installed)).collect::<Vec<_>>(), found); }
+    }
+
+    #[test]
+    fn a_provider_whose_list_cannot_be_saved_keeps_its_key() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = ctx(&t);
+        let id = format!("keep{}", std::process::id());
+        let p = Provider { id: id.clone(), name: "Keep".into(), base_url: "https://keep.example".into(), format: "openai".into(), models: vec![], no_key: false };
+        let key = || crate::secrets::get_key(&crate::secrets::provider_target(&id));
+        provider_add(&ctx, p.clone(), Some("k1")).unwrap();
+        // a list a newer version wrote is not saved from here: the key stays as it was
+        let (path, text) = (ctx.registry_path(), std::fs::read_to_string(ctx.registry_path()).unwrap());
+        std::fs::write(&path, text.replacen("\"version\": 2", "\"version\": 99", 1)).unwrap();
+        assert!(refused(provider_remove(&ctx, &id)).contains("newer"));
+        assert!(refused(provider_add(&ctx, p, Some("k2"))).contains("newer"));
+        assert_eq!(key().as_deref(), Some("k1"));
+        std::fs::write(&path, text).unwrap();
+        provider_remove(&ctx, &id).unwrap();
+        assert_eq!(key(), None);
     }
 
     #[test]

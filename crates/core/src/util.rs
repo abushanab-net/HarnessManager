@@ -141,12 +141,13 @@ impl NamedLock {
             let got = if h.is_null() { u32::MAX } else { unsafe { WaitForSingleObject(h, 10_000) } };
             NamedLock(h, matches!(got, 0 | 0x80), (got == 0x102).then(|| Missed::mark(name)))
         }
-        // an advisory lock on a file in the temp folder, which every process of this user shares; closing the file
-        // (the drop) releases it, and so does the end of a process that held it
+        // an advisory lock on a file in /tmp, never the temp folder TMPDIR names: that differs between processes of one
+        // user (a nix-shell, a sandbox, the macOS app), and two files would be no lock. Closing the file (the drop)
+        // releases it, and so does the end of a process that held it
         #[cfg(not(windows))]
         {
             if !HELD.with(|h| h.borrow_mut().insert(name.to_string())) { return NamedLock(None, true, None); }
-            let path = std::env::temp_dir().join(format!("HarnessManager-{name}.lock"));
+            let path = Path::new("/tmp").join(format!("HarnessManager-{name}.lock"));
             // shortcut: on a shared /tmp every user locks the same file (another user's opens for reading, which is
             // enough), so two users wait for each other, 10 s at most; a folder per user if that ever shows
             let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).or_else(|_| std::fs::File::open(&path)).ok();
@@ -396,6 +397,9 @@ mod tests {
     fn unix_a_named_lock_lets_one_thread_in_at_a_time_and_the_same_one_again() {
         let name = format!("test-{}", std::process::id());
         let (held, again) = (NamedLock::take(&name), NamedLock::take(&name));
+        // the one file every process of this user finds, whatever its TMPDIR
+        #[cfg(not(windows))]
+        assert!(Path::new(&format!("/tmp/HarnessManager-{name}.lock")).exists());
         let (tx, rx) = std::sync::mpsc::channel();
         let other = { let name = name.clone(); std::thread::spawn(move || { let _l = NamedLock::take(&name); tx.send(()).unwrap(); }) };
         assert!(rx.recv_timeout(std::time::Duration::from_millis(400)).is_err(), "another thread waits while it is held");
@@ -404,7 +408,7 @@ mod tests {
         assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "and gets it once it is released");
         other.join().unwrap();
         #[cfg(not(windows))]
-        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("HarnessManager-{name}.lock")));
+        let _ = std::fs::remove_file(format!("/tmp/HarnessManager-{name}.lock"));
     }
 
     #[test]
@@ -422,7 +426,7 @@ mod tests {
         assert!(!NamedLock::missed(&name), "the holder is not the one that missed it");
         drop(held);
         #[cfg(not(windows))]
-        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("HarnessManager-{name}.lock")));
+        let _ = std::fs::remove_file(format!("/tmp/HarnessManager-{name}.lock"));
     }
 
     #[test]
