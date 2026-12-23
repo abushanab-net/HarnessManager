@@ -24,7 +24,7 @@ pub(super) async fn events(ws: WebSocketUpgrade, State(ctx): State<Arc<Ctx>>, Ex
 }
 
 /// What the phone is told about: the open requests, each run's state, a stamp of usage and limits; None once the
-/// phone may no longer listen.
+/// phone may no longer listen, an error when that could not be read.
 #[derive(Debug)]
 pub(super) struct Look {
     pub(super) needs: Value,
@@ -32,8 +32,8 @@ pub(super) struct Look {
     pub(super) changed: (i64, i64, i64),
 }
 
-pub(super) fn look(ctx: &Ctx, phone: &Phone) -> Option<Look> {
-    phones::get(ctx, &phone.id).ok().flatten().filter(|p| p.revoked_at.is_none() && p.generation == phone.generation && p.grants.summaries)?;
+pub(super) fn look(ctx: &Ctx, phone: &Phone) -> anyhow::Result<Option<Look>> {
+    if !phones::get(ctx, &phone.id)?.is_some_and(|p| p.revoked_at.is_none() && p.generation == phone.generation && p.grants.summaries) { return Ok(None); }
     let runs = hooks::runs(ctx).unwrap_or_default();
     let now = now_ms();
     let needs: Vec<Value> = runs.iter().filter_map(|r| r.ask.as_ref().map(|a| {
@@ -43,7 +43,7 @@ pub(super) fn look(ctx: &Ctx, phone: &Phone) -> Option<Look> {
     // the newest switch among the last day's events: the overview lists those
     let changed = ctx.db.read(|c| Ok(c.query_row("select (select coalesce(max(rowid), 0) from usage), (select coalesce(max(updated_at), 0) from quota),
         (select coalesce(max(ts), 0) from events where ts > ?1 and kind = 'switch')", [now - 24 * 3_600_000], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)).unwrap_or((0, 0, 0));
-    Some(Look { needs: json!(needs), runs: runs.iter().map(|r| (r.run.clone(), r.state.clone(), r.version)).collect(), changed })
+    Ok(Some(Look { needs: json!(needs), runs: runs.iter().map(|r| (r.run.clone(), r.state.clone(), r.version)).collect(), changed }))
 }
 
 /// What the `revoked` event says: when the computer removed the phone, why (removed, paired again, Summaries
@@ -65,12 +65,17 @@ async fn run(mut socket: WebSocket, ctx: Arc<Ctx>, phone: Phone) {
     let mut last: Option<Look> = None;
     loop {
         let (c, id) = (ctx.clone(), phone.clone());
-        let Some(now) = super::blocking(move || look(&c, &id)).await else {
-            let (c, id) = (ctx.clone(), phone.clone());
-            let data = super::blocking(move || revoked_data(&c, &id)).await;
-            let _ = socket.send(event("revoked", data)).await;
-            let _ = socket.send(Message::Close(None)).await;
-            return;
+        let now = match super::blocking(move || look(&c, &id)).await {
+            Ok(Some(now)) => now,
+            Ok(None) => {
+                let (c, id) = (ctx.clone(), phone.clone());
+                let data = super::blocking(move || revoked_data(&c, &id)).await;
+                let _ = socket.send(event("revoked", data)).await;
+                let _ = socket.send(Message::Close(None)).await;
+                return;
+            }
+            // a read that failed says nothing about the phone: it is looked at again in a second
+            Err(_) => { tokio::time::sleep(Duration::from_secs(1)).await; continue; }
         };
         let mut out = vec![];
         // the count is what a phone may answer; a request past its window is listed, marked for the computer

@@ -63,11 +63,13 @@ fn forbidden(why: &str) -> Response { (StatusCode::FORBIDDEN, Json(json!({"error
 /// Phones only, and only one that is not revoked: its row goes beside the request.
 async fn phone_only(State(ctx): State<Arc<Ctx>>, caller: Option<Extension<Caller>>, mut req: Request, next: Next) -> Response {
     let Some(Extension(Caller::Phone { id, generation })) = caller else { return forbidden("the companion API is for paired phones") };
-    let p = blocking(move || { let p = phones::get(&ctx, &id).ok().flatten(); if p.is_some() { phones::seen(&ctx, &id); } p }).await;
+    let p = blocking(move || { let p = phones::get(&ctx, &id); if matches!(p, Ok(Some(_))) { phones::seen(&ctx, &id); } p }).await;
     match p {
         // the enrollment this connection showed its certificate for, not one paired again under the same id since
-        Some(p) if p.revoked_at.is_none() && p.generation == generation => { req.extensions_mut().insert(p); next.run(req).await }
-        _ => forbidden("this phone was revoked or paired again"),
+        Ok(Some(p)) if p.revoked_at.is_none() && p.generation == generation => { req.extensions_mut().insert(p); next.run(req).await }
+        Ok(_) => forbidden("this phone was revoked or paired again"),
+        // a read that failed says nothing about the phone: it tries again, it is not told it was removed
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "the computer could not read its phones; try again"}))).into_response(),
     }
 }
 
