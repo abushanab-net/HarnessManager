@@ -2603,11 +2603,13 @@ try {
       write(ext, JSON.stringify([{ identifier: { id: 'anthropic.claude-code' } }]));
       await exec("return import('./core.js').then((c) => c.render())");
       await click(`[data-testid="vs-open-${p.key}"]`);
-      await click('[data-testid=vs-acct-claude-main]');
+      await hasText('[data-testid=vs-acct-claude-main]', 'Not logged in');
+      assert.ok(await exec("return document.querySelector('[data-testid=vs-acct-claude-main]').disabled"), 'a logged-out account cannot be picked');
+      await click('[data-testid=vs-acct-work-max]');
       await click('[data-testid=vs-ok]');
       await waitFor(async () => opened().length === 1, 'opened');
-      assert.deepEqual([opened()[0].env.CLAUDE_CONFIG_DIR, opened()[0].env.CODEX_HOME], [undefined, undefined], 'the main account needs no folder of its own');
-      await hasText(`[data-testid="vs-${p.key}"]`, 'claude-main');
+      assert.deepEqual([path.basename(opened()[0].env.CLAUDE_CONFIG_DIR), opened()[0].env.CODEX_HOME], ['.claude-work-max', undefined], 'the account\'s own folder; Codex stays on the main account');
+      await hasText(`[data-testid="vs-${p.key}"]`, 'work-max');
       await click(`[data-testid="vs-open-${p.key}"]`);
       await waitFor(async () => opened().length === 2, 'one click opens it again');
       await shot('projects-vscode');
