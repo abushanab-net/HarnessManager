@@ -154,3 +154,16 @@ fn a_renamed_pi_session_gets_a_name_entry_its_reader_takes_as_the_title() {
     assert!(last["parentId"].is_string(), "chained to the entry before it: {last}");
     assert_eq!(pi::parse_session(&text, "pi", "pi-main", Path::new(&s.source_path), false).meta.title, "Release notes");
 }
+
+#[test]
+fn a_fork_does_not_count_the_replies_it_copied_again() {
+    let dir = "pi/--D--Projects-demo--/";
+    let parent = read(&format!("{dir}2026-11-03T09-12-00-000Z_0193a7e2-5b1c-7f00-8c5e-1a2b3c4d5e6f.jsonl"));
+    let fork = read(&format!("{dir}2026-11-04T08-00-00-000Z_0193a7f0-2222-7f00-8c5e-1a2b3c4d5e6f.jsonl"));
+    // as Pi forks: a new header, the parent's entries as they were, then what is said in the fork
+    let (header, own) = fork.split_once('\n').unwrap();
+    let whole = format!("{header}\n{}\n{own}", parent.split_once('\n').unwrap().1.trim_end());
+    let ids = |t: &str| pi::usage_rows(t, "pi", "pi-main").into_iter().map(|r| r.request_id).collect::<Vec<_>>();
+    assert_eq!(ids(&whole), ids(&fork));
+    assert_eq!(ids(&whole).len(), 2);
+}

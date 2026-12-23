@@ -312,11 +312,13 @@ fn entry_ts(v: &Value) -> i64 { v["timestamp"].as_str().map(ts_ms).unwrap_or(0) 
 /// Every model call in a session log as usage rows: assistant messages, plus `usage` / `model_usage` entries.
 pub fn usage_rows(text: &str, harness: &str, profile: &str) -> Vec<UsageRow> {
     let mut rows = vec![];
-    let (mut sid, mut cwd) = (String::new(), String::new());
+    let (mut sid, mut cwd, mut forked) = (String::new(), String::new(), 0);
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let kind = v["type"].as_str().unwrap_or("");
         if kind == "session" {
+            // a fork starts with its parent's entries as they were, counted there already
+            if v["parentSession"].is_string() { forked = entry_ts(&v); }
             sid = v["id"].as_str().unwrap_or("").into();
             cwd = v["cwd"].as_str().unwrap_or("").into();
             continue;
@@ -329,6 +331,7 @@ pub fn usage_rows(text: &str, harness: &str, profile: &str) -> Vec<UsageRow> {
         if !usage.is_object() { continue; }
         let Some(id) = v["id"].as_str() else { continue };
         let ts = entry_ts(&v);
+        if ts > 0 && ts < forked { continue; }
         // the message's own ms timestamp is when the reply began; the entry's is when it was written
         let began = m["timestamp"].as_i64().unwrap_or(0);
         rows.push(UsageRow {
