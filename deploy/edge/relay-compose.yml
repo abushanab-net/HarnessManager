@@ -6,6 +6,10 @@ services:
     image: ghcr.io/abushanab-net/hrm-push-relay:${RELAY_TAG:-latest}
     container_name: hrm-push-relay
     restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${RELAY_MEMORY:-256m}   # what runs beside it on the server keeps its memory whatever is sent to the relay
     volumes:
       - relay-data:/data
       - ./secrets:/etc/hrm-push:ro

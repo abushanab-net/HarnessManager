@@ -47,7 +47,8 @@ icacls $OutDir /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" | Out-Null
 
 # 1. the project
 $projects = Invoke-FirebaseJson @("projects:list")
-$known = $projects | Where-Object { $_.displayName -eq "Harness Manager push" -or ($ProjectId -and $_.projectId -eq $ProjectId) } | Select-Object -First 1
+# the project named, when one is; else the one this script made before
+$known = $projects | Where-Object { if ($ProjectId) { $_.projectId -eq $ProjectId } else { $_.displayName -eq "Harness Manager push" } } | Select-Object -First 1
 if ($known) { $ProjectId = $known.projectId; Write-Host "Project exists: $ProjectId" }
 else {
   if (-not $ProjectId) { $ProjectId = "hrm-push-" + -join ((48..57) + (97..122) | Get-Random -Count 6 | ForEach-Object { [char]$_ }) }
@@ -93,7 +94,8 @@ if (-not (Test-Path $fj)) {
   if ($k.type -ne "service_account" -or $k.project_id -ne $ProjectId) { throw "$($f.Name) is not a service-account key of $ProjectId" }
   Move-Item $f.FullName $fj
   Write-Host "Service-account key kept as firebase.json (moved out of Downloads)."
-} else { Write-Host "firebase.json exists, kept." }
+} elseif ((Get-Content $fj -Raw | ConvertFrom-Json).project_id -ne $ProjectId) { throw "$fj is a key of another project than $ProjectId; move it away and run this again" }
+else { Write-Host "firebase.json exists, kept." }
 
 # 4. the relay's signing key, made once, and its config
 $rk = Join-Path $OutDir "relay.key"
@@ -108,7 +110,11 @@ $cfg | ConvertTo-Json | Set-Content (Join-Path $OutDir "config.json")
 
 # 5. the GitHub secrets the Android builds read
 if (-not $SkipSecrets) {
-  foreach ($r in $Repos) { Get-Content $gs -Raw | gh secret set ANDROID_GOOGLE_SERVICES_JSON -R $r; Write-Host "Secret set in $r" }
+  foreach ($r in $Repos) {
+    Get-Content $gs -Raw | gh secret set ANDROID_GOOGLE_SERVICES_JSON -R $r
+    if ($LASTEXITCODE -ne 0) { throw "gh could not set the secret in $r; sign in with gh auth login and run this again" }
+    Write-Host "Secret set in $r"
+  }
 }
 
 # 6. local phone builds: only where .gitignore keeps the file out of commits

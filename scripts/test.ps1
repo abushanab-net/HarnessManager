@@ -3,6 +3,12 @@
 #               the installed app and its bundled hrm.exe, and uninstalls it.
 param([switch]$Installed)
 $ErrorActionPreference = 'Stop'
+# the test install shares the real app's name: its installer would close a running copy, its uninstaller take that copy's shortcuts
+foreach ($root in 'HKCU:', 'HKLM:') {
+  if ($Installed -and (Test-Path "$root\Software\Microsoft\Windows\CurrentVersion\Uninstall\Harness Manager")) {
+    throw "Harness Manager is installed on this computer, and -Installed would close it and remove its shortcuts. Run -Installed where it is not installed."
+  }
+}
 Set-Location (Split-Path $PSScriptRoot)
 cargo build --workspace
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
