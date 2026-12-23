@@ -3,7 +3,7 @@
 //! live database, adds nothing. With `adopt`, this computer takes the restored computer's id and name and carries
 //! on with a new incarnation; without it, the restored computer stays a separate past computer.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 use crate::db::{quota_point_in, upsert_session, upsert_usage};
+use crate::journal::Entry;
 use crate::model::{SessionMeta, UsageRow};
 use crate::util::{now_ms, walk_files, write_atomic};
 use crate::Ctx;
@@ -38,6 +39,10 @@ impl Source {
 /// One limit reading, with the computer it was read on and the login it was read for where the source says them.
 struct Reading { profile: String, tier: String, used: f64, resets_at: Option<i64>, at: i64, device: Option<String>, account: Option<String> }
 
+/// One computer's journal in a folder: how far it was read, and its entries that are no rows of their own (tags, links,
+/// transcripts, removals), the last one of each thing, for the merge's own `journal::apply`.
+struct Journal { device: String, incarnation: String, last: i64, entries: BTreeMap<String, Entry> }
+
 /// Everything a source holds, keyed so that reading it twice (a journal and the backup of the same computer) keeps one.
 #[derive(Default)]
 struct History {
@@ -55,8 +60,8 @@ struct History {
     archived: HashMap<String, Value>,
     /// the zip's account list
     profiles: Vec<Value>,
-    /// (device, incarnation, last seq) of every journal read from a folder
-    cursors: Vec<(String, String, i64)>,
+    /// Every journal read from a folder.
+    journals: Vec<Journal>,
     /// (zip, entry, device) of every `transcripts/<harness>/<profile>/<id>.jsonl.zst` a backup holds; read when merged
     transcripts: Vec<(PathBuf, String, String)>,
     /// Lines of the backups that are not a row, passed over.
@@ -97,7 +102,7 @@ impl History {
         self.quotas.extend(o.quotas);
         self.peers.extend(o.peers);
         self.profiles.extend(o.profiles);
-        self.cursors.extend(o.cursors);
+        self.journals.extend(o.journals);
         self.transcripts.extend(o.transcripts);
         self.unreadable.extend(o.unreadable);
         self.opened.extend(o.opened);
@@ -258,6 +263,8 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
         let inc = man["incarnation"].as_str().unwrap_or("").to_string();
         // how far the sync merge need not go again: up to the first chunk not read here, which it must still fetch
         let (mut last, mut gap) = (0, false);
+        // on its own first: what it removed is only ever its own, not another computer's session of the same key
+        let (mut one, mut entries) = (History::default(), BTreeMap::new());
         for ch in man["chunks"].as_array().into_iter().flatten() {
             let file = ch["file"].as_str().unwrap_or("");
             if file.is_empty() || file.contains(['/', '\\']) { continue; }
@@ -268,20 +275,30 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
                 gap = true;
                 continue;
             };
-            for e in text.lines().filter_map(|l| serde_json::from_str::<crate::journal::Entry>(l).ok()) {
+            for e in text.lines().filter_map(|l| serde_json::from_str::<Entry>(l).ok()) {
+                let removed = e.key.split_once('/').filter(|_| e.op == "tombstone");
+                // a kind this version does not know waits, with all after it, for the merge of one that does
+                gap |= match removed { Some((kind, _)) => !matches!(kind, "session" | "tag" | "transcript"), None => !matches!(e.op.as_str(), "usage" | "session" | "quota" | "tag" | "transcript" | "link") };
                 if !gap { last = last.max(e.seq); }
                 match e.op.as_str() {
-                    "usage" => { let mut d = e.data; d["device"] = json!(id); h.usage(d); }
-                    "session" => { if let Some(m) = serde_json::from_value::<SessionMeta>(e.data).ok().and_then(|m| session_row(ctx, &e.key, m, &id)) { h.session(&e.key, m, &id); } }
-                    "quota" => { if let Some((p, t)) = e.key.split_once('/') { h.quotas.push(Reading { profile: p.into(), tier: t.into(), used: e.data["used"].as_f64().unwrap_or(0.0), resets_at: e.data["resets_at"].as_i64(),
+                    "usage" => { let mut d = e.data; d["device"] = json!(id); one.usage(d); }
+                    "session" => {
+                        entries.remove(&format!("session/{}", e.key));
+                        if let Some(m) = serde_json::from_value::<SessionMeta>(e.data).ok().and_then(|m| session_row(ctx, &e.key, m, &id)) { one.session(&e.key, m, &id); }
+                    }
+                    "quota" => { if let Some((p, t)) = e.key.split_once('/') { one.quotas.push(Reading { profile: p.into(), tier: t.into(), used: e.data["used"].as_f64().unwrap_or(0.0), resets_at: e.data["resets_at"].as_i64(),
                         at: e.data["at"].as_i64().unwrap_or(e.ts), device: Some(id.clone()), account: e.data["account"].as_str().map(String::from) }); } }
-                    "tag" => { h.tags.insert(e.key.clone(), e.data["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect()); }
-                    "tombstone" => { if let Some(k) = e.key.strip_prefix("session/") { h.sessions.remove(k); } }
+                    "tag" | "transcript" | "link" => { entries.insert(format!("{}/{}", e.op, e.key), e); }
+                    "tombstone" => {
+                        if let Some(k) = e.key.strip_prefix("session/") { one.sessions.remove(k); }
+                        entries.insert(e.key.clone(), e);
+                    }
                     _ => {}
                 }
             }
         }
-        if !inc.is_empty() { h.cursors.push((id.clone(), inc, last)); }
+        h.add(one);
+        if !inc.is_empty() { h.journals.push(Journal { device: id, incarnation: inc, last, entries }); }
     }
     for e in std::fs::read_dir(root.join("backups")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
         // the newest backup of each computer: what it had before sync, its limit history and its archive table
@@ -300,6 +317,11 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
             }
         }
     }
+    // the journals know these tags and removals later than any backup: what was taken off since stays off
+    let journals = std::mem::take(&mut h.journals);
+    h.tags.retain(|k, _| !journals.iter().any(|j| j.entries.contains_key(&format!("tag/{k}"))));
+    h.sessions.retain(|k, (_, d)| !journals.iter().any(|j| j.device == *d && j.entries.contains_key(&format!("session/{k}"))));
+    h.journals = journals;
     let mut metas = vec![];
     walk_files(&root.join("archive"), &|f| f.extension().map(|e| e == "json").unwrap_or(false), &mut metas);
     for m in metas {
@@ -420,6 +442,22 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         for t in tags { n[3] += tx.execute("insert or ignore into tags values(?,?,?)", [kind, key, t.as_str()])?; }
         Ok(())
     })?;
+    // the rest of the journals by the merge's own rules, before the cursors say it is here
+    h.journals.retain(|j| !crate::journal::forgotten(ctx, &j.device).unwrap_or(false));
+    let aliases = ctx.registry()?.projects;
+    let tags = |ctx: &Ctx| ctx.db.with(|c| Ok(c.query_row("select count(*) from tags", [], |r| r.get::<_, i64>(0))?));
+    let before = tags(ctx)?;
+    for j in &h.journals {
+        let own = j.device == me || adopted.as_ref().is_some_and(|(a, _)| *a == j.device);
+        let merged: i64 = ctx.db.with(|c| Ok(c.query_row("select coalesce(max(seq), 0) from cursors2 where device_id=? and incarnation=?", params![j.device, j.incarnation], |r| r.get(0))?))?;
+        in_batches(ctx, &j.entries, |tx, (k, e)| {
+            // tags and links carry their time; the others only their place, so none goes over what was merged after it
+            if !k.starts_with("tag/") && e.op != "link" && (own || merged > j.last) { return Ok(()); }
+            if let Err(err) = crate::journal::apply(tx, &j.device, &me, &aliases, e) { crate::log::warn(&format!("restore: entry {} of {} skipped: {err:#}", e.seq, j.device)); }
+            Ok(())
+        })?;
+    }
+    n[3] += (tags(ctx)? - before).max(0) as usize;
     ctx.db.with(|c| Ok(crate::archive::tables(c)?))?;
     in_batches(ctx, h.archived.values(), |tx, r| {
         n[5] += tx.execute("insert or ignore into archived(key, harness, profile, id, device, json, path, bytes, at) values(?,?,?,?,?,?,?,?,?)",
@@ -432,16 +470,17 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         for p in &h.peers {
             let id = p["device_id"].as_str().unwrap_or("");
             if id.is_empty() || id == me || adopted.as_ref().map(|(a, _)| a == id).unwrap_or(false) { continue; }
-            n[4] += tx.execute("insert or ignore into peers(device_id, name, os, app_version, incarnation, address, port, cert_pem, pubkey, roots, transport) select ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'folder' where not exists (select 1 from forgotten where device_id=?1)",
-                params![id, p["name"].as_str(), p["os"].as_str(), p["app_version"].as_str(), p["incarnation"].as_str(), p["address"].as_str(), p["port"].as_i64(), p["cert_pem"].as_str(), p["pubkey"].as_str(), p["roots"].as_str()])?;
+            // a past computer, not a pairing: a zip's word for whose certificate and key to trust is not the owner's
+            n[4] += tx.execute("insert or ignore into peers(device_id, name, os, transport) select ?1,?2,?3,'folder' where not exists (select 1 from forgotten where device_id=?1)",
+                params![id, p["name"].as_str(), p["os"].as_str()])?;
         }
         for (id, name) in &h.devices {
             if id == &me || adopted.as_ref().map(|(a, _)| a == id).unwrap_or(false) { continue; }
             n[4] += tx.execute("insert or ignore into peers(device_id, name, transport) select ?1,?2,'folder' where not exists (select 1 from forgotten where device_id=?1)", params![id, name])?;
         }
         // the sync merge need not apply again what came in here
-        for (dev, inc, seq) in &h.cursors {
-            if dev != &me { tx.execute("insert into cursors2 values(?,?,?) on conflict(device_id, incarnation) do update set seq=max(seq, excluded.seq)", params![dev, inc, seq])?; }
+        for j in &h.journals {
+            if j.device != me { tx.execute("insert into cursors2 values(?,?,?) on conflict(device_id, incarnation) do update set seq=max(seq, excluded.seq)", params![j.device, j.incarnation, j.last])?; }
         }
         tx.commit()?;
         Ok(json!({"usage": n[0], "sessions": n[1], "quota": n[2], "tags": n[3], "peers": n[4], "archived": n[5]}))
@@ -610,6 +649,18 @@ mod tests {
         assert_eq!((dev.as_str(), path.as_str(), serde_json::from_str::<SessionMeta>(&j).unwrap().archived), ("far", "host\\share\\unc.jsonl", false));
         assert_eq!(got("claude/work/mine").0, me, "this computer's own stays its own");
         assert_eq!((count(&b, "select count(*) from sessions"), count(&b, "select count(*) from archived where id = 'a1'"), count(&b, "select count(*) from archived")), (2, 1, 1));
+    }
+
+    #[test]
+    fn a_backup_brings_the_other_computers_names_and_never_a_pairing() {
+        let t = tempfile::tempdir().unwrap();
+        let b = Ctx::open_at(&t.path().join("B"), &t.path().join("home-b")).unwrap();
+        let zip = t.path().join("far.zip");
+        zip_of(&zip, &[("history/device.json", r#"{"id": "far", "name": "Far"}"#), ("history/usage.jsonl", ""),
+            ("history/peers.json", r#"[{"device_id": "third", "name": "Third", "os": "linux", "incarnation": "i", "address": "192.0.2.1", "port": 4321, "cert_pem": "PEM", "pubkey": "KEY", "roots": "{}"}]"#)]);
+        run(&b, &Source::Zip(zip), false).unwrap();
+        assert_eq!(count(&b, "select count(*) from peers where device_id = 'third' and name = 'Third' and os = 'linux'"), 1);
+        assert_eq!(count(&b, "select count(*) from peers where coalesce(cert_pem, pubkey, address, port, incarnation) is not null"), 0);
     }
 
     #[test]
