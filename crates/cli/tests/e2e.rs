@@ -107,7 +107,8 @@ impl Drop for Env {
 
 #[test]
 fn code_opens_a_folder_in_vs_code_with_the_chosen_accounts_and_remembers_them() {
-    let e = Env::new();
+    let mut e = Env::new();
+    e.extra.push(("HRM_API_KEY".into(), "sk-test".into()));
     e.ok(&["add", "team-alex"]);
     e.ok(&["add", "codex-team", "--harness", "codex", "--no-login"]);
     e.ok(&["add", "by-key", "--api-key", "--no-login"]);
