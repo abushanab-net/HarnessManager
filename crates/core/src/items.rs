@@ -765,7 +765,14 @@ pub fn skill_repos(reg: &Registry) -> Vec<SkillRepo> {
 
 /// Every skill in a repository: each folder with a SKILL.md, with its name, description and install URL.
 pub fn repo_skills(repos: &mut Repos, r: &SkillRepo) -> Result<Vec<Value>> {
-    let top = repos.top(&r.owner, &r.name, &r.branch)?;
+    // from a link into one of its folders (`main/skills/pdf`): the branch is the longest start that is one
+    let mut branch = r.branch.as_str();
+    let top = loop {
+        match (repos.top(&r.owner, &r.name, branch), branch.rsplit_once('/')) {
+            (Err(_), Some((shorter, _))) => branch = shorter,
+            (top, _) => break top?,
+        }
+    };
     let mut files = vec![];
     crate::util::walk_files(&top, &|f: &Path| f.file_name().map(|n| n == "SKILL.md").unwrap_or(false), &mut files);
     let mut out = vec![];
@@ -775,7 +782,7 @@ pub fn repo_skills(repos: &mut Repos, r: &SkillRepo) -> Result<Vec<Value>> {
         let (name, desc) = skill_front(&std::fs::read_to_string(&f).unwrap_or_default());
         let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or(&r.name).to_string();
         // the folder name is what it installs as; the front matter's name is only shown
-        let url = if sub.is_empty() { format!("https://github.com/{}/{}", r.owner, r.name) } else { format!("https://github.com/{}/{}/tree/{}/{sub}", r.owner, r.name, r.branch) };
+        let url = if sub.is_empty() { format!("https://github.com/{}/{}", r.owner, r.name) } else { format!("https://github.com/{}/{}/tree/{branch}/{sub}", r.owner, r.name) };
         out.push(json!({"folder": folder, "name": name.unwrap_or_else(|| folder.clone()), "description": desc, "path": sub, "url": url}));
     }
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

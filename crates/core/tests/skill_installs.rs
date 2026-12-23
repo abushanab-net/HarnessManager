@@ -10,6 +10,7 @@ use hrm_core::{service, Ctx};
 
 /// `slow` says it was asked and answers once the test lets it go; `linked` has symbolic links beside its skill, one of
 /// them out of the repository: it is refused on every computer, as any link is for a Windows user without the right to make one.
+/// `branches` has the branches `main` and `release/v2` only.
 struct Server { asked: Mutex<mpsc::Receiver<()>>, go: Mutex<mpsc::Sender<()>> }
 
 fn zip_of(links: &[(&str, &str)]) -> Vec<u8> {
@@ -40,7 +41,12 @@ fn server() -> &'static Server {
                 let mut s = s;
                 let mut b = [0u8; 4096];
                 let n = s.read(&mut b).unwrap_or(0);
-                let slow = String::from_utf8_lossy(&b[..n]).starts_with("GET /o/slow/");
+                let asked = String::from_utf8_lossy(&b[..n]).into_owned();
+                if asked.starts_with("GET /o/branches/") && !["/main ", "/release/v2 "].iter().any(|b| asked.contains(&format!("refs/heads{b}"))) {
+                    let _ = write!(s, "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                    return;
+                }
+                let slow = asked.starts_with("GET /o/slow/");
                 if slow { asked_tx.send(()).unwrap(); let _ = go_rx.lock().unwrap().recv(); }
                 let body = zip_of(if slow { &[] } else { &[("repo-main/CLAUDE.md", "AGENTS.md"), ("repo-main/notes.md", "../../notes.md")] });
                 let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/zip\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
@@ -90,4 +96,18 @@ fn a_repository_with_a_symbolic_link_installs() {
     let (_d, ctx) = ctx();
     service::skill_install(&ctx, "https://github.com/o/linked/tree/main/skills/pdf", None, &[]).unwrap().1.unwrap();
     assert!(hrm_core::items::skill_store(&ctx).join("pdf").join("SKILL.md").is_file());
+}
+
+/// A Discover repository added from a link into one of its folders, or to a branch with '/' in its name.
+#[test]
+fn a_repositorys_branch_is_the_longest_start_of_its_link_that_is_one() {
+    server();
+    let t = tempfile::tempdir().unwrap();
+    let mut repos = hrm_core::items::Repos::new(t.path().join("discover"));
+    for (given, branch) in [("main", "main"), ("main/skills/pdf", "main"), ("release/v2", "release/v2")] {
+        let r = hrm_core::registry::SkillRepo { owner: "o".into(), name: "branches".into(), branch: given.into() };
+        assert_eq!(hrm_core::items::repo_skills(&mut repos, &r).unwrap()[0]["url"], format!("https://github.com/o/branches/tree/{branch}/skills/pdf"), "{given}");
+    }
+    let r = hrm_core::registry::SkillRepo { owner: "o".into(), name: "branches".into(), branch: "gone".into() };
+    assert!(hrm_core::items::repo_skills(&mut repos, &r).is_err());
 }
