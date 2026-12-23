@@ -7,5 +7,6 @@ pub mod folder;
 pub mod hub;
 pub mod library;
 pub mod peer;
+pub mod sealed;
 pub mod transcripts;
 pub mod vault;

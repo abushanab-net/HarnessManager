@@ -128,9 +128,9 @@ fn fetch_preferred(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &s
             Some(b) => b,
             None if ctx.settings.sync_mode == "hub" => crate::sync::hub::fetch_transcript(ctx, device, &key).context("fetch the transcript from the hub")?,
             None => {
-                let src = folder::root(ctx)?.join("devices").join(device).join(&file);
-                std::fs::File::open(&src).map_err(anyhow::Error::from).and_then(|f| read_capped(f, None, MAX_FETCH_BYTES, "the transcript"))
-                    .with_context(|| format!("read {} (waiting for the sync service?)", src.display()))?
+                let root = folder::root(ctx)?;
+                let rel = format!("devices/{device}/{file}");
+                folder::Folder::open(ctx, &root)?.get(&rel, MAX_FETCH_BYTES).with_context(|| format!("read {} (waiting for the sync service?)", root.join(&rel).display()))?
             }
         };
         if sha256_hex(&raw) != sha { bail!("the transcript in the folder does not match its journal entry yet; try again after the next sync"); }
@@ -496,7 +496,7 @@ mod tests {
         claude_session(&a, "big", &cwd, "k", MAX_TRANSCRIPT_BYTES as usize + 1);
         claude_session(&a, "old", &cwd, "k", 100);
         claude_session(&a, "new", &cwd, "k", 100);
-        out::carry_with_cap(&a, &shared, 1).unwrap();
+        out::carry_with_cap(&folder::Folder::open(&a, &shared).unwrap(), 1).unwrap();
         let st = status(&a).unwrap();
         assert_eq!(st["skipped"][0]["key"], "claude/claude-main/big", "{st}");
         assert_eq!(st["skipped"][0]["why"], "too big", "{st}");

@@ -16,6 +16,10 @@ How it is kept:
 
 ## Unreleased
 
+### Changes
+
+- Encrypt the sync folder: one switch on the Computers page (or hrm computers encrypt) seals everything in a shared folder with your recovery key: sessions, usage, messages, backups and archived sessions, those already there too. Update every computer first; each one then needs the recovery key. A new folder is encrypted from the start.
+
 ## 1.30.0 - 2026-12-23
 
 ### Changes

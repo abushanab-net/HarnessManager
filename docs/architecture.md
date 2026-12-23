@@ -351,8 +351,13 @@ listed chunk whose file is gone is cut again from the outbox. `journal::trim` ta
 once a later one of the same session is published, and keeps its number in `outbox_trimmed`.
 
 **The shared folder** (`sync/folder.rs`): one folder per computer under `devices/<id>/`, holding its journal
-chunks and manifest, `device.json`, `presence.json` and `mail.json`. Nothing in it is encrypted; the folder is the
-owner's. `mail.json` (messages between computers) is signed: its messages are taken only from the key known for that
+chunks and manifest, `device.json`, `presence.json` and `mail.json`; `archive/<id>/` and `backups/<id>/` beside them.
+Once the owner encrypts it (a new folder is from the start), `encrypted.json` names the recovery (ring) key, without
+giving it away, and `sync/sealed.rs` seals every file: in blocks of 1 MiB, each bound to the file's place in the folder,
+its number and whether it is the last, so no file passes for another computer's or for a shorter one. Archive copies
+keep the archive's own seal; their sealed sidecar holds the copy's hash. A computer without the key stops there, and an
+unsealed file of another computer is not taken. It can be turned on once every computer's `device.json` says
+`folder_seal`; the rounds then seal what is there, each file read back before it counts. `mail.json` (messages between computers) is signed: its messages are taken only from the key known for that
 computer, never older than the last post seen, and only from a computer that is paired or was known when messages were
 turned on (`mail::take_folder_post`). From 1.27 and before, which do not sign it, only the receipts are read.
 

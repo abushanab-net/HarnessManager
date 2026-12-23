@@ -303,11 +303,14 @@ if (ev) ev.listen('phones-pairing', (e) => {
 const hubOf = () => ((S.cache.computers || {}).hub || {});
 /** "ABCDEFGH…" -> "ABCD EFGH …": the recovery key as typed, in groups of four. */
 const fmtRing = (v) => String(v).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 32).replace(/(.{4})(?=.)/g, '$1 ');
-/** After a join: the recovery key once, on the computer that made the ring; the Enter dialog on one that has none. */
-function afterJoin(st) {
-  const h = (st && st.hub) || {};
-  if (h.ring && !h.ring_shown) ringShowDialog(true);
-  else if (h.joined && !h.ring) ringEnterDialog();
+/** After a hub is joined or an encrypted folder chosen: the recovery key once, on the computer that made it; the Enter
+ * dialog on one that has none. Whether a dialog was opened. */
+export function afterJoin(st) {
+  const h = (st && st.hub) || {}, f = (st && st.folder_sealed) || {};
+  if (h.ring && !h.ring_shown && (h.joined || f.on)) ringShowDialog(true);
+  else if ((h.joined && !h.ring) || (f.on && !f.key)) ringEnterDialog();
+  else return false;
+  return true;
 }
 const hubUrlField = () => field('hub-url', 'Hub address', `class="mono" type="text" inputmode="url" value="${esc(hubOf().url || '')}" placeholder="hub.example.com" autocomplete="off" spellcheck="false" aria-label="Hub address" data-testid="hub-url-in"`);
 const wordsRow = (words, testid) => `<div class="ph-words" data-testid="${testid}">${(words || []).map((w) => `<span>${esc(w)}</span>`).join('')}</div>`;
@@ -331,7 +334,7 @@ function hubSetupDialog() {
   };
 }
 /** On a computer that syncs through a folder: what joining a hub ends. */
-const leavesFolder = () => ((S.cache.computers || OFF).mode === 'folder' ? '<p class="b-warn" data-testid="join-folder">Joining turns off the shared folder on this computer, with the copies of backups and archived sessions in it. Move your other computers to the hub too. Files already in the folder stay there and can be read.</p>' : '');
+const leavesFolder = () => ((S.cache.computers || OFF).mode === 'folder' ? `<p class="b-warn" data-testid="join-folder">Joining turns off the shared folder on this computer, with the copies of backups and archived sessions in it. Move your other computers to the hub too. Files already in the folder stay there${((S.cache.computers || {}).folder_sealed || {}).on ? ', encrypted' : ' and can be read'}.</p>` : '');
 /** Join with a code…: the address and the six digits, then the three words until the other computer approves. */
 function hubJoinDialog() {
   let waiting = false, open = true;
@@ -438,20 +441,21 @@ export function hubStartOverDialog() {
   };
 }
 /** The recovery key, shown once at the first hub use (and again from the Computers page behind a confirm). */
+const onFolder = () => (S.cache.computers || {}).mode === 'folder';
 export async function ringShowDialog(first = false) {
   openDialog(`${dlgHead('Your recovery key')}<div class="b-dialog-content" id="ring-body" data-testid="ring-body"><p class="muted">Reading…</p></div>${foot('<button class="btn-primary" data-act="dialog-close" data-testid="ring-saved">I saved it in my password manager</button>')}`, { size: 'sm', label: 'Your recovery key' });
-  const el = document.getElementById('ring-body');
+  const el = document.getElementById('ring-body'), where = onFolder() ? 'in your sync folder' : 'on your hub';
   try {
     const r = await call('ring_key_show');
     if (!el.isConnected) return;
-    el.innerHTML = `<span>${first ? 'This computer made the key that seals everything on your hub. ' : ''}Anyone who reads this key can read your hub. You need it only if you lose all your computers: keep it in your password manager.</span>
-      <strong class="b-ring-key mono" data-testid="ring-key">${esc(r.key)}</strong><span class="muted">Your other computers get it when you approve them. The hub never sees it.</span>`;
+    el.innerHTML = `<span>${first ? `This computer made the key that seals everything ${where}. ` : ''}Anyone who has this key can read what is ${where}. You need it only if you lose all your computers: keep it in your password manager.</span>
+      <strong class="b-ring-key mono" data-testid="ring-key">${esc(r.key)}</strong><span class="muted">${onFolder() ? 'Enter it on each of your other computers when you choose this folder there.' : 'Your other computers get it when you approve them. The hub never sees it.'}</span>`;
   } catch (e) { if (el.isConnected) el.innerHTML = `<p class="b-danger" data-testid="hub-error">${esc(errText(e))}</p>`; }
 }
 /** Enter recovery key: the 8 groups of 4, typed or pasted; spaces, dashes and case do not matter. */
 export function ringEnterDialog() {
   openDialog(`${dlgHead('Enter the recovery key')}
-    ${field('ring-in', 'Recovery key', 'class="mono" autocomplete="off" placeholder="8 groups of 4" aria-label="The recovery key" data-testid="ring-in"', 'Case, spaces and dashes are ignored. It was shown on the computer that first turned the hub on (Computers › A hub you host › ⋯ › Show the recovery key…).')}
+    ${field('ring-in', 'Recovery key', 'class="mono" autocomplete="off" placeholder="8 groups of 4" aria-label="The recovery key" data-testid="ring-in"', 'Case, spaces and dashes are ignored. A computer that has it shows it: Computers › ⋯ beside the way in use › Show the recovery key…')}
     ${errLine('ring-error')}${foot(`${cancel}<button class="btn-primary" id="ring-ok" data-testid="ring-ok">Save</button>`)}`, { size: 'sm', label: 'Enter the recovery key' });
   const inp = document.getElementById('ring-in');
   inp.addEventListener('input', () => { inp.value = fmtRing(inp.value); });
@@ -511,7 +515,7 @@ action('hub-setup', hubSetupDialog);
 action('hub-invite', inviteDialog);
 action('ring-enter', ringEnterDialog);
 /** Show the recovery key again, and leave the hub: each behind a confirm. (The ⋯ of the hub on the Computers page runs these.) */
-export async function ringShowAgain() { if (await confirmDialog('Show the recovery key', 'Anyone who reads it can read your hub. Show it on screen?', 'Show', false)) ringShowDialog(); }
+export async function ringShowAgain() { if (await confirmDialog('Show the recovery key', `Anyone who has it can read what is ${onFolder() ? 'in your sync folder' : 'on your hub'}. Show it on screen?`, 'Show', false)) ringShowDialog(); }
 export async function hubLeave() {
   if (!(await confirmDialog('Stop syncing', 'Leave the hub? Merged history and the recovery key stay on this computer; this computer\'s record and token go from the hub.', 'Leave'))) return;
   const r = await mutate(() => call('hub_leave'));
@@ -544,7 +548,7 @@ export function firstRunDialog() {
   openDialog(`${dlgHead('Add this computer to your others')}<span>How should your computers sync? One way at a time; every computer uses the same one. You can change this later on the Computers page.</span>${syncChoices(S.cache.computers || OFF)}
     ${foot('<button class="btn-secondary" data-act="dialog-close" data-testid="firstrun-later">Not now</button>')}`, { label: 'Add this computer to your others' });
 }
-action('firstrun-folder', async () => { closeDialog(); const p = await pickFolder(); if (p) mutate(() => call('computers_set', { sync_mode: 'folder', sync_folder: p }), 'Syncing through ' + p); });
+action('firstrun-folder', async () => { closeDialog(); const p = await pickFolder(); if (p) afterJoin(await mutate(() => call('computers_set', { sync_mode: 'folder', sync_folder: p }), 'Syncing through ' + p)); });
 action('firstrun-hub', () => { closeDialog(); hubJoinDialog(); });
 // on the first start (no accounts yet), once, after the page is drawn and when no tour is in front of it
 document.addEventListener('rendered', () => {
