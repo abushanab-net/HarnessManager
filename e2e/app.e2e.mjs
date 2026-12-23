@@ -4643,6 +4643,69 @@ description: Bulk skill ${i}
     await nav('#home');
   });
 
+  await test('a slip costs nothing: a drag out of a dialog, a shorter time in the archive, two quick ticks, a refused switch, a message that was not sent, a list that could not be read', async () => {
+    const fake = `const lists = window.__lists ||= { archive_exclude: [], archive_keep_days: 0 };
+      if (op === 'archive_status') return { archived: 2, bytes: 1, last: null, locations: [], cleanup: [], ring: true, times: [Date.now() - 100 * 864e5, Date.now()] };
+      if (op === 'settings_set' && a.key in lists) return new Promise((ok) => setTimeout(() => { lists[a.key] = a.value; ok(true); }, 200));
+      if (op === 'settings_set' && a.key === 'archive_seal') return Promise.reject('Error: refused');
+      if (op === 'session_tell') return { state: 'failed', note: 'nobody there' };
+      if (op === 'discover') return window.__repos ? [] : Promise.reject('Error: offline');
+      return undefined;`;
+    const change = "if (op === 'state') Object.assign(r.settings, window.__lists || {});";
+    await withOps(async () => {
+      await nav('#settings?tab=archive');
+      // a shorter time to keep says what it deletes; Cancel saves nothing
+      const saved = (k) => exec('return window.__lists[arguments[0]]', [k]);
+      await click('[data-testid=st-archive-keep] [data-v="90"]');
+      await hasText('.modal-card', '1 archived session');
+      await exec("document.querySelector('.modal-foot [data-act=dialog-close]').click()");
+      await sleep(400);
+      assert.equal(await saved('archive_keep_days'), 0);
+      await click('[data-testid=st-archive-keep] [data-v="90"]');
+      await click('#confirm-ok');
+      await waitFor(async () => (await saved('archive_keep_days')) === 90, 'saved once agreed to');
+      // two accounts ticked before the first is saved: both are left out
+      const names = await exec("const b = [...document.querySelectorAll('[data-act=archive-exclude]')].slice(0, 2); b.forEach((x) => x.click()); return b.map((x) => x.dataset.name)");
+      await waitFor(async () => (await saved('archive_exclude')).length === names.length, 'every tick is saved');
+      const seal = () => exec("return document.querySelector('[data-testid=st-archive-seal]').checked"), was = await seal();
+      await page.focus('[data-testid=st-archive-seal]'); await page.keyboard.press('Space');
+      await hasText('#notice', 'refused');
+      await waitFor(async () => (await seal()) === was, 'the switch, focus still on it, shows what is saved');
+
+      await exec("return import('./sessions.js').then((m) => m.tellSession('pi/pi-main/x', 'A session', 'pi'))");
+      await hasText('.modal-card', 'Pi takes it');
+      await page.fill('[data-testid=tl-in]', 'use the v2 schema');
+      const b = await page.locator('[data-testid=tl-in]').boundingBox();
+      await page.mouse.move(b.x + 40, b.y + 12); await page.mouse.down(); await page.mouse.move(5, b.y + 12, { steps: 4 }); await page.mouse.up();
+      await click('[data-testid=tl-ok]');
+      await hasText('.modal-card', 'Not sent: nobody there');
+      assert.equal(await exec("return document.querySelector('[data-testid=tl-in]').value"), 'use the v2 schema', 'the message is still there');
+      await page.mouse.click(5, 300);
+      await waitFor(() => exec("return !document.querySelector('.modal-card')"), 'a click on the backdrop closes it');
+
+      await nav('#library?tab=skills');
+      await click('[data-testid=sk-tab-discover]');
+      if (await page.$('[data-testid=disc-refresh]')) await click('[data-testid=disc-refresh]');
+      await hasText('[data-testid=discover]', 'could not be read: offline');
+      await exec('window.__repos = 1');
+      await click('[data-testid=disc-refresh]');
+      await waitFor(async () => !(await text('[data-testid=discover]')).includes('offline'), 'Refresh reads them again');
+      await click('[data-testid=sk-tab-installed]');
+
+      // the tour: a refresh leaves the focus where it is, and closing gives it back to the ?
+      await nav('#accounts');
+      await click('[data-testid=tour-start]');
+      await page.focus('[data-testid=tour-skip]');
+      const n = await exec("window.__drawn = 0; document.addEventListener('rendered', () => window.__drawn++); return 0");
+      await exec("return window.__TAURI__.event.emit('refreshed', { new_rows: 0 })");
+      await waitFor(async () => (await exec('return window.__drawn')) > n, 'the background redraw', 15000);
+      assert.equal(await exec('return document.activeElement.dataset.testid'), 'tour-skip');
+      await page.keyboard.press('Escape');
+      assert.equal(await exec('return document.activeElement.dataset.testid'), 'tour-start');
+    }, change, fake);
+    await nav('#home');
+  });
+
   await test('a long session draws its last 60 turns, and the earlier ones when asked, with the reader kept in place', async () => {
     await withOps(async () => {
       await nav('#session?profile=claude-main&id=long-1&device=dev-b');
@@ -5083,6 +5146,12 @@ description: Bulk skill ${i}
     assert.equal(await exec("return document.getElementById('pf-email').value"), 'typed@example.com', 'what was typed is still in the field');
     await click('[data-act=save-email]');
     await waitFor(() => JSON.parse(hrm('list', '--json')).find((p) => p.name === name).expected_email === 'typed@example.com', 'the typed email saved');
+    // a save of one field keeps what was typed in another and not saved yet
+    await page.fill('#pf-email', 'second@example.com');
+    await click('[data-testid=rename-save]');
+    await hasText('#toast', 'Renamed');
+    await sleep(500);
+    assert.equal(await exec("return document.getElementById('pf-email').value"), 'second@example.com', 'the other field keeps what was typed');
     // moving to another account shows that account's own value, not the one typed here
     await page.fill('#pf-label', 'Typed and left');
     await page.press('#pf-label', 'Tab');
@@ -5283,13 +5352,23 @@ description: Bulk skill ${i}
     await waitFor(async () => launches() === before + 1 || (await exec('return location.hash')) !== '#accounts', 'Enter did something');
     assert.equal(await exec('return location.hash'), '#accounts', 'the page did not move to the account');
     assert.equal(launches(), before + 1, 'the terminal log got the launch');
-    // the row itself still answers Enter: it selects the row (as a click does), and Enter on the selected row opens the account
-    await page.focus(`[data-testid="row-${name}"]`);
+    // the row holds buttons, so it is no button itself: its name stands for it. Space selects the row (as a click does), Enter opens the account
+    assert.deepEqual(await exec('const r = document.querySelector(arguments[0]); return [r.getAttribute("role"), r.getAttribute("tabindex")]', [`[data-testid="row-${name}"]`]), [null, null]);
+    await page.focus(`[data-testid="open-${name}"]`);
+    await page.keyboard.press('Space');
+    await waitFor(async () => (await exec('return location.hash')) === '#accounts?sel=' + name, 'Space on the name selects the row');
+    await waitFor(async () => (await exec("const a = document.activeElement, r = a.closest('[data-sel]'); return r && r.getAttribute('aria-current') && a.dataset.testid")) === 'open-' + name, 'the row is drawn as the selected one, with the focus on its name');
     await page.keyboard.press('Enter');
-    await waitFor(async () => (await exec('return location.hash')) === '#accounts?sel=' + name, 'Enter on the row selects it');
-    await waitFor(async () => (await exec("const a = document.activeElement; return a.getAttribute('aria-current') && a.dataset.sel")) === name, 'the row is drawn as the selected one, with the focus on it');
+    await waitFor(async () => (await exec('return location.hash')).startsWith('#account?name='), 'Enter on the name opens the account');
+    // a click on the name does too, and a project's row in the list is a link by its name
+    await nav('#accounts');
+    await click(`[data-testid="open-${name}"]`);
+    await waitFor(async () => (await exec('return location.hash')).startsWith('#account?name='), 'a click on the name opens the account');
+    await nav('#sessions?list=projects&days=all');
+    await $('a.a-pname');
+    await page.focus('a.a-pname');
     await page.keyboard.press('Enter');
-    await waitFor(async () => (await exec('return location.hash')).startsWith('#account?name='), 'Enter on the selected row opens the account');
+    await waitFor(async () => (await exec('return location.hash')).startsWith('#sessions?project='), 'Enter on a project opens its sessions');
   });
 
   await test('Enter opens a Needs attention item, and a chosen filter chip says it is pressed', async () => {
