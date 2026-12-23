@@ -230,9 +230,9 @@ you are on. The **?** button replays the page's tour.
   on, Today adds every computer up and gets an "All computers · This computer" switch, Sessions gain a
   Computer filter (a session open elsewhere says "running on <name>"), and the computer switcher in the top
   bar shows which computers were heard from recently. With sync off, nothing changes. **Encrypt the sync folder**
-  (on for a new folder) seals everything in it with your recovery key, backups and archived sessions too, so whoever can
+  (on by default) seals everything in it with your recovery key, backups and archived sessions too, so whoever can
   open the folder reads only file names. Each computer needs that key once: Computers asks for it. A folder already in use
-  is encrypted with the switch, once every computer runs a version that can.
+  is encrypted by the app once every computer in it runs a version that can.
 
   **One way at a time:** a computer syncs through a hub you host, through a shared folder, or directly, and every
   computer must use the same one. The Computers page offers the three until you choose, then shows only the one in

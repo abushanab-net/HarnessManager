@@ -612,6 +612,7 @@ fn main() {
                     // the index the pages read: every account's folders walked (the watcher's safety net)
                     if let Err(e) = hrm_core::index::refresh(&ctx, hrm_core::index::Scope::All) { hrm_core::log::warn(&format!("index: {e:#}")); }
                     // across computers: out with what is new here, in with what the others published
+                    if let Err(e) = hrm_core::sync::sealed::by_default(&ctx) { hrm_core::log::warn(&format!("sync folder: it could not be encrypted: {e:#}")); }
                     if hrm_core::journal::on(&ctx) {
                         match hrm_core::journal::round(&ctx) {
                             Ok(v) => { let _ = handle.emit("computers", v); }

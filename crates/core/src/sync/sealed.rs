@@ -241,6 +241,22 @@ pub fn turn_on(ctx: &Ctx) -> Result<Option<String>> {
     Ok(made)
 }
 
+/// A folder in use is encrypted without being asked, by the app's round, once every computer in it can: by the one with
+/// the lowest id, so two never make a key each. Not while a computer known through the folder is missing from it: the
+/// sync service may still be bringing its files. Whether it was turned on now.
+pub fn by_default(ctx: &Ctx) -> Result<bool> {
+    if ctx.settings.sync_mode != "folder" { return Ok(false); }
+    let root = super::folder::root(ctx)?;
+    // sealed already, or with a key this computer lacks (the round says so)
+    if !matches!(key(ctx, &root), Ok(None)) || !root.join("devices").join(&ctx.settings.device_id).join("device.json").exists() { return Ok(false); }
+    let there: Vec<String> = super::folder::others(ctx, &root).into_iter().map(|(id, _)| id).filter(|id| !crate::journal::forgotten(ctx, id).unwrap_or(false)).collect();
+    let known: Vec<String> = ctx.db.with(|c| Ok(c.prepare("select device_id from peers where transport = 'folder' and device_id not in (select device_id from forgotten)")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))?;
+    if there.iter().any(|id| *id < ctx.settings.device_id) || known.iter().any(|id| !there.contains(id)) || !waiting_for(ctx, &root).is_empty() { return Ok(false); }
+    turn_on(ctx)?;
+    ctx.db.event("warn", "computers", "The sync folder is now encrypted. Your other computers need the recovery key: Computers › ⋯ beside the folder › Show the recovery key…")?;
+    Ok(true)
+}
+
 /// A folder nothing was written to yet: it is encrypted from the start.
 pub(crate) fn fresh(root: &Path) -> bool { !root.join(MARKER).exists() && ["devices", "archive", "backups"].iter().all(|d| !root.join(d).exists()) }
 
@@ -490,6 +506,29 @@ mod tests {
         std::fs::remove_dir_all(bad.parent().unwrap()).unwrap();
         seal_old(&f).unwrap();
         nothing_readable(&shared);
+    }
+
+    #[test]
+    fn a_folder_in_use_is_encrypted_by_one_computer_once_all_are_there_and_can() {
+        let t = tempfile::tempdir().unwrap();
+        let (shared, a, b, _k) = two(t.path());
+        assert!(!by_default(&a).unwrap(), "nothing of it is there yet");
+        for c in [&a, &b, &a] { round(c).unwrap(); }
+        let (first, second) = if a.settings.device_id < b.settings.device_id { (&a, &b) } else { (&b, &a) };
+        assert!(!by_default(second).unwrap(), "the other one does it");
+        let old = shared.join("devices").join("zz-old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("device.json"), json!({"id": "zz-old", "name": "LAPTOP"}).to_string()).unwrap();
+        assert!(!by_default(first).unwrap(), "an older version is there");
+        std::fs::remove_dir_all(&old).unwrap();
+        let (dir, away) = (shared.join("devices").join(&second.settings.device_id), t.path().join("away"));
+        std::fs::rename(&dir, &away).unwrap();
+        assert!(!by_default(first).unwrap(), "one it knows is not there yet");
+        std::fs::rename(&away, &dir).unwrap();
+        assert!(!hub::has_ring(first) && by_default(first).unwrap() && !by_default(first).unwrap());
+        round(first).unwrap();
+        assert_eq!(status(first)["left"], 0);
+        assert!(!by_default(second).unwrap() && !hub::has_ring(second), "it waits for the key, and makes none");
     }
 
     #[test]
