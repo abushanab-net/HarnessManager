@@ -7,19 +7,20 @@
 pub mod convert;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use hrm_core::registry::{Provider, Route, OWN_ROUTE};
-use hrm_core::Ctx;
+use hrm_core::{service, Ctx};
 use serde_json::{json, Value};
 
 const FAILS_TO_OPEN: u32 = 3;
@@ -35,7 +36,34 @@ pub struct AppState {
     ctx: Arc<Ctx>,
     client: reqwest::Client,
     breakers: Mutex<HashMap<String, Breaker>>,
+    /// One breaker change is written at a time, in the order they were made.
+    saving: Mutex<()>,
+    /// What each capped account's unfinished requests cost at least, in dollars.
+    running: Mutex<HashMap<String, f64>>,
 }
+
+/// One unfinished request in `AppState::running`; it leaves when this is dropped.
+struct Running { st: Arc<AppState>, profile: String, usd: f64 }
+
+impl Running {
+    /// Also what the account's requests before this one cost.
+    fn new(st: Arc<AppState>, profile: String, usd: f64) -> (f64, Running) {
+        let mut map = st.running.lock().unwrap();
+        let sum = map.entry(profile.clone()).or_default();
+        let before = *sum;
+        *sum += usd;
+        drop(map);
+        (before, Running { st, profile, usd })
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) { if let Some(sum) = self.st.running.lock().unwrap().get_mut(&self.profile) { *sum = (*sum - self.usd).max(0.0); } }
+}
+
+/// The database and the credential store are read and written off the async threads: a write waits up to ten seconds for
+/// another program's, and every answer would stop with it.
+async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> { tokio::task::spawn_blocking(f).await.ok() }
 
 impl AppState {
     fn allowed(&self, provider: &str) -> bool {
@@ -50,21 +78,19 @@ impl AppState {
     }
 
     fn report(&self, provider: &str, ok: bool) {
-        let mut map = self.breakers.lock().unwrap();
-        let b = map.entry(provider.into()).or_default();
-        let was_open = b.open_until.is_some();
-        if ok {
-            *b = Breaker::default();
-            if was_open { let _ = self.ctx.db.event("ok", "router", &format!("{provider} answers again; the router uses it once more.")); }
-        } else {
-            b.failures += 1;
-            if b.failures >= FAILS_TO_OPEN {
-                b.open_until = Some(Instant::now() + OPEN_FOR);
-                if b.failures == FAILS_TO_OPEN {
-                    let _ = self.ctx.db.event("bad", "router", &format!("{provider} paused after {FAILS_TO_OPEN} failures in a row."));
-                }
+        let _saving = self.saving.lock().unwrap();
+        let (b, was_open) = {
+            let mut map = self.breakers.lock().unwrap();
+            let b = map.entry(provider.into()).or_default();
+            let was_open = b.open_until.is_some();
+            if ok { *b = Breaker::default(); } else {
+                b.failures += 1;
+                if b.failures >= FAILS_TO_OPEN { b.open_until = Some(Instant::now() + OPEN_FOR); }
             }
-        }
+            (b.clone(), was_open)
+        };
+        if ok && was_open { let _ = self.ctx.db.event("ok", "router", &format!("{provider} answers again; the router uses it once more.")); }
+        if !ok && b.failures == FAILS_TO_OPEN { let _ = self.ctx.db.event("bad", "router", &format!("{provider} paused after {FAILS_TO_OPEN} failures in a row.")); }
         let open = b.open_until.map(|t| Instant::now() < t).unwrap_or(false);
         // when it is tried again, as a time Harness Manager can show
         let retry_at = b.open_until.map(|t| hrm_core::util::now_ms() + t.saturating_duration_since(Instant::now()).as_millis() as i64);
@@ -74,11 +100,15 @@ impl AppState {
     /// A streamed answer began: the provider is no longer skipped, but its failures are forgotten only when an answer
     /// also ends well (`report`), so one that always breaks off half way is paused in the end.
     fn begun(&self, provider: &str) {
-        let mut map = self.breakers.lock().unwrap();
-        let Some(b) = map.get_mut(provider).filter(|b| b.open_until.is_some()) else { return };
-        b.open_until = None;
+        let _saving = self.saving.lock().unwrap();
+        let failures = {
+            let mut map = self.breakers.lock().unwrap();
+            let Some(b) = map.get_mut(provider).filter(|b| b.open_until.is_some()) else { return };
+            b.open_until = None;
+            b.failures
+        };
         let _ = self.ctx.db.event("ok", "router", &format!("{provider} answers again; the router uses it once more."));
-        let _ = self.ctx.db.kv_set(&format!("breaker:{provider}"), &json!({"state": "closed", "failures": b.failures, "retry_at": null}).to_string());
+        let _ = self.ctx.db.kv_set(&format!("breaker:{provider}"), &json!({"state": "closed", "failures": failures, "retry_at": null}).to_string());
     }
 
     /// The provider answered: a failover that got here is told.
@@ -99,13 +129,15 @@ fn same_host() -> reqwest::redirect::Policy {
 }
 
 pub fn router(ctx: Arc<Ctx>) -> Router {
-    let state = Arc::new(AppState { ctx, client: reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(300)).redirect(same_host()).build().unwrap(), breakers: Mutex::new(HashMap::new()) });
+    let state = Arc::new(AppState { ctx, client: reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(300)).redirect(same_host()).build().unwrap(), breakers: Default::default(), saving: Default::default(), running: Default::default() });
     Router::new()
-        .route("/health", get(health))
         .route("/r/{route}/{profile}/v1/messages", post(messages))
         .route("/r/{route}/{profile}/v1/responses", post(responses))
         .route("/r/{route}/{profile}/v1/messages/count_tokens", post(count_tokens))
         .route("/r/{route}/{profile}/v1/models", get(models))
+        // before the body is read: 64 MB from anyone would fill the memory
+        .route_layer(from_fn_with_state(state.clone(), token_only))
+        .route("/health", get(health))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
 }
@@ -113,7 +145,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
 /// Serve on 127.0.0.1 only: the router injects keys, so it must never listen on the network.
 pub async fn serve(ctx: Arc<Ctx>, port: u16) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    ctx.db.kv_set("router:pid", &std::process::id().to_string())?;
+    service::router_started(&ctx, port)?;
     serve_on(ctx, listener).await
 }
 
@@ -151,11 +183,16 @@ fn authorized(st: &AppState, headers: &HeaderMap) -> bool {
     bearer == Some(token.as_str()) || key == Some(token.as_str())
 }
 
-/// "ok" for anyone; for the token's holder also which program serves, so Harness Manager can replace a router
-/// from another build. The path names the user's folder, so a caller without the token does not get it.
-async fn health(State(st): State<Arc<AppState>>, headers: HeaderMap) -> String {
-    if !authorized(&st, &headers) { return "ok".into(); }
-    format!("ok\n{}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default())
+async fn token_only(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    if !authorized(&st, req.headers()) { return err(StatusCode::UNAUTHORIZED, "authentication_error", "missing or wrong router token"); }
+    next.run(req).await
+}
+
+/// "ok" for anyone; for the token's holder also which program serves, and its version, so Harness Manager can replace a
+/// router from another build. The path names the user's folder, so a caller without the token does not get it.
+async fn health(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !authorized(&st, &headers) { return "ok".into_response(); }
+    ([(service::ROUTER_VERSION_HEADER, service::ROUTER_VERSION)], format!("ok\n{}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default())).into_response()
 }
 
 /// Model a provider should receive: the requested one if it serves it, else its first model.
@@ -183,23 +220,60 @@ fn candidates(reg: &hrm_core::Registry, route: &Route, model: &str) -> Result<Ve
     Ok(route.providers.iter().filter_map(|id| find(id)).map(|p| { let m = model_for(&p, model); (p, m) }).collect())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn log(st: &AppState, route: &str, profile: &str, provider: &str, model: &str, status: u16, started: Instant, first: Option<i64>, tokens: (i64, i64, i64, i64)) {
-    let _ = st.ctx.db.log_route(route, profile, provider, model, status as i64, started.elapsed().as_millis() as i64, first, tokens);
+type Tokens = (i64, i64, i64, i64);
+
+/// One request to one provider, as the log has it.
+#[derive(Clone)]
+struct Ask { route: String, profile: String, provider: String, model: String, started: Instant }
+
+impl Ask {
+    /// It ended: logged, and with `ok` the provider's breaker is told how it went.
+    async fn ended(&self, st: &Arc<AppState>, status: u16, first: Option<i64>, tokens: Tokens, ok: Option<bool>) {
+        let (st, a, ms) = (st.clone(), self.clone(), self.started.elapsed().as_millis() as i64);
+        off_thread(move || {
+            if let Some(ok) = ok { st.report(&a.provider, ok); }
+            let _ = st.ctx.db.log_route(&a.route, &a.profile, &a.provider, &a.model, status as i64, ms, first, tokens);
+        }).await;
+    }
+}
+
+/// About how many tokens a request is: 4 characters each, a picture or a file as 1,500.
+fn rough_tokens(v: &Value) -> i64 {
+    fn chars(v: &Value) -> usize {
+        match v {
+            Value::String(s) if s.starts_with("data:") => 6000,
+            Value::String(s) => s.len(),
+            Value::Array(a) => a.iter().map(chars).sum(),
+            Value::Object(o) if o.get("type").is_some_and(|t| t == "base64") => 6000,
+            Value::Object(o) => o.iter().map(|(k, v)| k.len() + chars(v)).sum(),
+            _ => 4,
+        }
+    }
+    chars(v) as i64 / 4
+}
+
+/// The tokens of an answer that broke off. The provider bills them, but says how many only at the end: what it did not
+/// say is estimated, `asked` the request's and `unmetered` the bytes of the answer since its last numbers.
+fn cut_off(t: Tokens, asked: i64, unmetered: usize) -> Tokens {
+    (if t.0 + t.2 + t.3 == 0 { asked } else { t.0 }, t.1.max(unmetered as i64 / 4), t.2, t.3)
 }
 
 /// A `usage` as (input, output, cache read, cache write): each apart, as they are priced. The Responses API
 /// counts cached input inside `input_tokens`, the Messages API beside it.
-fn tokens_of(u: &Value) -> (i64, i64, i64, i64) {
+fn tokens_of(u: &Value) -> Tokens {
     let n = |k: &str| u[k].as_i64().unwrap_or(0);
     let cached = u["input_tokens_details"]["cached_tokens"].as_i64().unwrap_or(0);
     (n("input_tokens") - cached, n("output_tokens"), n("cache_read_input_tokens") + cached, n("cache_creation_input_tokens"))
 }
 
 /// The registry as one account's requests see it: an API-key account that goes through the router by itself
-/// has a route of its own (`~`) to one provider, its endpoint.
-fn registry_for(st: &AppState, profile: &str) -> Result<hrm_core::Registry> {
-    let mut reg = st.ctx.registry()?;
+/// has a route of its own (`~`) to one provider, its endpoint. A name that is no account (one removed, or made up to get
+/// past a cap) gets nothing.
+async fn registry_for(st: &Arc<AppState>, profile: &str) -> Result<hrm_core::Registry, Response> {
+    let ctx = st.ctx.clone();
+    let mut reg = off_thread(move || hrm_core::Registry::load_bare(&ctx.registry_path())).await.unwrap_or_else(|| Err(anyhow::anyhow!("the account list could not be read")))
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "api_error", e.to_string()))?;
+    if !reg.profiles.iter().any(|p| p.name == profile) { return Err(err(StatusCode::NOT_FOUND, "not_found_error", format!("no account {profile}"))); }
     if let Some(p) = reg.profiles.iter().find(|p| p.name == profile && p.own_route()).map(|p| p.own_provider()) {
         reg.routes.push(Route { id: OWN_ROUTE.into(), mode: "failover".into(), providers: vec![p.id.clone()], default_provider: None, auto: false });
         reg.providers.push(p);
@@ -208,8 +282,9 @@ fn registry_for(st: &AppState, profile: &str) -> Result<hrm_core::Registry> {
 }
 
 /// A provider's key, "" when it takes none; an account's own endpoint (`~<account>`) has the account's.
-fn key_of(p: &Provider) -> Option<String> {
-    match p.id.strip_prefix(OWN_ROUTE) { Some(account) => hrm_core::secrets::get_key(&hrm_core::secrets::key_target(account)), None => hrm_core::service::provider_key(p) }
+async fn key_of(p: &Provider) -> Option<String> {
+    let p = p.clone();
+    off_thread(move || match p.id.strip_prefix(OWN_ROUTE) { Some(account) => hrm_core::secrets::get_key(&hrm_core::secrets::key_target(account)), None => service::provider_key(&p) }).await.flatten()
 }
 
 /// `key` as a bearer token; nothing for a server that takes no key.
@@ -229,38 +304,61 @@ fn anthropic_call(st: &AppState, p: &Provider, key: &str, path: &str, headers: &
     if !beta.is_empty() { b = b.header("anthropic-beta", beta.join(",")); }
     b
 }
-const NO_TOKENS: (i64, i64, i64, i64) = (0, 0, 0, 0);
+const NO_TOKENS: Tokens = (0, 0, 0, 0);
 
 async fn messages(State(st): State<Arc<AppState>>, Path((route_id, profile)): Path<(String, String)>, headers: HeaderMap, body: Bytes) -> Response {
-    relay(st, route_id, profile, headers, body, false).await
+    answer(st, route_id, profile, headers, body, false).await
 }
 
 /// Codex's requests: OpenAI Responses, passed to an OpenAI-format provider and back as they are.
 async fn responses(State(st): State<Arc<AppState>>, Path((route_id, profile)): Path<(String, String)>, headers: HeaderMap, body: Bytes) -> Response {
-    relay(st, route_id, profile, headers, body, true).await
+    answer(st, route_id, profile, headers, body, true).await
 }
 
-/// One request to the first provider of the route that answers. `responses`: it is in the Responses shape.
-async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: HeaderMap, body: Bytes, responses: bool) -> Response {
-    if !authorized(&st, &headers) {
-        return err(StatusCode::UNAUTHORIZED, "authentication_error", "missing or wrong router token");
-    }
+/// `relay` in a task of its own: this one ends when the client leaves, and what the provider bills is logged even so.
+async fn answer(st: Arc<AppState>, route_id: String, profile: String, headers: HeaderMap, body: Bytes, responses: bool) -> Response {
+    let here = Arc::new(());
+    let client = Arc::downgrade(&here);
+    tokio::spawn(relay(st, route_id, profile, headers, body, responses, client)).await
+        .unwrap_or_else(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "api_error", format!("the router failed: {e}")))
+}
+
+/// One request to the first provider of the route that answers. `responses`: it is in the Responses shape. `client`: gone
+/// when the client is.
+async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: HeaderMap, body: Bytes, responses: bool, client: Weak<()>) -> Response {
     let Ok(mut req) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::BAD_REQUEST, "invalid_request_error", "body is not JSON") };
-    let reg = match registry_for(&st, &profile) { Ok(r) => r, Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, "api_error", e.to_string()) };
+    let reg = match registry_for(&st, &profile).await { Ok(r) => r, Err(r) => return r };
     let Some(route) = reg.routes.iter().find(|r| r.id == route_id).cloned() else { return err(StatusCode::NOT_FOUND, "not_found_error", format!("no route {route_id}")) };
     let intro = reg.profiles.iter().find(|p| p.name == profile).and_then(|p| p.intro.clone());
     if let Some(i) = &intro { convert::scrub(&mut req, i); }
-    // a daily spend cap: nothing more goes out today once it is reached (prices may be fetched, so off the async thread)
-    if let Some(cap) = reg.profiles.iter().find(|p| p.name == profile).and_then(|p| p.daily_cap_usd) {
-        let (c2, who) = (st.ctx.clone(), profile.clone());
-        let spent = tokio::task::spawn_blocking(move || hrm_core::dash::spent_today(&c2, &who)).await.ok().and_then(|r| r.ok()).unwrap_or(0.0);
-        if spent >= cap {
-            let _ = st.ctx.db.event("warn", "cap", &format!("{profile} reached its ${cap:.2} daily cap. The router stops for it until midnight."));
-            return err(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", format!("{profile} reached its daily cap of ${cap:.2} (${spent:.2} spent today); it resets at midnight"));
-        }
-    }
     let requested = req["model"].as_str().unwrap_or("").to_string();
     let list = match candidates(&reg, &route, &requested) { Ok(l) => l, Err(r) => return r };
+    let asked = rough_tokens(&req);
+    // a daily spend cap: nothing more goes out today once it is reached
+    let mut running = None;
+    if let Some(cap) = reg.profiles.iter().find(|p| p.name == profile).and_then(|p| p.daily_cap_usd) {
+        let (st2, who, model) = (st.clone(), profile.clone(), list.first().map(|(_, m)| m.clone()).unwrap_or_default());
+        let read = off_thread(move || {
+            let prices = hrm_core::pricing::load(&st2.ctx);
+            let price = hrm_core::pricing::find(&prices, &model);
+            if price.is_none() { let _ = st2.ctx.db.event("warn", "cap", &format!("{who} has a daily cap, but {model} has no list price: what it costs is not counted.")); }
+            // the requests still running count too, by what they asked; before the spend is read, so that one ending meanwhile is not missed
+            let (before, own) = Running::new(st2.clone(), who.clone(), price.map_or(0.0, |p| p.cost(asked, 0, 0, 0)));
+            hrm_core::dash::spent_today(&st2.ctx, &who).map(|spent| (spent, before, own))
+        }).await;
+        let Some(Ok((spent, before, own))) = read else {
+            return err(StatusCode::SERVICE_UNAVAILABLE, "api_error", format!("{profile} has a daily cap, and what it spent today could not be read; try again"));
+        };
+        if spent >= cap {
+            let (st2, text) = (st.clone(), format!("{profile} reached its ${cap:.2} daily cap. The router stops for it until midnight."));
+            off_thread(move || st2.ctx.db.event("warn", "cap", &text)).await;
+            return err(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", format!("{profile} reached its daily cap of ${cap:.2} (${spent:.2} spent today); it resets at midnight"));
+        }
+        if spent + before >= cap {
+            return err(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", format!("{profile} may reach its daily cap of ${cap:.2} with the requests still running (${spent:.2} spent today); try again when they are done"));
+        }
+        running = Some(own);
+    }
     let stream = req["stream"] == true;
     let mut last_error = String::from("no provider is available");
     let failover = route.mode == "failover";
@@ -269,13 +367,17 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
     // the last refusal a provider answered with: what the tool gets when every provider failed
     let mut refused: Option<Response> = None;
     for (p, model) in list {
+        // nobody waits for the next provider's answer
+        if client.strong_count() == 0 { break; }
         if failover && !st.allowed(&p.id) {
             last_error = format!("{} is paused after repeated failures", p.id);
             continue;
         }
-        let started = Instant::now();
+        let ask = Ask { route: route_id.clone(), profile: profile.clone(), provider: p.id.clone(), model: model.clone(), started: Instant::now() };
+        // an aggregate route never skips a provider, so it does not pause one for failover routes either
+        let failed = failover.then_some(false);
         // the registry syncs between computers, the keys do not
-        let Some(key) = key_of(&p) else {
+        let Some(key) = key_of(&p).await else {
             last_error = format!("no key for {} is saved on this computer; add it in Library › Connections", p.id);
             continue;
         };
@@ -296,86 +398,100 @@ async fn relay(st: Arc<AppState>, route_id: String, profile: String, headers: He
             }
             body
         };
-        let rb = if responses {
-            if p.format != "openai" {
-                last_error = format!("{} takes the Anthropic format; Codex needs an OpenAI-format provider that serves /responses", p.id);
-                continue;
+        if responses && p.format != "openai" {
+            last_error = format!("{} takes the Anthropic format; Codex needs an OpenAI-format provider that serves /responses", p.id);
+            continue;
+        }
+        let chat = p.format == "openai" && !responses;
+        let mut own = if chat { Value::Null } else { own_shape() };
+        // Anthropic signs its thinking and refuses any other, so what another provider thought does not go there
+        if base.contains("anthropic.com") { convert::drop_thinking(&mut own, true); }
+        let (mut limit, mut reasoning, mut thinking) = (service::max_tokens_name(base), base.contains("deepseek.com"), true);
+        let sent = loop {
+            let rb = if responses {
+                bearer(st.client.post(format!("{base}/responses")), &key).json(&own)
+            } else if chat {
+                bearer(st.client.post(format!("{base}/chat/completions")), &key).json(&convert::anthropic_to_openai(&req, &model, limit, reasoning))
+            } else {
+                anthropic_call(&st, &p, &key, "/v1/messages", &headers, intro.is_some()).json(&own)
+            };
+            let resp = match rb.send().await { Ok(r) => r, Err(e) => break Err(e) };
+            let status = resp.status();
+            if status.is_success() { break Ok(Ok(resp)); }
+            let retry_after = resp.headers().get("retry-after").cloned();
+            let text = resp.text().await.unwrap_or_default();
+            // servers differ in these three, and each names the one it misses: asked once more the way it wants
+            // shortcut: found out again at each request; keep it per provider when the second round trip is felt
+            if status == StatusCode::BAD_REQUEST {
+                if chat && limit == "max_tokens" && text.contains("max_completion_tokens") { limit = "max_completion_tokens"; continue; }
+                if chat && !reasoning && text.contains("reasoning_content") { reasoning = true; continue; }
+                if !chat && !responses && thinking && text.contains("signature") { thinking = false; if convert::drop_thinking(&mut own, false) { continue; } }
             }
-            bearer(st.client.post(format!("{base}/responses")), &key).json(&own_shape())
-        } else if p.format == "openai" {
-            bearer(st.client.post(format!("{base}/chat/completions")), &key).json(&convert::anthropic_to_openai(&req, &model))
-        } else {
-            anthropic_call(&st, &p, &key, "/v1/messages", &headers, intro.is_some()).json(&own_shape())
+            break Ok(Err((status, retry_after, text)));
         };
-        let resp = match rb.send().await {
-            Ok(r) => r,
+        let resp = match sent {
+            Ok(Ok(r)) => r,
             Err(e) => {
-                if failover { st.report(&p.id, false); } // an aggregate route never skips a provider, so it does not pause one for failover routes either
                 tried.push(p.id.clone());
-                log(&st, &route_id, &profile, &p.id, &model, 0, started, None, NO_TOKENS);
+                ask.ended(&st, 0, None, NO_TOKENS, failed).await;
                 last_error = format!("{}: {e}", p.id);
                 if failover { continue } else { break }
             }
-        };
-        let status = resp.status();
-        if !status.is_success() {
-            let code = status.as_u16();
-            let retry_after = resp.headers().get("retry-after").cloned();
-            let text = resp.text().await.unwrap_or_default();
-            log(&st, &route_id, &profile, &p.id, &model, code, started, None, NO_TOKENS);
-            // the next provider would reject the same request; do not fail over on these
-            if matches!(code, 400 | 413 | 422) {
-                st.report(&p.id, true);
-                return upstream_err(status, None, format!("{}: {}", p.id, hrm_core::util::truncate(&text, 400)));
+            Ok(Err((status, retry_after, text))) => {
+                let code = status.as_u16();
+                // the next provider would reject the same request; do not fail over on these
+                if matches!(code, 400 | 413 | 422) {
+                    ask.ended(&st, code, None, NO_TOKENS, Some(true)).await;
+                    return upstream_err(status, None, format!("{}: {}", p.id, hrm_core::util::truncate(&text, 400)));
+                }
+                ask.ended(&st, code, None, NO_TOKENS, failed).await;
+                tried.push(p.id.clone());
+                last_error = format!("{} answered {code}: {}", p.id, hrm_core::util::truncate(&text, 200));
+                // a redirect not followed is the provider's fault, not something the tool can act on
+                refused = Some(upstream_err(if status.is_redirection() { StatusCode::BAD_GATEWAY } else { status }, retry_after.as_ref(), last_error.clone()));
+                if failover { continue } else { break }
             }
-            if failover { st.report(&p.id, false); }
-            tried.push(p.id.clone());
-            last_error = format!("{} answered {code}: {}", p.id, hrm_core::util::truncate(&text, 200));
-            // a redirect not followed is the provider's fault, not something the tool can act on
-            refused = Some(upstream_err(if status.is_redirection() { StatusCode::BAD_GATEWAY } else { status }, retry_after.as_ref(), last_error.clone()));
-            if failover { continue } else { break }
-        }
+        };
         if stream {
             // nothing goes back before the first event: until then the next provider can still answer
             let mut upstream = resp.bytes_stream().boxed();
-            match first_event(&mut upstream, p.format == "openai" && !responses).await {
+            match first_event(&mut upstream, chat).await {
                 Ok(head) => {
-                    st.begun(&p.id);
-                    st.served(&p.id, &profile, &tried);
-                    let first = started.elapsed().as_millis() as i64;
+                    let first = ask.started.elapsed().as_millis() as i64;
+                    let (st2, id, who) = (st.clone(), p.id.clone(), profile.clone());
+                    off_thread(move || { st2.begun(&id); st2.served(&id, &who, &tried); }).await;
                     let upstream = futures_util::stream::iter(head.into_iter().map(Ok)).chain(upstream).boxed();
-                    return stream_back(st.clone(), upstream, p, model, route_id.clone(), profile.clone(), started, first, !responses, failover);
+                    return stream_back(st, upstream, ask, chat, first, failover, asked, running);
                 }
                 Err(why) => {
-                    if failover { st.report(&p.id, false); }
                     tried.push(p.id.clone());
-                    log(&st, &route_id, &profile, &p.id, &model, 502, started, None, NO_TOKENS);
+                    ask.ended(&st, 502, None, NO_TOKENS, failed).await;
                     last_error = format!("{} answered with an error: {}", p.id, hrm_core::util::truncate(&why, 200));
                     if failover { continue } else { break }
                 }
             }
         }
-        // a 200 whose body is no answer (not JSON, or an OpenAI-format error) is a failure like any other
+        // a 200 whose body is no answer (not JSON, or an error) is a failure like any other
         let answer = match resp.json::<Value>().await {
             Err(e) => Err(format!("sent a reply that is not JSON: {e}")),
-            Ok(v) if p.format == "openai" && !responses => match convert::failure(&v) { Some(why) => Err(format!("answered with an error: {why}")), None => Ok(convert::openai_to_anthropic(&v, &model)) },
+            Ok(v) if chat => match convert::failure(&v) { Some(why) => Err(format!("answered with an error: {why}")), None => Ok(convert::openai_to_anthropic(&v, &model)) },
+            // an answer of either format has no error, or a null one
+            Ok(v) if !v["error"].is_null() => Err(format!("answered with an error: {}", v["error"]["message"].as_str().map(String::from).unwrap_or_else(|| v["error"].to_string()))),
             Ok(v) => Ok(v),
         };
         let out = match answer {
             Ok(out) => out,
             Err(why) => {
-                if failover { st.report(&p.id, false); }
                 tried.push(p.id.clone());
-                log(&st, &route_id, &profile, &p.id, &model, 502, started, None, NO_TOKENS);
+                ask.ended(&st, 502, None, NO_TOKENS, failed).await;
                 last_error = format!("{} {}", p.id, hrm_core::util::truncate(&why, 200));
                 if failover { continue } else { break }
             }
         };
-        st.report(&p.id, true);
-        st.served(&p.id, &profile, &tried);
         // not streamed: the first chunk is the whole answer
-        let ms = started.elapsed().as_millis() as i64;
-        log(&st, &route_id, &profile, &p.id, &model, 200, started, Some(ms), tokens_of(&out["usage"]));
+        let ms = ask.started.elapsed().as_millis() as i64;
+        ask.ended(&st, if client.strong_count() == 0 { 499 } else { 200 }, Some(ms), tokens_of(&out["usage"]), Some(true)).await;
+        off_thread(move || st.served(&p.id, &profile, &tried)).await;
         return Json(out).into_response();
     }
     refused.unwrap_or_else(|| err(StatusCode::BAD_GATEWAY, "api_error", last_error))
@@ -399,7 +515,11 @@ async fn first_event(upstream: &mut Upstream, chat: bool) -> Result<Vec<Bytes>, 
             if chat && data == "[DONE]" { return Err("the reply is empty".into()); }
             let v = serde_json::from_str::<Value>(data).unwrap_or(Value::Null);
             // the Responses API puts the message beside the type
-            let why = convert::stream_error(&v).or_else(|| (v["type"] == "error").then(|| v["message"].as_str().unwrap_or("the provider reported an error").to_string()));
+            let why = convert::stream_error(&v).or_else(|| match v["type"].as_str() {
+                Some("error") => Some(&v["message"]),
+                Some("response.failed") => Some(&v["response"]["error"]["message"]),
+                _ => None,
+            }.map(|m| m.as_str().unwrap_or("the provider reported an error").to_string()));
             return why.map_or(Ok(head), Err);
         }
         if ended {
@@ -411,70 +531,93 @@ async fn first_event(upstream: &mut Upstream, chat: bool) -> Result<Vec<Bytes>, 
     }
 }
 
-/// Relay a streaming answer, converting OpenAI chunks to Anthropic events on the fly. `messages`: the tool asked
-/// in the Messages shape; an answer to a Responses request goes back as it comes.
+/// Relay a streaming answer. `chat`: OpenAI chunks, converted to Anthropic events on the fly; any other goes back as it
+/// comes, in whole events. `asked`: about how many tokens the request was.
 #[allow(clippy::too_many_arguments)]
-fn stream_back(st: Arc<AppState>, mut upstream: Upstream, p: Provider, model: String, route: String, profile: String, started: Instant, first: i64, messages: bool, failover: bool) -> Response {
-    let openai = messages && p.format == "openai";
+fn stream_back(st: Arc<AppState>, mut upstream: Upstream, ask: Ask, chat: bool, first: i64, failover: bool, asked: i64, running: Option<Running>) -> Response {
     let s = async_stream_like(move |tx| async move {
+        let _running = running;
         // bytes, cut at line ends only: a line, or a multi-byte character, split across chunks waits for its rest
         let mut buf: Vec<u8> = Vec::new();
-        let mut conv = convert::StreamConv::new(&model);
+        let mut conv = convert::StreamConv::new(&ask.model);
+        // passed on as it comes: the event not whole yet, and the whole ones to send
+        let (mut part, mut whole) = (Vec::<u8>::new(), Vec::<u8>::new());
         // Anthropic format: the input and cache numbers come with message_start, the output grows with message_delta
-        let mut tokens = NO_TOKENS;
+        let (mut tokens, mut unmetered) = (NO_TOKENS, 0);
         let mut broken = None;
         let first = Some(first);
-        // an error event passed on in the provider's own words
-        let mut told = false;
+        // an error event passed on in the provider's own words, and whether the request was at fault, not the provider
+        let (mut told, mut ours) = (false, false);
+        // the answer's last event came
+        let mut stopped = false;
         let mut ended = false;
         while !ended {
             // the last line may come without its line end
             let chunk = match upstream.next().await { Some(Ok(c)) => c, Some(Err(e)) => { broken = Some(e.to_string()); break } None => { ended = true; if buf.is_empty() { break } Bytes::from_static(b"\n") } };
-            // Anthropic format: passed through unchanged, read on the way for the usage numbers
-            if !openai && !ended && tx.send(Ok(chunk.clone())).await.is_err() { log(&st, &route, &profile, &p.id, &model, 499, started, first, tokens); return; }
             buf.extend_from_slice(&chunk);
+            let mut events: Vec<String> = vec![];
             while let Some(i) = buf.iter().position(|b| *b == b'\n') {
                 let raw: Vec<u8> = buf.drain(..=i).collect();
                 let line = String::from_utf8_lossy(&raw);
+                if !chat {
+                    part.extend_from_slice(&raw);
+                    if line.trim().is_empty() { whole.append(&mut part); }
+                }
                 let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue };
-                if !openai {
-                    if let Ok(v) = serde_json::from_str::<Value>(data) {
-                        told |= v["type"] == "error";
-                        if v["message"]["usage"].is_object() { tokens = tokens_of(&v["message"]["usage"]); }
-                        if let Some(o) = v["usage"]["output_tokens"].as_i64() { tokens.1 = o; }
-                        // Responses: the numbers come once, with the last event
-                        if v["response"]["usage"].is_object() { tokens = tokens_of(&v["response"]["usage"]); }
-                    }
+                if chat {
+                    events.extend(if data == "[DONE]" { conv.finish() } else { serde_json::from_str::<Value>(data).map(|v| conv.feed(&v)).unwrap_or_default() });
                     continue;
                 }
-                let events = if data == "[DONE]" { conv.finish() } else { serde_json::from_str::<Value>(data).map(|v| conv.feed(&v)).unwrap_or_default() };
-                for e in events {
-                    if tx.send(Ok(Bytes::from(e))).await.is_err() {
-                        // 499: the client went away (Esc in Claude Code); the tokens so far were still used
-                        log(&st, &route, &profile, &p.id, &model, 499, started, first, (conv.input_tokens - conv.cache_read, conv.output_tokens, conv.cache_read, 0));
-                        return;
-                    }
+                // read on the way for the numbers and the end
+                stopped |= data == "[DONE]";
+                let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+                stopped |= matches!(v["type"].as_str(), Some("message_stop" | "response.completed" | "response.incomplete")) || v["delta"]["stop_reason"].is_string();
+                told |= matches!(v["type"].as_str(), Some("error" | "response.failed"));
+                ours |= matches!(v["response"]["error"]["code"].as_str(), Some("context_length_exceeded" | "invalid_prompt"));
+                let d = &v["delta"];
+                unmetered += [d, &d["text"], &d["thinking"], &d["partial_json"]].iter().find_map(|t| t.as_str()).map_or(0, str::len);
+                if v["message"]["usage"].is_object() { tokens = tokens_of(&v["message"]["usage"]); }
+                if let Some(o) = v["usage"]["output_tokens"].as_i64() {
+                    // a gateway may know the input only now
+                    let now = tokens_of(&v["usage"]);
+                    let or = |new: i64, old: i64| if new > 0 { new } else { old };
+                    tokens = (or(now.0, tokens.0), o, or(now.2, tokens.2), or(now.3, tokens.3));
+                    unmetered = 0;
+                }
+                // Responses: the numbers come once, with the last event
+                if v["response"]["usage"].is_object() { tokens = tokens_of(&v["response"]["usage"]); unmetered = 0; }
+            }
+            if chat { (tokens, unmetered) = ((conv.input_tokens - conv.cache_read, conv.output_tokens, conv.cache_read, 0), conv.unmetered); }
+            let out = events.into_iter().map(Bytes::from).chain((!whole.is_empty()).then(|| Bytes::from(std::mem::take(&mut whole))));
+            for e in out.collect::<Vec<_>>() {
+                if tx.send(Ok(e)).await.is_err() {
+                    // 499: the client went away (Esc in Claude Code); the tokens so far were still used
+                    ask.ended(&st, 499, first, cut_off(tokens, asked, unmetered), None).await;
+                    return;
                 }
             }
         }
-        if openai { tokens = (conv.input_tokens - conv.cache_read, conv.output_tokens, conv.cache_read, 0); }
+        // the connection may break after the last event, or after the provider's own error: nothing is missing then
+        if !chat && (stopped || told) { broken = None; }
         // an end with neither a reason nor [DONE] is a cut-off (a proxy between closed it), not a finished answer
-        if openai && broken.is_none() && conv.error.is_none() && !conv.stopped {
+        else if broken.is_none() && conv.error.is_none() && !(chat && conv.stopped) {
             broken = Some("the stream ended before the answer did".to_string());
         }
+        if broken.is_some() { tokens = cut_off(tokens, asked, unmetered); }
         if let Some(e) = broken.or_else(|| conv.error.take()) {
-            // never end a cut-off answer as if it were complete
-            let ev = json!({"type": "error", "error": {"type": "api_error", "message": format!("{} stopped mid-answer: {e}", p.id)}});
+            // never end a cut-off answer as if it were complete; the half event before it is dropped
+            let ev = json!({"type": "error", "error": {"type": "api_error", "message": format!("{} stopped mid-answer: {e}", ask.provider)}});
             let _ = tx.send(Ok(Bytes::from(format!("event: error\ndata: {ev}\n\n")))).await;
-            if failover { st.report(&p.id, false); }
-            log(&st, &route, &profile, &p.id, &model, 502, started, first, tokens);
+            ask.ended(&st, 502, first, tokens, failover.then_some(false)).await;
             return;
         }
-        if openai {
+        if chat {
             for e in conv.finish() { let _ = tx.send(Ok(Bytes::from(e))).await; }
         }
-        if !told || failover { st.report(&p.id, !told); }
-        log(&st, &route, &profile, &p.id, &model, if told { 502 } else { 200 }, started, first, tokens);
+        // the last event may come without its blank line
+        else if !part.is_empty() { let _ = tx.send(Ok(Bytes::from(part))).await; }
+        let ok = if told && !ours { failover.then_some(false) } else { Some(true) };
+        ask.ended(&st, if told { 502 } else { 200 }, first, tokens, ok).await;
     });
     Response::builder().header("content-type", "text/event-stream").header("cache-control", "no-cache").body(Body::from_stream(s)).unwrap()
 }
@@ -491,10 +634,7 @@ where
 }
 
 async fn count_tokens(State(st): State<Arc<AppState>>, Path((route_id, profile)): Path<(String, String)>, headers: HeaderMap, body: Bytes) -> Response {
-    if !authorized(&st, &headers) {
-        return err(StatusCode::UNAUTHORIZED, "authentication_error", "missing or wrong router token");
-    }
-    let reg = registry_for(&st, &profile).unwrap_or_default();
+    let reg = match registry_for(&st, &profile).await { Ok(r) => r, Err(r) => return r };
     let mut req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let intro = reg.profiles.iter().find(|p| p.name == profile).and_then(|p| p.intro.clone());
     if let Some(i) = &intro { convert::scrub(&mut req, i); }
@@ -504,7 +644,8 @@ async fn count_tokens(State(st): State<Arc<AppState>>, Path((route_id, profile))
     let first = reg.routes.iter().find(|r| r.id == route_id).and_then(|r| candidates(&reg, r, &model).ok()).and_then(|c| c.into_iter().next());
     if let Some((p, m)) = first.filter(|(p, _)| p.format == "anthropic") {
         req["model"] = json!(m);
-        let key = key_of(&p).unwrap_or_default();
+        if p.base_url.contains("anthropic.com") { convert::drop_thinking(&mut req, true); }
+        let key = key_of(&p).await.unwrap_or_default();
         if let Ok(r) = anthropic_call(&st, &p, &key, "/v1/messages/count_tokens", &headers, intro.is_some()).json(&req).send().await {
             if r.status().is_success() {
                 if let Ok(v) = r.json::<Value>().await { return Json(v).into_response(); }
@@ -515,11 +656,8 @@ async fn count_tokens(State(st): State<Arc<AppState>>, Path((route_id, profile))
     Json(json!({"input_tokens": body.len() / 4})).into_response()
 }
 
-async fn models(State(st): State<Arc<AppState>>, Path((route_id, profile)): Path<(String, String)>, headers: HeaderMap) -> Response {
-    if !authorized(&st, &headers) {
-        return err(StatusCode::UNAUTHORIZED, "authentication_error", "missing or wrong router token");
-    }
-    let reg = registry_for(&st, &profile).unwrap_or_default();
+async fn models(State(st): State<Arc<AppState>>, Path((route_id, profile)): Path<(String, String)>) -> Response {
+    let reg = match registry_for(&st, &profile).await { Ok(r) => r, Err(r) => return r };
     let Some(route) = reg.routes.iter().find(|r| r.id == route_id) else { return err(StatusCode::NOT_FOUND, "not_found_error", "no such route") };
     Json(json!({"data": model_list(&reg, route), "has_more": false})).into_response()
 }

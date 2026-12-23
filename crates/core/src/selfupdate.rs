@@ -103,8 +103,9 @@ pub fn busy(ctx: &Ctx) -> Result<Busy> {
 /// `hrm` processes running from the file beside the app, the router aside: the installer does not stop it (on
 /// Windows a running `hrm.exe` is moved aside, see installer-hooks.nsh), and counted it would hold the install off for good.
 pub fn hrm_commands(ctx: &Ctx) -> usize {
-    let router = ctx.db.kv_get("router:pid").ok().flatten().and_then(|p| p.parse::<u32>().ok());
-    crate::procs::by_name(&["hrm"], Some(&crate::launch::hrm_exe())).iter().filter(|(pid, _, _)| Some(*pid) != router).count()
+    let mut routers: Vec<u32> = crate::service::router_notes(ctx).unwrap_or_default().into_iter().map(|(_, pid, _)| pid).collect();
+    routers.extend(ctx.db.kv_get("router:pid").ok().flatten().and_then(|p| p.parse::<u32>().ok()));
+    crate::procs::by_name(&["hrm"], Some(&crate::launch::hrm_exe())).iter().filter(|(pid, _, _)| !routers.contains(pid)).count()
 }
 
 /// Why an automatic install waits, each reason as the window says it after "Waiting:"; empty when nothing is in the way.

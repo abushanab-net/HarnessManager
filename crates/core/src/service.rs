@@ -1700,9 +1700,9 @@ pub fn launch_model(ctx: &Ctx, p: &Profile) -> (Option<String>, Option<u64>) {
 
 pub fn router_token(ctx: &Ctx) -> Result<String> {
     if let Some(t) = ctx.db.kv_get("router:token")? { return Ok(t); }
-    let t = random_token();
-    ctx.db.kv_set("router:token", &t)?;
-    Ok(t)
+    // two processes can both find none: the first one written stays, and both use it
+    ctx.db.with(|c| Ok(c.execute("insert or ignore into kv values('router:token', ?)", [random_token()])?))?;
+    ctx.db.kv_get("router:token")?.context("the router token was not saved")
 }
 
 /// 64 hex characters from the system's random source.
@@ -1720,6 +1720,18 @@ fn health(answer: &str) -> Option<String> {
     let body = answer.split_once("\r\n\r\n")?.1;
     let rest = body.strip_prefix("ok")?;
     (rest.is_empty() || rest.starts_with('\n')).then(|| rest.trim().to_string())
+}
+
+/// The header a router names its version in to the token's holder; the body stays as older versions read it.
+pub const ROUTER_VERSION_HEADER: &str = "x-hrm-version";
+pub const ROUTER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A router's answer comes from an older version than this one: an update in place keeps the program's path while the
+/// old process goes on. A newer one is left alone, or an app still open from before an update would end it.
+fn is_older(answer: &str) -> bool {
+    let head = answer.split("\r\n\r\n").next().unwrap_or("");
+    head.lines().filter_map(|l| l.split_once(": ")).find(|(k, _)| k.eq_ignore_ascii_case(ROUTER_VERSION_HEADER))
+        .is_none_or(|(_, v)| crate::apps::newer(ROUTER_VERSION, v.trim()))
 }
 
 /// The router this app would start: the same program file (an older install or a dev build is another).
@@ -1752,31 +1764,56 @@ fn router_answer(ctx: &Ctx) -> Option<String> {
     ask(&format!("Authorization: Bearer {token}\r\n")).or(Some(plain))
 }
 
-/// Stop the background router. Returns false when it was not running. The saved process id is checked to
-/// still be an `hrm` process first: after a crash or reboot Windows may have given it to another program.
-pub fn router_stop(ctx: &Ctx) -> Result<bool> {
-    let pid = ctx.db.kv_get("router:pid")?.and_then(|p| p.parse::<u32>().ok());
-    let ours = pid.filter(|p| crate::procs::by_name(&["hrm"], None).iter().any(|(q, _, _)| q == p));
-    if let Some(p) = ours { crate::procs::kill(p)?; }
+/// What a router notes once it listens: its process and when that started, by port. One left on a port that was changed
+/// since keeps its note, so it can still be stopped.
+pub fn router_started(ctx: &Ctx, port: u16) -> Result<()> {
+    let pid = std::process::id();
+    ctx.db.kv_set(&format!("router:pid:{port}"), &format!("{pid}:{}", crate::procs::start_ms(pid).unwrap_or(0)))?;
+    // the one note older versions know
+    ctx.db.kv_set("router:pid", &pid.to_string())
+}
+
+/// Every router noted: (port, process id, start time).
+pub(crate) fn router_notes(ctx: &Ctx) -> Result<Vec<(u16, u32, i64)>> {
+    let notes: Vec<(String, String)> = ctx.db.read(|c| Ok(c.prepare("select substr(k, 12), v from kv where k like 'router:pid:%'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))?;
+    Ok(notes.iter().filter_map(|(port, v)| { let (pid, at) = v.split_once(':')?; Some((port.parse().ok()?, pid.parse().ok()?, at.parse().ok()?)) }).collect())
+}
+
+/// Stop the background router, also one still on a port used before. Returns false when none was running.
+pub fn router_stop(ctx: &Ctx) -> Result<bool> { stop_routers(ctx, None) }
+
+/// Stop the routers noted, or the one on `port` alone. After a crash or a reboot another program may have a noted process
+/// id, so its start time must be the noted one too.
+fn stop_routers(ctx: &Ctx, port: Option<u16>) -> Result<bool> {
+    let notes = router_notes(ctx)?;
+    let mut stopped = false;
+    for (at, pid, started) in notes.iter().filter(|(at, ..)| port.is_none_or(|p| p == *at)) {
+        if crate::procs::start_ms(*pid) == Some(*started) { crate::procs::kill(*pid)?; stopped = true; }
+        ctx.db.with(|c| Ok(c.execute("delete from kv where k = ?", [format!("router:pid:{at}")])?))?;
+    }
+    // an older version noted its process id alone: that must still be an `hrm` process
+    let old = ctx.db.kv_get("router:pid")?.and_then(|p| p.parse::<u32>().ok()).filter(|p| !notes.iter().any(|(_, pid, _)| pid == p));
+    if let Some(p) = old.filter(|p| crate::procs::by_name(&["hrm"], None).iter().any(|(q, _, _)| q == p)) { crate::procs::kill(p)?; stopped = true; }
     ctx.db.kv_set("router:pid", "")?;
-    Ok(ours.is_some())
+    Ok(stopped)
 }
 
 /// Start `hrm router serve` in the background when nothing listens on the router port yet.
 pub fn ensure_router(ctx: &Ctx) -> Result<()> {
     let ours = |ctx: &Ctx| router_answer(ctx).and_then(|a| health(&a)).map(|exe| router_is_ours(&exe)).unwrap_or(false);
-    match router_answer(ctx).map(|a| health(&a)) {
-        Some(Some(exe)) if router_is_ours(&exe) => return Ok(()),
-        // a router from another build (an older install, a dev build) on the live data: this build's replaces it
-        Some(Some(exe)) => {
+    match router_answer(ctx).map(|a| (health(&a), is_older(&a))) {
+        Some((Some(exe), false)) if router_is_ours(&exe) => return Ok(()),
+        // a router from another build (an older version, a dev build) on the live data: this build's replaces it
+        Some((Some(exe), _)) => {
             crate::log::info(&format!("router: replacing the one from {}", if exe.is_empty() { "an older version" } else { &exe }));
-            router_stop(ctx)?;
+            stop_routers(ctx, Some(ctx.settings.router_port))?;
             for _ in 0..50 { if router_answer(ctx).is_none() { break; } std::thread::sleep(std::time::Duration::from_millis(100)); }
             if router_answer(ctx).is_some() { bail!("a router from another build runs on port {} and could not be stopped; end it in Task Manager", ctx.settings.router_port); }
         }
         // something else answers on the port: a router started now could not bind it, and the tools' requests
         // (with the router token) would go to that program
-        Some(None) => bail!("another program is using port {}; choose another router port in Settings", ctx.settings.router_port),
+        Some((None, _)) => bail!("another program is using port {}; choose another router port in Settings", ctx.settings.router_port),
         None => {}
     }
     let mut c = std::process::Command::new(crate::launch::hrm_exe());
@@ -1895,6 +1932,10 @@ pub fn provider_test_for(p: &Provider, key: Option<&str>, harness: &str) -> Resu
     }
 }
 
+/// The name an OpenAI-format server takes the answer's limit by. OpenAI's reasoning models refuse `max_tokens`; many other
+/// servers know nothing else.
+pub fn max_tokens_name(base_url: &str) -> &'static str { if base_url.contains("api.openai.com") { "max_completion_tokens" } else { "max_tokens" } }
+
 /// What `provider_test` says, and whether `/responses` is served (None when that was not asked).
 fn provider_try(p: &Provider, key: Option<&str>) -> Result<(String, Option<bool>)> {
     provider_check(&p.id, &p.format, &p.base_url)?;
@@ -1905,18 +1946,25 @@ fn provider_try(p: &Provider, key: Option<&str>) -> Result<(String, Option<bool>
     // a local server may load the model on the first request, so the answer is given time; the connection is not
     let http = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(60)).build()?;
     let url = format!("{base}{}", match (anthropic, model.is_some()) { (true, true) => "/v1/messages", (true, false) => "/v1/models", (false, true) => "/chat/completions", (false, false) => "/models" });
-    let mut req = match model {
-        Some(m) => http.post(&url).json(&serde_json::json!({"model": m, "max_tokens": 16, "messages": [{"role": "user", "content": "Reply with: ok"}]})),
-        None => http.get(&url),
+    let ask = |limit: &str| {
+        let mut req = match model {
+            Some(m) => http.post(&url).json(&serde_json::json!({"model": m, limit: 16, "messages": [{"role": "user", "content": "Reply with: ok"}]})),
+            None => http.get(&url),
+        };
+        if anthropic { req = req.header("anthropic-version", "2023-06-01"); }
+        // as the router sends it: Anthropic takes a bearer for a login, never for a key
+        req = req.headers(key_headers(&key, anthropic, !anthropic || !base.contains("anthropic.com")));
+        let r = req.send().map_err(|e| anyhow::anyhow!("could not reach {url}: {}", if e.is_timeout() { "no answer in time" } else if e.is_connect() { "the connection failed" } else { "the request failed" }))?;
+        let status = r.status();
+        anyhow::Ok((status, if status.is_success() { String::new() } else { r.text().unwrap_or_default() }))
     };
-    if anthropic { req = req.header("anthropic-version", "2023-06-01"); }
-    // as the router sends it: Anthropic takes a bearer for a login, never for a key
-    req = req.headers(key_headers(&key, anthropic, !anthropic || !base.contains("anthropic.com")));
     let t = std::time::Instant::now();
-    let r = req.send().map_err(|e| anyhow::anyhow!("could not reach {url}: {}", if e.is_timeout() { "no answer in time" } else if e.is_connect() { "the connection failed" } else { "the request failed" }))?;
-    let status = r.status();
+    let limit = if anthropic { "max_tokens" } else { max_tokens_name(base) };
+    let (mut status, mut body) = ask(limit)?;
+    // as the router does when a server names the other field
+    if status.as_u16() == 400 && limit == "max_tokens" && body.contains("max_completion_tokens") { (status, body) = ask("max_completion_tokens")?; }
     if !status.is_success() {
-        let body: String = r.text().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
+        let body: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
         bail!("{url} answered {}{}", status.as_u16(), if body.is_empty() { String::new() } else { format!(": {body}") });
     }
     let Some(m) = model else { return Ok(("The endpoint answered; no model was tried, since none is listed".into(), None)) };
@@ -2376,7 +2424,7 @@ mod tests {
                     let len = got.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
                     if n == 0 || got.len() >= end + 4 + len { break; }
                 }
-                let body = r#"{"error": "said  no"}"#;
+                let body = if status.starts_with("400") { r#"{"error": "Use 'max_completion_tokens' instead."}"# } else { r#"{"error": "said  no"}"# };
                 write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
                 got.to_lowercase()
             }).collect::<Vec<_>>().join("\n--\n"));
@@ -2400,6 +2448,13 @@ mod tests {
         let (port, t) = serve_all(&["200 OK", "200 OK"]);
         assert!(provider_test(&prov("openai", port, "/v1", &["gpt"]), Some("k")).unwrap().ends_with("it also serves /responses, so Codex can use it"));
         t.join().unwrap();
+        // a server whose model refuses `max_tokens` by naming the other field is asked again with that one
+        let (port, t) = serve_all(&["400 Bad Request", "200 OK", "200 OK"]);
+        assert!(provider_test(&prov("openai", port, "/v1", &["gpt"]), Some("k")).unwrap().starts_with("gpt answered in "));
+        let got = t.join().unwrap();
+        let sent: Vec<&str> = got.split("\n--\n").collect();
+        assert!(sent[0].contains(r#""max_tokens":16"#) && sent[1].contains(r#""max_completion_tokens":16"#) && !sent[1].contains("max_tokens"), "{got}");
+        assert_eq!((max_tokens_name("https://api.openai.com/v1"), max_tokens_name("https://openrouter.ai/api/v1")), ("max_completion_tokens", "max_tokens"));
         // no model listed: the model list is asked for, and the answer says no model was tried
         let (port, t) = serve("200 OK");
         assert!(provider_test(&prov("openai", port, "/v1", &[]), Some("k")).unwrap().contains("no model was tried"));

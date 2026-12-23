@@ -275,7 +275,21 @@ request must carry the router token. Failover routes try providers in order; aft
 provider is paused for 60 seconds, and a 400, 413 or 422 answer is returned at once. Aggregate routes pick the
 provider from a `hm-<provider>--<model>` id and never fall back. Providers in OpenAI format get the request
 converted to Chat Completions and the answer converted back, streams included. Subscription logins never pass
-through it.
+through it. The name in the address must be an account of the list.
+
+Servers of one format differ. OpenAI takes `max_completion_tokens` for `max_tokens`, and DeepSeek wants the reasoning of
+every earlier answer back (`reasoning_content`); another server that answers 400 naming one of the two is asked once more
+with it. Anthropic refuses thinking it did not sign: thinking without a signature is not sent there, and an
+Anthropic-format server that refuses a signature is asked once more without any thinking (`convert::drop_thinking`).
+
+Each request runs in a task of its own, so one whose client leaves is still logged (status 499), with an estimate where
+the provider had not given its numbers yet. A daily cap (`Profile::daily_cap_usd`) counts today's log, the usage synced
+from the other computers and what the requests still running asked; a request is refused when the spend cannot be read. A
+model without a list price is not counted, which the cap's line, `hrm router cap` and an event say.
+
+A router notes its process and start time by port (`router:pid:<port>`), so `hrm router stop` also ends one left on a
+port used before. `/health` names its program and version to the token's holder: `service::ensure_router` replaces one of
+another path or an older version.
 
 Codex asks in the OpenAI Responses format (`/v1/responses`): the router passes that on to an OpenAI-format
 provider and back as it is, with no conversion, so the provider must serve `/responses`. Codex gets the
