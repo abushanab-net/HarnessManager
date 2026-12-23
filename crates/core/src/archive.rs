@@ -99,12 +99,22 @@ pub(crate) fn is_sealed(path: &Path) -> bool {
     std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_ok() && b == SEALED
 }
 
-/// A readable copy in an encrypted sync folder sealed where it is, then its sidecar with the sealed copy's hash; or a
-/// sidecar alone. Stopped between the two, the copy still opens to what the sidecar says it was made from.
+/// Whether a sealed copy or sidecar was sealed with `key`.
+pub(crate) fn opens_with(path: &Path, key: &[u8; 32]) -> Result<bool> {
+    use base64::Engine;
+    let raw = if path.extension().is_some_and(|x| x == "json") {
+        base64::engine::general_purpose::STANDARD.decode(crate::util::read_json(path).context("it does not read")?["sealed"].as_str().unwrap_or(""))?
+    } else { std::fs::read(path)? };
+    Ok(raw.strip_prefix(SEALED).is_some_and(|b| crate::sync::hub::decrypt(key, b, AAD).is_ok()))
+}
+
+/// A copy in an encrypted sync folder that is readable, or sealed with an earlier key, sealed where it is with `key`,
+/// then its sidecar with the sealed copy's hash; or a sidecar alone. Stopped between the two, the
+/// copy still opens to what the sidecar says it was made from.
 pub(crate) fn seal_in_place(ctx: &Ctx, path: &Path, key: &[u8; 32]) -> Result<()> {
     if path.extension().is_some_and(|x| x == "json") {
         let copy = path.with_extension("jsonl.zst");
-        let mut info = crate::util::read_json(path).context("it does not read")?;
+        let mut info = read_sidecar(ctx, path).context("it does not read")?;
         if copy.is_file() {
             // the copy first: a sealed sidecar beside a readable copy would never be looked at again
             if !is_sealed(&copy) { bail!("its copy is not encrypted yet"); }
@@ -115,9 +125,10 @@ pub(crate) fn seal_in_place(ctx: &Ctx, path: &Path, key: &[u8; 32]) -> Result<()
         }
         return write_sidecar_with(Some(key), path, &info);
     }
-    let raw = std::fs::read(path)?;
+    let stored = std::fs::read(path)?;
     let side = sidecar(path);
-    if side.is_file() && read_sidecar(ctx, &side).context("its sidecar does not read")?["sha256"].as_str().is_some_and(|sha| sha256_hex(&raw) != sha) { bail!("it is not what was archived (a partial sync?)"); }
+    if side.is_file() && read_sidecar(ctx, &side).context("its sidecar does not read")?["sha256"].as_str().is_some_and(|sha| sha256_hex(&stored) != sha) { bail!("it is not what was archived (a partial sync?)"); }
+    let raw = unseal_copy(ctx, stored)?;
     // it may be the only copy of the session: the sealed one is read back and opened before it takes its place
     let tmp = path.with_extension("zst.part");
     let done = (|| -> Result<()> {
@@ -130,7 +141,7 @@ pub(crate) fn seal_in_place(ctx: &Ctx, path: &Path, key: &[u8; 32]) -> Result<()
     })();
     if done.is_err() { let _ = std::fs::remove_file(&tmp); }
     done?;
-    if side.is_file() && !is_sealed(&side) { seal_in_place(ctx, &side, key)?; }
+    if side.is_file() { seal_in_place(ctx, &side, key)?; }
     Ok(())
 }
 
@@ -314,10 +325,15 @@ pub fn days(ctx: &Ctx) -> u32 { if ctx.settings.archive_on { ctx.settings.archiv
 /// `archive_keep_days` go, once a day too: also those archived by hand while the automatic archive is off.
 pub fn daily(ctx: &Ctx) -> Result<()> {
     let last = ctx.db.kv_get("archive:last")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).and_then(|v| v["at"].as_i64()).unwrap_or(0);
-    if days(ctx) > 0 && now_ms() - last >= 86_400_000 { run(ctx, days(ctx))?; }
+    // a stamp from the future was written while the clock was wrong and says nothing
+    const DAY: i64 = 86_400_000;
+    if days(ctx) > 0 && !(0..DAY).contains(&(now_ms() - last)) { run(ctx, days(ctx))?; }
     let expired = ctx.db.kv_get("archive:expired")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    if now_ms() - expired < 86_400_000 { return Ok(()); }
+    let since = now_ms() - expired;
+    if (0..DAY).contains(&since) { return Ok(()); }
     ctx.db.kv_set("archive:expired", &now_ms().to_string())?;
+    // days after the last time, or before it: the app was closed, or the clock is wrong, and what goes now is gone for good
+    if !(0..4 * DAY).contains(&since) { return Ok(()); }
     expire(ctx).map(|_| ())
 }
 
@@ -795,6 +811,14 @@ mod tests {
         assert_eq!((copy("older"), copy("old")), (2, 2), "a copy and its sidecar each");
         // the daily step deletes them also while the automatic archive is set to Never
         let ctx = crate::service::settings_set(&ctx, "archive_days", json!(0)).unwrap();
+        // not when the clock jumped since the last time: it is looked at again the next day
+        for days in [-300, 300] {
+            ctx.db.kv_set("archive:expired", &(now_ms() - days * 86_400_000).to_string()).unwrap();
+            daily(&ctx).unwrap();
+            daily(&ctx).unwrap();
+            assert_eq!((copy("older"), copy("old")), (2, 2), "{days}");
+        }
+        ctx.db.kv_set("archive:expired", &(now_ms() - 86_400_000).to_string()).unwrap();
         daily(&ctx).unwrap();
         assert_eq!((copy("older"), copy("old")), (0, 2));
         assert!(!is_archived(&ctx, "claude-main", "older") && is_archived(&ctx, "claude-main", "old") && is_archived(&ctx, "claude-main", "far"));

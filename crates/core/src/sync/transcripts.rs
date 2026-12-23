@@ -66,6 +66,8 @@ fn source(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile, meta: &Value
 pub fn carry(f: &super::folder::Folder) -> Result<()> { carry_with_cap(f, CAP_BYTES) }
 
 pub fn carry_with_cap(f: &super::folder::Folder, cap: i64) -> Result<()> {
+    if !f.ctx.settings.sync_transcripts { return Ok(()); }
+    carry_into(f.ctx, &f.root.display().to_string())?;
     carry_to(f.ctx, cap, &|_, file, bytes| f.put(&f.own(file), bytes), &|_, file| Ok(std::fs::remove_file(f.root.join(f.own(file)))?))
 }
 
@@ -100,6 +102,15 @@ pub(crate) fn own_plain(ctx: &Ctx, h: &dyn Harness, p: &crate::registry::Profile
 /// The place transcripts go to has none of them (any more): the next carry sends each again.
 pub(super) fn carry_again(ctx: &Ctx) -> Result<()> {
     ctx.db.with(|c| { tables(c)?; c.execute("delete from transcripts_out where skipped is null", [])?; Ok(()) })
+}
+
+/// Another folder or hub than the last carry went to has none of them: each is sent again.
+pub(super) fn carry_into(ctx: &Ctx, dest: &str) -> Result<()> {
+    const DEST: &str = "transcripts:dest";
+    let was = ctx.db.kv_get(DEST)?;
+    if was.as_deref() == Some(dest) { return Ok(()); }
+    if was.is_some() { carry_again(ctx)?; }
+    ctx.db.kv_set(DEST, dest)
 }
 
 /// The carry with any destination: `put(key, file, bytes)` stores a compressed transcript, `remove(key, file)` drops
@@ -193,7 +204,10 @@ pub fn apply(tx: &Connection, device: &str, e: &Entry) -> Result<()> {
     }
     let file = e.data["file"].as_str().context("transcript file")?;
     if !safe_rel(file) { bail!("transcript entry with a path that cannot be used here"); }
-    tx.execute("insert or replace into transcripts(device, key, file, bytes, sha256, mtime, source_rel, fetched_at) values(?,?,?,?,?,?,?,null)",
+    // the same file again keeps the copy already fetched
+    tx.execute("insert into transcripts(device, key, file, bytes, sha256, mtime, source_rel, fetched_at) values(?,?,?,?,?,?,?,null)
+        on conflict(device, key) do update set fetched_at=case when file=excluded.file and sha256=excluded.sha256 then fetched_at end,
+        file=excluded.file, bytes=excluded.bytes, sha256=excluded.sha256, mtime=excluded.mtime, source_rel=excluded.source_rel",
         params![device, e.key, file, e.data["bytes"].as_i64().unwrap_or(0), e.data["sha256"].as_str().unwrap_or(""), e.data["mtime"].as_i64().unwrap_or(0), e.data["source_rel"].as_str().unwrap_or("")])?;
     Ok(())
 }

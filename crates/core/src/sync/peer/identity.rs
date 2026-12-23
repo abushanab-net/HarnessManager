@@ -53,6 +53,7 @@ pub fn load(ctx: &Ctx) -> Result<Identity> {
     // `device.key`: where a version before the credential store on macOS and Linux kept the seed
     // a store that cannot answer just now may hold the key every pairing and every signed chunk depends on
     const AWAY: &str = "this computer's device key cannot be read just now: unlock its credential store and restart Harness Manager";
+    let cert = ctx.data.join("device.crt");
     let mut stored = secrets::read_moving(&t, &ctx.data.join("device.key")).context(AWAY)?;
     // a computer that already has a key and reads none just now asks again before it makes another
     if stored.is_none() && ctx.db.kv_get("device:pubkey").ok().flatten().is_some() {
@@ -60,6 +61,10 @@ pub fn load(ctx: &Ctx) -> Result<Identity> {
             std::thread::sleep(std::time::Duration::from_millis(300));
             stored = secrets::read_moving(&t, &ctx.data.join("device.key")).context(AWAY)?;
             if stored.is_some() { break; }
+        }
+        // the private file stands in for a system store that was not reachable from the start: that one may hold the key
+        if stored.is_none() && secrets::store().kind == "file" && cert.is_file() {
+            anyhow::bail!("{AWAY}. Only if the key is gone for good, delete {}: a new key is made then, and this computer must be paired again", cert.display());
         }
         if stored.is_none() { crate::log::warn("computers: this computer's device key is gone from the credential store; a new one is made and its pairings must be made again"); }
     }
@@ -76,15 +81,14 @@ pub fn load(ctx: &Ctx) -> Result<Identity> {
     };
     let key = SigningKey::from_bytes(&seed);
     let key_der = [PKCS8_PREFIX.as_slice(), &seed].concat();
-    let path = ctx.data.join("device.crt");
     let pubkey = key.verifying_key().to_bytes();
     // the file is used when it carries this key; otherwise (missing, another computer's backup) it is made again
-    let cached = std::fs::read_to_string(&path).ok().and_then(|pem| pem_to_der(&pem).ok().filter(|der| der.windows(32).any(|w| w == pubkey)).map(|der| (pem, der)));
+    let cached = std::fs::read_to_string(&cert).ok().and_then(|pem| pem_to_der(&pem).ok().filter(|der| der.windows(32).any(|w| w == pubkey)).map(|der| (pem, der)));
     let (cert_pem, cert_der) = match cached {
         Some(c) => c,
         None => {
             let c = make_cert(&key_der, &ctx.settings.device_id)?;
-            crate::util::write_atomic(&path, c.0.as_bytes())?;
+            crate::util::write_atomic(&cert, c.0.as_bytes())?;
             c
         }
     };
@@ -139,6 +143,13 @@ mod tests {
         assert!(super::load(&ctx).err().unwrap().to_string().contains("cannot be read just now"));
         crate::secrets::fake_store(Some(false));
         assert_eq!(super::load(&ctx).unwrap().pubkey(), was, "the same key once the store answers");
+        // a store that was not reachable from the start answers "not there" from the private file
         crate::secrets::fake_store(None);
+        assert!(super::load(&ctx).err().unwrap().to_string().contains("cannot be read just now"));
+        assert_eq!(super::pubkey(&ctx), was);
+        // the owner's word that it is gone for good
+        std::fs::remove_file(ctx.data.join("device.crt")).unwrap();
+        assert_ne!(super::load(&ctx).unwrap().pubkey(), was);
+        let _ = crate::secrets::delete(&super::target(&ctx.settings.device_id));
     }
 }
