@@ -80,7 +80,9 @@ a file keeps its mode, a file that is a symbolic link stays one and its target i
 hold a login or an MCP value is made with mode 0600 (`write_atomic_config`). Code that loads,
 changes and saves the account list holds a named lock across the three (`Ctx::lock_registry`), so the app and
 `hrm` never lose each other's change. A skill is downloaded before the lock is taken, and a writer that waited 10 s
-for it in vain is refused at its save, since the list it read may be old. The skill store is `~/.agents/skills` (`items::skill_store`).
+for it in vain is refused at its save, since the list it read may be old; so is a change of the settings. A named
+lock is a mutex on Windows and a locked file in `/tmp` elsewhere (never the folder `TMPDIR` names, which differs
+between processes of one user). The skill store is `~/.agents/skills` (`items::skill_store`).
 
 ## Tool adapters
 
@@ -153,6 +155,11 @@ values), `HarnessManager:agy:<account>` (saved Antigravity logins, `harness/agy.
   secrets go into `secrets.json` in the data folder, written with owner-only permissions, values base64-encoded
   and not encrypted. A value found in the file is moved into the store when a process that reaches the store
   reads it. Under a test prefix the file is used alone, never the real Keychain or Secret Service.
+- **Keys made once** (device, ring and vault keys): `secrets::lookup` tells found, not there, and a store that
+  answered the probe and fails now; on the last no new key is made (it may be the store's own that is not read
+  just now), nor saved to the file. A copy the file holds never replaces another value the store holds for
+  these keys: the store's stays and the file's is dropped. The ring key is also never made again once shown
+  (`hub::ring_first`), nor the vault key while `vault.bin` is there.
 - `hrm secrets check` writes, reads back and deletes a probe credential and names the store in use.
 - **MCP values** (`registry.rs`, `Registry::write`): on save each env and header value goes to the store and
   the list keeps the key with `null`. A value the store refuses stays in `profiles.json`, with a warning in the
@@ -342,7 +349,8 @@ Four rules sit on top of the entries:
 
 - **Forgotten computers:** the `forgotten` table keeps the id of each computer the owner forgot. Its journal, record,
   accounts and keys are refused on every transport, relays included, until the owner pairs with it again, lets it back
-  (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`).
+  (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`: listed again
+  with a record it signed after it was forgotten; a hub that only lists it again, put back from a backup, does not).
 
 This computer's own chunk files are kept whole. Chunks older than the newest 100 are joined into files of up to
 1 MB, one run per publish; a reader skips the entries its cursor is past, so a reader of any version takes a

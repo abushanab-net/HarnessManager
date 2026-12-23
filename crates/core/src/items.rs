@@ -462,12 +462,14 @@ pub fn remove_item(reg: &mut Registry, kind: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Delete a removed skill's folder in the store. The name must be a plain name, so `..` or a full path
-/// can never point the delete outside the store.
+/// Delete a removed skill's folder in the store, and the copies a stopped replacement left beside it, which the
+/// cleanup would move back in. The name must be a plain name, so `..` or a full path can never point the delete
+/// outside the store.
 pub fn delete_skill_files(ctx: &Ctx, name: &str) -> Result<()> {
     if !valid_name(name) { bail!("'{name}' is not a skill name; its folder was left alone"); }
-    let d = skill_store(ctx).join(name);
-    if d.exists() { std::fs::remove_dir_all(&d).with_context(|| format!("delete {}", d.display()))?; }
+    for d in [name.to_string(), format!(".{name}.new"), format!(".{name}.old")].map(|n| skill_store(ctx).join(n)) {
+        if d.exists() { std::fs::remove_dir_all(&d).with_context(|| format!("delete {}", d.display()))?; }
+    }
     Ok(())
 }
 

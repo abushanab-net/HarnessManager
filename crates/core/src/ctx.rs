@@ -170,6 +170,7 @@ impl Settings {
 /// them as saved; an open `Ctx` keeps its own until it is opened again.
 pub fn change_settings(data: &Path, change: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
     let _one = NamedLock::take("settings");
+    if NamedLock::missed("settings") { bail!("another operation is changing the settings; nothing was saved. Try again in a moment"); }
     let mut s = Settings::load(data)?;
     change(&mut s)?;
     s.save(data)?;

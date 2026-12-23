@@ -59,10 +59,20 @@ fn seed(ctx: &Ctx) -> Option<String> {
     secrets::read(&key_target(&ctx.settings.device_id)).map(|(_, b)| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| s.len() == 32)
 }
 
+/// The vault key, or None where there never was one. One that was here (its snapshot is) and does not read just now
+/// is an error, never a reason to make another: the snapshot sealed with it would open no more.
+fn kept_seed(ctx: &Ctx) -> Result<Option<String>> {
+    match secrets::lookup(&key_target(&ctx.settings.device_id)).map(|r| r.map(|(_, b)| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| s.len() == 32)) {
+        Ok(Some(s)) => Ok(Some(s)),
+        Ok(None) if !path(ctx).exists() => Ok(None),
+        _ => bail!("this computer's vault key cannot be read just now: unlock its credential store and restart Harness Manager, or enter the vault key shown on another computer"),
+    }
+}
+
 /// The vault key for a computer approved onto the hub, made now when this one has none. Key sync itself stays as it is
 /// on both: each owner turns it on.
 pub(super) fn seed_to_give(ctx: &Ctx) -> Result<String> {
-    if let Some(s) = seed(ctx) { return Ok(s); }
+    if let Some(s) = kept_seed(ctx)? { return Ok(s); }
     let s = hub::new_seed()?;
     set_seed(ctx, &s)?;
     Ok(s)
@@ -252,9 +262,10 @@ enum Here {
 fn here(reg: &Registry, name: &str, deleted: bool) -> Here {
     if let Some(rest) = name.strip_prefix("key:") {
         let Some((acct, made)) = rest.rsplit_once('#') else { return Here::Skip };
-        let mine = reg.profiles.iter().find(|p| p.name == acct);
+        // Windows keeps one credential for names that differ only in case: an account so named here owns it
+        let mine = reg.profiles.iter().find(|p| p.name.eq_ignore_ascii_case(acct));
         return match mine {
-            Some(p) if p.created_at.to_string() == made => if deleted || p.kind == Kind::ApiKey { Here::Apply(secrets::key_target(acct)) } else { Here::Wait },
+            Some(p) if p.name == acct && p.created_at.to_string() == made => if deleted || p.kind == Kind::ApiKey { Here::Apply(secrets::key_target(acct)) } else { Here::Wait },
             Some(_) if deleted => Here::Skip,
             Some(_) => Here::Other,
             // a deleted key of an account that is not here: whatever this computer kept of it goes too
@@ -271,7 +282,8 @@ fn here(reg: &Registry, name: &str, deleted: bool) -> Here {
         return if ours { Here::Apply(secrets::mcp_target(server, kind, key)) } else if deleted { Here::Skip } else { Here::Wait };
     }
     if let Some(id) = name.strip_prefix("provider:") {
-        return if deleted || reg.providers.iter().any(|p| p.id == id) { Here::Apply(secrets::provider_target(id)) } else { Here::Wait };
+        let other_case = reg.providers.iter().any(|p| p.id != id && p.id.eq_ignore_ascii_case(id));
+        return if reg.providers.iter().any(|p| p.id == id) || (deleted && !other_case) { Here::Apply(secrets::provider_target(id)) } else if deleted { Here::Skip } else { Here::Wait };
     }
     // a kind a newer version applies
     Here::Skip
@@ -400,7 +412,7 @@ pub(super) fn set_seed(ctx: &Ctx, seed: &str) -> Result<()> {
 pub fn turn_on(ctx: &Ctx, key: Option<&str>) -> Result<(Ctx, Option<String>)> {
     let shown = match key.map(str::trim).filter(|k| !k.is_empty()) {
         Some(k) => { set_seed(ctx, &hub::parse_seed(k)?)?; None }
-        None if has_key(ctx) => None,
+        None if kept_seed(ctx)?.is_some() => None,
         None => { let s = hub::new_seed()?; set_seed(ctx, &s)?; Some(hub::ring_display(&s)) }
     };
     let fresh = crate::journal::configure(&ctx.data, &ctx.home, &json!({"sync_keys": true}))?;
@@ -521,6 +533,12 @@ mod tests {
         assert!(matches!(here(&reg, "key:sub#7", false), Here::Wait), "not an API-key account here");
         assert!(matches!(here(&reg, "provider:or", false), Here::Wait));
         assert!(matches!(here(&reg, "provider:or", true), Here::Apply(_)));
+        // names that differ only in case are one credential on Windows: a deletion never reaches this computer's own
+        assert!(matches!(here(&reg, "key:Work#3", true), Here::Skip));
+        assert!(matches!(here(&reg, "key:Work#5", false), Here::Other));
+        reg.providers = vec![crate::registry::Provider { id: "OR".into(), name: "OR".into(), base_url: "https://or.example".into(), format: "openai".into(), models: vec![], no_key: false }];
+        assert!(matches!(here(&reg, "provider:or", true), Here::Skip));
+        assert!(matches!(here(&reg, "provider:OR", true), Here::Apply(_)));
         assert!(matches!(here(&reg, "login:x", false), Here::Skip));
         // an MCP value goes only into a server shared here, never into one of this computer's own by that name
         let mut gh = crate::registry::McpServer { name: "gh".into(), transport: "stdio".into(), command: Some("x".into()), ..Default::default() };
@@ -551,6 +569,21 @@ mod tests {
     fn cleanup(ctx: &Ctx, names: &[&str]) {
         for n in names { let _ = secrets::delete(&secrets::key_target(n)); }
         let _ = secrets::delete(&key_target(&ctx.settings.device_id));
+    }
+
+    #[test]
+    fn a_vault_key_that_does_not_read_just_now_is_not_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = computer(t.path(), "locked");
+        let (target, was) = (key_target(&ctx.settings.device_id), key(&ctx).unwrap());
+        let (user, kept) = secrets::read(&target).unwrap();
+        secrets::delete(&target).unwrap(); // a locked keychain reads the same
+        assert!(turn_on(&ctx, None).err().unwrap().to_string().contains("cannot be read just now"));
+        assert!(seed_to_give(&ctx).is_err() && !has_key(&ctx), "no new key");
+        secrets::write(&target, &user, &kept).unwrap();
+        assert!(turn_on(&ctx, None).unwrap().1.is_none(), "with the key back, it is the one used");
+        assert_eq!(key(&ctx).unwrap(), was);
+        cleanup(&ctx, &[]);
     }
 
     #[test]

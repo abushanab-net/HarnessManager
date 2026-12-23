@@ -629,7 +629,7 @@ fn a_backup_brings_back_a_lost_skill_and_the_list_and_keeps_the_state_before() {
     let all = backup::list(&ctx);
     assert!(all.iter().any(|x| x.label == "Before restore"), "the state before was kept: {all:?}");
     backup::prune(&ctx, 1).unwrap();
-    assert_eq!(backup::list(&ctx).len(), 1);
+    assert_eq!(backup::list(&ctx).len(), all.len(), "none of them automatic: all stay");
     assert!(backup::restore(&ctx, "../evil.zip").is_err());
 }
 

@@ -290,6 +290,18 @@ fn mirror(f: &folder::Folder) -> Result<()> {
     Ok(())
 }
 
+/// A path that names a server (`\\host\share`, `//host/share`): on Windows a mere look at it signs in there.
+pub(crate) fn names_server(path: &str) -> bool { path.bytes().take(2).filter(|b| matches!(b, b'\\' | b'/')).count() == 2 }
+
+/// Another computer's session as this one may keep it, the same for the sync merge and a restore: its path is that
+/// computer's, never opened here, and one that names a server loses its leading slashes; an archived copy is only
+/// ever one of this computer's. None: its key is not its plain names.
+pub(crate) fn foreign_session(key: &str, mut m: SessionMeta) -> Option<SessionMeta> {
+    if names_server(&m.source_path) { m.source_path = m.source_path.trim_start_matches(['\\', '/']).to_string(); }
+    m.archived = false;
+    (session_key_ok(key) && key == crate::db::session_key(&m)).then_some(m)
+}
+
 /// A session's journal key, `<tool>/<account>/<id>`, as another computer may send it: the three become path parts
 /// and arguments here, so the tool is one this version knows and the other two are plain names.
 pub(crate) fn session_key_ok(key: &str) -> bool {
@@ -324,12 +336,8 @@ fn apply(tx: &Connection, device: &str, here: &str, aliases: &[crate::registry::
             upsert_usage(tx, &r, device, e.data["cost_usd"].as_f64(), e.data["price_rev"].as_str())?;
         }
         "session" => {
-            let mut m: SessionMeta = serde_json::from_value(e.data.clone()).context("session entry")?;
-            // a path of that computer, never opened here; one that names a server is kept without its leading slashes,
-            // since a mere look at it would sign in there. An archived copy is only ever one of this computer's
-            if m.source_path.bytes().take(2).filter(|b| matches!(b, b'\\' | b'/')).count() == 2 { m.source_path = m.source_path.trim_start_matches(['\\', '/']).to_string(); }
-            m.archived = false;
-            if !session_key_ok(&e.key) || e.key != crate::db::session_key(&m) { bail!("session entry with names that cannot be used here"); }
+            let m: SessionMeta = serde_json::from_value(e.data.clone()).context("session entry")?;
+            let Some(m) = foreign_session(&e.key, m) else { bail!("session entry with names that cannot be used here") };
             // a session this computer holds as its own (one continued here) is never another computer's to take over
             if tx.query_row("select 1 from sessions where key=? and device=?", [e.key.as_str(), here], |_| Ok(())).optional()?.is_some() { bail!("session entry for a session of this computer"); }
             upsert_session(tx, &e.key, &m, device)?;
@@ -566,15 +574,16 @@ pub fn remember(ctx: &Ctx, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// A hub's list (`listed`, the ids on hub `base`) against the forgotten computers: one that was gone from that hub
-/// since and is on it again joined anew, with a code from a computer there, so it is let back. One that never left
-/// the hub stays forgotten.
-pub fn back_on_hub(ctx: &Ctx, base: &str, listed: &[&str]) -> Result<()> {
-    let gone: Vec<(String, String)> = ctx.db.with(|c| { let v = c.prepare("select device_id, left_hub from forgotten")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
-    for (id, left) in gone {
-        match (listed.contains(&id.as_str()), left == base) {
-            (true, true) => remember(ctx, &id)?,
-            (false, false) => { ctx.db.with(|c| Ok(c.execute("update forgotten set left_hub = ?2 where device_id = ?1", [id.as_str(), base])?))?; }
+/// A hub's list (`listed`: the ids on hub `base`, each with the time of the record it signed, 0 for none) against the
+/// forgotten computers: one that was gone from that hub since and is on it again with a record signed after it was
+/// forgotten joined anew, with a code from a computer there, so it is let back. One that never left the hub stays
+/// forgotten, and so does one the hub merely lists again (a hub put back from a backup made before it was removed).
+pub fn back_on_hub(ctx: &Ctx, base: &str, listed: &[(String, i64)]) -> Result<()> {
+    let gone: Vec<(String, String, i64)> = ctx.db.with(|c| { let v = c.prepare("select device_id, left_hub, at from forgotten")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
+    for (id, left, at) in gone {
+        match (listed.iter().find(|(i, _)| *i == id).map(|(_, signed)| *signed), left == base) {
+            (Some(signed), true) if signed > at => remember(ctx, &id)?,
+            (None, false) => { ctx.db.with(|c| Ok(c.execute("update forgotten set left_hub = ?2 where device_id = ?1", [id.as_str(), base])?))?; }
             _ => {}
         }
     }

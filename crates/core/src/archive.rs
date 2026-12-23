@@ -311,12 +311,13 @@ pub fn archive_now(ctx: &Ctx) -> Result<Value> { run(ctx, days(ctx)) }
 pub fn days(ctx: &Ctx) -> u32 { if ctx.settings.archive_on { ctx.settings.archive_days } else { 0 } }
 
 /// The daily step: once a day while the app runs, with the setting's age; 0 means never. Then the copies past
-/// `archive_keep_days` go.
+/// `archive_keep_days` go, once a day too: also those archived by hand while the automatic archive is off.
 pub fn daily(ctx: &Ctx) -> Result<()> {
-    if days(ctx) == 0 { return Ok(()); }
     let last = ctx.db.kv_get("archive:last")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).and_then(|v| v["at"].as_i64()).unwrap_or(0);
-    if now_ms() - last < 86_400_000 { return Ok(()); }
-    run(ctx, days(ctx))?;
+    if days(ctx) > 0 && now_ms() - last >= 86_400_000 { run(ctx, days(ctx))?; }
+    let expired = ctx.db.kv_get("archive:expired")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    if now_ms() - expired < 86_400_000 { return Ok(()); }
+    ctx.db.kv_set("archive:expired", &now_ms().to_string())?;
     expire(ctx).map(|_| ())
 }
 
@@ -790,7 +791,9 @@ mod tests {
         }).unwrap();
         let copy = |id: &str| { let mut f = vec![]; walk_files(&chosen, &|p| p.to_string_lossy().contains(&format!("-{id}.")), &mut f); f.len() };
         assert_eq!((copy("older"), copy("old")), (2, 2), "a copy and its sidecar each");
-        assert_eq!(expire(&ctx).unwrap(), 1);
+        // the daily step deletes them also while the automatic archive is set to Never
+        let ctx = crate::service::settings_set(&ctx, "archive_days", json!(0)).unwrap();
+        daily(&ctx).unwrap();
         assert_eq!((copy("older"), copy("old")), (0, 2));
         assert!(!is_archived(&ctx, "claude-main", "older") && is_archived(&ctx, "claude-main", "old") && is_archived(&ctx, "claude-main", "far"));
     }

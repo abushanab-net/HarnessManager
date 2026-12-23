@@ -127,9 +127,25 @@ fn rows(z: &mut Zip, name: &str, mut f: impl FnMut(Value)) -> Result<usize> {
     }
 }
 
+/// A session row as the sync merge takes another computer's (`journal::foreign_session`), whoever the source says it
+/// is of: a zip can name any computer. This computer's own keeps its archived mark. None: not to be kept.
+fn session_row(ctx: &Ctx, key: &str, m: SessionMeta, device: &str) -> Option<SessionMeta> {
+    let archived = m.archived && device == ctx.settings.device_id;
+    crate::journal::foreign_session(key, m).map(|m| SessionMeta { archived, ..m })
+}
+
+/// An archived row whose copy names a server is kept only in one of this computer's archive locations or the folder
+/// read (`root`): any other is never looked at, since on Windows a look signs in there.
+fn archived_ok(ctx: &Ctx, root: Option<&Path>, path: &str) -> bool {
+    if !crate::journal::names_server(path) { return true; }
+    let s = &ctx.settings;
+    let shared = (!s.sync_folder.is_empty()).then(|| Path::new(&s.sync_folder).join("archive"));
+    crate::archive::roots(ctx).into_iter().chain(shared).chain(root.map(Path::to_path_buf)).any(|r| Path::new(path).starts_with(r))
+}
+
 /// A backup zip's `history/*` and its account list. `sealed_as`: its place in an encrypted sync folder, where only one
-/// sealed for that place counts.
-fn read_zip(ctx: &Ctx, path: &Path, sealed_as: Option<&str>, h: &mut History) -> Result<()> {
+/// sealed for that place counts; `root`: that folder.
+fn read_zip(ctx: &Ctx, path: &Path, sealed_as: Option<&str>, root: Option<&Path>, h: &mut History) -> Result<()> {
     let opened = crate::sync::sealed::open_backup(ctx, path, sealed_as)?;
     let zip = opened.as_ref().map(|o| o.0.clone());
     h.opened.extend(opened);
@@ -150,7 +166,7 @@ fn read_zip(ctx: &Ctx, path: &Path, sealed_as: Option<&str>, h: &mut History) ->
         if m.id.is_empty() { return; }
         let device = row["device"].as_str().filter(|d| !d.is_empty()).unwrap_or(&me).to_string();
         let key = crate::db::session_key(&m);
-        h.session(&key, m, &device);
+        match session_row(ctx, &key, m, &device) { Some(m) => h.session(&key, m, &device), None => no_session += 1 }
     })?;
     skipped += rows(&mut z, "history/quota_hist.jsonl", |row| {
         // one without a computer is that computer's own, from before readings said so; a backup of 1.27.0 or older
@@ -162,7 +178,7 @@ fn read_zip(ctx: &Ctx, path: &Path, sealed_as: Option<&str>, h: &mut History) ->
     skipped += rows(&mut z, "history/tags.jsonl", |row| {
         h.tags.entry(format!("{}/{}", row["kind"].as_str().unwrap_or(""), row["key"].as_str().unwrap_or(""))).or_default().push(row["tag"].as_str().unwrap_or("").into());
     })?;
-    skipped += rows(&mut z, "history/archived.jsonl", |row| h.archived(row))?;
+    skipped += rows(&mut z, "history/archived.jsonl", |row| if archived_ok(ctx, root, row["path"].as_str().unwrap_or("")) { h.archived(row) } else { no_session += 1 })?;
     h.skipped += skipped + no_session;
     if h.skipped > 0 { crate::log::warn(&format!("restore: {}: {} lines are not rows and were passed over", path.display(), h.skipped)); }
     if let Value::Array(p) = json(&mut z, "history/peers.json")? {
@@ -188,7 +204,8 @@ fn restore_transcripts(ctx: &Ctx, h: &History) -> Result<(usize, Vec<String>)> {
         if crate::harness::by_id(harness_id).is_none() || !crate::util::safe_name(profile) || !crate::util::safe_name(id) || !crate::sync::peer::store::safe_origin(device) { continue; }
         let key = format!("{harness_id}/{profile}/{id}");
         let Some((m, _)) = h.sessions.get(&key) else { continue };
-        if Path::new(&m.source_path).is_file() { continue; }
+        // a path that names a server is never looked at: the transcript is left in the zip
+        if crate::journal::names_server(&m.source_path) || Path::new(&m.source_path).is_file() { continue; }
         let known = ctx.db.with(|c| { crate::archive::tables(c)?; Ok(c.prepare("select 1 from archived where key=?")?.exists([&key])?) })?;
         if known { continue; }
         let z = match &mut open {
@@ -255,7 +272,7 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
                 if !gap { last = last.max(e.seq); }
                 match e.op.as_str() {
                     "usage" => { let mut d = e.data; d["device"] = json!(id); h.usage(d); }
-                    "session" => { if let Ok(m) = serde_json::from_value::<SessionMeta>(e.data) { h.session(&e.key, m, &id); } }
+                    "session" => { if let Some(m) = serde_json::from_value::<SessionMeta>(e.data).ok().and_then(|m| session_row(ctx, &e.key, m, &id)) { h.session(&e.key, m, &id); } }
                     "quota" => { if let Some((p, t)) = e.key.split_once('/') { h.quotas.push(Reading { profile: p.into(), tier: t.into(), used: e.data["used"].as_f64().unwrap_or(0.0), resets_at: e.data["resets_at"].as_i64(),
                         at: e.data["at"].as_i64().unwrap_or(e.ts), device: Some(id.clone()), account: e.data["account"].as_str().map(String::from) }); } }
                     "tag" => { h.tags.insert(e.key.clone(), e.data["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect()); }
@@ -274,7 +291,7 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
         for z in zips.iter().rev() {
             let mut one = History::default();
             let place = f.key.map(|_| format!("backups/{}/{}", e.file_name().to_string_lossy(), z.file_name().unwrap_or_default().to_string_lossy()));
-            match read_zip(ctx, z, place.as_deref(), &mut one) {
+            match read_zip(ctx, z, place.as_deref(), Some(root), &mut one) {
                 Ok(()) => { h.add(one); break; }
                 Err(err) => {
                     crate::log::warn(&format!("restore: {}: {err:#}", z.display()));
@@ -307,7 +324,7 @@ fn read_folder(ctx: &Ctx, root: &Path, h: &mut History) -> Result<()> {
 fn read(ctx: &Ctx, src: &Source) -> Result<History> {
     let mut h = History::default();
     match src {
-        Source::Zip(p) => read_zip(ctx, p, None, &mut h)?,
+        Source::Zip(p) => read_zip(ctx, p, None, None, &mut h)?,
         Source::Folder(p) => read_folder(ctx, p, &mut h)?,
     }
     Ok(h)
@@ -390,7 +407,12 @@ pub fn run(ctx: &Ctx, src: &Source, adopt: bool) -> Result<Value> {
         Ok((serde_json::from_value::<UsageRow>(r).context("usage row")?, device, cost, rev))
     }).collect::<Result<Vec<_>>>()?;
     in_batches(ctx, usage, |tx, (row, device, cost, rev)| { n[0] += upsert_usage(tx, &row, &device, cost, rev.as_deref())?; Ok(()) })?;
-    in_batches(ctx, &h.sessions, |tx, (key, (m, device))| { n[1] += upsert_session(tx, key, m, device)?; Ok(()) })?;
+    in_batches(ctx, &h.sessions, |tx, (key, (m, device))| {
+        // a session this computer holds as its own (one continued here) is never another computer's to take over
+        if device != &me && tx.prepare_cached("select 1 from sessions where key=? and device=?")?.exists([key.as_str(), me.as_str()])? { return Ok(()); }
+        n[1] += upsert_session(tx, key, m, device)?;
+        Ok(())
+    })?;
     in_batches(ctx, &h.quotas, |tx, q| { if quota_point_in(tx, &q.profile, &q.tier, q.used, q.resets_at, q.at, q.device.as_deref(), q.account.as_deref())? { n[2] += 1; } Ok(()) })?;
     in_batches(ctx, &h.tags, |tx, (kk, tags)| {
         let Some((kind, key)) = kk.split_once('/') else { return Ok(()) };
@@ -564,6 +586,30 @@ mod tests {
             z.write_all(text.as_bytes()).unwrap();
         }
         z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_backups_sessions_and_archived_rows_are_checked_as_the_sync_merge_checks_them() {
+        let t = tempfile::tempdir().unwrap();
+        let b = Ctx::open_at(&t.path().join("B"), &t.path().join("home-b")).unwrap();
+        let me = b.settings.device_id.clone();
+        let s = |id: &str, path: &str, at: i64| SessionMeta { harness: "claude".into(), profile: "work".into(), id: id.into(), last_active_at: at, source_path: path.into(), archived: true, ..Default::default() };
+        b.db.with(|c| { upsert_session(c, "claude/work/mine", &s("mine", "C:\\p\\mine.jsonl", 5), &me)?; Ok(()) }).unwrap();
+        // another computer's: one that names a server, one whose id is no plain name, one of this computer's own sessions
+        let sessions: String = [s("unc", "\\\\host\\share\\unc.jsonl", 9), s("../up", "C:\\up.jsonl", 9), s("mine", "C:\\far\\mine.jsonl", 100)].iter()
+            .map(|m| format!("{}\n", json!({"device": "far", "json": serde_json::to_string(m).unwrap()}))).collect();
+        let archived: String = ["\\\\host\\share\\a0.jsonl.zst", "C:\\a\\a1.jsonl.zst"].iter().enumerate()
+            .map(|(i, p)| format!("{}\n", json!({"key": format!("claude/work/a{i}"), "harness": "claude", "profile": "work", "id": format!("a{i}"), "device": "far", "json": "{}", "path": p, "bytes": 1, "at": 1}))).collect();
+        let zip = t.path().join("far.zip");
+        zip_of(&zip, &[("history/device.json", r#"{"id": "far", "name": "Far"}"#), ("history/sessions.jsonl", &sessions), ("history/archived.jsonl", &archived)]);
+        let p = preview(&b, &Source::Zip(zip.clone())).unwrap();
+        assert_eq!((p["sessions"].as_i64(), p["archived"].as_i64()), (Some(2), Some(1)), "{p}");
+        run(&b, &Source::Zip(zip), false).unwrap();
+        let got = |key: &str| b.db.with(|c| Ok(c.query_row("select device, path, json from sessions where key=?", [key], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?)).unwrap();
+        let (dev, path, j) = got("claude/work/unc");
+        assert_eq!((dev.as_str(), path.as_str(), serde_json::from_str::<SessionMeta>(&j).unwrap().archived), ("far", "host\\share\\unc.jsonl", false));
+        assert_eq!(got("claude/work/mine").0, me, "this computer's own stays its own");
+        assert_eq!((count(&b, "select count(*) from sessions"), count(&b, "select count(*) from archived where id = 'a1'"), count(&b, "select count(*) from archived")), (2, 1, 1));
     }
 
     #[test]

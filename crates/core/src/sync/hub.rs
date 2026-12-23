@@ -39,7 +39,7 @@ const NO_FILE: &str = "hub.token.per-hub";
 
 /// `file`: where a version before the credential store on macOS and Linux kept this secret, in the data folder.
 fn read_secret(ctx: &Ctx, target: &str, file: &str) -> Option<String> {
-    secrets::read_moving(target, &ctx.data.join(file)).map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty())
+    secrets::read_moving(target, &ctx.data.join(file)).ok().flatten().map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// The store takes the new value, and the file an earlier version kept the one before it in goes.
@@ -569,7 +569,10 @@ fn exchange(ctx: &Ctx) -> Result<()> {
     let src = Sealed { hub: &hub, key: &key, me: &me };
     let ids: Vec<&str> = list.iter().filter_map(|d| d["id"].as_str().or(d["device"]["id"].as_str())).collect();
     // a list without this computer is not the whole one: nothing is read from who is missing in it
-    if ids.contains(&me.as_str()) { journal::back_on_hub(ctx, &hub.base, &ids)?; }
+    if ids.contains(&me.as_str()) {
+        let signed: Vec<(String, i64)> = list.iter().filter_map(|d| { let rec = split_device(d).0; let at = if crate::sync::peer::identity::record_ok(&rec) { rec["updated_at"].as_i64().unwrap_or(0) } else { 0 }; Some((rec["id"].as_str()?.to_string(), at)) }).collect();
+        journal::back_on_hub(ctx, &hub.base, &signed)?;
+    }
     for d in &list {
         let (rec, seen, last_seq) = split_device(d);
         let Some(id) = rec["id"].as_str().map(String::from).filter(|i| *i != me && !i.contains(['/', '\\'])) else { continue };
