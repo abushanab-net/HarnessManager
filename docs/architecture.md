@@ -349,7 +349,8 @@ Four rules sit on top of the entries:
 
 - **Forgotten computers:** the `forgotten` table keeps the id of each computer the owner forgot. Its journal, record,
   accounts and keys are refused on every transport, relays included, until the owner pairs with it again, lets it back
-  (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`).
+  (`peer::remember`), or it joins the hub anew after it was removed there (`journal::back_on_hub`: listed again
+  with a record it signed after it was forgotten; a hub that only lists it again, put back from a backup, does not).
 
 This computer's own chunk files are kept whole. Chunks older than the newest 100 are joined into files of up to
 1 MB, one run per publish; a reader skips the entries its cursor is past, so a reader of any version takes a

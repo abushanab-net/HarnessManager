@@ -295,20 +295,27 @@ fn a_forgotten_computer_stays_away_while_another_relays_it_and_comes_back_when_p
 }
 
 /// On a hub a forgotten computer stays away while it is still listed; removed there and joined again with a new code,
-/// it is the owner's doing and it is let back.
+/// it is the owner's doing and it is let back. Listed again with the record it had (a hub put back from a backup), it
+/// is not.
 #[test]
 fn a_forgotten_computer_is_let_back_by_a_new_join_on_the_hub_not_by_still_being_there() {
     let t = tempfile::tempdir().unwrap();
     let a = computer(t.path(), "A");
-    a.ctx.db.with(|c| Ok(c.execute("insert into forgotten(device_id, name, at) values('dev-c', 'C', 1)", [])?)).unwrap();
+    a.ctx.db.with(|c| Ok(c.execute("insert into forgotten(device_id, name, at) values('dev-c', 'C', 10)", [])?)).unwrap();
     let away = || journal::forgotten(&a.ctx, "dev-c").unwrap();
-    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    // each listed computer with when it signed its record
+    let on = |ids: &[(&str, i64)]| ids.iter().map(|(i, at)| (i.to_string(), *at)).collect::<Vec<_>>();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 20)])).unwrap();
     assert!(away(), "it never left");
-    journal::back_on_hub(&a.ctx, "https://two", &["dev-a"]).unwrap();
-    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    journal::back_on_hub(&a.ctx, "https://two", &on(&[("dev-a", 1)])).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 20)])).unwrap();
     assert!(away(), "gone from another hub says nothing about this one");
-    journal::back_on_hub(&a.ctx, "https://one", &["dev-a"]).unwrap();
-    journal::back_on_hub(&a.ctx, "https://one", &["dev-a", "dev-c"]).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1)])).unwrap();
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 5)])).unwrap();
+    assert!(away(), "listed again with a record from before it was forgotten");
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 0)])).unwrap();
+    assert!(away(), "nor with none it signed");
+    journal::back_on_hub(&a.ctx, "https://one", &on(&[("dev-a", 1), ("dev-c", 20)])).unwrap();
     assert!(!away());
 }
 
