@@ -118,6 +118,8 @@ fn a_changed_server_updates_only_its_own_keys_in_each_tools_entry() {
         std::fs::write(&file, fixture(tool)).unwrap();
         let mut reg = ctx.registry().unwrap();
         items::import_mcp(&ctx, &mut reg, tool).unwrap();
+        ctx.save_registry(&reg).unwrap();
+        items::sync(&ctx, &reg).unwrap();
         // edited in the app: another package and token, another address
         let g = reg.mcp.iter_mut().find(|m| m.name == "github").unwrap();
         g.args = vec!["-y".into(), "server-github@2".into()];
@@ -397,4 +399,36 @@ fn a_restore_never_empties_a_value_this_computer_has() {
     assert_eq!(ctx.registry().unwrap().mcp[0].env["GITHUB_TOKEN"], "ghp_2");
     let file = std::fs::read_to_string(ctx.registry_path()).unwrap();
     assert!(!file.contains("ghp_") && !file.contains("Bearer 2"), "{file}");
+}
+
+#[test]
+fn a_codex_config_that_does_not_parse_is_reported_without_its_line() {
+    let _s = store();
+    let (_d, ctx) = ctx(&["codex"]);
+    let file = mcp_file(&ctx, "codex");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "model = \"x\"\n[mcp_servers.a]\nenv = { TOKEN = \"ghp_secret }\n").unwrap();
+    let mut reg = ctx.registry().unwrap();
+    let report = json!(items::import_mcp_all(&ctx, &mut reg)).to_string();
+    assert!(report.contains("not valid TOML (line 3)") && !report.contains("ghp_secret"), "{report}");
+    items::add_mcp(&mut reg, server("a", &[], &[])).unwrap();
+    items::set_target(&mut reg, "mcp", "a", "codex", None, true).unwrap();
+    let rep = items::sync(&ctx, &reg).unwrap();
+    assert!(rep.skipped.len() == 1 && !rep.skipped[0].contains("ghp_secret"), "{rep:?}");
+}
+
+#[test]
+fn an_sse_server_is_not_written_to_codex_and_one_written_before_leaves() {
+    let _s = store();
+    let (_d, ctx) = ctx(&["codex"]);
+    let file = mcp_file(&ctx, "codex");
+    let mut reg = ctx.registry().unwrap();
+    items::add_mcp(&mut reg, server("docs", &[], &[("X-Team", "a")])).unwrap();
+    items::set_target(&mut reg, "mcp", "docs", "codex", None, true).unwrap();
+    items::sync(&ctx, &reg).unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("d.example"));
+    reg.mcp[0].transport = "sse".into();
+    let rep = items::sync(&ctx, &reg).unwrap();
+    assert!(rep.skipped.iter().any(|s| s.contains("docs (SSE is not supported there)")), "{rep:?}");
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("d.example"));
 }

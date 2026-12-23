@@ -79,8 +79,8 @@ fn remove_dir(d: &Path, dry: bool, s: &mut Swept) {
 
 /// A skill is replaced by copying to `.<name>.new`, moving the installed one to `.<name>.old`, then moving the new
 /// one in. Stopped before the swap, the copy may be half made and the installed skill is whole: the copy goes.
-/// Stopped inside the swap, the skill's folder is missing and the copy is complete: it moves in, else the old one
-/// moves back. What is left over then goes.
+/// Stopped inside the swap (there is an old one), the skill's folder is missing and the copy is complete: it moves in,
+/// else the old one moves back. What is left over then goes, a first copy with nothing to replace among it.
 fn skills(store: &Path, older_ms: i64, dry: bool, s: &mut Swept) {
     let Ok(rd) = std::fs::read_dir(store) else { return };
     let mut left: Vec<(String, &'static str, PathBuf)> = rd.flatten().filter_map(|e| {
@@ -93,7 +93,8 @@ fn skills(store: &Path, older_ms: i64, dry: bool, s: &mut Swept) {
     left.sort_by_key(|(skill, kind, _)| (skill.clone(), *kind));
     for (skill, kind, p) in left {
         let live = store.join(&skill);
-        if live.exists() { remove_dir(&p, dry, s); continue; }
+        let half = kind == "new" && !store.join(format!(".{skill}.old")).exists();
+        if live.exists() || half { remove_dir(&p, dry, s); continue; }
         if dry || std::fs::rename(&p, &live).is_ok() { s.repaired.push(format!("{skill} (its {} copy moved back in)", if kind == "new" { "new" } else { "previous" })); }
     }
 }
@@ -129,8 +130,9 @@ fn sweep_older(ctx: &Ctx, older_ms: i64, dry: bool) -> Swept {
     dirs.dedup();
     for (d, depth, parts) in dirs { files(&d, depth, parts, older_ms, dry, &mut s); }
     skills(&crate::items::skill_store(ctx), older_ms, dry, &mut s);
-    let staging = ctx.data.join("skill-staging");
-    if staging.is_dir() && !crate::shared::is_link(&staging) && age_ms(&staging) >= older_ms { remove_dir(&staging, dry, &mut s); }
+    for staging in ["skill-staging", "skill-check", "discover"].map(|d| ctx.data.join(d)) {
+        if staging.is_dir() && !crate::shared::is_link(&staging) && age_ms(&staging) >= older_ms { remove_dir(&staging, dry, &mut s); }
+    }
     // macOS: the `.command` file each terminal window was opened with (`hrm-<pid>-<n>.command`)
     if let Ok(rd) = std::fs::read_dir(std::env::temp_dir()) {
         for e in rd.flatten() {
@@ -213,19 +215,22 @@ mod tests {
         skill(".b.new", "new"); skill(".b.old", "previous");
         // the new copy is gone too: the previous one moves back
         skill(".c.old", "previous");
+        // a first copy that stopped: nothing says it is whole
+        skill(".d.new", "half");
         let s = sweep_older(&ctx, 0, false);
         let read = |d: &str| std::fs::read_to_string(store.join(d).join("SKILL.md")).unwrap();
         assert_eq!((read("a"), read("b"), read("c")), ("installed".to_string(), "new".to_string(), "previous".to_string()));
-        for left in [".a.new", ".b.new", ".b.old", ".c.old"] { assert!(!store.join(left).exists(), "{left}"); }
+        for left in [".a.new", ".b.new", ".b.old", ".c.old", ".d.new", "d"] { assert!(!store.join(left).exists(), "{left}"); }
         assert_eq!(s.repaired.len(), 2, "{:?}", s.repaired);
     }
 
     #[test]
     fn the_staging_folder_of_a_skill_download_goes_when_it_is_old() {
         let (_t, ctx) = ctx();
-        put(&ctx.data.join("skill-staging").join("repo").join("SKILL.md"));
+        let all = ["skill-staging", "skill-check", "discover"].map(|d| ctx.data.join(d));
+        for d in &all { put(&d.join("1-0").join("SKILL.md")); }
         assert_eq!(sweep_older(&ctx, OLD_MS, false).files, 0);
-        assert_eq!(sweep_older(&ctx, 0, false).files, 1);
-        assert!(!ctx.data.join("skill-staging").exists());
+        assert_eq!(sweep_older(&ctx, 0, false).files, 3);
+        assert!(all.iter().all(|d| !d.exists()));
     }
 }
