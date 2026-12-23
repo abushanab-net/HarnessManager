@@ -2063,11 +2063,13 @@ fn a_command_inside_a_session_without_its_variable_is_still_the_sessions() {
     let mut e = Env::new();
     e.ok(&["add", "work", "--no-login"]);
     let shim = e.bin.join("agent.cmd");
-    std::fs::write(&shim, "@echo off\r\nset HRM_RUN=\r\n\"%HRM_EXE%\" tell work/x hi\r\n\"%HRM_EXE%\" reply other hi\r\n\"%HRM_EXE%\" stop other\r\n").unwrap();
+    std::fs::write(&shim, "@echo off\r\nset HRM_RUN=\r\n\"%HRM_EXE%\" tell work/x hi\r\n\"%HRM_EXE%\" reply other hi\r\n\"%HRM_EXE%\" stop other\r\nstart /b \"\" \"%HRM_EXE%\" reply other hi\r\n").unwrap();
     e.extra.push(("HRM_BIN_CLAUDE".into(), shim.display().to_string()));
     let out = e.cmd(&["run", "work"]).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("which session this is yet"), "not sent as yours: {err}");
     assert_eq!(err.matches("typed inside a session").count(), 2, "{err}");
+    // one the session leaves behind its own ended shell has no tree to tell it by
+    assert!(err.contains("has ended"), "{err}");
     assert!(!e.fail(&["reply", "other", "hi"]).contains("typed inside a session"));
 }

@@ -756,8 +756,8 @@ fn caller(ctx: &Ctx) -> Option<String> { hrm_core::links::run_above(ctx).or_else
 
 fn real_main(cli: Cli) -> Result<i32> {
     match &cli.cmd {
-        Cmd::Reply { run, text } => { let ctx = Ctx::open()?; hrm_core::mail::mcp::own_terminal_only(&ctx, caller(&ctx).as_deref(), run)?; return hrm_core::terminal::reply(&hrm_core::ctx::data_dir(), run, text).map(|_| 0) }
-        Cmd::Stop { run } => { let ctx = Ctx::open()?; hrm_core::mail::mcp::own_terminal_only(&ctx, caller(&ctx).as_deref(), run)?; return hrm_core::terminal::stop(&hrm_core::ctx::data_dir(), run).map(|_| 0) }
+        Cmd::Reply { run, text } => { let ctx = Ctx::open()?; hrm_core::mail::mcp::own_terminal_only(&ctx, caller(&ctx).as_deref(), run, true)?; return hrm_core::terminal::reply(&hrm_core::ctx::data_dir(), run, text).map(|_| 0) }
+        Cmd::Stop { run } => { let ctx = Ctx::open()?; hrm_core::mail::mcp::own_terminal_only(&ctx, caller(&ctx).as_deref(), run, false)?; return hrm_core::terminal::stop(&hrm_core::ctx::data_dir(), run).map(|_| 0) }
         #[cfg(windows)]
         Cmd::TerminalShim { argv } => return hrm_core::terminal::run_shim(argv),
         _ => {}
