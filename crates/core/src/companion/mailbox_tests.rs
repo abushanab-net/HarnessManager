@@ -329,6 +329,20 @@ fn an_approval_not_signed_by_the_computer_is_refused() {
     assert!(format!("{e:#}").contains("not signed by the computer"), "{e:#}");
 }
 
+/// The hub knows its own code: a phone pairing with that code as the password, which the hub could answer for or be
+/// itself, is refused before the owner is shown anything. The password is the secret the computer drew, beside it.
+#[test]
+fn a_phone_that_pairs_with_the_hubs_own_code_is_refused() {
+    let w = world();
+    let p = pair_start(w.ctx.clone(), Arc::new(|_: &str, _| {})).unwrap();
+    let code = p.status()["code"].as_str().unwrap()[..6].to_string();
+    let (url, hubs_own) = (w.url.clone(), PhoneIdentity::generate().unwrap());
+    let _joining = w.rt.spawn(async move { mailbox::join_hub(&url, &code, None, &hubs_own, "Pixel 9", "android").await });
+    let st = eventually("the computer answers the phone", || { let st = p.status(); (st["state"] != "waiting").then_some(st) });
+    assert_eq!(st["state"], "failed", "{st}");
+    assert!(st["error"].as_str().unwrap_or("").contains("six digits alone"), "{st}");
+}
+
 /// #7: a deletion the hub could not do is kept and done later, after the phone was paired again too, and its
 /// acknowledgement lands on the enrollment it was owed for, not on the one after it.
 #[test]

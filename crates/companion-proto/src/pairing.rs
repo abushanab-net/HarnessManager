@@ -24,9 +24,10 @@ pub struct Keyed {
     key: Vec<u8>,
 }
 
+/// Six digits; eight for the secret a hub invite carries beside the hub's own code.
 fn check_code(code: &str) -> Result<&str> {
     let code = code.trim();
-    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) { bail!("the code is six digits"); }
+    if ![6, 8].contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_digit()) { bail!("the code is six digits"); }
     Ok(code)
 }
 

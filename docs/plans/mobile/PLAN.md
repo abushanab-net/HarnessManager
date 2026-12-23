@@ -1,8 +1,7 @@
 # Mobile companion: implementation plan
 
-The design was approved with the owner on 26 Nov 2026 after three reviews (`docs/mobile-2026-11/review-1.html`,
-`review-2.html`, `review-3.html`). The approved design is **Calibre** (`docs/mobile-2026-11/design-a/`). This file is
-the contract that the work packages build against. Change it only by agreement; the sections marked **contract**
+The design was approved with the owner on 26 Nov 2026 after three reviews. The approved design is **Calibre**. This
+file is the contract that the work packages build against. Change it only by agreement; the sections marked **contract**
 are what other packages rely on. The plan's review page is `docs/plans/mobile/plan.html`.
 
 ## Decisions already made
@@ -270,7 +269,8 @@ before it is turned on by default is WP-M5b below.
 - `POST /v1/phones/invite` (a joined computer's token; the admin owns no phone) → `{code, phone_id, expires_at}`: a
   one-use six-digit code for ten minutes, and the phone's id on the hub (`ph-<hex>`, one per invite: a phone paired
   with two computers has two mailboxes). No live invite holds the same digits, a computer's or a phone's. The computer
-  shows `hm-hub:1?c=<code>&f=<its certificate fingerprint>&u=<hub url>` and the six digits. `POST /v1/phones/join
+  draws an eight-digit secret of its own and shows `hm-hub:1?c=<code>&s=<secret>&f=<its certificate fingerprint>&u=<hub
+  url>`, and to type instead, the six digits then the eight; only the six go to the hub. `POST /v1/phones/join
   {code}` → `{phone_id, token, computer: {id, name}, expires_at}`. Join attempts, computers' and phones', are counted
   as they are let in (10 a minute that do not succeed), and one that succeeds gives its place back only to the minute
   it was let in. The **phone token** reaches only `/v1/mail/{its phone_id}/…`;
@@ -291,8 +291,9 @@ before it is turned on by default is WP-M5b below.
 - `DELETE /v1/phones/{phone_id}` (the computer that invited it, or the admin): the token and the mailbox go, and the
   phone's token is 401 from then on (`ConnectError::Revoked` on the phone). A computer leaving the hub takes its phones
   in the same transaction.
-- Pairing through the mailbox is the direct pairing's exchange: up 1 `{kind: "pair-start", id, msg}` (SPAKE2, the
-  code as password, the phone is A), down 1 `{kind: "pair-start", msg}`, up 2 `{kind: "pair-finish", payload}` (the
+- Pairing through the mailbox is the direct pairing's exchange: up 1 `{kind: "pair-start", id, msg, v: 2}` (SPAKE2, the
+  computer's secret as password, the phone is A; a first message without `v: 2`, an app up to 1.31 using the hub's code
+  as password, fails the pairing with a message to type all fourteen digits or update the app), down 1 `{kind: "pair-start", msg}`, up 2 `{kind: "pair-finish", payload}` (the
   phone's payload sealed under the SPAKE2 key). The computer shows the phone's name and the three words. Down slots 1
   and 2 are the pairing's: down 2 `{kind: "pair-result", state: "approved" | "refused", payload?, sig?}` is written only
   once the owner decided, and nothing else goes down before it. An approval carries the desktop payload sealed under
@@ -300,8 +301,8 @@ before it is turned on by default is WP-M5b below.
   computer's Ed25519 identity signing `companion_proto::mailbox::approval_binding`: the three messages of the
   exchange, the mailbox, the phone's id and both its keys, the computer's id and both its keys, and the grants. The
   phone accepts it only when the signature checks out under the payload's key, that key is the one its certificate
-  is made for, and (from the QR code) the certificate has the invite's fingerprint; a hub that knows the code and runs
-  either half itself cannot make one, and shows other words besides. The signed approval is kept with the enrollment
+  is made for, and (from the QR code) the certificate has the invite's fingerprint; a hub, which knows its code but never the
+  secret, cannot make one by running either half itself, and has one guess at the secret per invite. The signed approval is kept with the enrollment
   (`phones.hub_pairing`) until it is on the hub, so the mailbox pass delivers it after a restart too; a slot 2 already
   taken must hold that very decision. Up 3 `{kind: "fetched"}` says the phone has it: sealed by the approved phone,
   or signed by the refused one (`fetched_refusal`); the computer counts nothing else. The phone's own messages start
@@ -427,7 +428,7 @@ before it is turned on by default is WP-M5b below.
 | 5 Release | Signing, TestFlight and Play internal testing, store listings and privacy labels, the two end-to-end journeys on real phones | 1 week |
 
 Phases 1 and 2 can overlap once the `/c1` contract is fixed: the app builds against a fake server answering from
-`docs/mobile-2026-11/brief/data.json`. Phase 3's relay and phase 4's native widgets are independent of each other.
+sample data. Phase 3's relay and phase 4's native widgets are independent of each other.
 
 ## Work packages (wave 1: phases 0 and 1)
 
