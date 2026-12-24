@@ -830,6 +830,10 @@ fn real_main(cli: Cli) -> Result<i32> {
             let mut spec = service::launch_spec(&ctx, &name, &args)?;
             let reg = ctx.registry()?;
             let run = hrm_core::hooks::start_run(&ctx, reg.get(&name)?, &mut spec.env_set);
+            if hrm_core::switch::headless(&args) && reg.get(&name)?.harness == "claude" {
+                if let Some(warning) = run.as_deref().and_then(|r| reg.get(&name).ok().and_then(|p| hrm_core::hooks::jobs_beside(&ctx, p, r))) { eprintln!("Harness Manager: {warning}"); }
+                hrm_core::harness::claude::Claude.login_ready(&ctx, reg.get(&name)?);
+            }
             let switched = run.as_deref().and_then(|r| hrm_core::switch::watch(&ctx, r, reg.get(&name).ok()?, &args));
             // a DeepSeek Harness web server: its address and token are kept, and its session's state is read (`run_web`)
             let code = match (run.as_deref(), reg.get(&name)) {

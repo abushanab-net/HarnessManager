@@ -1136,6 +1136,26 @@ fn live_claude_limits_use_the_saved_login_while_valid() {
     let renew = runs.iter().find(|r| r["args"] == json!(["-p", "/usage", "--no-session-persistence"])).expect("Claude Code was asked to renew");
     // in a folder of Harness Manager's own, never the temp folder, where another user of a Linux computer can leave project settings
     assert_eq!(std::fs::canonicalize(renew["cwd"].as_str().unwrap()).unwrap(), std::fs::canonicalize(e.data.join("tool-reports")).unwrap());
+    // a background job finds the login renewed before it starts, once, and is told of another job on the account
+    let renewals = |e: &Env| e.runs().iter().filter(|r| r["args"] == json!(["-p", "/usage", "--no-session-persistence"])).count();
+    let job = |e: &Env| String::from_utf8(e.cmd(&["run", "live1", "--", "-p", "hi"]).output().unwrap().stderr).unwrap();
+    std::fs::write(&creds, c.to_string()).unwrap();
+    let before = renewals(&e);
+    assert!(!job(&e).contains("another background job"));
+    assert_eq!(renewals(&e), before + 1);
+    job(&e);
+    assert_eq!(renewals(&e), before + 1, "a login good for an hour is left alone");
+    let db = rusqlite::Connection::open(e.data.join("hm.db")).unwrap();
+    db.execute("insert into run_state(run, pid, started, profile, harness, background) values('other', ?1, 0, 'live1', 'claude', 1)", [std::process::id()]).unwrap();
+    assert!(job(&e).contains("another background job runs on live1"));
+    // an open session renews a login that has just run out by itself: the limits wait, and nothing is started beside it
+    let just_out = chrono::Utc::now().timestamp_millis() - 60_000;
+    c["claudeAiOauth"]["expiresAt"] = json!(just_out);
+    std::fs::write(&creds, c.to_string()).unwrap();
+    assert!(e.fail(&["quota", "live1", "--live"]).contains("about to renew its login"));
+    assert_eq!(renewals(&e), before + 1);
+    db.execute("delete from run_state where run = 'other'", []).unwrap();
+    c["claudeAiOauth"]["expiresAt"] = json!(1);
     // without a refresh token Claude Code cannot renew it, and Harness Manager never does
     c["claudeAiOauth"].as_object_mut().unwrap().remove("refreshToken");
     std::fs::write(&creds, c.to_string()).unwrap();

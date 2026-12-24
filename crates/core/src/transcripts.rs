@@ -35,7 +35,7 @@ pub fn tables(c: &Connection) -> rusqlite::Result<()> {
         sha256 text not null, skipped text, at integer not null);")
 }
 
-/// A transcript from another computer, decompressed into this computer's data folder.
+/// A transcript a tool is about to take, readable in this computer's data folder.
 #[derive(Debug, Clone)]
 pub struct FetchedTranscript {
     pub device: String,
@@ -49,6 +49,8 @@ pub struct FetchedTranscript {
     /// A copy already where the tool looks is replaced when this one continues it (`place`), so a session handed
     /// to another account again later carries what was added since. Resume here keeps the copy it made.
     pub replace: bool,
+    /// Set for one from another computer: it is kept sealed, and `path` is a copy opened until this is dropped.
+    pub(crate) _opened: Option<std::sync::Arc<crate::sync::sealed::Opened>>,
 }
 
 /// What a tool needs to resume a materialized transcript: the arguments after `hrm run <profile> --`, the
@@ -100,10 +102,16 @@ pub(crate) fn unpack(raw: &[u8]) -> Result<Vec<u8>> {
 /// The transcript of a session from another computer, fetched from the folder the first time (or again after
 /// a newer entry), then kept until the entry is tombstoned.
 pub fn fetch(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &str) -> Result<FetchedTranscript> {
-    fetch_preferred(ctx, device, harness, profile, id, false)
+    let (plain, source_rel, path) = fetch_plain(ctx, device, harness, profile, id, false)?;
+    let opened = crate::sync::kept::open_copy(ctx, &path, &plain)?;
+    Ok(FetchedTranscript { device: device.into(), harness: harness.into(), profile: profile.into(), id: id.into(), path: opened.0.clone(), source_rel,
+        bytes: plain.len() as u64, replace: false, _opened: Some(std::sync::Arc::new(opened)) })
 }
 
-fn fetch_preferred(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &str, live: bool) -> Result<FetchedTranscript> {
+/// Its bytes, where the tool kept it there (`FetchedTranscript::source_rel`), and where the sealed copy lives here.
+type Fetched = (Vec<u8>, String, PathBuf);
+
+fn fetch_plain(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &str, live: bool) -> Result<Fetched> {
     let key = format!("{harness}/{profile}/{id}");
     // they go on into paths, requests and the tool's arguments
     if !crate::journal::session_key_ok(&key) || !crate::sync::peer::store::safe_origin(device) { bail!("this session's names cannot be used on this computer"); }
@@ -122,7 +130,9 @@ fn fetch_preferred(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &s
     let Some((file, _, sha, source_rel, fetched_at)) = row else { return fetch_direct(ctx, device, &name, harness, profile, id) };
     if !crate::sync::transcripts::safe_rel(&file) { bail!("transcript entry names a path outside the folder"); }
     let path = local_path(ctx, device, harness, profile, &file)?;
-    if fetched_at.is_none() || !path.exists() {
+    // one that does not open (its key is gone from the credential store) is fetched again
+    let kept = fetched_at.and_then(|_| crate::sync::kept::get(ctx, &path).ok());
+    let plain = if let Some(plain) = kept { plain } else {
         // a connected computer first (phase 2's route), then the hub or the folder
         let raw = match crate::sync::peer::client::transcript_from_peers(ctx, device, harness, profile, id, Some(&sha)) {
             Some(b) => b,
@@ -135,40 +145,40 @@ fn fetch_preferred(ctx: &Ctx, device: &str, harness: &str, profile: &str, id: &s
         };
         if sha256_hex(&raw) != sha { bail!("the transcript in the folder does not match its journal entry yet; try again after the next sync"); }
         let plain = unpack(&raw)?;
-        write_atomic(&path, &plain)?;
-        ctx.db.with(|c| { c.execute("update transcripts set fetched_at=? where device=? and key=?", params![now_ms(), device, key])?; Ok(()) })?;
+        let kept = crate::sync::kept::put(ctx, &path, &plain);
+        ctx.db.with(|c| { c.execute("update transcripts set fetched_at=? where device=? and key=?", params![kept.then(now_ms), device, key])?; Ok(()) })?;
         crate::log::info(&format!("transcripts: fetched {key} from {name} ({} bytes)", plain.len()));
-    }
-    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    Ok(FetchedTranscript { device: device.into(), harness: harness.into(), profile: profile.into(), id: id.into(), path, source_rel, bytes, replace: false })
+        plain
+    };
+    Ok((plain, source_rel, path))
 }
 
 /// A transcript with no entry: computers paired directly carry none (only the folder and the hub do), so the
 /// computer it ran on is asked for its current copy, which it sends only when it is not the one sent last.
-fn fetch_direct(ctx: &Ctx, device: &str, name: &str, harness: &str, profile: &str, id: &str) -> Result<FetchedTranscript> {
+fn fetch_direct(ctx: &Ctx, device: &str, name: &str, harness: &str, profile: &str, id: &str) -> Result<Fetched> {
     let ext = if harness == "opencode" { "json" } else { "jsonl" };
     // A live snapshot has no journal hash and must not replace the verified copy used for resume.
     let path = transcript_path(&ctx.data.join("transcripts-direct"), device, harness, profile, &format!("{id}.{ext}.zst"))?;
     // the snapshot read a moment ago, when the other computer says that it still is the current one
-    let have = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned().filter(|_| path.exists());
-    let raw = match have.map(|h| crate::sync::peer::client::transcript_now(ctx, device, harness, profile, id, &h)) {
+    let have = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned().and_then(|sha| Some((sha, crate::sync::kept::get(ctx, &path).ok()?)));
+    let raw = match have.as_ref().map(|(h, _)| crate::sync::peer::client::transcript_now(ctx, device, harness, profile, id, h)) {
         Some(Ok(None)) => None,
         Some(Ok(new)) => new,
         _ => Some(crate::sync::peer::client::transcript_from_peers(ctx, device, harness, profile, id, None)
         .with_context(|| format!("could not get this session's transcript from {name}: it is not connected now, or the transcript exceeds its size limit; it also comes through a sync folder or a hub"))?),
     };
-    if let Some(raw) = &raw {
+    let plain = if let Some(raw) = &raw {
         let plain = unpack(raw)?;
-        write_atomic(&path, &plain)?;
-        SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), sha256_hex(raw));
+        let kept = crate::sync::kept::put(ctx, &path, &plain);
+        if kept { SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), sha256_hex(raw)); }
         crate::log::info(&format!("transcripts: {harness}/{profile}/{id} came straight from {name} ({} bytes)", plain.len()));
-    }
+        plain
+    } else { have.context("no copy of the transcript is here")?.1 };
     // the file's name where it ran is all the tools need of it (Codex and Pi keep it)
     let key = format!("{harness}/{profile}/{id}");
     let src: String = ctx.db.read(|c| Ok(c.query_row("select coalesce(json_extract(json, '$.source_path'), '') from sessions where device=? and key=?", [device, &key], |r| r.get(0)).optional()?))?.unwrap_or_default();
     let source_rel = src.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".zst").to_string();
-    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    Ok(FetchedTranscript { device: device.into(), harness: harness.into(), profile: profile.into(), id: id.into(), path, source_rel, bytes, replace: false })
+    Ok((plain, source_rel, path))
 }
 
 /// The live snapshots this process wrote, by file: the sha256 of each as it came (compressed), so an unchanged one is not sent again.
@@ -255,7 +265,7 @@ pub fn prepare_resume_as(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, c
     let (bytes, ext, source_rel) = crate::sync::transcripts::own_plain(ctx, h, from, &s)?;
     let path = ctx.data.join("transcripts").join("accounts").join(h.id()).join(profile).join(format!("{id}.{ext}"));
     write_atomic(&path, &bytes)?;
-    let t = FetchedTranscript { device: ctx.db.device.clone(), harness: h.id().into(), profile: profile.into(), id: id.into(), path, source_rel, bytes: bytes.len() as u64, replace: true };
+    let t = FetchedTranscript { device: ctx.db.device.clone(), harness: h.id().into(), profile: profile.into(), id: id.into(), path, source_rel, bytes: bytes.len() as u64, replace: true, _opened: None };
     h.materialize(ctx, to, &root, &t)
 }
 
@@ -350,13 +360,13 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
 pub fn remote_transcript(ctx: &Ctx, device: &str, profile: &str, id: &str) -> Result<Transcript> {
     let f = crate::service::SessionFilter { profile: Some(profile.into()), id: Some(id.into()), ..Default::default() };
     let s = crate::service::sessions(ctx, &f)?.into_iter().find(|s| s.device == device).context("session not found")?;
-    let t = fetch_preferred(ctx, device, &s.harness, profile, id, s.open_elsewhere && !s.archived)?;
-    let text = || std::fs::read_to_string(&t.path).with_context(|| format!("read {}", t.path.display()));
+    let (plain, _, path) = fetch_plain(ctx, device, &s.harness, profile, id, s.open_elsewhere && !s.archived)?;
+    let text = String::from_utf8_lossy(&plain);
     let mut out = match s.harness.as_str() {
-        "claude" => harness::claude::read_session(&t.path, profile)?,
-        "codex" => harness::codex::read_rollout(&t.path, profile)?,
-        "pi" | "omp" => harness::pi::parse_session(&text()?, &s.harness, profile, &t.path, true),
-        "opencode" => Transcript { meta: s.clone(), turns: opencode_export_turns(&serde_json::from_str(&text()?).context("OpenCode export")?) },
+        "claude" => harness::claude::parse_session(&text, profile, &path, true),
+        "codex" => harness::codex::parse_rollout(&text, profile, &path, true),
+        "pi" | "omp" => harness::pi::parse_session(&text, &s.harness, profile, &path, true),
+        "opencode" => Transcript { meta: s.clone(), turns: opencode_export_turns(&serde_json::from_str(&text).context("OpenCode export")?) },
         other => bail!("sessions from another computer are not readable for {other}"),
     };
     out.meta = s;
@@ -475,9 +485,14 @@ mod tests {
         assert_eq!(count(&b, "select count(*) from transcripts"), 1);
         assert_eq!(count(&b, "select count(*) from transcripts where fetched_at is not null"), 0);
         let f = fetch(&b, &a.settings.device_id, "claude", "claude-main", "s1").unwrap();
-        assert!(f.path.starts_with(b.data.join("transcripts")) && f.path.ends_with("s1.jsonl"));
+        assert!(f.path.starts_with(b.data.join(crate::sync::kept::OPEN)));
         assert_eq!(std::fs::read(&f.path).unwrap(), std::fs::read(&src).unwrap());
         assert_eq!(status(&b).unwrap()["fetched"], 1);
+        // the copy B keeps is not readable on its disk, and the one opened for a tool goes with it
+        let (kept, opened) = (local_path(&b, &a.settings.device_id, "claude", "claude-main", "s1.jsonl.zst").unwrap(), f.path.clone());
+        assert!(!std::fs::read(&kept).unwrap().windows(11).any(|w| w == b"\"sessionId\""));
+        drop(f);
+        assert!(kept.is_file() && !opened.exists());
         std::fs::remove_dir_all(&shared).unwrap();
         assert!(fetch(&b, &a.settings.device_id, "claude", "claude-main", "s1").is_ok(), "the second read is from the fetched copy, not the folder");
         // the transcript read of a remote row goes through Claude Code's parser
@@ -594,7 +609,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let src = t.path().join("fetched.jsonl");
         std::fs::write(&src, "{}\n").unwrap();
-        let fetched = |harness: &str, id: &str, rel: &str| FetchedTranscript { device: "dev".into(), harness: harness.into(), profile: "main".into(), id: id.into(), path: src.clone(), source_rel: rel.into(), bytes: 3, replace: false };
+        let fetched = |harness: &str, id: &str, rel: &str| FetchedTranscript { device: "dev".into(), harness: harness.into(), profile: "main".into(), id: id.into(), path: src.clone(), source_rel: rel.into(), bytes: 3, replace: false, _opened: None };
         // Claude Code: one copy under the encoded folder, resumed by path as a fork
         assert_eq!(harness::claude::project_dir_name(Path::new("C:\\Users\\sam\\src\\my.app")), "C--Users-sam-src-my-app");
         assert_eq!(harness::claude::project_dir_name(Path::new("/home/sam/src/app")), "-home-sam-src-app");
@@ -714,7 +729,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let src = t.path().join("fetched.jsonl");
         std::fs::write(&src, "{}\n").unwrap();
-        let fetched = |harness: &str, id: &str, rel: &str| FetchedTranscript { device: "dev".into(), harness: harness.into(), profile: "main".into(), id: id.into(), path: src.clone(), source_rel: rel.into(), bytes: 3, replace: false };
+        let fetched = |harness: &str, id: &str, rel: &str| FetchedTranscript { device: "dev".into(), harness: harness.into(), profile: "main".into(), id: id.into(), path: src.clone(), source_rel: rel.into(), bytes: 3, replace: false, _opened: None };
         // Claude Code names the copy by the id
         assert!(harness::claude::Claude.materialize(&ctx, &profile("main", "claude"), &root, &fetched("claude", "../../evil", "")).is_err());
         assert!(!t.path().join("home").join(".claude").join("evil.jsonl").exists());

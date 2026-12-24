@@ -1,7 +1,8 @@
 //! The local journal store: `<data>/journal-cache/<origin>/` holds a manifest and chunk files in the folder
 //! layout, for this computer (what it published) and for every origin it received, so a peer can pull any of
 //! them (relay). Other origins' caches are pruned to the last 50 MB, oldest first, never below the newest chunk.
-//! This computer's own journal is kept whole, its older chunks joined into files of up to 1 MB.
+//! This computer's own journal is kept whole, its older chunks joined into files of up to 1 MB. The other origins'
+//! chunks are sealed on the disk (`sync::kept`); the manifests stay readable and name the plain bytes.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -46,7 +47,7 @@ pub fn put_device(ctx: &Ctx, origin: &str, v: &Value) -> Result<()> { write_atom
 /// A chunk file's bytes; the name is checked to be a plain file name first.
 pub fn chunk(ctx: &Ctx, origin: &str, file: &str) -> Result<Vec<u8>> {
     if !safe_file(file) || !safe_origin(origin) { bail!("not a chunk name"); }
-    Ok(std::fs::read(dir(ctx, origin).join("journal").join(file))?)
+    crate::sync::kept::get(ctx, &dir(ctx, origin).join("journal").join(file))
 }
 
 /// Every origin with a store here, this computer included.
@@ -146,6 +147,9 @@ pub fn put_chunk(ctx: &Ctx, origin: &str, incarnation: &str, entry: &Value, byte
     let file = entry["file"].as_str().unwrap_or("");
     if !safe_file(file) || !safe_origin(origin) { bail!("not a chunk name"); }
     let (d, own) = (dir(ctx, origin), origin == ctx.settings.device_id);
+    let at = d.join("journal").join(file);
+    // before anything is touched: without its key the list stays as it is
+    let sealed = if own { None } else { Some(crate::sync::kept::seal(ctx, &at, bytes)?) };
     let one = list_lock(origin);
     if own && !one.held() { bail!("this computer's chunk list is held by another publisher; {file} goes out at the next publish"); }
     let kept = match read_list(ctx, origin) {
@@ -156,7 +160,7 @@ pub fn put_chunk(ctx: &Ctx, origin: &str, incarnation: &str, entry: &Value, byte
         let _ = std::fs::remove_dir_all(d.join("journal"));
         json!({"incarnation": incarnation, "last_seq": 0, "chunks": []})
     });
-    write_atomic(&d.join("journal").join(file), bytes)?;
+    write_atomic(&at, sealed.as_deref().unwrap_or(bytes))?;
     let list = man["chunks"].as_array_mut().unwrap();
     list.retain(|c| c["file"] != entry["file"]);
     list.push(entry.clone());

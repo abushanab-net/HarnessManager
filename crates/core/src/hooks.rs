@@ -387,6 +387,27 @@ pub fn start_run(ctx: &Ctx, p: &Profile, env: &mut Vec<(String, String)>) -> Opt
     Some(run)
 }
 
+/// The start times of the other `hrm run`s of an account that are alive, background jobs alone or all of them.
+fn others(ctx: &Ctx, profile: &str, not: &str, jobs: bool) -> Result<Vec<i64>> {
+    let rows: Vec<(u32, i64)> = ctx.db.read(|c| Ok(c.prepare("select pid, started from run_state where profile = ? and run <> ? and background >= ?")?
+        .query_map(params![profile, not, jobs], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?))?;
+    Ok(rows.into_iter().filter(|(pid, started)| crate::procs::start_ms(*pid).is_some_and(|s| *started == 0 || s == *started)).map(|(_, s)| s).collect())
+}
+
+/// Whether a session `hrm run` started for this account is open now.
+pub(crate) fn is_open(ctx: &Ctx, profile: &str) -> bool { others(ctx, profile, "", false).is_ok_and(|v| !v.is_empty()) }
+
+/// `run` is a background job; when another one runs on the same Claude subscription, the line that warns of it. Both
+/// renew the one saved login by themselves, and Anthropic signs the account out when an already used one comes back.
+/// The row is marked before the others are looked at: of two started together, at least one is told.
+pub fn jobs_beside(ctx: &Ctx, p: &Profile, run: &str) -> Option<String> {
+    if p.harness != "claude" || p.kind != crate::registry::Kind::Subscription { return None; }
+    let found = ctx.db.with(|c| Ok(c.execute("update run_state set background = 1 where run = ?", [run])?)).and_then(|_| others(ctx, &p.name, run, true));
+    let since = *found.map_err(|e| crate::log::info(&format!("other jobs of {}: {e:#}", p.name))).ok()?.iter().min()?;
+    let at = chrono::DateTime::from_timestamp_millis(since).map(|t| t.with_timezone(&chrono::Local).format(" since %H:%M").to_string()).unwrap_or_default();
+    Some(format!("another background job runs on {}{at}. Two at once can sign the account out: use another account, or wait until that job ends.", p.name))
+}
+
 /// `hrm run`, after the tool exited: its rows go, once a session it was started inside (or one started inside it) is kept.
 pub fn end_run(ctx: &Ctx, run: &str) {
     let _ = ctx.db.with(|c| { let _ = crate::links::settle_runs(c); c.execute("delete from run_state where run = ?", [run])?; c.execute("delete from run_ask where run = ?", [run])?;
@@ -554,6 +575,28 @@ mod tests {
         if std::env::var_os(RUN_VAR).is_some() { return; } // a test run started from inside hrm run
         assert_eq!(hook(&json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"}).to_string()).unwrap(), None);
         assert_eq!(hook("not json").unwrap(), None);
+    }
+
+    #[test]
+    fn a_second_background_job_on_one_claude_subscription_is_warned_of_the_first() {
+        let (_dir, ctx, first) = live_run();
+        let mut p: Profile = serde_json::from_value(json!({"name": "work", "harness": "claude", "kind": "subscription"})).unwrap();
+        let add = |run: &str, pid: u32, started: i64, profile: &str| ctx.db.with(|c| Ok(c.execute("insert into run_state(run, pid, started, profile, harness) values(?, ?, ?, ?, 'claude')", params![run, pid, started, profile])?)).unwrap();
+        let me = std::process::id();
+        add("second", me, 0, "work");
+        assert!(is_open(&ctx, "work") && !is_open(&ctx, "other"));
+        assert_eq!(jobs_beside(&ctx, &p, "second"), None, "the first is a session in a terminal, not a job");
+        assert!(jobs_beside(&ctx, &p, &first).unwrap().contains("another background job runs on work"));
+        // a job whose hrm run is gone, or of another account, does not count
+        end_run(&ctx, "second");
+        add("gone", me, 1, "work");
+        add("elsewhere", me, 0, "other");
+        ctx.db.with(|c| Ok(c.execute("update run_state set background = 1", [])?)).unwrap();
+        assert_eq!(jobs_beside(&ctx, &p, &first), None);
+        add("third", me, 0, "work");
+        ctx.db.with(|c| Ok(c.execute("update run_state set background = 1", [])?)).unwrap();
+        p.kind = crate::registry::Kind::ApiKey;
+        assert_eq!(jobs_beside(&ctx, &p, &first), None, "an API key is not renewed");
     }
 
     // ---------- the request lifecycle: open → answered / closed by a later event / expired; a late answer is dropped ----------

@@ -38,7 +38,7 @@ fn kid(key: &[u8; 32]) -> String { hex::encode(&Sha256::digest([b"hrm-folder-key
 
 pub(crate) fn is_sealed(head: &[u8]) -> bool { head.starts_with(MAGIC) }
 
-fn sealed_file(p: &Path) -> bool {
+pub(super) fn sealed_file(p: &Path) -> bool {
     let mut b = [0u8; MAGIC.len()];
     std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && is_sealed(&b)
 }
@@ -100,7 +100,7 @@ fn blocks(r: &mut dyn Read, size: usize, mut f: impl FnMut(u64, bool, &[u8]) -> 
     }
 }
 
-fn seal_to(key: &[u8; 32], name: &str, r: &mut dyn Read, w: &mut dyn Write) -> Result<()> {
+pub(super) fn seal_to(key: &[u8; 32], name: &str, r: &mut dyn Read, w: &mut dyn Write) -> Result<()> {
     let head = json!({"id": crate::util::uuid4(), "name": name}).to_string().into_bytes();
     w.write_all(MAGIC)?;
     w.write_all(&(head.len() as u32).to_le_bytes())?;
@@ -120,7 +120,7 @@ fn header(r: &mut dyn Read) -> Result<Vec<u8>> {
 }
 
 /// Whether the sealed file at `p` was sealed with `key`: its first block says so.
-fn opens_with(key: &[u8; 32], p: &Path) -> Result<bool> {
+pub(super) fn opens_with(key: &[u8; 32], p: &Path) -> Result<bool> {
     let mut r = std::fs::File::open(p)?;
     let head = header(&mut r)?;
     let b = block(&mut r, BLOCK + EXTRA)?;
@@ -129,7 +129,7 @@ fn opens_with(key: &[u8; 32], p: &Path) -> Result<bool> {
 }
 
 /// `name`: the place it must have been sealed for; None for a file taken out of the folder (a backup, chosen by hand).
-fn open_to(keys: &[[u8; 32]], name: Option<&str>, r: &mut dyn Read, w: &mut dyn Write) -> Result<()> {
+pub(super) fn open_to(keys: &[[u8; 32]], name: Option<&str>, r: &mut dyn Read, w: &mut dyn Write) -> Result<()> {
     let head = header(r)?;
     if let Some(name) = name {
         let of = serde_json::from_slice::<Value>(&head).context("the encrypted file is damaged")?;
@@ -206,7 +206,8 @@ impl<T: Write> Write for Hashing<T> {
     fn flush(&mut self) -> std::io::Result<()> { self.inner.flush() }
 }
 
-/// A backup opened into this computer's own data folder for as long as it is read.
+/// A sealed file opened into this computer's own data folder for as long as it is read.
+#[derive(Debug)]
 pub(crate) struct Opened(pub PathBuf);
 impl Drop for Opened { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
 

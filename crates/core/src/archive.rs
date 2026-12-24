@@ -458,7 +458,7 @@ pub fn restore(ctx: &Ctx, profile: &str, id: &str, cwd: Option<&Path>, resume: b
     let tmp = ctx.data.join("transcripts").join("restored").join(h.id()).join(safe(profile)).join(format!("{}.jsonl", safe(id)));
     write_atomic(&tmp, &plain)?;
     let t = crate::transcripts::FetchedTranscript { device: ctx.db.device.clone(), harness: h.id().into(), profile: profile.into(), id: id.into(), path: tmp.clone(),
-        source_rel: original, bytes: plain.len() as u64, replace: false };
+        source_rel: original, bytes: plain.len() as u64, replace: false, _opened: None };
     let placed = h.materialize(ctx, p, &root, &t);
     let _ = std::fs::remove_file(&tmp);
     let m = placed?;
