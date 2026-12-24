@@ -16,6 +16,17 @@ How it is kept:
 
 ## Unreleased
 
+## 1.33.0 - 2026-12-24
+
+### Changes
+
+- Sessions received from your other computers are now encrypted on this computer's disk, with a key kept in its credential store. Copies that are already there are encrypted in the first minutes after the update.
+- A background job (`hrm run <account> -- -p ...`) warns when another one already runs on the same Claude account: two at once can sign the account out.
+
+### Fixes
+
+- Background Claude jobs started together no longer each renew an expired login: Harness Manager has it renewed once, before they start. Reading the live limits no longer renews a login while an open session is about to.
+
 ## 1.32.0 - 2026-12-24
 
 ### Changes

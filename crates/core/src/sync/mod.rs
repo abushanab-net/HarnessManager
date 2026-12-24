@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod door;
 pub mod folder;
 pub mod hub;
+pub mod kept;
 pub mod library;
 pub mod peer;
 pub mod sealed;

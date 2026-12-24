@@ -74,8 +74,8 @@ when set.
 | `logs/harness-manager.log` | The diagnostic log, rolled over at 2 MB | `log.rs` |
 | `secrets.json` | Off Windows only, when no system credential store answers; see Secrets | `secrets.rs` |
 | `device.crt` | This computer's certificate for the direct connection | `sync/peer/identity.rs` |
-| `journal-cache/` | The published chunks of this computer and of every origin it received, for relay | `sync/peer/store.rs` |
-| `transcripts/` | Transcripts fetched from other computers | `transcripts.rs` |
+| `journal-cache/` | The published chunks of this computer and of every origin it received, for relay; the other origins' are sealed (`sync/kept.rs`) | `sync/peer/store.rs` |
+| `transcripts/`, `transcripts-direct/` | Transcripts fetched from other computers, sealed with a key that stays in this computer's credential store (`sync/kept.rs`); `transcripts-open/` holds one opened for a tool while it is imported | `transcripts.rs` |
 
 Writes go through `util::write_atomic` (a temporary `<file>.hrm-tmp-<pid>-<n>`, then a rename). On macOS and Linux
 a file keeps its mode, a file that is a symbolic link stays one and its target is written, and a new config that can
@@ -233,6 +233,12 @@ cases the hook exits 0 printing nothing, so the terminal's answer stands. The ho
 have a timeout 30 seconds past that wait. An answer, an expiry and a close are each one update of the open row, so
 an answer for a request that is no longer open is dropped by its id. Closing the app leaves the hook to expire on
 its own.
+
+A background job (`claude -p`) is marked on its row (`background`). When another one runs on the same Claude
+subscription, `hrm run` warns on standard error (`hooks::jobs_beside`): each renews the one saved login by itself, and
+two renewals at once can sign the account out. Before the job starts, a login with less than five minutes left is
+renewed once, behind a lock per account (`Claude::login_ready`), and the live limits leave a login that has just run
+out to an open session for ten minutes.
 
 `hrm run` deletes its rows when the tool exits, and the rows of an `hrm run` that is gone are deleted the next time
 the states are read. Codex's events have the same names and the mapping reads them: Codex is started with

@@ -228,9 +228,9 @@ mod imp {
         LOST.load(Ordering::Relaxed)
     }
 
-    /// Keys made once and never again (`sync::peer::identity`, `sync::hub`, `sync::vault`): other computers and sealed
+    /// Keys made once and never again (`sync::peer::identity`, `sync::hub`, `sync::vault`, `sync::kept`): other computers and sealed
     /// data know the store's own value, so a copy the file took while the store was away never replaces it.
-    fn kept(target: &str) -> bool { [":device-key:", ":ring-key:", ":ring-old:", ":vault-key:"].iter().any(|k| target.contains(k)) }
+    fn kept(target: &str) -> bool { [":device-key:", ":ring-key:", ":ring-old:", ":vault-key:", ":copies-key:"].iter().any(|k| target.contains(k)) }
 
     /// Tests never touch the real Keychain or Secret Service: under their prefix, and in this crate's own tests, the file alone.
     fn tests_only() -> bool { cfg!(test) || crate::testenv::var("HRM_CRED_PREFIX").is_some() }

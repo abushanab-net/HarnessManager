@@ -130,7 +130,7 @@ fn sweep_older(ctx: &Ctx, older_ms: i64, dry: bool) -> Swept {
     dirs.dedup();
     for (d, depth, parts) in dirs { files(&d, depth, parts, older_ms, dry, &mut s); }
     skills(&crate::items::skill_store(ctx), older_ms, dry, &mut s);
-    for staging in ["skill-staging", "skill-check", "discover"].map(|d| ctx.data.join(d)) {
+    for staging in ["skill-staging", "skill-check", "discover", crate::sync::kept::OPEN].map(|d| ctx.data.join(d)) {
         if staging.is_dir() && !crate::shared::is_link(&staging) && age_ms(&staging) >= older_ms { remove_dir(&staging, dry, &mut s); }
     }
     // macOS: the `.command` file each terminal window was opened with (`hrm-<pid>-<n>.command`)
@@ -157,6 +157,7 @@ pub fn hourly(ctx: &Ctx) {
     if now - LAST.load(Ordering::Relaxed) < OLD_MS { return; }
     LAST.store(now, Ordering::Relaxed);
     sweep(ctx, false);
+    if let Err(e) = crate::sync::kept::seal_old(ctx) { crate::log::warn(&format!("copies from other computers: {e:#}")); }
 }
 
 #[cfg(test)]

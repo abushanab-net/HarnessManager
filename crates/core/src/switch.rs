@@ -178,7 +178,7 @@ pub fn note_for(ctx: &Ctx, profile: &str, args: &[String]) -> Option<String> {
 
 /// A run that has no terminal session to continue (`claude -p`, `codex exec`): its caller gets the exit code and
 /// decides, and a terminal opened for it would wait for nobody.
-fn headless(args: &[String]) -> bool { args.iter().any(|a| matches!(a.as_str(), "-p" | "--print" | "exec" | "e")) }
+pub fn headless(args: &[String]) -> bool { args.iter().any(|a| matches!(a.as_str(), "-p" | "--print" | "exec" | "e")) }
 
 /// The session a run was asked to resume by its id (`--resume <id>`, `resume <id>`): the log to watch before any
 /// hook names it. Empty for a path, `--last` or a fork, which gets an id of its own.

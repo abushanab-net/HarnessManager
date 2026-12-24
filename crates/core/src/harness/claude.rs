@@ -57,6 +57,14 @@ impl Claude {
     }
 }
 
+/// Claude Code renews its access token once it has less than this left.
+const RENEWED_BEFORE_MS: i64 = 5 * 60_000;
+/// How long after it ran out an open session is still expected to renew it by itself.
+const SESSION_RENEWS_MS: i64 = 10 * 60_000;
+
+/// Whether the access token runs out within `ms` from now; negative: ran out at least that long ago. A login without a date has.
+fn expires_within(creds: &Value, ms: i64) -> bool { i64_at(creds, &["claudeAiOauth", "expiresAt"]) < now_ms() + ms }
+
 /// The parts of `.claude.json` the account views read; the rest is skipped unparsed.
 #[derive(Clone, Default, serde::Deserialize)]
 struct AccountDoc {
@@ -96,12 +104,15 @@ impl Claude {
     /// Harness Manager never refreshes, copies or stores it.
     pub fn live_quota(&self, ctx: &Ctx, p: &Profile) -> Result<Quota> {
         let account_uuid = self.account_doc(ctx, p).and_then(|doc| doc.uuid().map(str::to_owned));
-        let expired = |c: &Value| i64_at(c, &["claudeAiOauth", "expiresAt"]) < now_ms() + 60_000;
         let mut creds = self.creds(ctx, p).ok_or_else(|| anyhow::anyhow!("not logged in"))?;
-        if expired(&creds) {
-            let renewed = self.renew(ctx, p);
+        if expires_within(&creds, 60_000) {
+            // an open session renews it by itself around then: a second renewal beside it can sign the account out
+            if !expires_within(&creds, -SESSION_RENEWS_MS) && crate::hooks::is_open(ctx, &p.name) {
+                bail!("an open session of {} is about to renew its login; the limits are read after that, or in 10 minutes", p.name);
+            }
+            let renewed = self.renew(ctx, p, 60_000);
             creds = self.creds(ctx, p).ok_or_else(|| anyhow::anyhow!("not logged in"))?;
-            if expired(&creds) {
+            if expires_within(&creds, 60_000) {
                 bail!("Claude Code's login on this computer has expired and Claude Code could not renew it{}: start the account or log in again",
                     renewed.err().map(|e| format!(" ({e:#})")).unwrap_or_default());
             }
@@ -143,8 +154,12 @@ impl Claude {
 
     /// Claude Code renews an expired access token with the saved refresh token when it starts: `-p /usage` is a local
     /// command (no model turn, nothing spent) and `--no-session-persistence` leaves no session behind.
-    /// `claude auth status` only reports the login: it never renews the token.
-    fn renew(&self, ctx: &Ctx, p: &Profile) -> Result<()> {
+    /// `claude auth status` only reports the login: it never renews the token. One renewal of an account at a time,
+    /// and none when the one waited for left a login good for longer than `margin`.
+    fn renew(&self, ctx: &Ctx, p: &Profile, margin: i64) -> Result<()> {
+        let one = crate::util::NamedLock::take(&format!("claude-login-{}", &crate::util::sha256_hex(self.home(ctx, p).to_string_lossy().as_bytes())[..16]));
+        if !one.held() { bail!("another Harness Manager process is renewing it"); }
+        if !self.creds(ctx, p).is_some_and(|c| expires_within(&c, margin)) { return Ok(()); }
         let args = vec!["-p".to_string(), "/usage".into(), "--no-session-persistence".into()];
         let mut spec = self.launch(ctx, p, &args)?;
         spec.args = args;
@@ -159,6 +174,13 @@ impl Claude {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         Ok(())
+    }
+
+    /// Before a background job starts: a login that Claude Code would renew at once is renewed here first, so jobs
+    /// started together find a fresh one instead of each renewing it.
+    pub fn login_ready(&self, ctx: &Ctx, p: &Profile) {
+        if p.kind != Kind::Subscription || !self.creds(ctx, p).is_some_and(|c| expires_within(&c, RENEWED_BEFORE_MS)) { return; }
+        if let Err(e) = self.renew(ctx, p, RENEWED_BEFORE_MS) { crate::log::info(&format!("the login of {} was not renewed before its job: {e:#}", p.name)); }
     }
 
     /// The session files, and with `related_claude_subagents` the sub-agents' logs in `<id>/subagents/` beside them.
