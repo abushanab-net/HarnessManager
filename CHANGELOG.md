@@ -16,6 +16,8 @@ How it is kept:
 
 ## Unreleased
 
+## 1.33.0 - 2026-12-24
+
 ### Changes
 
 - Sessions received from your other computers are now encrypted on this computer's disk, with a key kept in its credential store. Copies that are already there are encrypted in the first minutes after the update.
