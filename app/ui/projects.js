@@ -11,7 +11,7 @@ import { pinBtn as pinOf } from './shelf.js';
 import { computersStatus, syncOn, computers, nameOf, cdot, isRemote } from './computers.js';
 import { tagsHtml, href, money, sessionHash, sessionAct } from './sessions.js';
 import { detailHead, pageHead, seg, plural } from './parts.js';
-import { vsDialog, vsLine, readVs } from './vscode.js';
+import { vsDialog, vsHere, vsLine, readVs } from './vscode.js';
 
 const pj = { list: null, fetched: '', days: '7', sort: 'active', metric: 'tokens', per: 10, page: 0, tiles: {}, q: '' };
 /** The list is a view of Sessions (#sessions?list=projects): whether it is the page shown. */
@@ -302,5 +302,6 @@ action('pj-start', (el) => startIn(el.dataset.dir, el.dataset.name, el.dataset.p
 action('pj-start-menu', async (el) => {
   const st = await loadState(), now = Date.now(), accts = accountViews(st, S.cache.extra || {}, now, S.cache.computers).filter((a) => !a.needsLogin);
   openMenu(el, [...accts.map((a) => ({ label: a.name, hint: eligible(a) ? `${wkof(a).left}% of the week left` : a.kind !== 'subscription' ? 'pay per use' : '', testid: 'pj-with-' + a.id, run: () => startIn(el.dataset.dir, el.dataset.name, a.id) })), { sep: true },
+    ...(vsHere() ? [{ html: `${icon('vscode', true)} Open in VS Code…`, testid: 'pj-code', run: () => vsDialog(el.dataset.dir) }] : []),
     { label: 'More options…', hint: 'skip prompts, another folder', run: () => document.dispatchEvent(new CustomEvent('hm:new-in', { detail: { dir: el.dataset.dir, name: el.dataset.name } })) }]);
 });

@@ -8,7 +8,8 @@
 import { S, pinsOf, call, view, go, toast, attempt, mutate, changed, pickFolder, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, ic, md, icon, blockMeter } from './lib.js';
 import { computersStatus, syncOn, nameOf, cdot, isRemote } from './computers.js';
-import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets, resumeSplit } from './resume.js';
+import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets, resumeSplit, codeItems } from './resume.js';
+import { readVs, vsCan } from './vscode.js';
 import { nameEl, area, refreshProjects, tellApart, projectsPage, bestFor } from './projects.js';
 import { pinBtn as pinOf, shelfHtml } from './shelf.js';
 import './restore.js';
@@ -199,7 +200,7 @@ view('sessions', async (sheet, params) => {
   sheet.className = 'sheet';
   // the list already on screen stays while the fresh one is read; from another page, a line says what is coming
   if (!sheet.querySelector('[data-tour=sessions]')) sheet.innerHTML = `<div class="page-body">${pageHead('sessions', 'Reading sessions…')}</div>`;
-  let [ans, plist, tlist, pcs] = await Promise.all([call('sessions', { filter, group, scope }), call('projects', { days: days === 'all' ? null : +days }), call('tag_list').catch(() => []), computersStatus().catch(() => null)]);
+  let [ans, plist, tlist, pcs] = await Promise.all([call('sessions', { filter, group, scope }), call('projects', { days: days === 'all' ? null : +days }), call('tag_list').catch(() => []), computersStatus().catch(() => null), readVs()]);
   S.cache.tags = tlist;
   // (a pinned project with no session in the range stays on the shelf, as it was last read)
   drawPins([...plist, ...(S.pins || []).filter((p) => !plist.some((x) => x.key === p.key))]);
@@ -428,7 +429,7 @@ function paneParts(s, pcs) {
     : !t ? `<p class="pane-note" data-testid="pane-rest">${pn.gone && mine ? 'The transcript could not be read.' : 'Reading the transcript…'}</p>`
     : `<div class="a-isect"><h3>Last steps<span>newest last</span></h3>${last5.length ? `<div class="pn-steps" data-testid="pane-steps">${last5.map(step).join('')}</div>` : '<p class="pane-note">No step yet.</p>'}</div>
       <div class="a-isect"><h3>Last reply<span>${esc(tool)}${reply && reply.answer_at ? ' · ' + esc(hm(reply.answer_at)) : ''}</span></h3>${reply ? `<div class="a-tx a-quote" tabindex="0" data-testid="pane-reply">${md(reply.answer.at(-1))}</div>` : '<p class="pane-note" data-testid="pane-reply">No reply yet.</p>'}</div>
-      ${bad ? `<div class="a-isect a-ifail" data-testid="pane-failed"><h3>${icon('alert', true)}Failed step</h3><code class="mono" title="${esc(bad.input)}">${esc(bad.tool)} ${esc(bad.input)}</code>${bad.error || bad.result ? `<p>${esc(String(bad.error || bad.result).trim().split('\n').slice(0, 3).join('\n'))}</p>` : ''}</div>` : ''}`;
+      ${bad ? `<div class="a-isect a-ifail" data-testid="pane-failed"><h3>${icon('alert', true)}Last failed step in this session</h3><code class="mono" title="${esc(bad.input)}">${esc(bad.tool)} ${esc(bad.input)}</code>${bad.error || bad.result ? `<p>${esc(String(bad.error || bad.result).split('\n').filter((l) => l.trim()).slice(0, 3).join('\n'))}</p>` : ''}</div>` : ''}`;
   const pkey = s.cwd ? s.project_key : '';
   return [title, `<div class="a-ihead"><span class="pill ${tone}" data-testid="pane-state">${icon(ico, true)}${esc(word)}</span>${failed && !waits ? `<span class="pill bad">${icon('alert', true)}${failed} failed</span>` : ''}<span class="grow"></span>${paneX}</div>
     <h2 class="a-iname" title="${esc(title)}" data-testid="pane-name">${esc(title)}</h2>
@@ -502,7 +503,7 @@ view('session', async (sheet, params) => {
   if (rv.sessionKey !== key || !sheet.querySelector('#chat')) sheet.innerHTML = `<div class="page-body">${pageHead('sessions', 'Opening the session…')}</div>`;
   if (params.device && rv.sessionKey !== key) toast('Fetching the transcript…');
   const since = Date.now();
-  const [t, ss, tl] = await Promise.all([call('transcript', { profile: params.profile, id: params.id, device: params.device, ...(rv.sessionKey !== key ? { brief: TURNS } : rv.whole ? {} : { brief: TURNS, from: Math.max(0, rv.from) }) }), call('session_stats', { profile: params.profile, id: params.id }).catch(() => null), S.cache.tags ? null : call('tag_list').catch(() => [])]);
+  const [t, ss, tl] = await Promise.all([call('transcript', { profile: params.profile, id: params.id, device: params.device, ...(rv.sessionKey !== key ? { brief: TURNS } : rv.whole ? {} : { brief: TURNS, from: Math.max(0, rv.from) }) }), call('session_stats', { profile: params.profile, id: params.id }).catch(() => null), S.cache.tags ? null : call('tag_list').catch(() => []), readVs()]);
   if (tl) S.cache.tags = tl;
   if (!S.state) await loadState();
   if (!sheet.isConnected) return; // the reader moved on while it was read, maybe to another session
@@ -600,7 +601,7 @@ function drawSession(sheet, hold = false) {
     : m.archived ? (typeof m.resumable === 'string' ? `<p class="a-note" data-testid="resume-reason">${icon('archive', true)}<span>${esc(m.resumable)}</span></p>` : restoreBtn(m, 'btn tonal', 'archive-restore'))
     : live ? `<button class="btn tonal" data-act="follow-end" data-testid="follow-live">${icon('play', true)}Follow</button>`
     : params.device ? (canResume(m.resumable) ? `<button class="btn tonal" data-act="resume-here" data-s="${resumeData(m)}" data-testid="resume-here">${icon('play', true)}Resume here</button>` : `<p class="a-note" title="${esc(m.resumable || '')}" data-testid="resume-reason">${icon('monitor', true)}<span>${esc(reasonShort(m.resumable))}</span></p>`)
-    : `<span class="a-split"><button class="btn tonal" data-act="resume" data-profile="${esc(m.profile)}" data-id="${esc(m.id)}" data-cwd="${esc(m.cwd)}" data-testid="resume">${icon('play', true)}Resume in ${termName()}</button>${win ? `<button class="btn tonal" data-act="terminal-menu" aria-label="Choose terminal" title="Choose terminal" aria-haspopup="menu">${icon('chev', true)}</button>` : ''}</span>`;
+    : `<span class="a-split"><button class="btn tonal" data-act="resume" data-profile="${esc(m.profile)}" data-id="${esc(m.id)}" data-cwd="${esc(m.cwd)}" data-testid="resume">${icon('play', true)}Resume in ${termName()}</button>${win || vsCan(m.profile) ? `<button class="btn tonal" data-act="terminal-menu" data-profile="${esc(m.profile)}" data-id="${esc(m.id)}" data-cwd="${esc(m.cwd)}" aria-label="Choose where it opens" title="Choose where it opens" aria-haspopup="menu">${icon('chev', true)}</button>` : ''}</span>`;
   const others = local ? resumeAsTargets(m.profile, m.harness).length : 0;
   const stat = (title, value, cls = '') => `<div class="account-stat"><span>${title}</span><b class="${cls}">${value}</b><span></span></div>`;
   const pkey = m.cwd ? m.project_key || '' : '', isPinned = (S.pins || []).some((p) => p.key === pkey), left = params.device ? null : leftOf(m.profile);
@@ -810,12 +811,15 @@ const terminals = () => [
   { label: 'Open sessions in Windows Terminal', run: () => setTerminal('wt') },
   { label: 'Open sessions in a console window', run: () => setTerminal('console') },
 ];
-action('terminal-menu', (el) => openMenu(el, terminals()));
+action('terminal-menu', (el) => { const code = codeItems(el.dataset), win = !S.state || !S.state.os || S.state.os === 'windows'; openMenu(el, [...code, ...(code.length && win ? [{ sep: true }] : []), ...(win ? terminals() : [])]); });
 const setTerminal = (v) => mutate(() => call('settings_set', { key: 'terminal', value: v }), 'Saved');
 // ⋯: the log file's folder; for a session running here also Resume (the head's primary is Follow live) and the terminal.
 // In the Sessions pane, whose Resume has no ▾ beside it, the terminal is chosen here for every session (`terms`).
 // A session of this computer can also be resumed as another account of its tool (`as`)
-action('session-menu', (el) => { const d = el.dataset, win = !S.state || !S.state.os || S.state.os === 'windows', as = d.as ? resumeAsItems(d) : []; openMenu(el, [
+action('session-menu', (el) => { const d = el.dataset, win = !S.state || !S.state.os || S.state.os === 'windows', as = d.as ? resumeAsItems(d) : [];
+  // (Claude Code resumes a session, not one of its sub-agents)
+  const code = d.as && !/[\\/]subagents[\\/]agent-/.test(d.path) ? codeItems(d) : []; openMenu(el, [
+  ...code,
   ...(d.resume ? [{ label: 'Resume in ' + termName(), run: () => attempt(() => call('resume', { profile: d.profile, id: d.id, cwd: d.cwd }), 'Resumed in a new terminal') }] : []),
   ...(as.length ? [{ head: 'Resume with another account' }, ...as, { sep: true }] : []),
   ...(d.export ? [{ label: 'Export as Markdown', testid: d.export, run: () => exportMd(d) }] : []),

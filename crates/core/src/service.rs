@@ -535,11 +535,22 @@ pub fn resume(ctx: &Ctx, profile: &str, session_id: &str, cwd: Option<PathBuf>) 
     let p = reg.get(profile)?;
     let args = harness::of(p).resume_args(session_id);
     if args.is_empty() { bail!("{} cannot resume sessions", harness::of(p).label()); }
+    let cwd = resumed_in(ctx, &reg, profile, session_id, cwd)?;
+    start(ctx, profile, cwd, &args)
+}
+
+/// `resume`, in VS Code instead of a terminal: `vscode::open_session` says what is answered, and what `closed` is.
+pub fn resume_in_code(ctx: &Ctx, profile: &str, session_id: &str, cwd: Option<PathBuf>, closed: bool) -> Result<serde_json::Value> {
+    let cwd = resumed_in(ctx, &ctx.registry()?, profile, session_id, cwd)?.context("the session's folder is not on this computer any more, and VS Code opens a session in its folder")?;
+    crate::vscode::open_session(ctx, profile, session_id, &cwd, closed)
+}
+
+/// The folder a session is resumed in (`resume_cwd`), once it can be resumed here at all.
+fn resumed_in(ctx: &Ctx, reg: &Registry, profile: &str, session_id: &str, cwd: Option<PathBuf>) -> Result<Option<PathBuf>> {
     if crate::archive::is_archived(ctx, profile, session_id) { bail!("{}", crate::archive::REFUSAL); }
     // a session only another computer has: its tool here does not know it, and would open an empty terminal
-    if let Ok(s) = session_row(ctx, &reg, profile, session_id) { ran_here(ctx, &s)?; }
-    let cwd = resume_cwd(ctx, &reg, profile, session_id, cwd)?;
-    start(ctx, profile, cwd, &args)
+    if let Ok(s) = session_row(ctx, reg, profile, session_id) { ran_here(ctx, &s)?; }
+    resume_cwd(ctx, reg, profile, session_id, cwd)
 }
 
 /// Refuses the row of a session that ran on another computer: its log file and its tool's record are there.

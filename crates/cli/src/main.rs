@@ -829,6 +829,7 @@ fn real_main(cli: Cli) -> Result<i32> {
             if let Some(note) = hrm_core::switch::note_for(&ctx, &name, &args) { eprintln!("Harness Manager: {note}"); }
             let mut spec = service::launch_spec(&ctx, &name, &args)?;
             let reg = ctx.registry()?;
+            if let Ok(dir) = std::env::current_dir() { hrm_core::harness::claude::Claude.carry_trust(&ctx, reg.get(&name)?, &dir); }
             let run = hrm_core::hooks::start_run(&ctx, reg.get(&name)?, &mut spec.env_set);
             let switched = run.as_deref().and_then(|r| hrm_core::switch::watch(&ctx, r, reg.get(&name).ok()?, &args));
             // a DeepSeek Harness web server: its address and token are kept, and its session's state is read (`run_web`)
@@ -959,7 +960,7 @@ fn real_main(cli: Cli) -> Result<i32> {
             for (t, s, p) in list { println!("{t:<24} {s:>4} sessions  {p:>3} projects"); }
         }
         Cmd::Resume { profile, id, cwd, as_account: Some(to) } => {
-            let r = hrm_core::transcripts::resume_as(&ctx, &profile, &id, &to, cwd.as_deref())?;
+            let r = hrm_core::transcripts::resume_as(&ctx, &profile, &id, &to, cwd.as_deref(), None)?;
             println!("Resumed {id} as {to} in {}: {}", r["cwd"].as_str().unwrap_or(""), r["note"].as_str().unwrap_or(""));
         }
         Cmd::Resume { profile, id, cwd, as_account: None } => {
@@ -1228,7 +1229,7 @@ fn real_main(cli: Cli) -> Result<i32> {
             // the computer by name or id
             let names = hrm_core::journal::device_names(&ctx);
             let device = names.iter().find(|(id, n)| *id == computer || n.eq_ignore_ascii_case(computer)).map(|(id, _)| id.clone()).with_context(|| format!("no computer named {computer}"))?;
-            let r = hrm_core::transcripts::resume_here(&ctx, &device, harness, profile, id, cwd.as_deref())?;
+            let r = hrm_core::transcripts::resume_here(&ctx, &device, harness, profile, id, cwd.as_deref(), None)?;
             println!("Resumed {id} from {computer} in {}: {}", r["cwd"].as_str().unwrap_or(""), r["note"].as_str().unwrap_or(""));
         }
         Cmd::Transcripts { j } => {

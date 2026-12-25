@@ -11,9 +11,9 @@ import { accountViews, metricsOf, fmtDuration, fmtAbsoluteReset, money, TOOL, w5
 import { creditText, freshCredits, freshReset, resetHint, modelName, lockOf, acctState as stateOf, limitMeter, resetChip, weekWin, resetLane, laneAxis, resetAt } from './limits.js';
 import { computersStatus, syncOn, computers, nameOf, isRemote, scope, setScope, scopeOf, scopeName, scopeItems } from './computers.js';
 import { plural, askBody } from './parts.js';
-import { resumeData, canResume, reasonShort } from './resume.js';
+import { resumeData, canResume, reasonShort, resumeSplit } from './resume.js';
 import { sendAnswer, sessionHash } from './sessions.js';
-import { readVs, vsHere, vsBlocked, vsPicks, vsToggle, vsAny, vsSay, vsOpen, vsNotice } from './vscode.js';
+import { readVs, vsHere, vsCan, vsBlocked, vsPicks, vsToggle, vsAny, vsSay, vsOpen, vsNotice } from './vscode.js';
 import { pinBtn as pinOf, pinMark as markOf, shelfHtml } from './shelf.js';
 
 const RANGES = [['today', 0], ['7d', 168], ['30d', 720], ['all', 24 * 400]], RANGE_LABEL = { today: 'Today', '7d': '7 d', '30d': '30 d', all: 'All' };
@@ -422,7 +422,7 @@ function draw(sheet) {
   const endRow = (s) => {
     const remote = isRemote(s, pcs), dev = s.device_name || nameOf(pcs, s.device);
     const act = remote ? (canResume(s.resumable) ? `<button type="button" class="btn sm tonal" data-act="resume-here" data-s="${resumeData(s)}" data-testid="resume-here-${esc(s.id)}">${icon('play', true)}Resume here</button>` : `<span class="td-reason trunc" title="${esc(s.resumable || '')}" data-testid="reason-${esc(s.id)}">${esc(reasonShort(s.resumable) || 'on ' + dev)}</span>`)
-      : `<button type="button" class="btn sm tonal" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" title="Resume in a terminal here" data-testid="resume-${esc(s.id)}">${icon('play', true)}Resume</button>`;
+      : vsCan(s.profile) ? resumeSplit(s, 'Resume', 'tonal') : `<button type="button" class="btn sm tonal" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" title="Resume in a terminal here" data-testid="resume-${esc(s.id)}">${icon('play', true)}Resume</button>`;
     return `<li class="td-row" data-key="end-${esc(s.device || '')}-${esc(s.profile)}-${esc(s.id)}" data-testid="end-row">${toolIcon(s.harness, 18)}<div class="td-main"><a class="td-t trunc" href="${esc(sessionHash(s, pcs))}" title="${esc(s.title || 'Untitled session')}">${esc(s.title || 'Untitled session')}</a><span class="s trunc">${s.cwd ? pinMark(s.project_key) : ''}${esc(s.cwd ? s.project_name || lastPart(s.cwd) : 'No folder')}, ${esc(acctName(s.profile))}${remote ? `, on ${esc(dev)}` : ''}${s.failed ? `, ${plural(s.failed, 'failed command')}` : ''}${s.messages ? `, ${plural(s.messages, 'message')}` : ''}</span></div>
       <span class="td-st"><span class="pill" title="${esc(when(s.last_active_at))}">${icon('check', true)}Ended ${esc(lowerDay(when(s.last_active_at)))}</span></span>${pinBtn(s.cwd ? s.project_key : '', s.project_name || lastPart(s.cwd))}${act}</li>`;
   };

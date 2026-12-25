@@ -105,8 +105,8 @@ you are on. The **?** button replays the page's tour.
   (`COPILOT_HOME`) and DeepSeek Harness (`DSH_HOME`) accounts run in parallel. Antigravity keeps one login, so starting another Antigravity account swaps the saved login (on
   Windows). Accounts can be renamed and are grouped by tool.
 - **VS Code with chosen accounts:** a folder opens in a VS Code window whose Claude Code and Codex extensions use the
-  accounts you pick, while other windows keep theirs. The choice is remembered per folder. Today, a project's card and
-  `hrm code` all open one. Subscription accounts only for now.
+  accounts you pick, while other windows keep theirs. The choice is remembered per folder. Today, a project's card, the
+  start menus and `hrm code` all open one, and a Claude Code or Codex session can be resumed there. Subscription accounts only for now.
 - **Limits:** Claude limits come from the numbers Claude Code saves, and can optionally be read live with
   the saved login while it is valid. Codex limits come from its session logs. Antigravity's come from `agy -p /usage`, which
   reports only the account signed in now; the other Antigravity accounts keep their last reading. Accounts

@@ -16,6 +16,19 @@ How it is kept:
 
 ## Unreleased
 
+## 1.32.1 - 2026-12-25
+
+### Changes
+
+- Resume a Claude Code or Codex session in VS Code: the arrow beside Resume, the session's ⋯ menu and Resume here open it in the tool's extension, with its own account or another account of the same tool. VS Code may ask once whether the extension can open the link.
+- Open in VS Code is now also in the start menus and dialogs of accounts and projects, and in the command palette.
+
+### Fixes
+
+- Open in VS Code no longer leaves an empty second window behind when VS Code was not running yet: the folder opens in the window VS Code starts with.
+- The red box beside a session now says it is the last failed step in that session, and its text no longer stops in the middle of a line.
+- Claude Code no longer asks again whether you trust a folder when you already trusted it, or a folder above it, under another Claude account on this computer. A folder you never trusted still asks once.
+
 ## 1.32.0 - 2026-12-24
 
 ### Changes

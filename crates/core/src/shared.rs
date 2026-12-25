@@ -2,7 +2,7 @@
 //! MCP servers, while its login, history and usage stay its own.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -235,6 +235,36 @@ pub fn approve_claude_key(pj_path: &Path, key: &str) -> Result<()> {
     write_atomic_config(pj_path, serde_json::to_string_pretty(&Value::Object(pj))?.as_bytes())
 }
 
+/// Claude Code keeps the folders it was told to trust per account, so a folder trusted under one account is asked about
+/// again under the next, and a session nobody watches waits there. When one of the `others` trusts `folder` or a folder
+/// above it (Claude Code's own rule), the account at `own` takes that answer. A folder never trusted still asks.
+/// The home folder and what is above it never count: Claude Code trusts those for one session only.
+pub fn carry_claude_trust(own: &Path, others: &[PathBuf], folder: &Path, home: &Path) -> Result<bool> {
+    let key = |p: &str| {
+        let n = crate::projects::normalize(p);
+        PathBuf::from(if cfg!(windows) { n.to_lowercase() } else { n })
+    };
+    let (dir, home) = (key(&folder.to_string_lossy()), key(&home.to_string_lossy()));
+    if !dir.is_absolute() || home.starts_with(&dir) { return Ok(false); }
+    let trusts = |doc: &Map<String, Value>| doc.get("projects").and_then(Value::as_object).is_some_and(|m| m.iter().any(|(k, v)| {
+        let k = key(k);
+        v["hasTrustDialogAccepted"] == true && k.is_absolute() && dir.starts_with(&k) && !home.starts_with(&k)
+    }));
+    let sig = crate::util::file_sig(own);
+    let Some(mut doc) = read_obj(own)? else { return Ok(false) };
+    if trusts(&doc) { return Ok(false); }
+    // another account's file that does not read just now says nothing
+    if !others.iter().any(|f| read_obj(f).ok().flatten().is_some_and(|d| trusts(&d))) { return Ok(false); }
+    let name = crate::projects::normalize(&folder.to_string_lossy());
+    let name = if cfg!(windows) { name.replace('\\', "/") } else { name }; // as Claude Code writes it
+    let Some(projects) = doc.entry("projects").or_insert_with(|| Value::Object(Map::new())).as_object_mut() else { return Ok(false) };
+    let Some(entry) = projects.entry(name).or_insert_with(|| Value::Object(Map::new())).as_object_mut() else { return Ok(false) };
+    entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+    if crate::util::file_sig(own) != sig { return Ok(false); } // Claude Code wrote it meanwhile: next launch
+    write_atomic_config(own, serde_json::to_string_pretty(&Value::Object(doc))?.as_bytes())?;
+    Ok(true)
+}
+
 /// Replace folders the old PowerShell launcher copied into a profile with links to the main profile.
 /// Copies are moved to `<profile>/.hrm-backup/<name>` first.
 pub fn relink_copies(main_home: &Path, prof: &Path) -> Result<Vec<String>> {
@@ -252,4 +282,43 @@ pub fn relink_copies(main_home: &Path, prof: &Path) -> Result<Vec<String>> {
         done.push(d.to_string());
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_folder_trusted_under_one_claude_account_is_trusted_under_the_next() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, own, other) = (t.path(), t.path().join("own.json"), t.path().join("other.json"));
+        let home = root.join("home");
+        let key = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let trust = |p: &Path, yes: bool| std::fs::write(&other, json!({"projects": {key(p): {"hasTrustDialogAccepted": yes}}}).to_string()).unwrap();
+        let carry = |dir: &Path| carry_claude_trust(&own, std::slice::from_ref(&other), dir, &home).unwrap();
+        let (work, app) = (root.join("work"), root.join("work").join("app"));
+
+        trust(&work, true);
+        assert!(!carry(&app) && !own.exists(), "an account without its file is left to Claude Code");
+
+        let before = json!({"oauthAccount": {"accountUuid": "u1"}, "projects": {key(&app): {"history": ["one"], "hasTrustDialogAccepted": false}}}).to_string();
+        std::fs::write(&own, &before).unwrap();
+        for (dir, yes) in [(&work, false), (&root.join("work2"), true), (&app.join("sub"), true), (&home, true), (&root.to_path_buf(), true)] {
+            trust(dir, yes);
+            assert!(!carry(&app), "{}", dir.display());
+        }
+        // what is above the home folder, or the home folder itself, trusts nothing
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), before);
+        trust(&home, true);
+        assert!(!carry(&home) && !carry(&home.join("x")) && !carry(root));
+
+        trust(&work, true);
+        assert!(carry(&app));
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&own).unwrap()).unwrap();
+        assert_eq!(doc, json!({"oauthAccount": {"accountUuid": "u1"}, "projects": {key(&app): {"history": ["one"], "hasTrustDialogAccepted": true}}}));
+        assert!(!carry(&app), "nothing to write the second time");
+        std::fs::write(&other, "{half").unwrap();
+        assert!(!carry(&root.join("work3")));
+    }
 }

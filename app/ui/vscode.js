@@ -1,8 +1,9 @@
 // A folder in VS Code with chosen accounts: one Claude account and one Codex account per window, remembered for the
-// folder (core: vscode.rs). Today's New session panel, the project cards, the account window and the restart notice.
-import { S, call, render, attempt, toast, loadState, action, openDialog, closeDialog, dlgHead, pickFolder, acctName } from './core.js';
+// folder (core: vscode.rs). Today's New session panel, the project cards, the account window and the restart notice;
+// and a session resumed in its tool's extension, from every Resume.
+import { S, call, render, attempt, toast, changed, loadState, action, openDialog, closeDialog, dlgHead, pickFolder, acctName } from './core.js';
 import { esc, icon, toolIcon } from './lib.js';
-import { accountViews, wkof } from './accounts.js';
+import { accountViews, wkof } from './limits.js';
 
 const TOOLS = [['claude', 'Claude'], ['codex', 'Codex']];
 let vs = null;
@@ -16,6 +17,8 @@ export function vsBlocked(p) {
   if (!vs || !vs.extensions[p.harness]) return `${p.harness === 'claude' ? 'Claude Code' : 'Codex'} extension not installed`;
   return p.identity.logged_in && !p.identity.needs_login ? '' : 'Not logged in';
 }
+/** This account (its name) can be used in VS Code here. */
+export const vsCan = (name) => { const p = vsHere() && profiles().find((x) => x.name === name); return !!p && !vsBlocked(p); };
 const profiles = () => (S.state && S.state.profiles) || [];
 const samePath = (a, b) => { const n = (x) => { const s = x.replace(/\\/g, '/').replace(/\/+$/, ''); return S.state && S.state.os === 'windows' ? s.toLowerCase() : s; }; return n(a) === n(b); };
 const lastPart = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
@@ -24,6 +27,8 @@ export function vsPicks(dir) {
   const k = (dir && vs && vs.folders.find((f) => samePath(f.folder, dir))) || {};
   return Object.fromEntries(TOOLS.map(([t]) => [t, k[t]]).filter(([, n]) => { const p = n && profiles().find((x) => x.name === n); return p && !vsBlocked(p); }));
 }
+/** The folder's picks with `name` for its tool. */
+export const vsWith = (dir, name) => ({ ...vsPicks(dir), [profiles().find((p) => p.name === name).harness]: name });
 /** The picks with `name` pressed: it replaces the other account of its tool; pressed again, it is let go. */
 export function vsToggle(picks, name) { const t = profiles().find((p) => p.name === name).harness, { [t]: was, ...rest } = picks; return was === name ? rest : { ...rest, [t]: name }; }
 export const vsAny = (picks) => TOOLS.some(([t]) => picks[t]);
@@ -48,6 +53,27 @@ export async function vsOpen(dir, picks, closed = false) {
   render();
 }
 
+/** Why no window opened (`r`: the core's answer), as [what, what to do]. */
+function vsWhy(r) {
+  const name = esc(lastPart(r.folder)), used = r.with && TOOLS.filter(([t]) => r.with[t]).map(([t]) => esc(acctName(r.with[t]))).join(' and ');
+  return r.state === 'unconfirmed' ? [`${name} did not open with these accounts`, 'If its VS Code window is still open, save your work and close it, then try again.']
+    : used ? [`${name} is already open in VS Code`, `That window uses ${used}, and an open window cannot change accounts. Save your work and close it first.`]
+    : [`${name} may still be open in VS Code`, 'An open window cannot change accounts. If it is open, save your work and close it first.'];
+}
+const warnBox = (w) => `<div class="well vs-warn" role="alert" data-testid="vs-warn"><b>${w[0]}</b><span>${w[1]}</span></div>`;
+
+/** Resume a session in VS Code. `go(closed)` asks the core, which answers as for a folder; `r`: its answer when it was
+ * asked already. A window in the way is said first, then it is asked again. */
+export async function vsResume(go, r = null) {
+  if (!r) { toast('Opening the session in VS Code…'); r = await attempt(() => go(false)); }
+  if (!r) return;
+  if (r.state === 'opened') { closeDialog(); toast('Resumed in VS Code'); await readVs(); return changed(); }
+  openDialog(`${dlgHead('Resume in VS Code')}${warnBox(vsWhy(r))}
+    <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="vs-again" data-testid="vs-again">I closed it, open now</button></span></div>`, { size: 'sm', label: 'Resume in VS Code' });
+  const b = document.getElementById('vs-again');
+  b.onclick = async () => { b.disabled = true; const again = await attempt(() => go(true)); if (again) return vsResume(go, again); b.disabled = false; };
+}
+
 /** The account window: the folder, one list of accounts, and Open. `r`: why the last try did not open it. */
 export async function vsDialog(dir, picks, r = null) {
   const [st] = await Promise.all([loadState(), readVs()]);
@@ -55,14 +81,11 @@ export async function vsDialog(dir, picks, r = null) {
   const accts = accountViews(st, S.cache.extra || {}, Date.now(), S.cache.computers).filter((a) => TOOLS.some(([t]) => t === a.tool) && a.kind === 'subscription');
   const list = accts.sort((a, b) => a.tool.localeCompare(b.tool));
   let now = picks || vsPicks(dir);
-  const name = esc(lastPart(dir)), used = r && r.with && TOOLS.filter(([t]) => r.with[t]).map(([t]) => esc(acctName(r.with[t]))).join(' and ');
-  const warn = !r ? '' : r.state === 'unconfirmed' ? [`${name} did not open with these accounts`, 'If its VS Code window is still open, save your work and close it, then try again.']
-    : used ? [`${name} is already open in VS Code`, `That window uses ${used}, and an open window cannot change accounts. Save your work and close it first.`]
-    : [`${name} may still be open in VS Code`, 'An open window cannot change accounts. If it is open, save your work and close it first.'];
+  const warn = r && vsWhy(r);
   openDialog(`${dlgHead('Open in VS Code')}
     <div class="form-field"><label>Folder</label><div class="field-row"><span class="mono" data-testid="vs-dir">${esc(dir)}</span><button class="btn-secondary" id="vs-choose">Choose folder…</button></div></div>
     <div class="form-field"><label>Account</label><div class="vs-list" role="group" aria-label="Account" id="vs-accts"></div></div>
-    ${warn ? `<div class="well vs-warn" role="alert" data-testid="vs-warn"><b>${warn[0]}</b><span>${warn[1]}</span></div>` : ''}<span class="muted" id="vs-say" aria-live="polite" data-testid="vs-say"></span>
+    ${warn ? warnBox(warn) : ''}<span class="muted" id="vs-say" aria-live="polite" data-testid="vs-say"></span>
     <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="vs-ok" data-testid="vs-ok">${warn ? 'I closed it, open now' : 'Open in VS Code'}</button></span></div>`, { size: 'sm', label: 'Open in VS Code' });
   const $ = (id) => document.getElementById(id);
   const draw = () => {
