@@ -5,6 +5,7 @@
 //! FAKE_RUN_LOG    file that receives one JSON line per launch: tool, args, cwd and relevant variables
 //! FAKE_WAIT_CODE  when set, `auth login` waits for a pasted code on stdin before finishing
 //! FAKE_HOLD_MS    keep running this long first, like a console the user left open
+//! FAKE_STAY_MS    agy: keep running this long after the sign-in, at its prompt
 //! FAKE_HOOK       claude: a hook event (JSON) sent first, as Claude Code does, to each command the `--settings` file
 //!                 has for that event (and whose matcher, if any, names its tool); each run is recorded in FAKE_RUN_LOG
 //!                 with its exit code and output, which is the decision the tool receives. A JSON array: each event in
@@ -239,6 +240,7 @@ fn agy(args: &[String]) {
             println!("Sign in with Google: https://accounts.google.com/o/oauth2/auth?client_id=fake");
             write_cred(&target, json!({"email": email(args), "token": "fake"}).to_string().as_bytes());
             println!("Signed in");
+            if let Some(ms) = std::env::var("FAKE_STAY_MS").ok().and_then(|v| v.parse().ok()) { std::thread::sleep(std::time::Duration::from_millis(ms)); }
             return;
         }
     }

@@ -333,16 +333,23 @@ export async function signIn(name, isNew = false) {
   if (!claude) {
     // a tool whose keys are already saved in it has nothing to sign in to
     if (isNew && p().identity.logged_in) { open(); return done(p().identity.email, p().email_mismatch); }
+    const windowNow = () => call('login_state', { name }).catch(() => null);
+    const last = (await windowNow())?.id;
     if (!(await attempt(() => call('login_terminal', { name })))) return isNew ? (open(), unfinished('The sign-in could not be opened.')) : undefined;
     const before = JSON.stringify(p().identity || null);
     open();
     put('Sign in ' + acctName(name), msg('busy', '<b>Waiting for you to finish signing in.</b><br>A terminal window opened with the sign-in. This dialog follows along.', 'login-status'), `<button type="button" class="btn" id="lg-reopen">Open it again</button><span class="acts">${isNew ? '<button type="button" class="btn quiet" id="lg-cancel" data-testid="login-cancel">Cancel</button>' : '<button type="button" class="btn quiet" data-act="login-done" data-testid="login-done">Close</button>'}</span>`);
     on('lg-reopen', () => attempt(() => call('login_terminal', { name })));
     on('lg-cancel', () => unfinished('You can close the terminal window. Nothing else on this computer changed.'));
-    // the account's login is looked at every 2 s
+    // every 2 s: how the window says it went (the same account signed in again changes nothing in the login), and the login itself
     const watch = setInterval(async () => {
+      const w = await windowNow(), said = w && w.id !== last ? w.state : '';
       const st = await call('state').catch(() => null), now = st && st.profiles.find((x) => x.name === name);
-      if (closed || timer !== watch || !now || JSON.stringify(now.identity) === before || !now.identity.logged_in) return;
+      if (closed || timer !== watch || !now) return;
+      if (!now.identity.logged_in || (said !== 'done' && JSON.stringify(now.identity) === before)) {
+        if (said === 'failed' || said === 'closed') unfinished(w.message || (said === 'closed' ? 'The sign-in window was closed before it finished.' : 'The sign-in ended without a login.'));
+        return;
+      }
       clearInterval(timer); timer = null;
       st.first_run ||= S.state.first_run;
       S.state = st;

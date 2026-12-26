@@ -1668,6 +1668,26 @@ pub fn login_poll(ctx: &Ctx, id: &str) -> Result<LoginStatus> {
     Ok(s)
 }
 
+fn login_key(name: &str) -> String { format!("login:window:{name}") }
+
+/// How the sign-in in a terminal window goes (`hrm login`), for the dialog that waits for it: "waiting", "done" or
+/// "failed" with why. A window that did not get there does not speak over a newer one.
+pub fn login_mark(ctx: &Ctx, name: &str, state: &str, message: &str) -> Result<()> {
+    let me = std::process::id();
+    let id = format!("{me}:{}", crate::procs::start_ms(me).unwrap_or(0));
+    if state == "failed" && login_state(ctx, name)["id"] != serde_json::json!(id) { return Ok(()); }
+    ctx.db.kv_set(&login_key(name), &serde_json::json!({"id": id, "state": state, "message": message}).to_string())
+}
+
+/// The last sign-in window of an account: its id, and "waiting", "done", "failed", or "closed" when it went away
+/// without a word. Null before the first one.
+pub fn login_state(ctx: &Ctx, name: &str) -> serde_json::Value {
+    let mut v: serde_json::Value = ctx.db.kv_get(&login_key(name)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(serde_json::Value::Null);
+    let runs = v["id"].as_str().and_then(|id| id.split_once(':')).is_some_and(|(pid, start)| pid.parse().ok().and_then(crate::procs::start_ms).unwrap_or(0).to_string() == start);
+    if v["state"] == "waiting" && !runs { v["state"] = serde_json::json!("closed"); }
+    v
+}
+
 pub fn login_cancel(id: &str) {
     if let Some(mut f) = flows().lock().unwrap().remove(id) {
         let _ = f.child.kill();

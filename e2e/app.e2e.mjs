@@ -2153,6 +2153,14 @@ try {
     await pick('codex-personal', 'Log in again');
     await $('[data-testid=login-status]');
     await waitFor(() => logins() === before + 1, 'Log in again opened the sign-in terminal');
+    // the window that could not sign in says why, and the dialog stops waiting
+    assert.throws(() => execFileSync(path.join(appDir, 'hrm.exe'), ['login', 'codex-personal'], { env: { ...env, HRM_BIN_CODEX: path.join(bin, 'gone.exe') }, stdio: 'pipe' }));
+    await hasText('[data-testid=login-status]', 'gone.exe');
+    await click('[data-testid=login-again]');
+    await waitFor(() => logins() === before + 2, 'Try again opened it again');
+    // the same account signed in again changes nothing in the login: the dialog still ends
+    hrm('login', 'codex-personal');
+    await hasText('[data-testid=login-status]', 'Signed in as alex@example.com');
     await click('[data-testid=login-done]');
     await reopenAccounts();
     await pick('work-max', 'Sync from the main profile');

@@ -26,6 +26,8 @@ How it is kept:
 ### Fixes
 
 - A tool installed while Harness Manager is open can be signed in to and started right away. Before, the sign-in window closed at once until the app was started again.
+- The sign-in dialog no longer waits forever: it ends when the same account is signed in again, and it says so when the sign-in window failed or was closed.
+- Antigravity's sign-in is saved as soon as it is done. Before, it was saved only when Antigravity was closed from its own prompt, and lost when its window was closed.
 - Changes from your other computers arrive through the hub as they happen again. The live connection to an https hub stopped on an error when the app started.
 
 ## 1.32.1 - 2026-12-26
