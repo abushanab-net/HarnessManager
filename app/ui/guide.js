@@ -7,7 +7,7 @@ import { esc } from './lib.js';
 // [selector of the part to highlight (null: the middle of the window), title, explanation]
 export const TOURS = {
   home: [
-    [null, 'Welcome to Harness Manager', 'It keeps every account of Claude Code, Codex, OpenCode, Antigravity, Pi and Oh My Pi on this computer in one place. The ? at the top shows this tour of a page.'],
+    [null, 'Welcome to Harness Manager', 'It keeps every account of Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, GitHub Copilot, DeepSeek Harness and Grok on this computer in one place. The ? at the top shows this tour of a page.'],
     ['aside.rail nav', 'Every page', 'Today for what waits for you and what runs, Sessions to read past work, Accounts to add and start accounts, Usage for the tokens they spent, and Library for the MCP servers, skills and system prompts shared between accounts, the tools themselves and the routing to other providers. A count at the corner of an item appears only for something to act on or watch.'],
     ['[data-testid=computer-switch]', 'This computer', 'Its name opens your other computers, with which are online, Sync now, pairing, and the Computers page.'],
     ['[data-testid=palette-open]', 'Run a command', 'Ctrl K (⌘ K on a Mac) opens one list from any page: type a few letters to start an account, go to a page or a setting, or find a session, then press Enter. The search box it sits in filters the page you are on; / moves to it.'],

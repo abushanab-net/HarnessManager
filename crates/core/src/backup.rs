@@ -386,7 +386,7 @@ fn history(ctx: &Ctx, z: &mut Zip, opts: zip::write::SimpleFileOptions) -> Resul
 /// Each goes into the zip before the next is read: together they are over a gigabyte.
 fn transcripts(ctx: &Ctx, z: &mut Zip) -> Result<()> {
     let rows: Vec<String> = ctx.db.read(|c| {
-        let mut st = c.prepare("select json from sessions where device = ? and instr(key, '|') > 0 and harness in ('claude', 'codex', 'pi', 'omp') order by mtime desc")?;
+        let mut st = c.prepare("select json from sessions where device = ? and instr(key, '|') > 0 and harness in ('claude', 'codex', 'pi', 'omp', 'grok') order by mtime desc")?;
         let v = st.query_map([&ctx.db.device], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     })?;
@@ -401,7 +401,7 @@ fn transcripts(ctx: &Ctx, z: &mut Zip) -> Result<()> {
         // zip refuses a name twice and the whole backup failed on it
         if !seen.insert(name.clone()) { continue; }
         // the bytes as they are, so a restore puts back exactly this file
-        let Ok(plain) = crate::harness::parse::read_plain(path) else { continue };
+        let Some(Ok(plain)) = crate::harness::by_id(h).map(|h| h.session_bytes(path)) else { continue };
         // sealed with the ring key when the owner asked for it, as the archive's copies are
         let packed = crate::archive::seal_copy(ctx, zstd::encode_all(&plain[..], 3)?)?;
         z.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))?;

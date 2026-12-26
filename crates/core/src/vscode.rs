@@ -168,6 +168,7 @@ fn chosen(ctx: &Ctx, k: &Kept) -> Result<Vec<(&'static str, Option<String>)>> {
 fn spec(program: PathBuf, args: &[&str]) -> LaunchSpec {
     let own = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).filter(|k| ["HRM_", "VSCODE_", "ELECTRON_"].iter().any(|p| k.to_ascii_uppercase().starts_with(p)));
     LaunchSpec {
+        screen: false,
         program,
         args: args.iter().map(|a| a.to_string()).collect(),
         env_set: vec![],

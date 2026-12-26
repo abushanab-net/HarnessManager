@@ -31,7 +31,7 @@ own launch environment.
 
 | Word | Meaning | Example |
 |---|---|---|
-| Tool (harness) | A coding tool Harness Manager runs | Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, GitHub Copilot, DeepSeek Harness |
+| Tool (harness) | A coding tool Harness Manager runs | Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, GitHub Copilot, DeepSeek Harness, Grok |
 | Account (profile) | One account of one tool, with its own folder | `work-max` (Claude Code) |
 | Kind | How the account pays | `subscription` (the vendor's login), `api_key`, `routed` |
 | Main profile | The tool's own default folder, such as `~/.claude` | added on first start for each tool found |
@@ -92,11 +92,11 @@ user). The skill store is `~/.agents/skills` (`items::skill_store`).
 
 Each tool is one module in `crates/core/src/harness/` behind the `Harness` trait in `harness/mod.rs`:
 `claude.rs`, `codex.rs`, `opencode.rs`, `agy.rs` (Antigravity), `pi.rs` (Pi, and the session parser Oh My Pi
-shares), `omp.rs`, `copilot.rs` (GitHub Copilot CLI) and `dsh.rs` (DeepSeek Harness). The trait gives each tool's capabilities (`caps()`), its account folder (`home()`,
+shares), `omp.rs`, `copilot.rs` (GitHub Copilot CLI), `dsh.rs` (DeepSeek Harness) and `grok.rs` (Grok Build). The trait gives each tool's capabilities (`caps()`), its account folder (`home()`,
 `~/.<prefix>-<name>` or the default folder for main), a launch spec and a login spec, identity, limits, usage
 import, session folders, sessions and transcripts, running consoles, where MCP servers, skills and prompts go
 (`item_paths()`), `activate()` for a tool with one login slot, and `materialize()` for resuming a session from
-another computer. `harness::all()` lists the eight adapters; adding a tool is one module and one line there.
+another computer. `harness::all()` lists the nine adapters; adding a tool is one module and one line there.
 
 | Tool | Account folder and environment | Limits | API key / routed |
 |---|---|---|---|
@@ -108,6 +108,12 @@ another computer. `harness::all()` lists the eight adapters; adding a tool is on
 | Oh My Pi | `PI_CODING_AGENT_DIR` | none | both (`models.yml`) |
 | GitHub Copilot | `COPILOT_HOME=~/.copilot-<name>`; the `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` it would prefer are cleared for every account but main | premium requests, from its `copilot-user-cache.json` | both (`COPILOT_PROVIDER_*`) |
 | DeepSeek Harness | `DSH_HOME=~/.dsh-<name>`; launched as `dsh --profile <profile> --patch <overlay>`, the overlays Harness Manager's own (`hrm-privacy.patch.yml`, `hrm-mcp.patch.yml`) | prepaid balance (API key, `/user/balance`) | API key (`DEEPSEEK_API_KEY`) |
+| Grok | `GROK_HOME=~/.grok-<name>` | the share of the plan's credits, from its `logs/unified.jsonl`; live from xAI when turned on | both (`XAI_API_KEY`; routed through a `[model.hrm]` entry in `config.toml`) |
+
+A Grok session is three files (`updates.jsonl`, `chat_history.jsonl`, `summary.json`). `Harness::session_bytes` puts
+them in one, which is what a copy, an archive, a backup and another computer hold, and `materialize` takes it apart
+again. Its hooks cannot approve a call, so `mail::grok` has the terminal type the answer (`terminal::screen` finds the
+key on the screen, and refuses when the screen shows another call).
 
 Antigravity keeps its login in the credential store under one name. On Windows, starting another account saves
 the login in the slot back to its owner and puts the other account's copy in (`agy::can_swap()` is

@@ -1,5 +1,5 @@
 //! The archive: a session of this computer older than `archive_days`, not open anywhere, whose transcript the
-//! tool keeps as a file (Claude Code, Codex, Pi, Oh My Pi), has that file compressed into every enabled archive
+//! tool keeps as a file (Claude Code, Codex, Pi, Oh My Pi, Grok), has that file compressed into every enabled archive
 //! location (`<sync_folder>/archive/<device_id>/` and a folder of the owner's choice), each copy checked by its
 //! sha256, and only then deleted from the tool's folder. The session stays listed with its numbers, readable from
 //! the archive; `restore` puts it back where the tool looks, and it resumes from there. Usage rows are never touched.
@@ -56,7 +56,7 @@ fn rel_path(s: &SessionMeta) -> PathBuf {
 }
 
 /// Tools that keep a transcript as a file the archive can move.
-fn archivable(harness: &str) -> bool { matches!(harness, "claude" | "codex" | "pi" | "omp") }
+fn archivable(harness: &str) -> bool { matches!(harness, "claude" | "codex" | "pi" | "omp" | "grok") }
 
 /// One session into every root, verified, then out of the tool's folder and into the table. Returns the bytes of a copy.
 /// The file's size and time: unchanged between reading it and deleting it, or the tool wrote to it meanwhile.
@@ -182,10 +182,10 @@ pub(crate) fn read_sidecar(ctx: &Ctx, path: &Path) -> Option<Value> {
 
 /// A copy already at `out` may be written over only by the same session gone on: its log begins with all the copy
 /// holds. Any other file of the same id would take the place of a session whose own file is gone.
-fn may_replace(ctx: &Ctx, out: &Path, plain: &[u8], source: &str) -> bool {
+fn may_replace(ctx: &Ctx, tool: &dyn harness::Harness, out: &Path, plain: &[u8], source: &str) -> bool {
     if !out.exists() { return true; }
     match open_copy(ctx, out) {
-        Ok((held, _)) => plain.starts_with(&held),
+        Ok((held, _)) => tool.goes_on(plain, &held),
         // half written by a run that stopped: only this same file, still here, was being copied
         Err(_) => read_sidecar(ctx, &sidecar(out)).is_none_or(|v| v["original"].as_str() == Some(source)),
     }
@@ -196,7 +196,8 @@ fn archive_one(ctx: &Ctx, s: &SessionMeta, roots: &[PathBuf]) -> Result<i64> {
     let before = stamp(&src).context("the session file is gone")?;
     // Codex keeps older rollouts compressed already: every archive copy is zstd of the log itself, byte for byte,
     // so a restore puts back exactly what the tool wrote
-    let plain = harness::parse::read_plain(&src)?;
+    let tool = harness::by_id(&s.harness).context("tool")?;
+    let plain = tool.session_bytes(&src)?;
     let source_sha = sha256_hex(&plain);
     let packed = zstd::encode_all(&plain[..], 3).context("compress the transcript")?;
     if zstd::decode_all(&packed[..]).map(|b| sha256_hex(&b) != source_sha).unwrap_or(true) { bail!("the compressed copy does not open to the session file"); }
@@ -205,7 +206,7 @@ fn archive_one(ctx: &Ctx, s: &SessionMeta, roots: &[PathBuf]) -> Result<i64> {
     meta.archived = true;
     meta.open = false;
     meta.open_elsewhere = false;
-    if let Some(root) = roots.iter().find(|r| !may_replace(ctx, &r.join(&rel), &plain, &s.source_path)) { bail!("another session with this id is archived at {}", root.join(&rel).display()); }
+    if let Some(root) = roots.iter().find(|r| !may_replace(ctx, tool, &r.join(&rel), &plain, &s.source_path)) { bail!("another session with this id is archived at {}", root.join(&rel).display()); }
     let mut first: Option<(PathBuf, i64)> = None;
     for root in roots {
         let out = root.join(&rel);
@@ -237,6 +238,8 @@ fn archive_one(ctx: &Ctx, s: &SessionMeta, roots: &[PathBuf]) -> Result<i64> {
         ctx.db.with(|c| { c.execute("delete from archived where key=?", [&key])?; Ok(()) })?;
         return Err(e).with_context(|| format!("remove {}", src.display()));
     }
+    // the copy holds these too; without the log they are no session to the tool
+    for f in tool.session_parts(&src) { if let Err(e) = std::fs::remove_file(&f) { crate::log::warn(&format!("archive: remove {}: {e}", f.display())); } }
     // the scan's cache row of the file that is gone
     ctx.db.with(|c| { c.execute("delete from sessions where key=?", [format!("{}|{}|{}", s.harness, s.profile, s.source_path)])?; Ok(()) })?;
     Ok(plain.len() as i64)
@@ -404,6 +407,7 @@ pub fn transcript(ctx: &Ctx, s: &SessionMeta) -> Result<Transcript> {
         "claude" => harness::claude::parse_session(&text, &s.profile, path, true),
         "codex" => harness::codex::parse_rollout(&text, &s.profile, path, true),
         "pi" | "omp" => harness::pi::parse_session(&text, &s.harness, &s.profile, path, true),
+        "grok" => harness::grok::parse_session(&text, &s.profile, path, true),
         other => bail!("archived sessions are not readable for {other}"),
     };
     t.meta = s.clone();

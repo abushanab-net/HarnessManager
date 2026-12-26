@@ -108,8 +108,8 @@ pub fn anthropic_to_openai(req: &Value, model: &str, limit: &str, reasoning: boo
     out
 }
 
-/// How a line starts when a tool names itself in its instructions (Claude Code 2.1, its Agent SDK mode, Codex 0.171).
-const INTROS: &[&str] = &["You are Claude Code", "You are a Claude agent", "You are Codex", "You are a coding agent running in the Codex CLI"];
+/// How a line starts when a tool names itself in its instructions (Claude Code 2.1, its Agent SDK mode, Codex 0.171, Grok 1.0).
+const INTROS: &[&str] = &["You are Claude Code", "You are a Claude agent", "You are Codex", "You are a coding agent running in the Codex CLI", "You are Grok"];
 /// Claude Code's billing line: its version and a per-request code, first in the system prompt.
 const BILLING: &str = "x-anthropic-billing-header:";
 

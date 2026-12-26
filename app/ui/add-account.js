@@ -7,18 +7,19 @@ import { S, call, attempt, mutate, changed, acctName, shownTools, openDialog, cl
 import { esc, icon, toolIcon } from './lib.js';
 import { plural } from './parts.js';
 
-const PREFIX = { claude: '.claude-', codex: '.codex-', opencode: '.opencode-', agy: '.agy-', pi: '.pi-', omp: '.omp-', copilot: '.copilot-', dsh: '.dsh-' };
-// The line a tool names itself with: null keeps the tool's own, '' removes it, a text replaces it (Claude Code and Codex, through the router).
-export const INTRO_TOOLS = ['claude', 'codex'];
+const PREFIX = { claude: '.claude-', codex: '.codex-', opencode: '.opencode-', agy: '.agy-', pi: '.pi-', omp: '.omp-', copilot: '.copilot-', dsh: '.dsh-', grok: '.grok-' };
+// The line a tool names itself with: null keeps the tool's own, '' removes it, a text replaces it (Claude Code, Codex and Grok, through the router).
+export const INTRO_TOOLS = ['claude', 'codex', 'grok'];
 export const introFields = (id, intro, mode = intro == null ? 'keep' : intro === '' ? 'remove' : 'replace') => `<div class="form-field"><label for="${id}-mode">Opening line</label><select id="${id}-mode" data-testid="${id}-mode">${[['keep', "The tool's own"], ['remove', 'Removed'], ['replace', 'Replaced with']].map(([k, l]) => `<option value="${k}" ${k === mode ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div class="form-field"><label for="${id}">Replacement</label><input id="${id}" value="${esc(intro || '')}" placeholder="You are a coding assistant." data-testid="${id}"></div>`;
 // undefined: "Replaced with" and nothing typed
 export const introOf = (id) => { const m = document.getElementById(id + '-mode'), t = (document.getElementById(id)?.value || '').trim(); return !m || m.value === 'keep' ? null : m.value === 'remove' ? '' : t || undefined; };
-export const INTRO_NOTE = `Claude Code and Codex open every request with a line that names them ("You are Claude Code, …"). Removed or replaced, the tool's own ids leave the request too: the billing line, the device and session ids. The request then goes through the local router.`;
+export const INTRO_NOTE = `Claude Code, Codex and Grok open every request with a line that names them ("You are Claude Code, …"). Removed or replaced, the tool's own ids leave the request too: the billing line, the device and session ids. The request then goes through the local router.`;
 
 /** Each tool's own sign-in: what it is called, what happens, and who pays. */
 const PLAN = {
   claude: ['Sign in with your Claude plan', 'Pro, Max, Team or Enterprise. Your browser opens to sign in.', 'Your Claude plan'],
   codex: ['Sign in with ChatGPT', 'Plus, Pro or Team. A terminal opens with the sign-in.', 'Your ChatGPT plan'],
+  grok: ['Sign in with xAI', 'A grok.com account. A terminal opens with the sign-in.', 'Your Grok plan'],
   opencode: ['Sign in inside OpenCode', 'A terminal opens, and OpenCode asks for your services.', 'The services you sign in to'],
   copilot: ['Sign in with GitHub', 'A GitHub account that has Copilot.', 'Your Copilot plan'],
   agy: ['Sign in with Google', 'Antigravity uses one sign-in at a time. Start switches it.', 'Your Google plan'],
@@ -32,10 +33,11 @@ export const SERVICES = {
   openai: ['OpenAI', 'openai', 'https://api.openai.com/v1'],
   anthropic: ['Anthropic', 'anthropic', 'https://api.anthropic.com'],
   deepseek: ['DeepSeek', 'openai', 'https://api.deepseek.com/v1'],
+  xai: ['xAI', 'openai', 'https://api.x.ai/v1'],
   other: ['Other address', '', ''],
 };
 /** The service each tool talks to by itself: a key of it can stay with the one account. */
-const NATIVE = { codex: 'openai', dsh: 'deepseek' };
+const NATIVE = { codex: 'openai', dsh: 'deepseek', grok: 'xai' };
 const nativeOf = (tool) => NATIVE[tool] || 'anthropic';
 // Codex speaks only OpenAI's Responses API, which these do not serve
 const servicesFor = (tool) => Object.keys(SERVICES).filter((s) => tool !== 'codex' || !['anthropic', 'deepseek'].includes(s));

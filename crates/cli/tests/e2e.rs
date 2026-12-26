@@ -32,7 +32,7 @@ impl Env {
         std::fs::create_dir_all(&bin).unwrap();
         let fake = target_dir().join("fakeharness.exe");
         assert!(fake.exists(), "build the workspace first: cargo build --workspace");
-        for t in ["claude", "codex", "opencode", "agy"] {
+        for t in ["claude", "codex", "opencode", "agy", "grok"] {
             std::fs::copy(&fake, bin.join(format!("{t}.exe"))).unwrap();
         }
         let id = format!("{}{}", std::process::id(), dir.path().file_name().unwrap().to_string_lossy().replace('.', ""));
@@ -57,7 +57,7 @@ impl Env {
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CODEX_HOME");
-        for t in ["claude", "codex", "opencode", "agy"] {
+        for t in ["claude", "codex", "opencode", "agy", "grok"] {
             c.env(format!("HRM_BIN_{}", t.to_uppercase()), self.bin.join(format!("{t}.exe")));
         }
         for (k, v) in &self.extra { c.env(k, v); }
@@ -180,8 +180,8 @@ fn harnesses_and_first_run_detect_main_profiles() {
     std::fs::create_dir_all(e.home.join(".claude")).unwrap();
     std::fs::create_dir_all(e.home.join(".codex")).unwrap();
     let hs = e.json(&["harnesses"]);
-    assert_eq!(hs.as_array().unwrap().len(), 8);
-    // the four fake tools are on PATH; Pi, Oh My Pi, GitHub Copilot and DeepSeek Harness are whatever this computer has
+    assert_eq!(hs.as_array().unwrap().len(), 9);
+    // the five fake tools are on PATH; Pi, Oh My Pi, GitHub Copilot and DeepSeek Harness are whatever this computer has
     assert!(hs.as_array().unwrap().iter().filter(|h| !matches!(h["id"].as_str(), Some("pi" | "omp" | "copilot" | "dsh"))).all(|h| h["installed"] == true));
     let agy = hs.as_array().unwrap().iter().find(|h| h["id"] == "agy").unwrap();
     assert_eq!(agy["caps"]["parallel_accounts"], false);
@@ -1746,6 +1746,43 @@ fn owned_terminal_replies_and_interrupts_from_another_process() {
     }
 }
 
+/// Grok takes no approval from a hook: the app's answer is typed at its permission prompt, the key beside yes or no,
+/// and only while the screen shows that call. A message is typed at its empty prompt.
+#[cfg(windows)]
+#[test]
+fn a_grok_permission_is_answered_at_its_own_prompt_and_a_message_at_its_empty_one() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let e = Env::new();
+    e.ok(&["add", "g1", "--harness", "grok"]);
+    e.ok(&["settings", "own_terminal", "true"]);
+    let ctx = hrm_core::Ctx::open_at(&e.data, &e.home).unwrap();
+    let ev = |name: &str, more: Value| { let mut v = json!({"hook_event_name": name, "session_id": "s-1", "cwd": "D:/w"}); for (k, x) in more.as_object().unwrap() { v[k] = x.clone(); } v };
+    for (behavior, key) in [("allow", "3"), ("deny", "4")] {
+        let capture = e._dir.path().join(format!("stdout-{behavior}"));
+        let out = || std::fs::read_to_string(&capture).unwrap_or_default();
+        let until = |what: &str, ok: &mut dyn FnMut() -> bool| { let end = Instant::now() + Duration::from_secs(15); while !ok() { assert!(Instant::now() < end, "{what}: {}", out()); std::thread::sleep(Duration::from_millis(50)); } };
+        let hooks = json!([ev("UserPromptSubmit", json!({})), ev("PreToolUse", json!({"toolName": "run_terminal_command", "toolUseId": "c1", "toolInput": {"command": "New-Item made-by-grok.txt"}})),
+            ev("Notification", json!({"notificationType": "permission_prompt", "message": "Tool permission requested"}))]);
+        hrm_core::hooks::heartbeat(&ctx).unwrap();
+        let mut run = KillOnDrop(e.cmd(&["run", "g1"]).env("FAKE_TERMINAL", "grok").env("FAKE_HOOK", hooks.to_string()).env("FAKE_HOOK_GAP_MS", "1500").stdin(Stdio::piped())
+            .stdout(std::fs::File::create(&capture).unwrap()).stderr(Stdio::null()).spawn().unwrap());
+        let mut ask = None;
+        until("the permission never showed", &mut || { hrm_core::hooks::heartbeat(&ctx).unwrap(); ask = hrm_core::hooks::runs(&ctx).unwrap().into_iter().find_map(|r| r.ask); ask.is_some() });
+        let a = ask.unwrap();
+        assert_eq!((a.kind.as_str(), a.tool.as_str(), a.what.as_str()), ("permission", "Bash", "New-Item made-by-grok.txt"));
+        let id = hrm_core::hooks::runs(&ctx).unwrap()[0].run.clone();
+        assert!(hrm_core::terminal::choose(&ctx.data, &id, true, "Remove-Item x").is_err(), "another call than the one on the screen");
+        assert!(hrm_core::terminal::message(&ctx.data, &id, "hi").is_err(), "a permission prompt is open");
+        assert!(hrm_core::hooks::answer(&ctx, &a.id, &json!({"behavior": behavior})).unwrap());
+        until("no key was typed", &mut || out().contains(&format!("fixture key={key}")) && out().contains("fixture ready"));
+        hrm_core::terminal::message(&ctx.data, &id, "go on").unwrap();
+        until("the message was not typed", &mut || out().contains("fixture line=\"go on\""));
+        e.ok(&["stop", &id]);
+        until("it goes on", &mut || run.0.try_wait().unwrap().is_some());
+    }
+}
+
 /// These computers on one new sync folder, which is encrypted from the start: the others get the first one's recovery key.
 fn share_folder(all: &[&Env], folder: &Path) {
     for e in all { e.ok(&["computers", "set", "--mode", "folder", "--folder", folder.to_str().unwrap()]); }
@@ -2072,4 +2109,110 @@ fn a_command_inside_a_session_without_its_variable_is_still_the_sessions() {
     // one the session leaves behind its own ended shell has no tree to tell it by
     assert!(err.contains("has ended"), "{err}");
     assert!(!e.fail(&["reply", "other", "hi"]).contains("typed inside a session"));
+}
+
+/// Grok as an account does what a Claude Code or Codex one does: sign-in, launch, limits, usage, sessions, a resume, a
+/// copy to another account, a handover to another tool, a new name, items, and a key that stays out of the arguments.
+#[test]
+fn a_grok_account_does_what_a_claude_or_codex_one_does() {
+    let mut e = Env::new();
+    write(&e.home.join(".grok").join("config.toml"), "[mcp_servers.handmade]\ncommand = \"hm\"\n\n[mcp_servers.harness-manager]\ncommand = \"hrm\"\n");
+    e.ok(&["add", "g1", "--harness", "grok"]);
+    assert_eq!(e.profile("grok-main")["main"], true, "the Grok that was there is an account");
+    e.ok(&["add", "g2", "--harness", "grok"]);
+    e.ok(&["add", "c1"]);
+    let home = e.home.join(".grok-g1");
+    let p = e.profile("g1");
+    assert_eq!((&p["identity"]["logged_in"], &p["identity"]["email"], &p["label"]), (&json!(true), &json!("fake@example.com"), &json!("g1")));
+
+    // the launch: its own folder, Harness Manager's hooks and server in it, and the flag that lets the server's tools run
+    e.ok(&["run", "g1", "--", "hi there"]);
+    let run = e.runs().pop().unwrap();
+    assert_eq!((&run["tool"], &run["args"], &run["env"]["GROK_HOME"]), (&json!("grok"), &json!(["--allow", "MCPTool(harness-manager__*)", "hi there"]), &json!(home.display().to_string())));
+    assert!(home.join("hooks").join("harness-manager.json").is_file());
+    assert!(std::fs::read_to_string(home.join("config.toml")).unwrap().contains("[mcp_servers.harness-manager]"));
+
+    // a session of it, with one turn, and the limits Grok's log holds
+    let app = e.home.join("Projects").join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let (cwd, id) = (app.display().to_string(), "01a2b0aa-da5c-7170-9186-65da927ae7f5");
+    let up = |u: Value| json!({"timestamp": chrono::Utc::now().timestamp(), "method": "session/update", "params": {"sessionId": id, "update": u, "_meta": {"agentTimestampMs": chrono::Utc::now().timestamp_millis() + 10_000}}});
+    let lines = [up(json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Bump ArgoCD"}, "_meta": {"modelId": "grok-4.6", "promptIndex": 0}})),
+        up(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Bumped it."}})),
+        up(json!({"sessionUpdate": "turn_completed", "prompt_id": "p1", "stop_reason": "end_turn", "usage": {"totalTokens": 120, "modelUsage": {"grok-4.6": {"inputTokens": 100, "cachedReadTokens": 40, "outputTokens": 20, "modelCalls": 1}}}}))];
+    let dir = home.join("sessions").join("x").join(id);
+    write(&dir.join("summary.json"), &json!({"info": {"id": id, "cwd": cwd}, "generated_title": "Argo", "current_model_id": "grok-4.6"}).to_string());
+    write(&dir.join("chat_history.jsonl"), "{\"type\":\"user\",\"content\":\"Bump ArgoCD\"}\n");
+    write(&dir.join("updates.jsonl"), &jsonl(&lines));
+    let billing = |used: f64| json!({"config": {"currentPeriod": {"type": "WEEKLY", "end": "2099-01-05T10:00:00Z"}, "creditUsagePercent": used}, "subscriptionTier": "SuperGrok"});
+    for (a, used) in [("g1", 60.0), ("g2", 30.0)] { write(&e.home.join(format!(".grok-{a}")).join("logs").join("unified.jsonl"), &jsonl(&[json!({"ts": now_iso(), "msg": "billing: fetched credits config", "ctx": billing(used)})])); }
+    let q = e.json(&["quota", "g1"]);
+    assert_eq!((&q["tiers"][0]["id"], &q["tiers"][0]["used"], &q["source"]), (&json!("week"), &json!(60.0), &json!("grok-log")));
+    assert_eq!(e.json(&["usage", "--profile", "g1"])["total"], 80, "input minus cached plus output");
+    assert_eq!(e.profile("g1")["identity"]["plan"], "SuperGrok");
+    assert!(e.json(&["sessions", "--search", "bumped", "--text"]).to_string().contains(id), "found by what was said");
+    let t = e.json(&["session", "g1", id]);
+    assert_eq!((&t["meta"]["title"], &t["turns"][0]["answer"][0]), (&json!("Argo"), &json!("Bumped it.")));
+
+    // resumed as itself, as the other account, and by another tool
+    e.ok(&["resume", "g1", id]);
+    let t = e.terminals().pop().unwrap();
+    assert_eq!((&t["args"], &t["cwd"]), (&json!(["run", "g1", "--", "--always-approve", "--resume", id]), &json!(cwd)));
+    e.ok(&["resume", "g1", id, "--as", "g2"]);
+    assert_eq!(e.terminals().pop().unwrap()["args"], json!(["run", "g2", "--", "--always-approve", "--resume", id]));
+    let copy = std::fs::read_dir(e.home.join(".grok-g2").join("sessions")).unwrap().flatten().next().unwrap().path().join(id);
+    for f in ["updates.jsonl", "chat_history.jsonl"] { assert_eq!(std::fs::read_to_string(copy.join(f)).unwrap(), std::fs::read_to_string(dir.join(f)).unwrap()); }
+    e.ok(&["resume", "g1", id, "--as", "c1"]);
+    assert!(e.terminals().pop().unwrap()["args"][4].as_str().unwrap().contains("a Grok session"));
+    e.ok(&["rename", "g1", id, "Argo bump"]);
+    assert_eq!(e.json(&["session", "g1", id])["meta"]["title"], "Argo bump");
+    assert_eq!(e.json(&["tell", &format!("g1/{id}"), "hello"])["state"], "queued");
+
+    // servers and instructions; Harness Manager's own entry is not taken for one of the user's
+    e.ok(&["mcp", "add", "docs", "--url", "https://d.example/mcp"]);
+    e.ok(&["mcp", "enable", "docs", "grok"]);
+    let config = std::fs::read_to_string(home.join("config.toml")).unwrap();
+    assert!(config.contains("[mcp_servers.docs]\nurl = \"https://d.example/mcp\""), "{config}");
+    e.ok(&["mcp", "import", "grok"]);
+    let list = e.json(&["mcp", "list"]).to_string();
+    assert!(list.contains("handmade") && !list.contains("harness-manager"), "{list}");
+
+    // live limits, with the login Grok saved
+    let (url, h) = mock_once(r#"{"config":{"currentPeriod":{"type":"WEEKLY","end":"2099-01-05T10:00:00Z"},"creditUsagePercent":61}}"#);
+    e.extra.push(("HRM_GROK_USAGE_URL".into(), url));
+    assert_eq!(e.json(&["quota", "g1", "--live"])["tiers"][0]["used"], 61.0);
+    assert!(h.join().unwrap().to_lowercase().contains("authorization: bearer fake-access"));
+
+    // a key goes in the environment; one with an address of its own goes through the router, named in Grok's config
+    e.extra.push(("HRM_API_KEY".into(), "xai-test".into()));
+    e.ok(&["add", "gk", "--harness", "grok", "--api-key"]);
+    e.ok(&["run", "gk", "--", "-p", "hi"]);
+    let run = e.runs().pop().unwrap();
+    assert_eq!(run["env"]["XAI_API_KEY"], "xai-test");
+    assert!(!run["args"].to_string().contains("xai-test"));
+    let port = router_port();
+    e.ok(&["settings", "router_port", &port]);
+    e.ok(&["provider", "add", "local", "--base-url", "http://127.0.0.1:9/v1", "--format", "openai", "--models", "local-m", "--no-test"]);
+    e.ok(&["route", "add", "mine", "--providers", "local"]);
+    e.ok(&["add", "gr", "--harness", "grok", "--route", "mine"]);
+    e.ok(&["run", "gr", "--", "-p", "hi"]);
+    let run = e.runs().pop().unwrap();
+    let config = std::fs::read_to_string(e.home.join(".grok-gr").join("config.toml")).unwrap();
+    let token = run["env"]["HRM_GROK_KEY"].as_str().unwrap();
+    assert!(config.contains(&format!("base_url = \"http://127.0.0.1:{port}/r/mine/gr/v1\"")) && config.contains("model = \"local-m\"") && !config.contains(token), "{config}");
+    assert_eq!(run["args"].as_array().unwrap()[..2], [json!("-m"), json!("hrm")]);
+
+    // at its limit the session goes on under the account with room
+    e.ok(&["settings", "switch_at_limit", "true"]);
+    let id = "01a2b0aa-da5c-7170-9186-65da927ae7f6";
+    write(&home.join("sessions").join("x").join(id).join("summary.json"), &json!({"info": {"id": id, "cwd": cwd}}).to_string());
+    let mut out = up(json!({"sessionUpdate": "turn_completed", "stop_reason": "rate_limit", "error": {"code": -32003, "message": "Rate limited", "data": "API error (status 429 Too Many Requests): personal-team-blocked:spending-limit: You ran out of credits"}}));
+    out["params"]["sessionId"] = json!(id);
+    let before = e.terminals().len();
+    let said = run_at_a_limit(&e, "g1", &[], &app, None, Some(json!({"file": format!("sessions/x/{id}/updates.jsonl"), "lines": [out]})), 20_000);
+    let t = e.terminals();
+    assert_eq!(t.len(), before + 1, "{said}");
+    assert_eq!(t[before]["args"], json!(["run", "g2", "--", "--always-approve", "--resume", id]));
+    assert!(said.contains(&format!("Session {id} continues as g2 in a new terminal. Most room: 70% of its week left.")), "{said}");
+    e.ok(&["router", "stop"]);
 }

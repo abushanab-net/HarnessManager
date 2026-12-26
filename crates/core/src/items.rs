@@ -78,7 +78,8 @@ fn to_agy(s: &McpServer) -> Option<Value> {
     }
 }
 
-fn to_codex(s: &McpServer) -> toml_edit::Table {
+/// A server as a TOML entry: Codex's, or Grok's, which names the headers as the others do and takes an SSE server.
+fn to_toml(format: &str, s: &McpServer) -> toml_edit::Table {
     use toml_edit::{value, Array, InlineTable};
     let mut t = toml_edit::Table::new();
     if s.transport == "stdio" {
@@ -96,8 +97,9 @@ fn to_codex(s: &McpServer) -> toml_edit::Table {
         if !s.headers.is_empty() {
             let mut h = InlineTable::new();
             for (k, v) in &s.headers { h.insert(k, v.as_str().into()); }
-            t["http_headers"] = value(h);
+            t[if format == "codex-toml" { "http_headers" } else { "headers" }] = value(h);
         }
+        if format == "grok-toml" && s.transport == "sse" { t["type"] = value("sse"); }
     }
     t
 }
@@ -131,11 +133,15 @@ fn toml_json(i: &toml_edit::Item) -> Value {
     i.as_str().map(Value::from).unwrap_or(Value::Null)
 }
 
+/// A config whose servers are `[mcp_servers.<name>]` tables.
+fn is_toml(format: &str) -> bool { matches!(format, "codex-toml" | "grok-toml") }
+
 /// The keys of a tool's entry that Harness Manager writes. Every other key in an entry is the tool's or the user's
 /// (a timeout, a switch that turns the server off, ...) and stays as it is.
 fn owned_keys(format: &str) -> &'static [&'static str] {
     match format {
         "codex-toml" => &["command", "args", "env", "url", "http_headers"],
+        "grok-toml" => &["command", "args", "env", "url", "headers", "type"],
         "opencode-json" => &["type", "command", "environment", "url", "headers"],
         "agy-json" => &["command", "args", "env", "serverUrl", "url", "headers"],
         _ => &["type", "command", "args", "env", "url", "headers"],
@@ -230,7 +236,7 @@ fn write_mcp_file(ctx: &Ctx, path: &Path, format: &str, wanted: &[&McpServer], r
     let (was_written, was_removed) = (rep.written.len(), rep.removed.len());
     // per server: the entry the tool has now, read as the neutral server, and whether `new` read the same way says the same
     let same = |cur: &Option<McpServer>, new: &Value, name: &str| cur.as_ref().map(|c| to_claude(c) == to_claude(&from_entry(format, name, new)));
-    let out = if format == "codex-toml" {
+    let out = if is_toml(format) {
         let mut doc = toml_doc(&text, path)?;
         // as it prints untouched, to tell a change from a file with Windows line ends, which prints with plain ones
         let before = doc.to_string();
@@ -243,7 +249,7 @@ fn write_mcp_file(ctx: &Ctx, path: &Path, format: &str, wanted: &[&McpServer], r
         for s in wanted {
             if no_sse(s) { rep.skipped.push(format!("{}: {} (SSE is not supported there)", path.display(), s.name)); continue; }
             let cur = servers.get(&s.name).map(|e| from_entry(format, &s.name, &toml_json(e)));
-            let new = to_codex(&localized(s, cur.as_ref()));
+            let new = to_toml(format, &localized(s, cur.as_ref()));
             match same(&cur, &toml_json(&toml_edit::Item::Table(new.clone())), &s.name) {
                 Some(false) if !owned.contains(&s.name) => { rep.conflicts.push(format!("{}: {}", path.display(), s.name)); continue; }
                 // the entry already says the same: left exactly as the tool has it
@@ -388,13 +394,15 @@ pub fn import_mcp_from(ctx: &Ctx, reg: &mut Registry, prof: &crate::registry::Pr
     let Some((file, fmt)) = h.item_paths(ctx, prof).mcp else { return Ok((vec![], vec![])) };
     // Harness Manager's own overlay: nothing in it is the tool's to bring in (its own servers are in YAML, not read here)
     if fmt == "dsh-patch" { return Ok((vec![], vec![])); }
-    let entries = if fmt == "codex-toml" {
+    let entries = if is_toml(fmt) {
         let doc = toml_doc(&std::fs::read_to_string(&file).unwrap_or_default(), &file)?;
         toml_json(doc.as_item())["mcp_servers"].take()
     } else {
         read_json(&file).unwrap_or(Value::Null)[if fmt == "opencode-json" { "mcp" } else { "mcpServers" }].take()
     };
-    let found: Vec<McpServer> = entries.as_object().into_iter().flatten().filter(|(_, v)| v.is_object()).map(|(name, v)| from_entry(fmt, name, v)).collect();
+    let found: Vec<McpServer> = entries.as_object().into_iter().flatten().filter(|(_, v)| v.is_object()).map(|(name, v)| from_entry(fmt, name, v))
+        // Harness Manager's own entry (`mail::grok::install`) is not a server of the user's
+        .filter(|s| !(fmt == "grok-toml" && s.name == crate::mail::mcp::NAME)).collect();
     let (mut added, mut kept) = (vec![], vec![]);
     for s in found {
         match reg.mcp.iter().find(|m| m.name == s.name) {
@@ -435,7 +443,7 @@ pub fn import_mcp_all(ctx: &Ctx, reg: &mut Registry) -> Vec<Value> {
         let h = harness::of(&p);
         let Some((file, fmt)) = h.item_paths(ctx, &p).mcp else { continue };
         if fmt == "dsh-patch" || !seen.insert(file.clone()) { continue; }
-        let part = match fmt { "codex-toml" => "[mcp_servers]", "opencode-json" => "\"mcp\"", _ => "top-level mcpServers" };
+        let part = match fmt { "codex-toml" | "grok-toml" => "[mcp_servers]", "opencode-json" => "\"mcp\"", _ => "top-level mcpServers" };
         let shown = file.strip_prefix(&ctx.home).map(|r| format!("~\\{}", r.display())).unwrap_or_else(|_| file.display().to_string());
         let label = if p.main { h.label().to_string() } else { format!("{} · {}", h.label(), p.label.clone().unwrap_or_else(|| p.name.clone())) };
         let base = json!({"harness": h.id(), "label": label, "profile": p.name, "file": shown, "part": part, "exists": file.exists()});
@@ -949,7 +957,7 @@ const HINT_TAKES: &str = "- `hrm family <session>` shows how the related session
 /// The last line for the other tools, which get no MCP tools and take no messages (KL-26).
 const HINT_CLI: &str = "- `hrm family <session>` shows how the related sessions (the one that started this one, the ones it started) are doing, and `hrm tell <session> <text>` messages one of them that takes messages. This tool's sessions get no `harness-manager` MCP tools and take no messages.";
 /// The tools whose launches carry the `harness-manager` MCP server.
-const MCP_TOOLS: [&str; 3] = ["claude", "codex", "copilot"];
+const MCP_TOOLS: [&str; 4] = ["claude", "codex", "copilot", "grok"];
 
 /// The block's text for one tool.
 fn hint_body(harness_id: &str) -> String {

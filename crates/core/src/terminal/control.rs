@@ -26,13 +26,19 @@ const MAX_CLIENTS: usize = 8;
 pub(super) enum Action<'a> {
     Reply(&'a str),
     Stop,
+    /// `Reply`, only at an empty prompt.
+    Message(&'a str),
+    /// Answer the permission prompt that shows this call: yes or no, once.
+    Choose(bool, &'a str),
+    /// Whether the permission prompt for this call is on the screen; nothing is typed.
+    Asks(&'a str),
 }
 
 impl<'a> Action<'a> {
     fn parse(bytes: &'a [u8]) -> Result<Self> {
         match bytes {
             [b's'] => Ok(Self::Stop),
-            [b'r', text @ ..] if text.len() <= MAX_TEXT => {
+            [k @ (b'r' | b'm'), text @ ..] if text.len() <= MAX_TEXT => {
                 let text = std::str::from_utf8(text)?;
                 ensure!(
                     !text.chars().any(char::is_control),
@@ -40,7 +46,12 @@ impl<'a> Action<'a> {
                 );
                 // a bare Enter would answer an open dialog with its highlighted choice
                 ensure!(!text.trim().is_empty(), "a reply needs some text");
-                Ok(Self::Reply(text))
+                Ok(if *k == b'm' { Self::Message(text) } else { Self::Reply(text) })
+            }
+            // only compared with the screen, never typed
+            [k @ (b'y' | b'n' | b'q'), about @ ..] if about.len() <= MAX_TEXT => {
+                let about = std::str::from_utf8(about)?;
+                Ok(match k { b'q' => Self::Asks(about), k => Self::Choose(*k == b'y', about) })
             }
             _ => bail!("invalid terminal command"),
         }
@@ -56,6 +67,9 @@ impl<'a> Action<'a> {
                 [&b"r"[..], text.as_bytes()].concat()
             }
             Self::Stop => vec![b's'],
+            Self::Message(text) => [&b"m"[..], text.as_bytes()].concat(),
+            Self::Choose(allow, about) => [if *allow { &b"y"[..] } else { b"n" }, about.as_bytes()].concat(),
+            Self::Asks(about) => [&b"q"[..], about.as_bytes()].concat(),
         };
         Action::parse(&bytes)?;
         Ok(bytes)
@@ -67,6 +81,8 @@ pub(super) enum Outcome {
     Sent = 0,
     Busy = 1,
     Closed = 2,
+    /// The screen does not show what the action is for.
+    Other = 3,
 }
 
 pub(super) struct Control {
@@ -316,6 +332,7 @@ pub(super) fn send(data: &Path, run: &str, action: Action<'_>) -> Result<()> {
             bail!("the terminal is busy writing input; try again")
         }
         [code] if *code == Outcome::Closed as u8 => bail!("the terminal input has closed"),
+        [code] if *code == Outcome::Other as u8 => bail!("the terminal shows something else now"),
         _ => bail!("invalid terminal response"),
     }
 }
@@ -353,6 +370,10 @@ mod tests {
             assert!(Action::parse(bytes).is_err());
         }
         assert!(Action::parse(&[b'r'; MAX_TEXT + 2]).is_err());
+        // a message is typed, so it is held to a reply's rules; what a prompt is about is only compared
+        assert_eq!(Action::parse(b"mhello").unwrap(), Action::Message("hello"));
+        for bytes in [b"m".as_slice(), b"ma\nb", b"m\x03"] { assert!(Action::parse(bytes).is_err()); }
+        for a in [Action::Choose(true, "a\nb"), Action::Choose(false, "x"), Action::Asks("x")] { assert_eq!(Action::parse(&a.encode().unwrap()).unwrap(), a); }
     }
 
     #[test]

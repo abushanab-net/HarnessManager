@@ -17,7 +17,7 @@ import { pageHead, detailHead, seg, plural, askBody, askOwn } from './parts.js';
 import { paneOf, paneOpen, rowAttrs, drawWithPane } from './pane.js';
 import { accountViews, resetChip } from './limits.js';
 
-const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi', copilot: 'GitHub Copilot', dsh: 'DeepSeek Harness' };
+const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi', copilot: 'GitHub Copilot', dsh: 'DeepSeek Harness', grok: 'Grok' };
 
 // ---------- tags ----------
 // a tag's colour follows its place in the list (oldest first), so it never changes; the six hues are none of the state colours
@@ -388,10 +388,10 @@ const leftOf = (profile) => { const p = ((S.state && S.state.profiles) || []).fi
 const limitNote = (s, tid) => { const left = leftOf(s.profile), other = resumeAsTargets(s.profile, s.harness).length;
   return left == null || left > 15 ? '' : `<p class="a-note ${left ? 'warn' : 'bad'}" data-testid="${tid}">${icon('alert', true)}<span>${esc(acctName(s.profile))} ${left ? `has ${left}% left of its tightest limit` : 'has used up a limit'}.${other ? ' Resume with another account from the ⋯ menu.' : ''}</span></p>`; };
 // the tools whose own rename Harness Manager writes (service::rename_session)
-const RENAMES = ['claude', 'codex', 'pi', 'dsh'];
+const RENAMES = ['claude', 'codex', 'pi', 'dsh', 'grok'];
 /** The ⋯ of a session: what its menu needs (session-menu). */
 /** The tools Harness Manager can hand a message to (mail.rs `no_route`): Tell is offered on their sessions only. */
-const TELLS = ['claude', 'codex', 'copilot', 'pi', 'omp', 'opencode', 'dsh'];
+const TELLS = ['claude', 'codex', 'copilot', 'pi', 'omp', 'opencode', 'dsh', 'grok'];
 const menuBtn = (s, { live, local, tid, exportTid = '' }) => `<button class="btn icon" data-act="session-menu" data-path="${esc(s.source_path)}" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" data-resume="${local && live ? 1 : ''}" data-terms="${s.archived ? '' : 1}" data-harness="${esc(s.harness)}" data-as="${local ? 1 : ''}" data-rename="${local && !s.open && RENAMES.includes(s.harness) && !(s.harness === 'claude' && /[\\/]subagents[\\/]agent-/.test(s.source_path)) ? 1 : ''}" data-export="${esc(exportTid)}" data-title="${esc(s.title || 'Untitled session')}" data-tags="${esc(JSON.stringify(s.tags || []))}" data-skey="${esc(`${s.harness}/${s.profile}/${s.id}`)}" data-device="${local ? '' : esc(s.device || '')}" data-tell="${s.archived || !TELLS.includes(s.harness) || (s.harness === 'claude' && /[\\/]subagents[\\/]agent-/.test(s.source_path)) ? '' : 1}" data-fam="${s.archived ? '' : 1}" data-pkey="${esc(s.project_key || '')}" data-linked="${s.link || s.linked ? 1 : ''}" aria-label="More" title="More" aria-haspopup="menu" data-testid="${tid}">${icon('more', true)}</button>`;
 
 /** The inspector of a session, as [its name, its inside]: the state, the title, the action that fits the state with
@@ -847,7 +847,8 @@ function renameSession(d) {
  * marked as coming through Harness Manager, so it can never approve a permission. Ctrl+Enter sends. */
 export function tellSession(to, title, harness) {
   const how = harness === 'claude' ? 'Claude Code takes it at its next step, or wakes with it if it waits.' : harness === 'codex' ? 'Codex takes it when its turn ends, or starts a turn with it if it waits at its prompt.'
-    : harness === 'copilot' ? 'GitHub Copilot takes it by the end of its turn, or at its next turn if it waits at its prompt.' : `${TOOL[harness] || harness} takes it by the end of its turn, or starts a turn with it if it waits.`;
+    : harness === 'copilot' ? 'GitHub Copilot takes it by the end of its turn, or at its next turn if it waits at its prompt.'
+    : harness === 'grok' ? 'Grok takes it at its next step. On Windows a session that waits at an empty prompt starts a turn with it.' : `${TOOL[harness] || harness} takes it by the end of its turn, or starts a turn with it if it waits.`;
   openDialog(`${dlgHead('Tell a session')}<p class="small">To <b>${esc(title || 'this session')}</b>. ${esc(how)} It reads as a message through Harness Manager, so it cannot approve anything.</p>
     <div class="form-field"><label for="tl-in">Message</label><textarea id="tl-in" rows="4" maxlength="8000" data-testid="tl-in"></textarea></div>
     <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="tl-ok" data-testid="tl-ok">Send</button></span></div>`, { size: 'sm', label: 'Tell a session' });

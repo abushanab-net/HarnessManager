@@ -11,6 +11,8 @@
 //!   The hooks Harness Manager starts it with say that a turn ended, never why, so the run's state cannot say it.
 //! - Codex writes the account's `rate_limits` into the session's rollout after each answer (the reading its limits
 //!   come from): the newest one of this run, with a window used up that has not reset yet.
+//! - Grok ends the turn with `stop_reason: "rate_limit"` for a busy moment and for a plan used up alike: only the words of
+//!   its error tell the second. They give no reset; the account's own limits do.
 //!
 //! No loops: an account at its limit is not chosen again before its reset, an account that took a session over
 //! hands none on for `COOLDOWN`, and one `hrm run` switches once.
@@ -30,7 +32,7 @@ use crate::util::now_ms;
 use crate::Ctx;
 
 /// The tools whose limit can be told from the session's own log.
-pub const TOOLS: [&str; 2] = ["claude", "codex"];
+pub const TOOLS: [&str; 3] = ["claude", "codex", "grok"];
 /// An account that took a session over hands none on this soon: its reading said it had room, so a limit now means
 /// the reading was wrong, and the next one may be too.
 pub const COOLDOWN: i64 = 15 * 60_000;
@@ -64,6 +66,14 @@ pub fn limit_in(tool: &str, tail: &str, since: i64, now: i64) -> Option<Limit> {
             let full = harness::codex::parse_rate_limits(&v["payload"]["rate_limits"], at).tiers.into_iter()
                 .filter(|t| t.used.round() >= 100.0).filter_map(|t| t.resets_at).filter(|r| *r > now).max();
             full.filter(|_| at >= since).map(|r| Limit { at, resets_at: Some(r) })
+        }
+        "grok" => {
+            let v = lines.find(|v| matches!(v["params"]["update"]["sessionUpdate"].as_str(), Some("turn_completed" | "user_message_chunk" | "agent_message_chunk" | "tool_call")))?;
+            let u = &v["params"]["update"];
+            let said = u["error"].to_string().to_lowercase();
+            let used_up = ["spending-limit", "spending limit", "free-usage-exhausted", "out of credits", "usage balance exhausted", "usage limit reached"].iter().any(|w| said.contains(w));
+            let at = v["params"]["_meta"]["agentTimestampMs"].as_i64().or(v["timestamp"].as_i64().map(|s| s * 1000)).unwrap_or(0);
+            (u["sessionUpdate"] == "turn_completed" && u["stop_reason"] == "rate_limit" && used_up && at >= since).then_some(Limit { at, resets_at: None })
         }
         _ => None,
     }
@@ -122,6 +132,8 @@ pub fn at_limit(ctx: &Ctx, profile: &str, id: &str, l: &Limit) -> Outcome {
         // what the logs gained is read first; Claude's are asked for where the owner turned live limits on
         if from.harness == "codex" { for p in reg.profiles.iter().filter(|p| p.harness == "codex") { let _ = harness::of(p).import_usage(ctx, p); } }
         crate::service::refresh_quotas(ctx, false);
+        // Grok says no reset: the end of the week or month its account is in
+        let l = &if from.harness == "grok" { Limit { resets_at: l.resets_at.or_else(|| harness::of(from).quota(ctx, from)?.tiers.iter().filter_map(|t| t.resets_at).max()), ..l.clone() } } else { l.clone() };
         Ok(match choose(ctx, &crate::service::list_views(ctx)?, from, l, now)? {
             Choice::TooSoon(min) => Outcome { to: None, text: format!("{limit}, {min} min after it took a session over. Harness Manager does not switch again within {} minutes, so session {id} stays with {who}.", COOLDOWN / 60_000) },
             Choice::NoRoom => Outcome { to: None, text: format!("{limit}. No other {tool} account has room, so session {id} stays with {who}.") },
@@ -178,7 +190,7 @@ pub fn note_for(ctx: &Ctx, profile: &str, args: &[String]) -> Option<String> {
 
 /// A run that has no terminal session to continue (`claude -p`, `codex exec`): its caller gets the exit code and
 /// decides, and a terminal opened for it would wait for nobody.
-fn headless(args: &[String]) -> bool { args.iter().any(|a| matches!(a.as_str(), "-p" | "--print" | "exec" | "e")) }
+fn headless(args: &[String]) -> bool { args.iter().any(|a| matches!(a.as_str(), "-p" | "--print" | "--single" | "exec" | "e")) }
 
 /// The session a run was asked to resume by its id (`--resume <id>`, `resume <id>`): the log to watch before any
 /// hook names it. Empty for a path, `--last` or a fork, which gets an id of its own.
@@ -208,6 +220,19 @@ fn session_log(ctx: &Ctx, p: &Profile, id: &str, cwd: &Path, since: i64) -> Opti
         }
         let f = newest(files)?;
         let id = f.file_stem()?.to_str()?.to_string();
+        return Some((f, id));
+    }
+    if p.harness == "grok" {
+        let mut files = vec![];
+        for d in h.session_dirs(ctx, p) { crate::util::walk_files_sig(&d, &|f: &Path| f.file_name().is_some_and(|n| n == "updates.jsonl"), &mut files); }
+        let id_of = |f: &Path| f.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+        if !id.is_empty() { files.retain(|(f, _, _)| id_of(f).as_deref() == Some(id)); }
+        else {
+            let here = norm(&cwd.to_string_lossy());
+            files.retain(|(f, at, _)| *at >= since && crate::util::read_json(&f.with_file_name("summary.json")).is_some_and(|s| norm(s["info"]["cwd"].as_str().unwrap_or("")) == here && !s["session_kind"].as_str().is_some_and(|k| k.starts_with("subagent"))));
+        }
+        let f = newest(files)?;
+        let id = id_of(&f)?;
         return Some((f, id));
     }
     let mut files = vec![];
@@ -404,6 +429,22 @@ mod tests {
         assert_eq!(choose(&ctx, &views, &profile("b", "claude"), &l, NOW + COOLDOWN).unwrap(), Choice::Next { to: "a".into(), why: "Most room: 90% of its week left".into() });
     }
 
+    /// As Grok 1.0.116 wrote it on 26 Dec 2026: the same stop reason for a busy moment and for credits used up.
+    #[test]
+    fn a_grok_turn_that_ended_on_used_up_credits_is_a_limit_and_a_busy_moment_is_not() {
+        let turn = |reason: &str, error: &str| json!({"timestamp": NOW / 1000, "params": {"update": {"sessionUpdate": "turn_completed", "stop_reason": reason, "error": {"code": -32003, "message": "Rate limited", "data": error}}, "_meta": {"agentTimestampMs": NOW}}}).to_string();
+        let hook = json!({"params": {"update": {"sessionUpdate": "hook_execution"}}}).to_string();
+        let out = turn("rate_limit", "API error (status 429 Too Many Requests): personal-team-blocked:spending-limit: You ran out of credits");
+        let of = |lines: &[&str], since: i64| limit_in("grok", &lines.join("\n"), since, NOW);
+        assert_eq!(of(&[&out, &hook], 0), Some(Limit { at: NOW, resets_at: None }));
+        assert!(of(&[&turn("rate_limit", "status 429: subscription:free-usage-exhausted")], 0).is_some());
+        assert_eq!(of(&[&turn("rate_limit", "API error (status 429 Too Many Requests): slow down")], 0), None);
+        assert_eq!(of(&[&turn("end_turn", "")], 0), None);
+        assert_eq!(of(&[&out], NOW + 1), None, "before this run");
+        let again = json!({"params": {"update": {"sessionUpdate": "user_message_chunk"}}}).to_string();
+        assert_eq!(of(&[&out, &again], 0), None, "the user went on");
+    }
+
     #[test]
     fn only_a_terminal_session_is_watched_and_a_resume_by_id_names_its_log() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -437,6 +478,15 @@ mod tests {
         assert_eq!(session_log(&ctx, &c, "s2", &cwd, 0), Some((far, "s2".into())), "by the id its hooks reported, wherever it runs");
         assert_eq!(session_log(&ctx, &c, "", &cwd, 0), Some((mine, "s1".into())), "else the newest of the folder");
         assert_eq!(session_log(&ctx, &c, "", &cwd, now_ms() + H), None, "written before this run");
+        // Grok: a folder per session, whose summary says where it ran; a sub-agent's is not the run's
+        let g = profile("g", "grok");
+        let sessions = harness::of(&g).home(&ctx, &g).join("sessions").join("x");
+        for (id, dir, kind) in [("g1", &cwd, "interactive"), ("g2", &other, "interactive"), ("g3", &cwd, "subagent_fork")] {
+            write(&sessions.join(id).join("summary.json"), &json!({"info": {"id": id, "cwd": dir}, "session_kind": kind}).to_string());
+            write(&sessions.join(id).join("updates.jsonl"), "{}\n");
+        }
+        let log = |id: &str| Some((sessions.join(id).join("updates.jsonl"), id.to_string()));
+        assert_eq!((session_log(&ctx, &g, "g2", &cwd, 0), session_log(&ctx, &g, "", &cwd, 0)), (log("g2"), log("g1")));
         // Codex: a rollout says its id and folder in its first line
         let x = profile("cx", "codex");
         let day = harness::of(&x).home(&ctx, &x).join("sessions").join("2026").join("12").join("17");

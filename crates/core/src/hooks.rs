@@ -151,6 +151,7 @@ pub fn hook(input: &str) -> Result<Option<String>> {
     // GitHub Copilot reads Claude Code's answers in plain top-level fields; it, and Pi's and Oh My Pi's extension,
     // take nothing a prompt's hook answers, so no message is handed over there
     let harness = c.query_row("select harness from run_state where run = ?", [&run], |r| r.get::<_, String>(0)).optional()?.unwrap_or_default();
+    if harness == "grok" { return Ok(crate::mail::grok::hook(&c, &crate::ctx::data_dir(), &run, &v, Duration::from_secs(secs.into()), Duration::from_secs(question.into()))?.map(|d| d.to_string())); }
     let form = |d: Value| if harness == "copilot" { crate::mail::copilot::answer(d) } else { d };
     if let Some(d) = handle_asking(&c, &run, &v, Duration::from_secs(secs.into()), Duration::from_secs(question.into()))? { return Ok(Some(form(d).to_string())); }
     if matches!(harness.as_str(), "copilot" | "pi" | "omp") && v["hook_event_name"] == "UserPromptSubmit" { return Ok(None); }
@@ -390,7 +391,7 @@ pub fn start_run(ctx: &Ctx, p: &Profile, env: &mut Vec<(String, String)>) -> Opt
 /// `hrm run`, after the tool exited: its rows go, once a session it was started inside (or one started inside it) is kept.
 pub fn end_run(ctx: &Ctx, run: &str) {
     let _ = ctx.db.with(|c| { let _ = crate::links::settle_runs(c); c.execute("delete from run_state where run = ?", [run])?; c.execute("delete from run_ask where run = ?", [run])?;
-        c.execute("delete from kv where k = ?", [format!("mail:waiter:{run}")])?; Ok(()) });
+        c.execute("delete from kv where k = ?", [format!("mail:waiter:{run}")])?; crate::mail::grok::forget(c, run)?; Ok(()) });
 }
 
 #[cfg(windows)]

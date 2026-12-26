@@ -71,11 +71,12 @@ pub(crate) fn run(ctx: &Ctx, id: &str, spec: &LaunchSpec) -> Result<i32> {
         writer: Mutex::new(writer),
         modes: AtomicU8::new(0),
         closed: AtomicBool::new(false),
+        screen: spec.screen.then(|| Mutex::new(vt100::Parser::new(size.Y.max(1) as u16, size.X.max(1) as u16, 0))),
     });
     let display = {
         let relay = relay.clone();
         let console = output.is_some();
-        thread::Builder::new().spawn(move || relay_output(reader, &relay.modes, console))?
+        thread::Builder::new().spawn(move || relay_output(reader, &relay.modes, relay.screen.as_ref(), console))?
     };
 
     let mut keyboard = None;
@@ -112,6 +113,7 @@ pub(crate) fn run(ctx: &Ctx, id: &str, spec: &LaunchSpec) -> Result<i32> {
             if let Some(next) = output.as_ref().and_then(|o| o.size().ok()) {
                 if (size.X, size.Y) != (next.X, next.Y) && unsafe { ResizePseudoConsole(pty.0, next) } >= 0 {
                     size = next;
+                    if let Some(s) = &relay.screen { s.lock().unwrap_or_else(|e| e.into_inner()).screen_mut().set_size(next.Y.max(1) as u16, next.X.max(1) as u16); }
                 }
             }
         }
@@ -136,6 +138,8 @@ struct Relay {
     writer: Mutex<File>,
     modes: AtomicU8,
     closed: AtomicBool,
+    /// What the tool has drawn, for a tool that is answered at its own prompts (`super::screen`).
+    screen: Option<Mutex<vt100::Parser>>,
 }
 
 impl Relay {
@@ -147,6 +151,19 @@ impl Relay {
         };
         if self.closed.load(Relaxed) {
             return Outcome::Closed;
+        }
+        // what the action is for must be on the screen now, with nobody else typing (the writer is held)
+        if !matches!(action, Action::Reply(_) | Action::Stop) {
+            let Some(screen) = &self.screen else { return Outcome::Other };
+            let rows: Vec<String> = { let s = screen.lock().unwrap_or_else(|e| e.into_inner()); let (_, w) = s.screen().size(); s.screen().rows(0, w).collect() };
+            let key = match action {
+                Action::Asks(about) => return if super::screen::asks(&rows, about) { Outcome::Sent } else { Outcome::Other },
+                Action::Choose(allow, about) => match super::screen::key(&rows, allow, about) { Some(k) => k, None => return Outcome::Other },
+                Action::Message(_) if !super::screen::at_empty_prompt(&rows) => return Outcome::Other,
+                Action::Message(text) => return match write_remote_input(&mut *writer, Action::Reply(text), self.modes.load(Relaxed)) { Ok(()) => Outcome::Sent, Err(_) => Outcome::Closed },
+                _ => unreachable!("a reply and a stop are written below"),
+            };
+            return match writer.write_all(key.to_string().as_bytes()) { Ok(()) => Outcome::Sent, Err(_) => Outcome::Closed };
         }
         match write_remote_input(&mut *writer, action, self.modes.load(Relaxed)) {
             Ok(()) => Outcome::Sent,
@@ -176,6 +193,8 @@ fn write_remote_input(mut writer: impl Write, action: Action<'_>, modes: u8) -> 
                 writer.write_all(&bytes)
             }
         }
+        // `Relay::remote` reads the screen first and writes these itself
+        _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }
 
@@ -237,7 +256,7 @@ fn relay_input(relay: &Relay, console: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn relay_output(mut reader: File, modes: &AtomicU8, console: bool) -> io::Result<()> {
+fn relay_output(mut reader: File, modes: &AtomicU8, screen: Option<&Mutex<vt100::Parser>>, console: bool) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     let mut buf = [0; 4096];
     let mut sequence = ModeSequence::default();
@@ -267,6 +286,7 @@ fn relay_output(mut reader: File, modes: &AtomicU8, console: bool) -> io::Result
                 modes.store(active, Relaxed);
             }
         }
+        if let Some(s) = screen { s.lock().unwrap_or_else(|e| e.into_inner()).process(&buf[..end]); }
         stdout.write_all(&buf[..end])?;
         stdout.flush()?;
         buf.copy_within(end..len, 0);
@@ -626,6 +646,7 @@ mod tests {
             writer: Mutex::new(writer),
             modes: AtomicU8::new(0),
             closed: AtomicBool::new(false),
+            screen: None,
         };
         let first = relay.writer.lock().unwrap();
         assert!(matches!(

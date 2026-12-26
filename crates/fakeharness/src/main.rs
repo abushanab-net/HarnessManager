@@ -1,4 +1,4 @@
-//! Test stand-in for claude, codex, opencode and agy: copied under each tool's name, it performs the
+//! Test stand-in for claude, codex, opencode, agy and grok: copied under each tool's name, it performs the
 //! tool's login (writing the same files the real tool writes) and records how it was launched.
 //!
 //! FAKE_EMAIL      email the login signs in as (default fake@example.com)
@@ -10,7 +10,7 @@
 //!                 with its exit code and output, which is the decision the tool receives. A JSON array: each event in
 //!                 turn, FAKE_HOOK_GAP_MS apart (default 0), without waiting for the earlier hooks to finish, as a
 //!                 terminal answer arrives while a hook still waits; all have finished before the tool goes on
-//! FAKE_LOG        claude, codex: `{"file": <path under the tool's folder>, "lines": [...]}`, the lines the tool writes
+//! FAKE_LOG        claude, codex, grok: `{"file": <path under the tool's folder>, "lines": [...]}`, the lines the tool writes
 //!                 into a session's log while it runs (a turn refused at the account's limit, say), appended after
 //!                 FAKE_HOOK and before FAKE_HOLD_MS, as a tool that stays open at its prompt has written them
 
@@ -36,19 +36,23 @@ fn b64url(bytes: &[u8]) -> String {
 
 fn record(tool: &str, args: &[String]) {
     let Ok(log) = std::env::var("FAKE_RUN_LOG") else { return };
-    let vars = ["CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CODEX_HOME", "OPENAI_API_KEY", "HRM_CODEX_KEY", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_MESSAGING_TOKEN"];
+    let vars = ["CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CODEX_HOME", "OPENAI_API_KEY", "HRM_CODEX_KEY", "GROK_HOME", "HRM_GROK_KEY", "XAI_API_KEY", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_MESSAGING_TOKEN"];
     let env: serde_json::Map<String, serde_json::Value> = vars.iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), json!(v)))).collect();
     let line = json!({"tool": tool, "args": args, "cwd": std::env::current_dir().unwrap().display().to_string(), "env": env});
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
     f.write_all(format!("{line}\n").as_bytes()).unwrap();
 }
 
-fn fire_hook(args: &[String]) {
+fn grok_home() -> PathBuf { std::env::var("GROK_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".grok")) }
+
+fn fire_hook(name: &str, args: &[String]) {
     let Ok(ev) = std::env::var("FAKE_HOOK") else { return };
     let v: serde_json::Value = serde_json::from_str(&ev).unwrap();
     let events = if let Some(a) = v.as_array() { a.clone() } else { vec![v] };
     let gap = std::env::var("FAKE_HOOK_GAP_MS").ok().and_then(|g| g.parse().ok()).unwrap_or(0);
     let file = args.windows(2).find(|w| w[0] == "--settings").map(|w| PathBuf::from(&w[1]));
+    // Grok reads its hooks from its own folder
+    let file = if name == "grok" { Some(grok_home().join("hooks").join("harness-manager.json")) } else { file };
     let s: serde_json::Value = file.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let mut running = vec![];
     for (i, v) in events.into_iter().enumerate() {
@@ -76,7 +80,7 @@ fn fire_hook(args: &[String]) {
 fn write_log(name: &str) {
     let Ok(v) = std::env::var("FAKE_LOG") else { return };
     let v: serde_json::Value = serde_json::from_str(&v).unwrap();
-    let dir = match name { "claude" => std::env::var("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join(".claude")), _ => std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".codex")) };
+    let dir = match name { "claude" => std::env::var("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join(".claude")), "grok" => grok_home(), _ => std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".codex")) };
     let file = dir.join(v["file"].as_str().unwrap());
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap();
@@ -148,6 +152,19 @@ fn codex(args: &[String]) {
         return;
     }
     record("codex", args);
+}
+
+fn grok(args: &[String]) {
+    if args.first().is_some_and(|a| a == "login") {
+        println!("Sign in at https://accounts.x.ai/device?user_code=FAKE-CODE");
+        std::io::stdout().flush().unwrap();
+        std::fs::create_dir_all(grok_home()).unwrap();
+        std::fs::write(grok_home().join("auth.json"), json!({"https://auth.x.ai::fake": {"key": "fake-access", "auth_mode": "oauth", "user_id": "u-1", "email": email(args), "first_name": "Fake", "last_name": "User",
+            "refresh_token": "fake-refresh", "expires_at": "2099-01-01T00:00:00Z"}}).to_string()).unwrap();
+        println!("Signed in");
+        return;
+    }
+    record("grok", args);
 }
 
 fn opencode(args: &[String]) {
@@ -232,8 +249,9 @@ fn main() {
     let me = std::env::current_exe().unwrap();
     let name = me.file_stem().unwrap().to_string_lossy().to_lowercase();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if name == "claude" { fire_hook(&args); }
-    if name == "claude" || name == "codex" { write_log(&name); }
+    let drawn = std::env::var("FAKE_TERMINAL").is_ok_and(|m| m == "grok");
+    if name == "claude" || (name == "grok" && !drawn && args != ["--version"]) { fire_hook(&name, &args); }
+    if matches!(name.as_str(), "claude" | "codex" | "grok") { write_log(&name); }
     #[cfg(windows)]
     if let Ok(mode) = std::env::var("FAKE_TERMINAL") {
         terminal_fixture(&name, &args, &mode);
@@ -247,7 +265,8 @@ fn main() {
         "codex" => codex(&args),
         "opencode" => opencode(&args),
         "agy" => agy(&args),
-        other => { eprintln!("fakeharness: copy me as claude, codex, opencode or agy (got {other})"); std::process::exit(2); }
+        "grok" => grok(&args),
+        other => { eprintln!("fakeharness: copy me as claude, codex, opencode, agy or grok (got {other})"); std::process::exit(2); }
     }
 }
 
@@ -281,6 +300,17 @@ fn terminal_fixture(name: &str, args: &[String], mode: &str) {
     if mode == "win32" {
         print!("\x1b[?9001h");
         assert_ne!(unsafe { SetConsoleMode(input.as_raw_handle(), 0) }, 0);
+    }
+    // Grok: the permission prompt as it draws it, with the hooks beside it as it runs them; the key typed there is
+    // written down, and then the prompt for the next message, which takes a line
+    if mode == "grok" {
+        print!("\x1b[2J\x1b[H  \u{2502}  >  say hello\r\n  \u{2502}  \u{2502} New-Item made-by-grok.txt\r\n  \u{2502}\r\n  \u{2502}  1 (\u{25cb}) Always allow: New-Item made-by-grok.txt\r\n  \u{2502}  3 (\u{2022}) Yes, proceed\r\n  \u{2502}  4 (\u{25cb}) No, reject (type to add feedback)\r\n");
+        output.lock().flush().unwrap();
+        fire_hook(name, args);
+        let mut key = [0u8; 1];
+        input.lock().read_exact(&mut key).unwrap();
+        print!("\x1b[2J\x1b[H  fixture key={}\r\n  \u{2502} >    \u{2502}\r\n  Shift+Tab:mode", key[0] as char);
+        output.lock().flush().unwrap();
     }
     println!("fixture ready");
     output.lock().flush().unwrap();

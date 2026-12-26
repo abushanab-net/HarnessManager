@@ -112,9 +112,17 @@ const DSH: Installer = Installer {
     npm: &["@deepseek-ai/dsh"], winget: "", brew: "", scoop: "", choco: "",
     self_update: "", auto_updates: false,
 };
+// Grok Build: its installer puts grok into ~/.grok/bin, from where it updates itself; npm and WinGet carry it too
+const GROK: Installer = Installer {
+    win_dirs: &[("USERPROFILE", r".grok\bin"), ("USERPROFILE", r".local\bin")], unix_dirs: &["~/.grok/bin", "~/.local/bin"],
+    win_install: "irm https://x.ai/cli/install.ps1 | iex", unix_install: "curl -fsSL https://x.ai/cli/install.sh | bash",
+    site: "https://docs.x.ai/build/overview",
+    npm: &["@xai-official/grok"], winget: "xAI.GrokBuild", brew: "", scoop: "", choco: "",
+    self_update: "update", auto_updates: true,
+};
 
 fn installer(id: &str) -> Option<&'static Installer> {
-    match id { "claude" => Some(&CLAUDE), "codex" => Some(&CODEX), "opencode" => Some(&OPENCODE), "agy" => Some(&AGY), "pi" => Some(&PI), "omp" => Some(&OMP), "copilot" => Some(&COPILOT), "dsh" => Some(&DSH), _ => None }
+    match id { "claude" => Some(&CLAUDE), "codex" => Some(&CODEX), "opencode" => Some(&OPENCODE), "agy" => Some(&AGY), "pi" => Some(&PI), "omp" => Some(&OMP), "copilot" => Some(&COPILOT), "dsh" => Some(&DSH), "grok" => Some(&GROK), _ => None }
 }
 
 /// One file of a tool on this computer.
@@ -354,7 +362,7 @@ pub fn newest(id: &str, installed: Option<&str>) -> Result<String> {
             let v = json(http(&format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json"))?)?;
             v["version"].as_str().map(String::from).context("no version in the manifest")
         }
-        "pi" | "omp" | "copilot" | "dsh" => {
+        "pi" | "omp" | "copilot" | "dsh" | "grok" => {
             let v = json(http(&format!("https://registry.npmjs.org/{}/latest", installer(id).and_then(|i| i.npm.first()).unwrap_or(&"")))?)?;
             v["version"].as_str().map(String::from).context("no version in the answer")
         }

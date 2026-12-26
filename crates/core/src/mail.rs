@@ -27,6 +27,7 @@ pub mod claude;
 pub mod codex;
 pub mod copilot;
 pub mod dsh;
+pub mod grok;
 pub mod opencode;
 pub mod pi;
 pub mod mcp;

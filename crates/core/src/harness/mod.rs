@@ -16,6 +16,7 @@ pub mod claude;
 pub mod codex;
 pub mod copilot;
 pub mod dsh;
+pub mod grok;
 pub mod omp;
 pub mod opencode;
 pub mod parse;
@@ -24,7 +25,7 @@ pub mod pi;
 /// Where a harness keeps the things Harness Manager can sync into it.
 #[derive(Debug, Clone)]
 pub struct ItemPaths {
-    /// MCP config file and its format: "claude-json", "codex-toml", "opencode-json", "agy-json", "copilot-json", "dsh-patch".
+    /// MCP config file and its format: "claude-json", "codex-toml", "opencode-json", "agy-json", "copilot-json", "dsh-patch", "grok-toml".
     pub mcp: Option<(PathBuf, &'static str)>,
     pub skills: Option<PathBuf>,
     pub prompt: Option<PathBuf>,
@@ -74,6 +75,13 @@ pub trait Harness: Sync + Send {
     /// leaves the others (OpenCode and Antigravity write much beside their databases).
     fn watches(&self, _path: &Path) -> bool { true }
     fn transcript(&self, _ctx: &Ctx, _p: &Profile, _s: &SessionMeta) -> Result<Transcript> { anyhow::bail!("sessions are not readable for {}", self.label()) }
+    /// The bytes that are the whole of a session kept at `path`: what a copy, an archive and a backup hold, and what
+    /// `materialize` takes. A tool that keeps a session in several files puts them in one.
+    fn session_bytes(&self, path: &Path) -> Result<Vec<u8>> { parse::read_plain(path) }
+    /// Whether `new` is the session `old` was, gone on (both as `session_bytes` gives them).
+    fn goes_on(&self, new: &[u8], old: &[u8]) -> bool { new.starts_with(old) }
+    /// The files beside `path` that `session_bytes` holds too: they leave with it when it is archived.
+    fn session_parts(&self, _path: &Path) -> Vec<PathBuf> { vec![] }
     fn resume_args(&self, _session_id: &str) -> Vec<String> { vec![] }
     fn running(&self, _ctx: &Ctx, _p: &Profile) -> Vec<RunningConsole> { vec![] }
     fn item_paths(&self, _ctx: &Ctx, _p: &Profile) -> ItemPaths { ItemPaths { mcp: None, skills: None, prompt: None } }
@@ -89,7 +97,7 @@ pub trait Harness: Sync + Send {
 }
 
 pub fn all() -> &'static [&'static dyn Harness] {
-    static ALL: [&dyn Harness; 8] = [&claude::Claude, &codex::Codex, &opencode::OpenCode, &agy::Agy, &pi::PI, &omp::OMP, &copilot::Copilot, &dsh::Dsh];
+    static ALL: [&dyn Harness; 9] = [&claude::Claude, &codex::Codex, &opencode::OpenCode, &agy::Agy, &pi::PI, &omp::OMP, &copilot::Copilot, &dsh::Dsh, &grok::Grok];
     &ALL
 }
 
