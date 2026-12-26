@@ -193,19 +193,21 @@ pub fn import_usage(ctx: &Ctx) -> Result<usize> {
     Ok(n)
 }
 
-/// Refresh limits live where the user opted in (Claude) and the cached numbers are old.
+/// Refresh limits live where the user opted in (Claude, Grok) and the cached numbers are old.
 pub fn refresh_quotas(ctx: &Ctx, force: bool) -> Vec<(String, String)> {
     let mut errors = vec![];
     let Ok(reg) = ctx.registry() else { return errors };
     let max_age = ctx.settings.quota_max_age_minutes as i64 * 60_000;
-    for p in reg.profiles.iter().filter(|p| p.harness == "claude" && p.kind == Kind::Subscription) {
-        let c = harness::claude::Claude;
-        let fresh = c.quota(ctx, p).and_then(|q| q.fetched_at).map(|t| now_ms() - t < max_age).unwrap_or(false);
+    for p in reg.profiles.iter().filter(|p| matches!(p.harness.as_str(), "claude" | "grok") && p.kind == Kind::Subscription) {
+        let (h, grok) = (harness::of(p), p.harness == "grok");
+        // an account that was never signed in has nothing to ask with
+        if grok && !h.identity(ctx, p).logged_in { continue; }
+        let fresh = h.quota(ctx, p).and_then(|q| q.fetched_at).map(|t| now_ms() - t < max_age).unwrap_or(false);
         if fresh && !force { continue; }
         if !force && !ctx.db.kv_get("live_quota").ok().flatten().map(|v| v == "1").unwrap_or(false) { continue; }
-        if let Err(e) = c.live_quota(ctx, p) {
+        if let Err(e) = if grok { harness::grok::Grok.live_quota(ctx, p) } else { harness::claude::Claude.live_quota(ctx, p) } {
             // the background round drops what this returns: the log is where a stale account says why
-            crate::log::warn(&format!("Claude limits for {}: {e:#}", p.name));
+            crate::log::warn(&format!("{} limits for {}: {e:#}", h.label(), p.name));
             errors.push((p.name.clone(), format!("{e:#}")));
         }
     }
@@ -243,8 +245,9 @@ pub fn quota_live(ctx: &Ctx, name: &str) -> Result<Quota> {
     match (p.harness.as_str(), p.kind) {
         ("claude", Kind::Subscription) => harness::claude::Claude.live_quota(ctx, p),
         ("agy", Kind::Subscription) => harness::agy::Agy.live_quota(ctx, p),
+        ("grok", Kind::Subscription) => harness::grok::Grok.live_quota(ctx, p),
         ("dsh", Kind::ApiKey) => harness::dsh::Dsh.live_balance(ctx, p),
-        _ => bail!("live limits are only available for Claude and Antigravity subscription accounts, and DeepSeek API-key accounts (their balance)"),
+        _ => bail!("live limits are only available for Claude, Grok and Antigravity subscription accounts, and DeepSeek API-key accounts (their balance)"),
     }
 }
 
@@ -525,6 +528,7 @@ pub fn bypass_flag(harness: &str) -> Option<&'static str> {
         "agy" => Some("--dangerously-skip-permissions"),
         // OpenCode 2's flag: it approves what no rule denies
         "opencode" => Some("--auto"),
+        "grok" => Some("--always-approve"),
         _ => None,
     }
 }
@@ -774,7 +778,7 @@ fn filter_sql(ctx: &Ctx, f: &SessionFilter) -> (String, Vec<rusqlite::types::Val
 }
 
 /// Tools whose sessions are one text file each, which the conversation search reads.
-const TEXT_TOOLS: &str = "'claude', 'codex', 'pi', 'omp', 'dsh', 'copilot'";
+const TEXT_TOOLS: &str = "'claude', 'codex', 'pi', 'omp', 'dsh', 'copilot', 'grok'";
 
 /// What the conversation search found for the text last searched: index key -> its file holds it. One search reads
 /// the sessions a few times (its rows, its total, each tool's count): each file is read once, and again after a minute.
@@ -1161,6 +1165,15 @@ pub fn rename_session(ctx: &Ctx, profile: &str, session_id: &str, name: &str) ->
         return Ok(());
     }
     if s.open { bail!("the session is open: rename it once it is closed, or with /rename inside it"); }
+    // Grok keeps the name in the session's summary, not in its log
+    if p.harness == "grok" {
+        let log = PathBuf::from(&s.source_path);
+        harness::grok::rename(&log, &name)?;
+        let key = format!("grok|{profile}|{}", s.source_path);
+        if let Some((mtime, len, mut meta)) = ctx.db.sessions_cached_for(&key)?.remove(&key) { meta.title = name.clone(); ctx.db.put_session(&key, &meta, mtime, len)?; }
+        crate::log::info(&format!("sessions: {profile}/{session_id} renamed"));
+        return Ok(());
+    }
     let (file, line) = match p.harness.as_str() {
         "claude" => (PathBuf::from(&s.source_path), serde_json::json!({"type": "custom-title", "customTitle": name, "sessionId": s.id})),
         "codex" => (harness::of(p).home(ctx, p).join("session_index.jsonl"),
@@ -1172,7 +1185,7 @@ pub fn rename_session(ctx: &Ctx, profile: &str, session_id: &str, name: &str) ->
             let id: String = crate::util::uuid4().chars().filter(|c| c.is_ascii_hexdigit()).take(8).collect();
             (file, serde_json::json!({"type": "session_info", "id": id, "parentId": last, "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true), "name": name}))
         }
-        _ => bail!("{} sessions cannot be renamed; Claude Code, Codex and Pi ones can", harness::of(p).label()),
+        _ => bail!("{} sessions cannot be renamed; Claude Code, Codex, Grok and Pi ones can", harness::of(p).label()),
     };
     // appended, as the tools do: a last line without its end gets one first
     let mut f = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&file).with_context(|| format!("open {}", file.display()))?;
@@ -1680,7 +1693,7 @@ pub fn endpoint_context(p: &Profile) -> Option<u64> {
     let (base, model) = (p.base_url.as_deref()?, p.model.as_deref()?);
     let key = crate::secrets::get_key(&crate::secrets::key_target(&p.name))?;
     // Claude Code's base URL stops before /v1, Codex's has it
-    context_at(&format!("{}{}/models", base.trim_end_matches('/'), if p.harness == "codex" { "" } else { "/v1" }), &key, model)
+    context_at(&format!("{}{}/models", base.trim_end_matches('/'), if p.harness == "codex" || (p.harness == "grok" && p.own_provider().format == "openai") { "" } else { "/v1" }), &key, model)
 }
 
 /// Redirects within the provider's own host only (a path, or http to https): the key goes along with each, and no other
@@ -2668,7 +2681,7 @@ mod tests {
             reg.add_profile(Profile { name: name.into(), label: None, harness: harness.into(), kind, email: None, main: false, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
         }
         ctx.save_registry(&reg).unwrap();
-        for name in ["codex-1", "claude-key"] { assert!(refused(quota_live(&ctx, name)).contains("only available for Claude and Antigravity subscription accounts"), "{name}"); }
+        for name in ["codex-1", "claude-key"] { assert!(refused(quota_live(&ctx, name)).contains("only available for Claude, Grok and Antigravity subscription accounts"), "{name}"); }
         assert!(quota_live(&ctx, "nobody").is_err());
     }
 

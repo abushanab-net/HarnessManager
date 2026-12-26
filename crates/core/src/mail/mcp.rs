@@ -52,6 +52,8 @@ pub fn serve(ctx: &Ctx) -> Result<()> {
         let line = line?;
         if line.trim().is_empty() { continue; }
         let reply = match serde_json::from_str::<Value>(&line) {
+            // Grok starts the server in every session of an account (`mail::grok`): one `hrm run` did not start has no family
+            Ok(req) if req["method"] == "tools/list" && std::env::var_os(crate::hooks::RUN_VAR).is_none() => Some(json!({"jsonrpc": "2.0", "id": req["id"], "result": {"tools": []}})),
             Ok(req) => answer(ctx, &req, |c| me(c, req["params"]["_meta"]["threadId"].as_str())),
             Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("not JSON: {e}")}})),
         };
@@ -104,7 +106,7 @@ fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
     json!([
         {"name": "family", "description": "How this session's family is doing: each related session with its tool, account, computer, state (working, waiting, done, open, closed), what an open one last asked and answered, its last report and how many messages wait for it (`unread`). `plan: true` is a Claude Code session in plan mode: it takes a message, but cannot answer or report until it leaves that mode.", "inputSchema": obj(json!({}), &[])},
-        {"name": "send", "description": "Send a message to a session of this family. `to`: `parent`, or a session as `family` lists it (<tool>/<account>/<session id>, with <computer>/ in front for another computer). It arrives at the session's next step, or wakes it if it waits. The answer comes at once and says `queued`: Harness Manager carries the message after that, so there is nothing to wait for, and tells you in a message if it could not be delivered. Claude Code and Codex sessions take messages; a session can send 30 in an hour. When you finish work `parent` gave you, send it the result. Unlike Claude Code's own agent messaging, this reaches sessions under other accounts, tools and computers.", "inputSchema": obj(json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"])},
+        {"name": "send", "description": "Send a message to a session of this family. `to`: `parent`, or a session as `family` lists it (<tool>/<account>/<session id>, with <computer>/ in front for another computer). It arrives at the session's next step, or wakes it if it waits. The answer comes at once and says `queued`: Harness Manager carries the message after that, so there is nothing to wait for, and tells you in a message if it could not be delivered. Claude Code, Codex and Grok sessions take messages; a session can send 30 in an hour. When you finish work `parent` gave you, send it the result. Unlike Claude Code's own agent messaging, this reaches sessions under other accounts, tools and computers.", "inputSchema": obj(json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"])},
         {"name": "inbox", "description": "The messages sent to this session in the last day that it has not answered. New ones are handed to you by themselves, so there is no need to call this in a loop or wait for one.", "inputSchema": obj(json!({}), &[])},
         {"name": "report", "description": "Tell the family how far this session got: a short status, and optionally the milestone reached. Call it when you reach a milestone, finish, or are blocked.", "inputSchema": obj(json!({"status": {"type": "string"}, "milestone": {"type": "string"}}), &["status"])},
     ])

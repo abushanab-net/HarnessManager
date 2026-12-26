@@ -29,7 +29,7 @@ fs.mkdirSync(shots, { recursive: true });
 const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'hrm-e2e-'));
 const home = path.join(sb, 'home'), data = path.join(sb, 'data'), bin = path.join(sb, 'bin');
 for (const d of [home, data, bin]) fs.mkdirSync(d, { recursive: true });
-for (const t of ['claude', 'codex', 'opencode', 'agy', 'pi', 'omp']) fs.copyFileSync(path.join(target, 'fakeharness.exe'), path.join(bin, `${t}.exe`));
+for (const t of ['claude', 'codex', 'opencode', 'agy', 'pi', 'omp', 'grok']) fs.copyFileSync(path.join(target, 'fakeharness.exe'), path.join(bin, `${t}.exe`));
 const prefix = `HRMTEST-app-${process.pid}`;
 const runLog = path.join(sb, 'runs.jsonl'), termLog = path.join(sb, 'terminal.jsonl'), urlLog = path.join(sb, 'urls.jsonl');
 const pricing = path.join(sb, 'pricing.json');
@@ -67,7 +67,7 @@ const env = {
   ...(process.env.HRM_E2E_APP_DIR ? {} : { HRM_EXE: path.join(target, 'hrm.exe') }),
   // not there, so no test depends on whether this computer has VS Code; the test of it puts a file here
   HRM_BIN_CODE: path.join(bin, 'code.cmd'),
-  HRM_BIN_CLAUDE: path.join(bin, 'claude.exe'), HRM_BIN_CODEX: path.join(bin, 'codex.exe'), HRM_BIN_OPENCODE: path.join(bin, 'opencode.exe'), HRM_BIN_AGY: path.join(bin, 'agy.exe'), HRM_BIN_PI: path.join(bin, 'pi.exe'), HRM_BIN_OMP: path.join(bin, 'omp.exe'),
+  HRM_BIN_CLAUDE: path.join(bin, 'claude.exe'), HRM_BIN_CODEX: path.join(bin, 'codex.exe'), HRM_BIN_OPENCODE: path.join(bin, 'opencode.exe'), HRM_BIN_AGY: path.join(bin, 'agy.exe'), HRM_BIN_PI: path.join(bin, 'pi.exe'), HRM_BIN_OMP: path.join(bin, 'omp.exe'), HRM_BIN_GROK: path.join(bin, 'grok.exe'),
 };
 delete env.CLAUDE_CONFIG_DIR; delete env.ANTHROPIC_API_KEY; delete env.CODEX_HOME;
 const hrm = (...args) => execFileSync(path.join(appDir, 'hrm.exe'), args, { env, encoding: 'utf8' });
@@ -1627,9 +1627,9 @@ try {
       };`);
     // GitHub Copilot is found where this computer has it, outside the test's own home: it counts for nothing here
     d.groups = d.groups.filter((x) => x !== 'GitHub Copilot'); d.chips = d.chips.filter((x) => x !== 'GitHub Copilot'); d.icons = d.icons.filter((x) => !x.includes('copilot'));
-    assert.deepEqual(d.groups, ['Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi'], 'accounts grouped by tool, one card each');
-    assert.deepEqual(d.chips, ['All', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi'], 'a chip for each tool, with its count');
-    const svgs = ['claude', 'codex', 'opencode', 'agy', 'pi', 'omp'].map((t) => `icons/${t}.svg`);
+    assert.deepEqual(d.groups, ['Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi', 'Grok'], 'accounts grouped by tool, one card each');
+    assert.deepEqual(d.chips, ['All', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi', 'Grok'], 'a chip for each tool, with its count');
+    const svgs = ['claude', 'codex', 'opencode', 'agy', 'pi', 'omp', 'grok'].map((t) => `icons/${t}.svg`);
     assert.deepEqual(d.icons, [...svgs, ...svgs], 'the official icon of each tool, on its chip and on its group');
     // a tool chip shows only that tool; a group header folds its accounts away
     await click('[data-testid=chip-codex]');
@@ -3372,7 +3372,7 @@ description: Bulk skill ${i}
       m.S.state = keep;
       return [live, on];
     })`);
-    assert.ok(msg[0].startsWith('1 new record.') && msg[0].includes('Turn on Live Claude limits'), msg[0]);
+    assert.ok(msg[0].startsWith('1 new record.') && msg[0].includes('Turn on Live Claude and Grok limits'), msg[0]);
     assert.equal(msg[1], 'Usage is up to date.');
   });
 
@@ -5264,7 +5264,7 @@ description: Bulk skill ${i}
     assert.deepEqual(await search('TRAY'), ['Window and terminal: Close to the tray, Launch at sign-in'], 'in any case; the rows of one section under its name');
     assert.deepEqual(await exec("return [document.querySelector('.set-pane .pane-head .muted').textContent, document.querySelectorAll('[data-testid=set-nav] a.on').length]"), ['2 found', 0], 'the head counts the rows found; no section is lit while rows of several may show');
     const many = await search('log');
-    assert.ok(many.length >= 3 && many.some((s) => s.startsWith('Limits: Live Claude limits')) && many.some((s) => s.startsWith('Log: Keep a log')), 'rows of several sections, each under its section: ' + many.join(' | '));
+    assert.ok(many.length >= 3 && many.some((s) => s.startsWith('Limits: Live Claude and Grok limits')) && many.some((s) => s.startsWith('Log: Keep a log')), 'rows of several sections, each under its section: ' + many.join(' | '));
     // a found row works where it is, and the redraw after it keeps the words, the rows found and the focus
     await search('tray');
     await page.focus('[data-testid=set-find]');

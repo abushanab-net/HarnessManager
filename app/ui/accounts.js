@@ -37,9 +37,9 @@ function sparkLine(vals) {
   return `<svg width="${w}" height="${h}" role="img" aria-label="Tokens per day, ${lastText()}"><polyline points="${v.map((x, i) => `${((i * w) / (v.length - 1)).toFixed(1)},${(h - 2 - (x / m) * (h - 4)).toFixed(1)}`).join(' ')}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 
-/** A Claude account whose limits were last read over an hour ago: use elsewhere (claude.ai, another computer) is not in them. */
-const staleTag = (a, now) => (a.tool === 'claude' && a.kind === 'subscription' && !a.needsLogin && a.readAt && now - a.readAt > 3600e3
-  ? `<span class="pill warn" title="${esc(`Limits last read ${agoText(a.readAt, now)}. ${S.state.live_quota ? 'Refresh limits in the ⋯ menu reads them now' : 'Turn on Live Claude limits in Settings to keep them current'}.`)}" data-testid="stale-${esc(a.id)}">limits ${dur(now - a.readAt)} old</span>` : '');
+/** A Claude or Grok account whose limits were last read over an hour ago: use elsewhere (the web, another computer) is not in them. */
+const staleTag = (a, now) => ((a.tool === 'claude' || a.tool === 'grok') && a.kind === 'subscription' && !a.needsLogin && a.readAt && now - a.readAt > 3600e3
+  ? `<span class="pill warn" title="${esc(`Limits last read ${agoText(a.readAt, now)}. ${S.state.live_quota ? 'Refresh limits in the ⋯ menu reads them now' : 'Turn on Live Claude and Grok limits in Settings to keep them current'}.`)}" data-testid="stale-${esc(a.id)}">limits ${dur(now - a.readAt)} old</span>` : '');
 
 /** Why an account has no limit to draw: [the words, the reason said in full, whether it is a login to renew]. */
 const noLimits = (a) => (a.needsLogin ? [a.p.identity.logged_in ? 'Login expired' : 'Not logged in', 'Log in to read its plan and limits.', true]
@@ -450,12 +450,12 @@ action('acct-fold', (el) => {
   show();
 });
 // ---------- account detail ----------
-const STARTED_WITH = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', opencode: 'XDG_CONFIG_HOME', agy: 'its own login', pi: 'PI_CODING_AGENT_DIR', omp: 'PI_CODING_AGENT_DIR', copilot: 'COPILOT_HOME', dsh: 'DSH_HOME' };
-const USAGE_PAGES = { codex: 'https://chatgpt.com/settings/usage', claude: 'https://claude.ai/settings/usage' };
+const STARTED_WITH = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', opencode: 'XDG_CONFIG_HOME', agy: 'its own login', pi: 'PI_CODING_AGENT_DIR', omp: 'PI_CODING_AGENT_DIR', copilot: 'COPILOT_HOME', dsh: 'DSH_HOME', grok: 'GROK_HOME' };
+const USAGE_PAGES = { codex: 'https://chatgpt.com/settings/usage', claude: 'https://claude.ai/settings/usage', grok: 'https://grok.com' };
 const quotaHandoffs = new Map();
 
 function quotaDetails(a, now, installed) {
-  const q = a.p.quota || {}, c = q.credits, r = q.unused_reset, codex = a.tool === 'codex';
+  const q = a.p.quota || {}, c = q.credits, r = q.unused_reset, codex = a.tool === 'codex', grok = a.tool === 'grok';
   // a DeepSeek API key's prepaid balance, read from DeepSeek with the saved key (Refresh limits reads it now)
   if (a.tool === 'dsh' && a.kind === 'api_key') {
     const bal = !c ? 'Not read yet' : c.balance == null ? 'Not reported' : `${c.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${c.currency || ''}`.trim() + (c.has_credits === false ? ' · too low for calls' : '');
@@ -468,7 +468,9 @@ function quotaDetails(a, now, installed) {
     : q.source === 'elsewhere' ? read('', null) : read(quotaSource(q.source), a.readAt);
   const resetRead = r ? read('Claude reset cache', r.checked_at, !freshReset(r, now)) : usageRead;
   const reset = !r ? 'Not reported' : r.holds_unused_reset ? 'Unused reset reported' : 'No unused reset at check';
-  const facts = [
+  const balance = c?.balance == null ? 'Not reported' : `${c.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${c.currency || ''}`.trim();
+  // xAI says no reset beyond the period's own end, which the limits show
+  const facts = grok ? [['Usage credits', c?.enabled == null ? 'Not reported' : creditText(c), usageRead], ['Prepaid balance', balance, usageRead]] : [
     [codex ? 'Banked resets' : 'Saved resets', reset, resetRead],
     ['Grant expiry', 'Unknown', resetRead],
     ['Usage credits', creditText(c), usageRead],
@@ -483,21 +485,21 @@ function quotaDetails(a, now, installed) {
     <dl class="facts-grid">${facts.map(([label, value, source]) => `<dt>${label}</dt><dd>${esc(value)}${source}</dd>`).join('')}</dl>
     <div class="row-actions quota-actions">
       ${codex ? button('terminal', 'Open Codex /usage', terminal ? `disabled title="${esc(terminal)}"` : 'title="Enter /usage in the Codex terminal"') : ''}
-      ${button('usage', 'Open Usage page ↗')}${codex ? button('paid-reset', 'Review paid reset ↗') : ''}
-      ${button('credits', codex ? 'Manage credits ↗' : 'Manage usage credits ↗')}
+      ${grok ? button('usage', 'Open grok.com ↗') : button('usage', 'Open Usage page ↗')}${codex ? button('paid-reset', 'Review paid reset ↗') : ''}
+      ${grok ? '' : button('credits', codex ? 'Manage credits ↗' : 'Manage usage credits ↗')}
     </div>
-    <div class="muted small">${codex ? 'Paid resets and usage credits can cost money. Confirm any charges with OpenAI.' : 'Usage credits can cost money. Confirm any charges with Anthropic.'}</div>
+    <div class="muted small">${codex ? 'Paid resets and usage credits can cost money. Confirm any charges with OpenAI.' : `Usage credits can cost money. Confirm any charges with ${grok ? 'xAI' : 'Anthropic'}.`}</div>
     <div role="status" class="muted small" data-testid="quota-handoff-status" ${waiting ? '' : 'hidden'}>${waiting?.terminal ? 'Enter /usage in Codex. ' : ''}Waiting for a newer reading.</div>
   </div>`;
 }
 
 action('quota-handoff', async (el) => {
   const { kind, tool, name, label, workspace } = el.dataset;
-  const terminal = kind === 'terminal', vendor = tool === 'codex' ? 'OpenAI' : 'Anthropic';
+  const terminal = kind === 'terminal', vendor = { codex: 'OpenAI', grok: 'xAI' }[tool] || 'Anthropic';
   if (!terminal) {
     const cost = kind === 'paid-reset' ? 'An instant reset costs money if offered.' : kind === 'credits' ? 'Buying or using credits can cost money.' : '';
     const identity = workspace ? ` (${esc(workspace)})` : '';
-    if (!await confirmDialog(el.textContent.trim(), `Check that ${vendor} Usage shows <b>${esc(label)}</b>${identity} and the intended workspace. ${cost ? cost + ' Confirm any charges with ' + vendor + '.' : ''}`, 'Open Usage page', false)) return;
+    if (!await confirmDialog(el.textContent.trim(), `Check that ${tool === 'grok' ? 'grok.com' : vendor + ' Usage'} shows <b>${esc(label)}</b>${identity} and the intended workspace. ${cost ? cost + ' Confirm any charges with ' + vendor + '.' : ''}`, tool === 'grok' ? 'Open grok.com' : 'Open Usage page', false)) return;
   }
   const at = Date.now();
   const opened = await attempt(() => terminal ? call('start', { name }) : call('open_url', { url: USAGE_PAGES[tool] }));
@@ -547,7 +549,7 @@ view('account', async (sheet, params) => {
       ['Folder', `<button class="btn-secondary" data-act="open-folder" data-path="${esc(p.home)}" title="Open the folder">${esc(p.home)}</button>`],
       ['Started with', `<span class="mono">${esc(STARTED_WITH[p.harness] || '—')}</span>`],
       ...(p.harness === 'claude' && !p.main ? [['Follows main', 'CLAUDE.md, rules, skills, MCP'], ['Own', 'Login, history, usage']] : []),
-      ...(p.harness === 'claude' && p.kind === 'subscription' ? [['Live limits', S.state && S.state.live_quota ? 'On (reads the saved login)' : 'Off']] : []),
+      ...((p.harness === 'claude' || p.harness === 'grok') && p.kind === 'subscription' ? [['Live limits', S.state && S.state.live_quota ? 'On (reads the saved login)' : 'Off']] : []),
       ['CLI', `<span class="mono">${esc(d.cli)}</span>`],
     ];
     const per = k ? k.per_day : [], max = Math.max(1, ...per);
@@ -608,7 +610,7 @@ action('start', (el) => attempt(() => call('start', { name: el.dataset.name }), 
 // the tool's own flag for running without asking before each step, where it has one
 // the tools' own flags (service.rs bypass_flag). The box opens as Settings › Skip permission prompts says, and what it
 // says when the session starts holds for that session, on or off
-const SKIP = { claude: '--dangerously-skip-permissions', codex: '--dangerously-bypass-approvals-and-sandbox', copilot: '--allow-all', agy: '--dangerously-skip-permissions', opencode: '--auto' };
+const SKIP = { claude: '--dangerously-skip-permissions', codex: '--dangerously-bypass-approvals-and-sandbox', copilot: '--allow-all', agy: '--dangerously-skip-permissions', opencode: '--auto', grok: '--always-approve' };
 const skipDefault = () => ((S.state && S.state.settings) || {}).bypass_permissions !== false;
 const startable = () => (S.state.profiles || []).filter((p) => listedTools(S.state).some((h) => h.id === p.harness) && (p.kind !== 'subscription' || p.identity.logged_in));
 

@@ -7,7 +7,7 @@ import { S, call, toast, notice, attempt, changed, acctName, openDialog, closeDi
 import { esc, when, icon } from './lib.js';
 import { vsCan, vsResume } from './vscode.js';
 
-const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi', copilot: 'GitHub Copilot', dsh: 'DeepSeek Harness' };
+const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi', copilot: 'GitHub Copilot', dsh: 'DeepSeek Harness', grok: 'Grok' };
 
 /** The Resume-here dialog for a session row from another computer (`s`: the row as `sessions` returned it). */
 async function resumeHereDialog(s) {
@@ -63,10 +63,10 @@ export const canResume = (r) => r === true || reasonShort(r) === 'not cloned her
 // say): the core copies the transcript into that account's folder and opens it there; the original stays as it is.
 
 /** Tools whose sessions can be copied into another account (the core's `resumes_elsewhere`). */
-const RESUMES_AS = ['claude', 'codex', 'opencode', 'pi', 'omp', 'copilot'];
+const RESUMES_AS = ['claude', 'codex', 'opencode', 'pi', 'omp', 'copilot', 'grok'];
 
 /** Tools a session of another tool can be handed to (the core's `transcripts::HANDOFF_TO`). */
-const HANDOFF_TO = ['claude', 'codex', 'copilot', 'opencode', 'agy', 'pi', 'omp'];
+const HANDOFF_TO = ['claude', 'codex', 'copilot', 'opencode', 'agy', 'pi', 'omp', 'grok'];
 
 /** The other accounts of a session's tool, most room first, then the accounts of the tools it can be handed to:
  * `[{p, left, cross}]` (`left`: % of the tightest limit, or null; `cross`: another tool's). */

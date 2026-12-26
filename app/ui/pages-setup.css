@@ -65,7 +65,7 @@
 .b-live-prompt { min-height: 160px; }
 .b-live-prompt:focus-visible { outline: 2px solid var(--line-focus); outline-offset: 2px; }
 .b-prompts { padding-top: 6px; gap: 10px; }
-.b-prompts > .b-one { position: static; }
+.b-prompts > .b-one { position: static; flex-wrap: wrap; row-gap: 6px; }
 .b-prompt-list { display: flex; flex-direction: column; gap: 4px; }
 .b-prompt-choice { width: 100%; cursor: pointer; border: 0; background: transparent; padding: 10px 12px; }
 .b-prompt-choice:hover { background: var(--bg-panel-hi); }

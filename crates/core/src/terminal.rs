@@ -6,6 +6,8 @@ use anyhow::Result;
 
 #[cfg(windows)]
 mod control;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod screen;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -23,6 +25,32 @@ pub fn reply(data: &Path, run: &str, text: &str) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = (data, run, text);
+        anyhow::bail!("owned terminals are only available on Windows")
+    }
+}
+
+/// Whether the screen of a local run asks for permission for the call that says `about`. An error: it does not, or it
+/// cannot be read (only a run started to be read, `LaunchSpec::screen`, can).
+pub fn asks(data: &Path, run: &str, about: &str) -> Result<()> { keyed(data, run, b'q', about) }
+
+/// Approve or refuse, once, the call that says `about` at the permission prompt a local run shows now.
+pub fn choose(data: &Path, run: &str, allow: bool, about: &str) -> Result<()> { keyed(data, run, if allow { b'y' } else { b'n' }, about) }
+
+/// Type a message at a local run's prompt and send it, only while that prompt is empty.
+pub fn message(data: &Path, run: &str, text: &str) -> Result<()> { keyed(data, run, b'm', text) }
+
+fn keyed(data: &Path, run: &str, what: u8, text: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        return control::send(data, run, match what {
+            b'm' => control::Action::Message(text),
+            b'q' => control::Action::Asks(text),
+            k => control::Action::Choose(k == b'y', text),
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (data, run, what, text);
         anyhow::bail!("owned terminals are only available on Windows")
     }
 }

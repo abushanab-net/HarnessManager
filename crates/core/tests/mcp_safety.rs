@@ -60,6 +60,7 @@ fn fixture(tool: &str) -> String {
         "agy" => json!({"mcpServers": {
             "github": {"command": "npx", "args": ["-y", "server-github"], "env": {"GITHUB_TOKEN": "ghp_x"}, "disabled": true},
             "docs": {"serverUrl": "https://d.example/mcp", "headers": {"X-Team": "a"}, "disabledTools": ["search"]}}}).to_string(),
+        "grok" => "[cli]\nauto_update = true\n\n[mcp_servers.github]\ncommand = \"npx\"\nargs = [\"-y\", \"server-github\"]\nenabled = false\ntool_timeout_sec = 20\n\n[mcp_servers.github.env]\nGITHUB_TOKEN = \"ghp_x\"\n\n[mcp_servers.docs]\nurl = \"https://d.example/mcp\"\nheaders = { \"X-Team\" = \"a\" }\n".into(),
         // Copilot's own name for stdio, and the tools it may call, which are its own
         "copilot" => json!({"mcpServers": {
             "github": {"type": "local", "command": "npx", "args": ["-y", "server-github"], "env": {"GITHUB_TOKEN": "ghp_x"}, "tools": ["*"], "disableToolCache": true},
@@ -78,10 +79,10 @@ fn meaning(tool: &str, text: &str) -> Value {
         if let Some(a) = v.as_array() { return a.iter().map(|x| of(&toml_edit::Item::Value(x.clone()))).collect(); }
         v.as_str().map(Value::from).or(v.as_integer().map(Value::from)).or(v.as_bool().map(Value::from)).unwrap_or(Value::Null)
     }
-    if tool == "codex" { of(text.parse::<toml_edit::DocumentMut>().unwrap().as_item()) } else { serde_json::from_str(text).unwrap() }
+    if matches!(tool, "codex" | "grok") { of(text.parse::<toml_edit::DocumentMut>().unwrap().as_item()) } else { serde_json::from_str(text).unwrap() }
 }
 
-const TOOLS: [&str; 5] = ["claude", "codex", "opencode", "agy", "copilot"];
+const TOOLS: [&str; 6] = ["claude", "codex", "opencode", "agy", "copilot", "grok"];
 
 #[test]
 fn import_then_sync_leaves_each_tools_config_as_it_was() {
@@ -131,7 +132,7 @@ fn a_changed_server_updates_only_its_own_keys_in_each_tools_entry() {
         let now = std::fs::read_to_string(&file).unwrap();
         // the edit and nothing else: the unknown keys, the switch that turns a server off and the env table are as they were
         let mut want = meaning(tool, &fixture(tool));
-        let list = match tool { "codex" => "mcp_servers", "opencode" => "mcp", _ => "mcpServers" };
+        let list = match tool { "codex" | "grok" => "mcp_servers", "opencode" => "mcp", _ => "mcpServers" };
         let (g, d) = (json!(["-y", "server-github@2"]), json!("https://d2.example/mcp"));
         match tool {
             "opencode" => { want[list]["github"]["command"] = json!(["npx", "-y", "server-github@2"]); want[list]["github"]["environment"]["GITHUB_TOKEN"] = json!("ghp_y"); want[list]["docs"]["url"] = d; }

@@ -16,6 +16,13 @@ How it is kept:
 
 ## Unreleased
 
+### Changes
+
+- Grok (xAI's Grok Build command line) is a tool like Claude Code and Codex: several accounts side by side, sign-in or API key, any connection through the local router, limits, tokens and cost, sessions and their transcripts, resume with another account or on another computer, handover to another tool, archive and backup, MCP servers, skills and instructions, install and updates.
+- Grok sessions show whether they work, wait or are done. On Windows a permission Grok asks for can be allowed or denied from the window or the phone, and a session that waits at its empty prompt starts a turn with a message you send. Its questions are answered from the app on every system.
+- Switch account at a limit works for Grok: when an account's credits run out, the session continues under the next Grok account with room.
+- Live Claude limits is now Live Claude and Grok limits. It stays as you set it.
+
 ## 1.32.1 - 2026-12-26
 
 ### Changes

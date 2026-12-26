@@ -304,10 +304,10 @@ pub fn for_new_lines_sig(profile: &str, path: &Path, mtime: i64, len: u64, cur: 
 pub fn summarize_input(tool: &str, input: &Value) -> String {
     let pick = |keys: &[&str]| keys.iter().find_map(|k| input.get(*k).and_then(|v| v.as_str())).map(|s| s.to_string());
     let s = match tool {
-        "Bash" | "PowerShell" | "exec_command" | "shell" | "bash" => pick(&["command", "cmd"]).or_else(|| {
+        "Bash" | "PowerShell" | "exec_command" | "shell" | "bash" | "run_terminal_command" => pick(&["command", "cmd"]).or_else(|| {
             input.get("command").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "))
         }),
-        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "read" | "edit" | "write" => pick(&["file_path", "filePath", "path", "notebook_path"]),
+        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "read" | "edit" | "write" | "read_file" | "search_replace" | "list_dir" => pick(&["file_path", "filePath", "path", "notebook_path", "target_file", "target_directory"]),
         "Grep" | "Glob" | "grep" | "glob" => pick(&["pattern"]),
         "WebFetch" | "webfetch" => pick(&["url"]),
         "WebSearch" | "websearch" => pick(&["query"]),

@@ -4,7 +4,7 @@
 
 # Harness Manager
 
-**Run Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, GitHub Copilot and DeepSeek Harness under several accounts on one computer, side by side.**<br>
+**Run Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, GitHub Copilot, DeepSeek Harness and Grok under several accounts on one computer, side by side.**<br>
 See every account's limits, usage and sessions in one window, and keep one set of MCP servers, skills and
 prompts for all of them.
 
@@ -102,14 +102,14 @@ you are on. The **?** button replays the page's tour.
 
 - **Accounts per tool, each in its own folder:** Claude Code (`CLAUDE_CONFIG_DIR`), Codex (`CODEX_HOME`),
   OpenCode (`XDG_CONFIG_HOME` / `XDG_DATA_HOME`), Pi and Oh My Pi (`PI_CODING_AGENT_DIR`), GitHub Copilot
-  (`COPILOT_HOME`) and DeepSeek Harness (`DSH_HOME`) accounts run in parallel. Antigravity keeps one login, so starting another Antigravity account swaps the saved login (on
+  (`COPILOT_HOME`), DeepSeek Harness (`DSH_HOME`) and Grok (`GROK_HOME`) accounts run in parallel. Antigravity keeps one login, so starting another Antigravity account swaps the saved login (on
   Windows). Accounts can be renamed and are grouped by tool.
 - **VS Code with chosen accounts:** a folder opens in a VS Code window whose Claude Code and Codex extensions use the
   accounts you pick, while other windows keep theirs. The choice is remembered per folder. Today, a project's card, the
   start menus and `hrm code` all open one, and a Claude Code or Codex session can be resumed there. Subscription accounts only for now.
 - **Limits:** Claude limits come from the numbers Claude Code saves, and can optionally be read live with
   the saved login while it is valid. Codex limits come from its session logs. Antigravity's come from `agy -p /usage`, which
-  reports only the account signed in now; the other Antigravity accounts keep their last reading. Accounts
+  reports only the account signed in now; the other Antigravity accounts keep their last reading. Grok's come from its own log, and can be read live like Claude's. Accounts
   says in words when every limit is back, and an API-key account can have a daily spending cap.
 - **Resets and credits:** see what Codex and Claude Code report in Limits, and open the tool or its Usage page to manage them.
 - **Usage, a page of its own:** the tokens and cost of the last 7, 14 or 30 days, day by day and by project,
@@ -158,7 +158,7 @@ you are on. The **?** button replays the page's tour.
   **⋯ → Tell…** (or `hrm tell <session> <text>`) sends a session a message, carried the way its tool takes one:
   Claude Code gets it from Harness Manager's hook at its next tool call or turn end, and a background hook started at
   each turn end wakes an idle session with it; Codex gets it through `codex queue` at its next turn, which an open session that waits at its prompt starts by itself, and a Codex session at work is handed it by the same hook at its next tool call (built from Codex 0.178.0, not yet seen in a live turn: known limit KL-23). GitHub Copilot,
-  OpenCode, Pi and Oh My Pi sessions take one too, and DeepSeek Harness while its web server runs from Harness
+  OpenCode, Pi and Oh My Pi sessions take one too, a Grok session at its next step (on Windows also at its empty prompt), and DeepSeek Harness while its web server runs from Harness
   Manager. A session of Antigravity or of the main OpenCode account takes none, and one sent to it is refused at once
   (known limit KL-26). `hrm tell` typed in the shell of a session Harness Manager runs is that session's message, under the rules of its `send`, and not yours; `hrm reply` typed there reaches no terminal and `hrm stop` that session alone, and a command whose parent program has ended is refused. Sessions Harness Manager starts also get its
   `harness-manager` MCP server for this launch only (no account's files change): `family`, `send` (to its own family
@@ -296,17 +296,17 @@ you are on. The **?** button replays the page's tour.
 
 ## Supported tools
 
-| | Claude Code | Codex | OpenCode | Antigravity | Pi | Oh My Pi | GitHub Copilot | DeepSeek Harness |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Several accounts at once | ✓ | ✓ | ✓ | one at a time | ✓ | ✓ | ✓ | ✓ |
-| Subscription login | ✓ | ✓ | ✓ | ✓ | `/login` in the tool | `/login` in the tool | `copilot login` | keys saved in the tool |
-| API-key account | ✓ | ✓ | ✓ (OpenCode 2) | | ✓ | ✓ | ✓ | ✓ |
-| Through the local router | ✓ | ✓ | ✓ (OpenCode 2) | | ✓ | ✓ | ✓ | ✓ (0.3) |
-| Limits | 5-hour and weekly | 5-hour and weekly | | the signed-in account's | | | premium requests | prepaid balance (API key) |
-| Tokens and cost | ✓ | ✓ | ✓ | | ✓ | ✓ | ✓ | ✓ |
-| Sessions | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| MCP servers and skills | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (MCP from 0.3) |
-| Prompt file | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `copilot-instructions.md` | |
+| | Claude Code | Codex | OpenCode | Antigravity | Pi | Oh My Pi | GitHub Copilot | DeepSeek Harness | Grok |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Several accounts at once | ✓ | ✓ | ✓ | one at a time | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Subscription login | ✓ | ✓ | ✓ | ✓ | `/login` in the tool | `/login` in the tool | `copilot login` | keys saved in the tool | ✓ |
+| API-key account | ✓ | ✓ | ✓ (OpenCode 2) | | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Through the local router | ✓ | ✓ | ✓ (OpenCode 2) | | ✓ | ✓ | ✓ | ✓ (0.3) | ✓ |
+| Limits | 5-hour and weekly | 5-hour and weekly | | the signed-in account's | | | premium requests | prepaid balance (API key) | share of the plan's credits |
+| Tokens and cost | ✓ | ✓ | ✓ | | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Sessions | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| MCP servers and skills | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (MCP from 0.3) | ✓ |
+| Prompt file | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `copilot-instructions.md` | | `AGENTS.md` |
 
 Pi and Oh My Pi share one session format, so one parser reads both; each account is its own
 `PI_CODING_AGENT_DIR`.
@@ -318,6 +318,13 @@ overlay (`--patch`) that turns that off, and the tool's own YAML is never edited
 accounts, messages, live states and renames work too. For messages, states and renames, Harness Manager talks to the
 web server's API with the launch token it prints, so they reach a server `hrm run` started. Before 0.3, MCP servers
 reach a profile only when it mounts `@deepseek-ai/dsh-mcp-manager` itself.
+
+**Grok (`grok`)** takes no hooks or servers on its command line, so Harness Manager writes two things into each Grok
+account's folder: `hooks/harness-manager.json` and a `harness-manager` entry in `config.toml`. A session you start
+yourself ignores both, and turning `session_hooks` off removes them at the next start. A Grok hook can refuse a tool
+call and cannot approve one, so on Windows the session runs in a terminal Harness Manager can read: your answer is
+typed at Grok's own prompt, and only while the screen shows that same call. On macOS and Linux you answer permissions
+in the terminal (known limit KL-34).
 
 To add a tool, write an adapter in `crates/core/src/harness/` next to `claude.rs` and `codex.rs`.
 
@@ -451,12 +458,12 @@ and deletes a probe credential and tells you which of the two a computer uses.
 `profiles.json` (the account list), `settings.json` (this computer's settings), `hm.db` (usage, sessions, the
 ledger, the journal), `backups/`, `logs/`, and with sync on `device.crt`, `journal-cache/` and `transcripts/`.
 In Settings you can point the account list at a OneDrive folder to share accounts between computers. Logins are
-not synced, and API keys only with Sync API keys on, sealed. With live Claude limits on, a Claude account's access
-token goes to Anthropic to read its limits.
+not synced, and API keys only with Sync API keys on, sealed. With live Claude and Grok limits on, a Claude account's
+access token goes to Anthropic, and a Grok account's to xAI, to read its limits.
 
 **What goes over the network?** Update checks for Harness Manager (GitHub releases, every hour) and for the tools
 on the Apps page, the model price list (models.dev, once a day), and the skill repositories you browse in
-Discover. Live Claude limits are off unless you turn them on. A DeepSeek API-key account's balance is read from
+Discover. Live Claude and Grok limits are off unless you turn them on. A DeepSeek API-key account's balance is read from
 DeepSeek with that account's key. An API-key account or router provider with its own address has that endpoint's
 model list read when a session starts (for the model's context window) and when you test the provider. With phone
 alerts on, the computer asks the push relay to wake the phone: the relay gets the phone's handle and the kind of

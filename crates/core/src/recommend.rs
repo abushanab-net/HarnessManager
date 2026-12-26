@@ -10,7 +10,7 @@ use crate::registry::Kind;
 use crate::service::ProfileView;
 
 /// The tools whose plans have windows to read; the others show usage only.
-const PLAN_TOOLS: [&str; 3] = ["claude", "codex", "agy"];
+const PLAN_TOOLS: [&str; 4] = ["claude", "codex", "agy", "grok"];
 
 /// One limit window as the rule reads it.
 #[derive(Debug, Clone, PartialEq)]

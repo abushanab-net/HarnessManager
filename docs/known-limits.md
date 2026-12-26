@@ -11,7 +11,7 @@ Verdicts:
 - **Cannot**: the data does not exist or the tool does not allow it; the entry says why. Often there is still a workaround.
 - **By design**: we chose this on purpose; the entry says why.
 
-Last reviewed: 7 December 2026, on branch `feat/resets-projects-families`. Each open limit that can change has a GitHub
+Last reviewed: 7 December 2026, on branch `feat/resets-projects-families`; Grok added 26 December 2026. Each open limit that can change has a GitHub
 issue with the label `known-limit`.
 
 ## Summary
@@ -40,6 +40,8 @@ issue with the label `known-limit`.
 | KL-27 | Switch at a limit | A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal | Fixable | — |
 | KL-28 | Switch at a limit | A switch alerts the phone only while the app runs, and the window says it only while it is open | Fixable | — |
 | KL-31 | VS Code | A VS Code window cannot change accounts while it is open, and forgets them when VS Code restarts | Cannot; workaround | — |
+| KL-34 | Grok | Outside Windows a Grok permission is answered in its terminal, and an idle Grok session takes a message at its next step | Fixable; workaround | — |
+| KL-35 | Grok | Open in VS Code does not cover Grok | Cannot; workaround | — |
 
 ## Sessions: sub-agents, forks and sessions started inside another
 
@@ -267,6 +269,32 @@ there; every other OpenCode account takes messages.
 
 **What to do.** Type the message in the session's own terminal, or run OpenCode under an account other than main.
 For DeepSeek Harness, start the account from Harness Manager (Start opens its web UI).
+
+## Grok
+
+### KL-34. Outside Windows a Grok permission is answered in its terminal, and an idle Grok session takes a message at its next step
+
+**What happens.** On macOS and Linux a Grok session that asks for a permission shows as waiting, with the call it asks
+about, and offers no Allow or Deny. A message to a session at its prompt waits for the session's next step. On Windows
+both work, except when the call is too long for the screen, or two calls that read the same are open: then the session
+only shows as waiting.
+
+**Why.** A Grok hook can refuse a tool call and cannot approve one, and no hook wakes a waiting session. Harness Manager
+types the answer or the message into a terminal it owns, and it owns terminals on Windows only. This was checked with
+Grok Build 1.0.116 on 26 December 2026; a version that words its prompt differently is left for you to answer.
+
+**What to do.** Answer in the session's terminal, or start it with **Skip permission prompts** on. Questions are
+answered from the app on every system.
+
+### KL-35. Open in VS Code does not cover Grok
+
+**What happens.** Open in VS Code and Resume in VS Code offer Claude Code and Codex accounts only.
+
+**Why.** They choose the account of a tool's official VS Code extension, and we found none from xAI (26 December 2026).
+
+**What to do.** Start the Grok account in the folder from Harness Manager, or run `hrm run <account>` in VS Code's
+own terminal.
+
 ## Switch at a limit
 
 ### KL-27. A Codex session's limit is read from its rollout's readings, not yet checked against a real refusal

@@ -16,6 +16,9 @@ pub struct LaunchSpec {
     pub args: Vec<String>,
     pub env_set: Vec<(String, String)>,
     pub env_unset: Vec<String>,
+    /// The tool is answered at its own prompts, read from its screen: it runs in a terminal of Harness Manager's
+    /// where there is one (Windows), whatever `own_terminal` says.
+    pub screen: bool,
 }
 
 impl LaunchSpec {
@@ -58,7 +61,7 @@ impl LaunchSpec {
     /// Opt-in launch from `hrm run`. Sign-in and other callers keep using the inherited console.
     pub fn run_session(&self, ctx: &crate::Ctx, run: Option<&str>) -> Result<i32> {
         #[cfg(windows)]
-        if let Some(run) = run.filter(|_| ctx.settings.own_terminal) {
+        if let Some(run) = run.filter(|_| ctx.settings.own_terminal || (self.screen && std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stdout()))) {
             return crate::terminal::run(ctx, run, self);
         }
         // Other platforms continue using the inherited terminal.

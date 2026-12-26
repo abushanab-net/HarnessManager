@@ -20,7 +20,7 @@ macro_rules! println { ($($a:tt)*) => { std::println!("{}", crate::inert(&format
 mod router_cmd;
 
 #[derive(Parser)]
-#[command(name = "hrm", version, about = "Run Claude Code, Codex, OpenCode and Antigravity under several accounts side by side")]
+#[command(name = "hrm", version, about = "Run Claude Code, Codex, OpenCode, Antigravity, Grok and more under several accounts side by side")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -558,7 +558,7 @@ fn quota_notes(harness: &str, kind: Kind, quota: Option<&hrm_core::model::Quota>
             None => format!("balance not reported{stale}"),
         };
     }
-    if kind != Kind::Subscription || !matches!(harness, "codex" | "claude") { return String::new(); }
+    if kind != Kind::Subscription || !matches!(harness, "codex" | "claude" | "grok") { return String::new(); }
     let credits = quota.and_then(|q| q.credits.as_ref());
     let value = match credits {
         Some(c) if c.unlimited == Some(true) => "unlimited".into(),
@@ -829,7 +829,7 @@ fn real_main(cli: Cli) -> Result<i32> {
             if let Some(note) = hrm_core::switch::note_for(&ctx, &name, &args) { eprintln!("Harness Manager: {note}"); }
             let mut spec = service::launch_spec(&ctx, &name, &args)?;
             let reg = ctx.registry()?;
-            if let Ok(dir) = std::env::current_dir() { hrm_core::harness::claude::Claude.carry_trust(&ctx, reg.get(&name)?, &dir); }
+            if let Ok(dir) = std::env::current_dir() { hrm_core::harness::claude::Claude.carry_trust(&ctx, reg.get(&name)?, &dir); hrm_core::harness::grok::carry_trust(&ctx, reg.get(&name)?, &dir); }
             let run = hrm_core::hooks::start_run(&ctx, reg.get(&name)?, &mut spec.env_set);
             let switched = run.as_deref().and_then(|r| hrm_core::switch::watch(&ctx, r, reg.get(&name).ok()?, &args));
             // a DeepSeek Harness web server: its address and token are kept, and its session's state is read (`run_web`)

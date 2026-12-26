@@ -71,7 +71,13 @@ impl Profile {
 
     /// The provider an own-route account stands for. Its id starts with `~`, which no provider id can.
     pub fn own_provider(&self) -> Provider {
-        let (format, vendor) = if self.harness == "codex" { ("openai", "https://api.openai.com/v1") } else { ("anthropic", "https://api.anthropic.com") };
+        // Grok speaks both: an endpoint of its own that ends in /v1 is an OpenAI-compatible one, as xAI's is
+        let own_v1 = self.base_url.as_ref().is_none_or(|u| u.trim_end_matches('/').ends_with("/v1"));
+        let (format, vendor) = match self.harness.as_str() {
+            "codex" => ("openai", "https://api.openai.com/v1"),
+            "grok" if own_v1 => ("openai", "https://api.x.ai/v1"),
+            _ => ("anthropic", "https://api.anthropic.com"),
+        };
         Provider {
             id: format!("{OWN_ROUTE}{}", self.name), name: self.label.clone().unwrap_or_else(|| self.name.clone()), format: format.into(),
             // an endpoint of its own knows its own models only: every request gets the account's model

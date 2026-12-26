@@ -9,9 +9,9 @@ import { esc, toolIcon, icon, blockMeter } from './lib.js';
 // carries the Computers dialogs and their timers
 const syncOn = (c) => !!c && (c.mode !== 'off' || (c.peers || []).length > 0 || !!(S.state && S.state.settings && S.state.settings.direct_connection));
 
-export const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi', copilot: 'GitHub Copilot', dsh: 'DeepSeek Harness' };
+export const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi', copilot: 'GitHub Copilot', dsh: 'DeepSeek Harness', grok: 'Grok' };
 /** The tools whose plans have windows to read; the others show usage only. */
-export const PLAN_TOOLS = ['claude', 'codex', 'agy'];
+export const PLAN_TOOLS = ['claude', 'codex', 'agy', 'grok'];
 export const money = (c, d = 2) => (c == null ? '—' : '$' + c.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }));
 /** "4 h 08 m", "2 d 14 h": the reference's duration. */
 export function fmtDuration(ms) {
@@ -39,7 +39,7 @@ const planOf = (p) => (p.kind === 'api_key' ? ['API key', 'warn'] : p.kind === '
 /** The setting: limits as what is left (the default) or what is used. */
 export const showUsed = () => !!(S.state && S.state.settings && S.state.settings.quota_display === 'used');
 
-export const quotaSource = (source) => ({ codex: 'Codex rollout', 'claude-code': 'Claude usage cache', live: 'Claude live reading', elsewhere: 'Limits history' })[source] || '';
+export const quotaSource = (source) => ({ codex: 'Codex rollout', 'claude-code': 'Claude usage cache', live: 'Live reading', 'grok-log': 'Grok log', elsewhere: 'Limits history' })[source] || '';
 const freshLimitRead = (at, now) => at > 0 && at <= now && now - at <= (S.state?.settings?.quota_max_age_minutes ?? 10) * 60000;
 export const freshCredits = (c, now) => !!c && freshLimitRead(c.fetched_at, now);
 export const freshReset = (r, now) => !!r && r.checked_at <= now && now < r.valid_until;

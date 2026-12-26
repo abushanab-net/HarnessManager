@@ -277,7 +277,7 @@ fn open_in(cwd: Option<&Path>, session_cwd: &str) -> Result<PathBuf> {
 }
 
 /// Tools a session of another tool can be handed to: each takes a first prompt on its command line (`handoff_args`).
-pub const HANDOFF_TO: [&str; 7] = ["claude", "codex", "copilot", "opencode", "agy", "pi", "omp"];
+pub const HANDOFF_TO: [&str; 8] = ["claude", "codex", "copilot", "opencode", "agy", "pi", "omp", "grok"];
 
 /// The arguments that start `harness` with `prompt` as its first message, in an interactive session.
 fn handoff_args(harness: &str, prompt: String) -> Vec<String> {
@@ -307,7 +307,7 @@ pub fn markdown(t: &Transcript) -> String {
 fn handoff(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, cwd: Option<&Path>) -> Result<Value> {
     let reg = ctx.registry()?;
     let (from, to) = (reg.get(profile)?, reg.get(as_profile)?);
-    if !HANDOFF_TO.contains(&to.harness.as_str()) { bail!("a session continues in another tool only with a Claude Code, Codex, GitHub Copilot, OpenCode, Antigravity, Pi or Oh My Pi account; {as_profile} is a {} account", harness::of(to).label()); }
+    if !HANDOFF_TO.contains(&to.harness.as_str()) { bail!("a session continues in another tool only with a Claude Code, Codex, GitHub Copilot, OpenCode, Antigravity, Pi, Oh My Pi or Grok account; {as_profile} is a {} account", harness::of(to).label()); }
     if crate::archive::is_archived(ctx, profile, id) { bail!("{}", crate::archive::REFUSAL); }
     let t = crate::service::transcript(ctx, profile, id)?;
     if t.meta.device != ctx.db.device { bail!("session not found"); }
@@ -367,6 +367,8 @@ pub fn remote_transcript(ctx: &Ctx, device: &str, profile: &str, id: &str) -> Re
         "claude" => harness::claude::read_session(&t.path, profile)?,
         "codex" => harness::codex::read_rollout(&t.path, profile)?,
         "pi" | "omp" => harness::pi::parse_session(&text()?, &s.harness, profile, &t.path, true),
+        "grok" => harness::grok::parse_session(&text()?, profile, &t.path, true),
+        "copilot" => harness::copilot::parse_session(&text()?, profile, &t.path, true),
         "opencode" => Transcript { meta: s.clone(), turns: opencode_export_turns(&serde_json::from_str(&text()?).context("OpenCode export")?) },
         other => bail!("sessions from another computer are not readable for {other}"),
     };

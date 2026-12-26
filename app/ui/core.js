@@ -68,12 +68,12 @@ export const acctEmail = (id) => { const p = ((S.state && S.state.profiles) || [
 /** What a refresh did: new records, a live read that failed, and why Claude limits can stay old. */
 export function refreshText(r) {
   const now = Date.now(), st = S.state || {};
-  // with Live off, Claude limits are only Claude Code's own saved copies, which it rarely updates
-  const old = !st.live_quota && (st.profiles || []).some((p) => p.harness === 'claude' && p.kind === 'subscription' && p.identity.logged_in
-    && !(p.quota && p.quota.fetched_at && now - p.quota.fetched_at < 10 * 60000));
+  // with Live off, Claude and Grok limits are only the copies their tools saved, which they rarely update
+  const old = !st.live_quota && [['claude', 'Claude'], ['grok', 'Grok']].filter(([h]) => (st.profiles || []).some((p) => p.harness === h && p.kind === 'subscription' && p.identity.logged_in
+    && !(p.quota && p.quota.fetched_at && now - p.quota.fetched_at < 10 * 60000))).map(([, n]) => n);
   return [r.new_rows ? `${r.new_rows.toLocaleString()} new ${r.new_rows === 1 ? 'record' : 'records'}` : 'Usage is up to date',
     r.quota_errors.length ? `Limits of ${acctName(r.quota_errors[0][0])}: ${r.quota_errors[0][1]}` : '',
-    old ? 'Claude limits are the copies Claude Code last saved, which can be hours old. Turn on Live Claude limits in Settings to read current ones' : '',
+    old && old.length ? `${old.join(' and ')} limits are the copies ${old.length > 1 ? 'the tools' : old[0] === 'Claude' ? 'Claude Code' : 'Grok'} last saved, which can be hours old. Turn on Live Claude and Grok limits in Settings to read current ones` : '',
   ].filter(Boolean).join('. ') + '.';
 }
 
