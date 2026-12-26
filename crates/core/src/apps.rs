@@ -218,6 +218,19 @@ fn known_dirs(ins: &Installer) -> Vec<PathBuf> {
     v
 }
 
+fn copies_in(dirs: &[PathBuf], binary: &str) -> Vec<PathBuf> {
+    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
+    dirs.iter().flat_map(|d| exts.iter().map(move |ext| d.join(format!("{binary}{ext}")))).filter(|p| p.is_file()).collect()
+}
+
+/// The tool in the folders its installers use, for when PATH does not have it: a program keeps the PATH it started
+/// with, so the app and the terminals it opens do not see the folder of a tool installed since.
+pub(crate) fn installed_off_path(id: &str, binary: &str) -> Option<PathBuf> {
+    // the tests say which tools are there: this computer's own stay out of them
+    if cfg!(test) || std::env::var_os("HRM_HOME").is_some() { return None; }
+    copies_in(&known_dirs(installer(id)?), binary).into_iter().next()
+}
+
 /// How a copy was installed, from its path (links followed) and its neighbours.
 pub fn kind_of(id: &str, path: &Path) -> Kind {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -227,7 +240,7 @@ pub fn kind_of(id: &str, path: &Path) -> Kind {
     if s.contains("\\chocolatey\\") { return Kind::Choco; }
     if s.contains("\\winget\\") || s.contains("\\windowsapps\\") { return Kind::Winget; }
     if s.contains("\\cellar\\") || s.contains("\\caskroom\\") || s.contains("\\homebrew\\") || s.contains("\\linuxbrew\\") { return Kind::Brew; }
-    let native = [r"\.local\bin\", r"\.local\share\claude\", r"\programs\openai\codex\", r"\agy\bin\", r"\google\antigravity-cli\", r"\.opencode\bin\", r"\.codex\packages\"];
+    let native = [r"\.local\bin\", r"\.local\share\claude\", r"\programs\openai\codex\", r"\agy\bin\", r"\google\antigravity-cli\", r"\.opencode\bin\", r"\.codex\packages\", r"\.grok\"];
     if native.iter().any(|n| s.contains(n)) { return Kind::Native; }
     Kind::Unknown
 }
@@ -293,11 +306,8 @@ pub fn list() -> Vec<AppInfo> {
         let pinned = crate::testenv::var(&format!("HRM_BIN_{}", id.to_ascii_uppercase())).is_some();
         let mut paths: Vec<PathBuf> = runs.iter().cloned().collect();
         if let (Some(ins), false) = (installer(id), pinned) {
-            for d in known_dirs(ins) {
-                for ext in if cfg!(windows) { vec![".exe", ".cmd"] } else { vec![""] } {
-                    let p = d.join(format!("{}{ext}", h.binary()));
-                    if p.is_file() && !paths.iter().any(|x| same_file(x, &p)) { paths.push(p); }
-                }
+            for p in copies_in(&known_dirs(ins), h.binary()) {
+                if !paths.iter().any(|x| same_file(x, &p)) { paths.push(p); }
             }
         }
         (*h, paths)
@@ -519,6 +529,16 @@ fn open_shell(line: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_is_found_in_the_folders_its_installers_use() {
+        let t = tempfile::tempdir().unwrap();
+        let (empty, bin) = (t.path().join("empty"), t.path().join("bin"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let grok = bin.join(if cfg!(windows) { "grok.exe" } else { "grok" });
+        std::fs::write(&grok, "").unwrap();
+        assert_eq!(copies_in(&[empty, bin], "grok"), [grok]);
+    }
 
     #[test]
     fn versions_are_read_from_each_tools_own_wording() {

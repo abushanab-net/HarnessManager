@@ -873,3 +873,17 @@ fn a_message_between_computers_goes_through_the_hub_sealed_when_they_never_conne
     journal::presence_tick(&a.ctx).unwrap();
     assert_eq!(crate::mail::get(&a.ctx, &m.id).unwrap().unwrap().route, "B: hook", "the receipt came back");
 }
+
+/// The events socket of an https hub picks its TLS by itself: with two providers built in, that was a panic, which
+/// ended the thread that keeps the socket.
+#[test]
+fn the_events_socket_of_an_https_hub_fails_with_an_error_not_a_panic() {
+    let d = tempfile::tempdir().unwrap();
+    let c = computer(d.path(), "a");
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("https://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || drop(l.accept()));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let ctx_of: CtxOf = Arc::new(|| unreachable!());
+    assert!(rt.block_on(listen(&c.ctx, &base, "t", &ctx_of, &(Arc::new(|_| {}) as OnStatus))).is_err());
+}

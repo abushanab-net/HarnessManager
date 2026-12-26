@@ -161,6 +161,10 @@ pub fn login_cancel(_: &AppState, _: &Ctx, a: &Value) -> Result<Value> { service
 
 pub fn login_terminal(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let name = s(a, "name")?;
+    // a tool that is not there is said here: the window would close on the error before it can be read
+    let reg = ctx.registry()?;
+    let h = hrm_core::harness::of(reg.get(&name)?);
+    hrm_core::launch::resolve_program(h.id(), h.binary())?;
     hrm_core::launch::open_terminal(&ctx.settings.terminal, &format!("Sign in · {name}"), &["login".into(), name], None)?;
     Ok(json!(true))
 }
