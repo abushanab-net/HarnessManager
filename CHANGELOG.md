@@ -21,12 +21,14 @@ How it is kept:
 - Grok (xAI's Grok Build command line) is a tool like Claude Code and Codex: several accounts side by side, sign-in or API key, any connection through the local router, limits, tokens and cost, sessions and their transcripts, resume with another account or on another computer, handover to another tool, archive and backup, MCP servers, skills and instructions, install and updates.
 - Grok sessions show whether they work, wait or are done. On Windows a permission Grok asks for can be allowed or denied from the window or the phone, and a session that waits at its empty prompt starts a turn with a message you send. Its questions are answered from the app on every system.
 - Switch account at a limit works for Grok: when an account's credits run out, the session continues under the next Grok account with room.
+- Accounts shows only the tools that have an account. Add account still offers every tool.
 - Live Claude limits is now Live Claude and Grok limits. It stays as you set it.
 
 ### Fixes
 
 - A tool installed while Harness Manager is open can be signed in to and started right away. Before, the sign-in window closed at once until the app was started again.
 - The sign-in dialog no longer waits forever: it ends when the same account is signed in again, and it says so when the sign-in window failed or was closed.
+- Antigravity accounts work with Antigravity 1.6.4, which keeps its login under a new name: they showed as not logged in, whatever you did.
 - Antigravity's sign-in is saved as soon as it is done. Before, it was saved only when Antigravity was closed from its own prompt, and lost when its window was closed.
 - Changes from your other computers arrive through the hub as they happen again. The live connection to an https hub stopped on an error when the app started.
 

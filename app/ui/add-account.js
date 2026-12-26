@@ -390,8 +390,8 @@ export async function signIn(name, isNew = false) {
 }
 
 action('add-account', () => openAdd());
-action('add-another', () => { openAdd(); changed(); });
 action('add-account-for', (el) => openAdd(el.dataset.h));
+action('add-another', () => { openAdd(); changed(); });
 action('add-tool', (el) => { pickTool(el.dataset.h); draw(); document.querySelector('.aa-how button')?.focus({ preventScroll: true }); });
 action('add-kind', (el) => { if (add.how === el.dataset.kind) return; add.how = el.dataset.kind; add.order = null; add.served = null; add.v.model = ''; if (add.how === 'key') pickFirst(); chose(); });
 action('add-pick', (el) => { add.pick = el.dataset.k; add.v.model = ''; chose(); });

@@ -1625,11 +1625,13 @@ try {
         chips: [...document.querySelectorAll('[data-testid=tool-filter] [data-act=acct-tool]')].map((a) => a.textContent.trim().replace(/ \\d+$/, '')),
         icons: [...document.querySelectorAll('[data-testid=tool-filter] [data-act=acct-tool] img.ticon, .tool-group-header img.ticon')].map((i) => i.getAttribute('src')),
       };`);
-    // GitHub Copilot is found where this computer has it, outside the test's own home: it counts for nothing here
-    d.groups = d.groups.filter((x) => x !== 'GitHub Copilot'); d.chips = d.chips.filter((x) => x !== 'GitHub Copilot'); d.icons = d.icons.filter((x) => !x.includes('copilot'));
-    assert.deepEqual(d.groups, ['Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi', 'Grok'], 'accounts grouped by tool, one card each');
-    assert.deepEqual(d.chips, ['All', 'Claude Code', 'Codex', 'OpenCode', 'Antigravity', 'Pi', 'Oh My Pi', 'Grok'], 'a chip for each tool, with its count');
-    const svgs = ['claude', 'codex', 'opencode', 'agy', 'pi', 'omp', 'grok'].map((t) => `icons/${t}.svg`);
+    // only the tools with an account: one that is installed and has none (GitHub Copilot, on a computer that has it) takes no room
+    const has = new Set(JSON.parse(hrm('list', '--json')).map((p) => p.harness));
+    const want = [['claude', 'Claude Code'], ['codex', 'Codex'], ['opencode', 'OpenCode'], ['agy', 'Antigravity'], ['pi', 'Pi'], ['omp', 'Oh My Pi'], ['copilot', 'GitHub Copilot'], ['dsh', 'DeepSeek Harness'], ['grok', 'Grok']].filter(([id]) => has.has(id));
+    assert.ok(want.length >= 3 && want.length < 9, 'some tools have an account and some have none: ' + [...has]);
+    assert.deepEqual(d.groups, want.map(([, n]) => n), 'accounts grouped by tool, one card each');
+    assert.deepEqual(d.chips, ['All', ...want.map(([, n]) => n)], 'a chip for each tool, with its count');
+    const svgs = want.map(([t]) => `icons/${t}.svg`);
     assert.deepEqual(d.icons, [...svgs, ...svgs], 'the official icon of each tool, on its chip and on its group');
     // a tool chip shows only that tool; a group header folds its accounts away
     await click('[data-testid=chip-codex]');

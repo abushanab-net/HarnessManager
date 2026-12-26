@@ -5,6 +5,7 @@
 //! FAKE_RUN_LOG    file that receives one JSON line per launch: tool, args, cwd and relevant variables
 //! FAKE_WAIT_CODE  when set, `auth login` waits for a pasted code on stdin before finishing
 //! FAKE_HOLD_MS    keep running this long first, like a console the user left open
+//! FAKE_AGY_UNIFIED  agy: keep the login as Antigravity 1.6.4 and later do, under another name
 //! FAKE_STAY_MS    agy: keep running this long after the sign-in, at its prompt
 //! FAKE_HOOK       claude: a hook event (JSON) sent first, as Claude Code does, to each command the `--settings` file
 //!                 has for that event (and whose matcher, if any, names its tool); each run is recorded in FAKE_RUN_LOG
@@ -236,9 +237,11 @@ fn agy(args: &[String]) {
     {
         // never the real Antigravity login: a test that forgets the variable fails instead
         let target = std::env::var("HRM_AGY_CRED").expect("HRM_AGY_CRED must name the test's login slot");
-        if !has_cred(&target) {
+        let unified = format!("{target}-unified");
+        if !has_cred(&target) && !has_cred(&unified) {
             println!("Sign in with Google: https://accounts.google.com/o/oauth2/auth?client_id=fake");
-            write_cred(&target, json!({"email": email(args), "token": "fake"}).to_string().as_bytes());
+            if std::env::var("FAKE_AGY_UNIFIED").is_ok() { write_cred(&unified, json!({"token": {"access_token": "fake"}, "unified": true, "id_token_email": email(args)}).to_string().as_bytes()); }
+            else { write_cred(&target, json!({"email": email(args), "token": "fake"}).to_string().as_bytes()); }
             println!("Signed in");
             if let Some(ms) = std::env::var("FAKE_STAY_MS").ok().and_then(|v| v.parse().ok()) { std::thread::sleep(std::time::Duration::from_millis(ms)); }
             return;

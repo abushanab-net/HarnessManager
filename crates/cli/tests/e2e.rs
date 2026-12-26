@@ -820,6 +820,27 @@ fn antigravity_profiles_swap_the_single_login() {
     assert_eq!(email_of(&live), "first@gmail.com");
 }
 
+/// Antigravity 1.6.4 keeps its login under another name: an account signed in with it and one saved before it are each
+/// put back under their own, with nothing left under the other.
+#[test]
+fn antigravity_logins_of_both_forms_are_swapped() {
+    let mut e = Env::new();
+    e.extra = vec![("FAKE_EMAIL".into(), "old@gmail.com".into())];
+    e.ok(&["add", "agy-old", "--harness", "agy"]);
+    e.extra = vec![("FAKE_EMAIL".into(), "new@gmail.com".into()), ("FAKE_AGY_UNIFIED".into(), "1".into())];
+    e.ok(&["add", "agy-new", "--harness", "agy"]);
+    e.extra.clear();
+    let (old, new) = (format!("{}-agylive", e.prefix), format!("{}-agylive-unified", e.prefix));
+    let there = |t: &str| hrm_core::secrets::read(t).map(|(_, b)| String::from_utf8(b).unwrap());
+    assert!(there(&old).is_none() && there(&new).unwrap().contains("new@gmail.com"));
+    assert_eq!(e.profile("agy-new")["identity"]["email"], "new@gmail.com");
+    e.ok(&["run", "agy-old"]);
+    assert!(there(&new).is_none() && there(&old).unwrap().contains("old@gmail.com"));
+    e.ok(&["run", "agy-new"]);
+    assert!(there(&old).is_none() && there(&new).unwrap().contains("new@gmail.com"));
+    assert_eq!(e.profile("agy-old")["identity"]["email"], "old@gmail.com");
+}
+
 /// Antigravity stays open after its sign-in, and its window is closed: the login is filed all the same. A window closed
 /// before the sign-in says so, and so does one that could not start it.
 #[test]
