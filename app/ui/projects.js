@@ -69,7 +69,8 @@ export const nameEl = (p, link) => { const [tag, a, tip] = link ? ['a', `href="$
 export async function projectsPage(sheet, params) {
   pj.days = params.days || '7'; pj.sort = params.sort || 'active'; pj.metric = params.metric || 'tokens'; pj.per = +params.per || 10; pj.page = +params.page || 0;
   sheet.className = 'sheet';
-  if (!pj.list || pj.fetched !== pj.days) {
+  const kept = pj.list && pj.fetched === pj.days;
+  if (!kept) {
     if (!sheet.querySelector('#pj-tiles')) sheet.innerHTML = `<div class="page-body">${detailHead({ back: ['#sessions', 'Sessions'], title: 'Projects', titleAttrs: 'data-testid="page-title"', status: 'Reading projects…' })}</div>`;
     await fetchProjects();
     if (!sheet.isConnected || pj.fetched !== pj.days) return; // the reader moved on, or chose another range
@@ -79,6 +80,7 @@ export async function projectsPage(sheet, params) {
   const find = document.getElementById('find');
   if (find) { find.placeholder = 'Filter projects'; find.setAttribute('aria-label', find.placeholder); pj.q = find.value.trim().toLowerCase(); }
   draw();
+  if (kept) refreshProjects(); // what was read on an earlier visit is shown at once, and read again: a refresh that came while another page was open did not reach it
 }
 
 /** A segmented choice of the page's state: the range, the sort, the metric, the rows a page. */

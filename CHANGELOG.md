@@ -16,7 +16,7 @@ How it is kept:
 
 ## Unreleased
 
-## 1.32.1 - 2026-12-25
+## 1.32.1 - 2026-12-26
 
 ### Changes
 
@@ -28,6 +28,7 @@ How it is kept:
 - Open in VS Code no longer leaves an empty second window behind when VS Code was not running yet: the folder opens in the window VS Code starts with.
 - The red box beside a session now says it is the last failed step in that session, and its text no longer stops in the middle of a line.
 - Claude Code no longer asks again whether you trust a folder when you already trusted it, or a folder above it, under another Claude account on this computer. A folder you never trusted still asks once.
+- The Projects list reads your projects again each time you open it. Coming back to it could leave out a project you had just started until the next refresh.
 
 ## 1.32.0 - 2026-12-24
 

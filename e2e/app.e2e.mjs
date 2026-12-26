@@ -5547,6 +5547,23 @@ description: Bulk skill ${i}
 
   /** The top bar's search emptied: what an earlier test typed into it stays in it from page to page. */
   const clearFind = () => exec("const f = document.getElementById('find'); if (f.value) { f.value = ''; f.dispatchEvent(new Event('input')); }");
+  await test('projects: a project started while another page was open is in the list when the reader comes back', async () => {
+    await nav('#projects?days=all&per=50');
+    await clearFind();
+    await $('[data-testid=project-cards]');
+    await nav('#settings');
+    const at = () => exec("return import('./core.js').then((c) => c.S.usageAt || 0)"), before = await at();
+    const f = path.join(home, '.claude', 'projects', 'p', 's-late.jsonl');
+    write(f, jl([{ type: 'user', sessionId: 's-late', cwd: path.join(home, 'Work', 'latecomer'), timestamp: new Date().toISOString(), message: { role: 'user', content: 'Late session' } }]));
+    try {
+      hrm('index', 'refresh');
+      // the refreshes come and go on Settings, which does not draw from them: one that came after the list opened would bring the project by itself
+      await waitFor(async () => { const t = await at(); return t > before && Date.now() - t > 5000; }, 'the refreshes over, on another page', 40000);
+      await nav('#projects?days=all&per=50');
+      await waitFor(() => exec("return [...document.querySelectorAll('.a-pname')].some((n) => n.textContent === 'latecomer')"), 'the new project in the list', 5000);
+    } finally { fs.rmSync(f, { force: true }); hrm('index', 'refresh'); }
+  });
+
   // (last: its two folders are projects of every later list)
   await test('two projects of one name are told apart: in the Sessions groups, the Project picker and the Projects rows', async () => {
     // two folders named api, neither a repository: nothing but their paths tells them apart
