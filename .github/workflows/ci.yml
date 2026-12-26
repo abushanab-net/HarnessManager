@@ -47,7 +47,8 @@ jobs:
       - name: Test (Rust and UI in parallel)
         shell: bash
         # the across-computers UI tests too: a second computer in a sync folder, pairing, and a hub in this job
-        env: { HRM_E2E_SYNC: 1, HRM_E2E_PEERS: 1, HRM_E2E_HUB: 1 }
+        # 16 Rust tests at once, not one per processor: with 40 the timed tests and the UI beside them ran out of time
+        env: { HRM_E2E_SYNC: 1, HRM_E2E_PEERS: 1, HRM_E2E_HUB: 1, RUST_TEST_THREADS: 16 }
         run: |
           set +e   # wait for both and print both logs, even when one fails
           cargo test --workspace --no-fail-fast > rust.log 2>&1 & r=$!

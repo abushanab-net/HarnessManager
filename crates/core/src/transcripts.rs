@@ -211,10 +211,18 @@ pub fn forks(ctx: &Ctx) -> HashMap<String, String> {
     }).unwrap_or_default()
 }
 
+/// Open a session copied into `profile`: in a terminal, or with `code` in VS Code (true: the owner says the folder's
+/// window is closed). `Some`: VS Code's answer when no window opened, and so nothing was resumed.
+fn open_copy(ctx: &Ctx, profile: &str, id: &str, m: &Materialized, code: Option<bool>) -> Result<Option<Value>> {
+    let Some(closed) = code else { return crate::service::start(ctx, profile, Some(m.cwd.clone()), &m.launch_args).map(|_| None) };
+    let r = crate::vscode::open_session(ctx, profile, id, &m.cwd, closed)?;
+    Ok((r["state"] != "opened").then_some(r))
+}
+
 /// Fetch, materialize and launch a session from another computer as a fork, in this computer's clone of its
 /// repository. Returns `{ok, cwd, args, note}`.
-/// `cwd`: the folder chosen to open it in; None: this computer's clone of the session's repository.
-pub fn resume_here(ctx: &Ctx, device: &str, harness_id: &str, profile: &str, id: &str, cwd: Option<&Path>) -> Result<Value> {
+/// `cwd`: the folder chosen to open it in; None: this computer's clone of the session's repository. `code`: `open_copy`.
+pub fn resume_here(ctx: &Ctx, device: &str, harness_id: &str, profile: &str, id: &str, cwd: Option<&Path>, code: Option<bool>) -> Result<Value> {
     let (_, s) = ctx.db.remote_sessions()?.into_iter().find(|(d, m)| d == device && m.harness == harness_id && m.profile == profile && m.id == id).context("session not found")?;
     let names = crate::journal::device_names(ctx);
     let reg = ctx.registry()?;
@@ -230,11 +238,11 @@ pub fn resume_here(ctx: &Ctx, device: &str, harness_id: &str, profile: &str, id:
     }
     let t = fetch(ctx, device, harness_id, profile, id)?;
     let m = h.materialize(ctx, p, &root, &t)?;
-    crate::service::start(ctx, profile, Some(m.cwd.clone()), &m.launch_args)?;
+    if let Some(r) = open_copy(ctx, profile, id, &m, code)? { return Ok(r); }
     if let Err(e) = crate::index::refresh_profiles(ctx, &reg, &[profile.to_string()], false, None) { crate::log::warn(&format!("index after resume here: {e:#}")); }
     let key = format!("forked:{harness_id}/{profile}/{id}");
     ctx.db.kv_set(&key, &json!({"from": device, "at": now_ms()}).to_string())?;
-    Ok(json!({"ok": true, "cwd": m.cwd, "args": m.launch_args, "note": m.note}))
+    Ok(json!({"ok": true, "state": "opened", "cwd": m.cwd, "args": m.launch_args, "note": m.note}))
 }
 
 /// Copy one of this computer's sessions into another account of the same tool and say how to resume it there.
@@ -317,16 +325,19 @@ fn handoff(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, cwd: Option<&Pa
 
 /// Resume one of this computer's sessions with another account, in a new terminal. Of the same tool: copied into
 /// that account's folder and continued there (as a fork where the tool can). Of another tool: handed over (`handoff`).
-/// The original stays as it is. Returns `{ok, profile, cwd, args, note}`.
-pub fn resume_as(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, cwd: Option<&Path>) -> Result<Value> {
+/// The original stays as it is. Returns `{ok, profile, cwd, args, note}`. `code`: `open_copy`; the same tool only.
+pub fn resume_as(ctx: &Ctx, profile: &str, id: &str, as_profile: &str, cwd: Option<&Path>, code: Option<bool>) -> Result<Value> {
     let reg = ctx.registry()?;
-    if reg.get(as_profile)?.harness != reg.get(profile)?.harness { return handoff(ctx, profile, id, as_profile, cwd); }
+    if reg.get(as_profile)?.harness != reg.get(profile)?.harness {
+        if code.is_some() { bail!("a session is handed to another tool in a terminal, not in VS Code"); }
+        return handoff(ctx, profile, id, as_profile, cwd);
+    }
     let m = prepare_resume_as(ctx, profile, id, as_profile, cwd)?;
-    crate::service::start(ctx, as_profile, Some(m.cwd.clone()), &m.launch_args)?;
+    if let Some(r) = open_copy(ctx, as_profile, id, &m, code)? { return Ok(r); }
     if let Err(e) = crate::index::refresh_profiles(ctx, &reg, &[as_profile.to_string()], false, None) { crate::log::warn(&format!("index after resume as: {e:#}")); }
     record_account_fork(ctx, &reg.get(as_profile)?.harness, profile, as_profile, id)?;
     crate::log::info(&format!("transcripts: {profile}/{id} resumed as {as_profile}"));
-    Ok(json!({"ok": true, "profile": as_profile, "cwd": m.cwd, "args": m.launch_args, "note": m.note}))
+    Ok(json!({"ok": true, "state": "opened", "profile": as_profile, "cwd": m.cwd, "args": m.launch_args, "note": m.note}))
 }
 
 /// The session `id` of `as_profile` continues one of `profile`: the Sessions page says "continued from account …".
@@ -655,20 +666,20 @@ mod tests {
         let dev = a.settings.device_id.clone();
         let list = || crate::service::sessions(&b, &Default::default()).unwrap();
         // not cloned here
-        let err = resume_here(&b, &dev, "claude", "claude-main", "s1", None).unwrap_err().to_string();
+        let err = resume_here(&b, &dev, "claude", "claude-main", "s1", None, None).unwrap_err().to_string();
         assert_eq!(err, "not cloned here: open r once on this computer");
         assert_eq!(list()[0].resumable, Some(json!(err)));
         // cloned: B has usage in its own clone of the same repository
         let cwd_b = repo(&t.path().join("b-side"), "app");
         b.db.insert_usage(&[crate::model::UsageRow { request_id: "claude:b1".into(), profile: "claude-main".into(), harness: "claude".into(), ts: 1, model: "m".into(), project: cwd_b.display().to_string(),
             session_id: "x".into(), input: 1, output: 1, cache_read: 0, cache_write: 0, ttft_ms: None, gen_ms: None }], &Default::default()).unwrap();
-        let err = resume_here(&b, &dev, "claude", "claude-main", "s1", None).unwrap_err().to_string();
+        let err = resume_here(&b, &dev, "claude", "claude-main", "s1", None, None).unwrap_err().to_string();
         assert_eq!(err, "no account claude-main for Claude Code on this computer");
         assert_eq!(list()[0].resumable, Some(json!(err)));
         add_profile(&b, "claude-main", "claude");
         // running on A: A's presence says so
         b.db.with(|c| { c.execute("update peers set presence=? where device_id=?", params![json!({"at": now_ms(), "running": [{"session_id": "s1"}]}).to_string(), dev])?; Ok(()) }).unwrap();
-        let err = resume_here(&b, &dev, "claude", "claude-main", "s1", None).unwrap_err().to_string();
+        let err = resume_here(&b, &dev, "claude", "claude-main", "s1", None, None).unwrap_err().to_string();
         assert_eq!(err, "running on A: wait until it ends");
         assert_eq!(list()[0].resumable, Some(json!(err)));
         b.db.with(|c| { c.execute("update peers set presence=null where device_id=?", [&dev])?; Ok(()) }).unwrap();
@@ -676,7 +687,7 @@ mod tests {
         // launched: the terminal record carries hrm run <profile> -- <the tool's args>, in the clone
         let log = t.path().join("terminal.jsonl");
         std::env::set_var("HRM_TERMINAL_LOG", &log);
-        let r = resume_here(&b, &dev, "claude", "claude-main", "s1", None).unwrap();
+        let r = resume_here(&b, &dev, "claude", "claude-main", "s1", None, None).unwrap();
         let rec: Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap();
         let copy = b.home.join(".claude").join("projects").join(harness::claude::project_dir_name(&cwd_b)).join("s1.jsonl");
         assert_eq!(rec["args"], json!(["run", "claude-main", "--", "--dangerously-skip-permissions", "--resume", copy.display().to_string(), "--fork-session"]));
@@ -686,17 +697,17 @@ mod tests {
         // the local copy is listed as this computer's session, continued from A; a second Resume here reuses it
         let local = list().into_iter().find(|s| s.device == b.db.device && s.id == "s1").expect("the copy is a session here");
         assert_eq!(local.continued_from.as_deref(), Some("A"));
-        resume_here(&b, &dev, "claude", "claude-main", "s1", None).unwrap();
+        resume_here(&b, &dev, "claude", "claude-main", "s1", None, None).unwrap();
         assert_eq!(std::fs::read_dir(copy.parent().unwrap()).unwrap().count(), 1);
         // a folder chosen in the dialog wins over the clone the index knows, and one that is not here says so
         let chosen = t.path().join("worktree");
         std::fs::create_dir_all(&chosen).unwrap();
-        let r = resume_here(&b, &dev, "claude", "claude-main", "s1", Some(&chosen)).unwrap();
+        let r = resume_here(&b, &dev, "claude", "claude-main", "s1", Some(&chosen), None).unwrap();
         assert_eq!(r["cwd"], json!(chosen.display().to_string()));
         let rec: Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap();
         assert_eq!(rec["cwd"], json!(chosen.display().to_string()));
         let gone = t.path().join("not-here");
-        assert!(resume_here(&b, &dev, "claude", "claude-main", "s1", Some(&gone)).unwrap_err().to_string().ends_with("is not a folder on this computer"));
+        assert!(resume_here(&b, &dev, "claude", "claude-main", "s1", Some(&gone), None).unwrap_err().to_string().ends_with("is not a folder on this computer"));
         std::env::remove_var("HRM_TERMINAL_LOG");
     }
 

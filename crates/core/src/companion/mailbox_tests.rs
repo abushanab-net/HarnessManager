@@ -985,8 +985,11 @@ fn r5_a_mailbox_slower_to_list_than_a_pass_has_its_last_action_answered() {
     let (j, desk, _m) = paired(&w, &me, Grants { summaries: true, transcripts: true, control: true });
     pass(&w.ctx).unwrap();
     for i in 0..250 { put_sealed(&w, &j, &me, &desk, json!({"kind": "receipt", "action_id": format!("l-{i}"), "query": format!("q{i}")})); }
-    let (run, ask, v) = waiting(&w.ctx, 120_000);
-    put_sealed(&w, &j, &me, &desk, json!({"kind": "act", "action": answer(&run, &ask, v, "last-1")}));
+    // the passes are counted here, not the time: on a busy computer six of them take longer than an action's 30 seconds
+    let (run, ask, v) = waiting(&w.ctx, 600_000);
+    let mut act = answer(&run, &ask, v, "last-1");
+    act.expires_at += 600_000;
+    put_sealed(&w, &j, &me, &desk, json!({"kind": "act", "action": act}));
     super::mailbox::LIST_PAGES.with(|c| c.set(1));
     for _ in 0..6 { pass(&w.ctx).unwrap(); if ask_state(&w.ctx, &ask).0 == "answered" { super::mailbox::LIST_PAGES.with(|c| c.set(0)); return; } }
     super::mailbox::LIST_PAGES.with(|c| c.set(0));

@@ -38,6 +38,17 @@ impl Claude {
         if p.main { ctx.home.join(".claude.json") } else { self.home(ctx, p).join(".claude.json") }
     }
 
+    /// Before a session of `p` starts in `folder`: the trust another account here already gave that folder
+    /// (`shared::carry_claude_trust`). A failure only means Claude Code asks.
+    pub fn carry_trust(&self, ctx: &Ctx, p: &Profile, folder: &Path) {
+        if p.harness != "claude" { return; }
+        let done = ctx.registry().and_then(|reg| {
+            let others: Vec<_> = reg.profiles.iter().filter(|o| o.harness == "claude" && o.name != p.name).map(|o| self.claude_json(ctx, o)).collect();
+            crate::shared::carry_claude_trust(&self.claude_json(ctx, p), &others, folder, &ctx.home)
+        });
+        if let Err(e) = done { crate::log::warn(&format!("{}: the folder's trust was not carried over: {e:#}", p.name)); }
+    }
+
     fn creds(&self, ctx: &Ctx, p: &Profile) -> Option<Value> { read_json(&self.home(ctx, p).join(".credentials.json")) }
 
     /// The login and the cached limits out of `.claude.json`, read once per state of the file: it is megabytes of

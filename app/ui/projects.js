@@ -11,7 +11,7 @@ import { pinBtn as pinOf } from './shelf.js';
 import { computersStatus, syncOn, computers, nameOf, cdot, isRemote } from './computers.js';
 import { tagsHtml, href, money, sessionHash, sessionAct } from './sessions.js';
 import { detailHead, pageHead, seg, plural } from './parts.js';
-import { vsDialog, vsLine, readVs } from './vscode.js';
+import { vsDialog, vsHere, vsLine, readVs } from './vscode.js';
 
 const pj = { list: null, fetched: '', days: '7', sort: 'active', metric: 'tokens', per: 10, page: 0, tiles: {}, q: '' };
 /** The list is a view of Sessions (#sessions?list=projects): whether it is the page shown. */
@@ -69,7 +69,8 @@ export const nameEl = (p, link) => { const [tag, a, tip] = link ? ['a', `href="$
 export async function projectsPage(sheet, params) {
   pj.days = params.days || '7'; pj.sort = params.sort || 'active'; pj.metric = params.metric || 'tokens'; pj.per = +params.per || 10; pj.page = +params.page || 0;
   sheet.className = 'sheet';
-  if (!pj.list || pj.fetched !== pj.days) {
+  const kept = pj.list && pj.fetched === pj.days;
+  if (!kept) {
     if (!sheet.querySelector('#pj-tiles')) sheet.innerHTML = `<div class="page-body">${detailHead({ back: ['#sessions', 'Sessions'], title: 'Projects', titleAttrs: 'data-testid="page-title"', status: 'Reading projects…' })}</div>`;
     await fetchProjects();
     if (!sheet.isConnected || pj.fetched !== pj.days) return; // the reader moved on, or chose another range
@@ -79,6 +80,7 @@ export async function projectsPage(sheet, params) {
   const find = document.getElementById('find');
   if (find) { find.placeholder = 'Filter projects'; find.setAttribute('aria-label', find.placeholder); pj.q = find.value.trim().toLowerCase(); }
   draw();
+  if (kept) refreshProjects(); // what was read on an earlier visit is shown at once, and read again: a refresh that came while another page was open did not reach it
 }
 
 /** A segmented choice of the page's state: the range, the sort, the metric, the rows a page. */
@@ -302,5 +304,6 @@ action('pj-start', (el) => startIn(el.dataset.dir, el.dataset.name, el.dataset.p
 action('pj-start-menu', async (el) => {
   const st = await loadState(), now = Date.now(), accts = accountViews(st, S.cache.extra || {}, now, S.cache.computers).filter((a) => !a.needsLogin);
   openMenu(el, [...accts.map((a) => ({ label: a.name, hint: eligible(a) ? `${wkof(a).left}% of the week left` : a.kind !== 'subscription' ? 'pay per use' : '', testid: 'pj-with-' + a.id, run: () => startIn(el.dataset.dir, el.dataset.name, a.id) })), { sep: true },
+    ...(vsHere() ? [{ html: `${icon('vscode', true)} Open in VS Code…`, testid: 'pj-code', run: () => vsDialog(el.dataset.dir) }] : []),
     { label: 'More options…', hint: 'skip prompts, another folder', run: () => document.dispatchEvent(new CustomEvent('hm:new-in', { detail: { dir: el.dataset.dir, name: el.dataset.name } })) }]);
 });

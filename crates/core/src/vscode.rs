@@ -197,12 +197,38 @@ fn wait_for(limit: Duration, done: impl Fn() -> bool) -> bool {
     false
 }
 
+/// The link its tool's extension opens a session by; None: no extension takes that tool's sessions.
+fn session_link(tool: &str, id: &str) -> Option<String> {
+    // it goes through `code.cmd`, where & and % are read by the shell
+    if !crate::util::safe_name(id) { return None; }
+    match tool {
+        "claude" => Some(format!("vscode://anthropic.claude-code/open?session={id}")),
+        "codex" => Some(format!("vscode://openai.chatgpt/local/{id}")),
+        _ => None,
+    }
+}
+
+/// Open a session of `profile` in its tool's extension, in the window of `folder` (`open`, which says what is
+/// answered). The other extension keeps the account remembered for the folder, while that can still be used.
+pub fn open_session(ctx: &Ctx, profile: &str, id: &str, folder: &Path, closed: bool) -> Result<Value> {
+    let tool = ctx.registry()?.get(profile)?.harness.clone();
+    let link = session_link(&tool, id).context("VS Code opens the sessions of Claude Code and Codex only")?;
+    let mut k = kept(ctx)?.remove(&key(&std::path::absolute(folder)?.display().to_string())).unwrap_or_default();
+    if tool == "claude" { k.claude = None } else { k.codex = None }
+    if chosen(ctx, &k).is_err() { k = Kept::default(); }
+    if tool == "claude" { k.claude = Some(profile.into()) } else { k.codex = Some(profile.into()) }
+    open_with(ctx, folder, k.claude, k.codex, closed, Some(&link))
+}
+
 /// Open `folder` in a VS Code window of its own with these accounts, and remember them for it; with neither, the
 /// remembered ones. An extension without an account stays on the main account. `closed`: the owner says the folder's
 /// window is closed. Answers `{state, folder, claude, codex}`: "opened"; "already_open" (`with`: the accounts of that
 /// window when it was opened from here), as an open window cannot change accounts; or "unconfirmed" when no window with
 /// the accounts was seen, as when VS Code only showed one that was open.
-pub fn open(ctx: &Ctx, folder: &Path, claude: Option<String>, codex: Option<String>, closed: bool) -> Result<Value> {
+pub fn open(ctx: &Ctx, folder: &Path, claude: Option<String>, codex: Option<String>, closed: bool) -> Result<Value> { open_with(ctx, folder, claude, codex, closed, None) }
+
+/// `open`, then `link` in that window.
+fn open_with(ctx: &Ctx, folder: &Path, claude: Option<String>, codex: Option<String>, closed: bool, link: Option<&str>) -> Result<Value> {
     if !folder.is_dir() { bail!("{} is not a folder on this computer", folder.display()); }
     let folder = normalize(&std::path::absolute(folder)?.display().to_string());
     let was = kept(ctx)?.remove(&key(&folder)).unwrap_or_default();
@@ -231,29 +257,41 @@ pub fn open(ctx: &Ctx, folder: &Path, claude: Option<String>, codex: Option<Stri
         Ok(answer("opened", Value::Null))
     };
 
-    let mut window = spec(code.clone().unwrap_or_default(), &["-n", &folder]);
+    let mut window = spec(code.clone().unwrap_or_default(), &[if up.is_none() { "-r" } else { "-n" }, &folder]);
     window.env_set = homes.into_iter().filter_map(|(var, home)| Some((var.to_string(), home?))).collect();
     window.env_set.push((MARKER.into(), marker.to_string()));
     if let Some(log) = log {
         use std::io::Write;
         let env: BTreeMap<_, _> = window.env_set.iter().filter(|(n, _)| n != MARKER).cloned().collect();
-        writeln!(std::fs::OpenOptions::new().create(true).append(true).open(log)?, "{}", json!({"vscode": folder, "env": env, "plain_first": up.is_none()}))?;
+        writeln!(std::fs::OpenOptions::new().create(true).append(true).open(log)?, "{}", json!({"vscode": folder, "env": env, "plain_first": up.is_none(), "link": link}))?;
         return opened();
     }
     let code = code.context("VS Code is not installed, or its code command was not found")?;
     if up.is_none() {
-        // every window opened later inherits the environment VS Code itself started with: start it without accounts
-        run(&spec(code, &["-n"]))?;
+        // every window opened later inherits the environment VS Code itself started with: start it without accounts. That
+        // start opens one empty window (also when unsaved work waits from last time), and `-r` puts the folder in it
+        run(&spec(code.clone(), &["-n"]))?;
         if !wait_for(Duration::from_secs(30), || running(&data).is_some()) { bail!("VS Code did not start"); }
     }
     run(&window)?;
     if !wait_for(Duration::from_secs(20), || seen(marker)) { return Ok(answer("unconfirmed", Value::Null)); }
-    opened()
+    let r = opened()?;
+    // VS Code gives a link to the window used last: the one that has just come up
+    if let Some(link) = link { run(&spec(code, &["--open-url", link]))?; }
+    Ok(r)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_opens_by_its_tools_link() {
+        assert_eq!(session_link("claude", "0b1c-2").as_deref(), Some("vscode://anthropic.claude-code/open?session=0b1c-2"));
+        assert_eq!(session_link("codex", "01a2-7f").as_deref(), Some("vscode://openai.chatgpt/local/01a2-7f"));
+        assert_eq!(session_link("pi", "x"), None);
+        assert_eq!(session_link("claude", "x&calc"), None, "an id never reaches the shell as a command");
+    }
 
     #[test]
     fn vs_codes_folder_addresses_become_paths() {

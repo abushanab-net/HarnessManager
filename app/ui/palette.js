@@ -13,6 +13,7 @@ import { recommendedFor } from './home.js';
 import { settingRows } from './settings.js';
 import { syncOn, addWay, isRemote } from './computers.js';
 import { tellApart } from './projects.js';
+import { vsHere } from './vscode.js';
 
 const MAX = 9; // rows on screen: one for Enter, the rest for Ctrl+2 … Ctrl+9
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
@@ -58,6 +59,7 @@ function build() {
   for (const a of accts) if (a.needsLogin) act(toolIcon(a.tool, 18), 'Log in ' + a.name, `${label(a.tool)}, ${a.p.identity.needs_login ? 'login expired' : 'not logged in'}`, 'login', { name: a.id });
   act(SIGN.plus, 'New session', 'pick the folder and the account', 'session-new');
   for (const p of withRoot) if (p !== recent) inProject(p, false);
+  if (vsHere()) for (const p of withRoot) act(icon('vscode'), `Open ${p.name} in VS Code`, apart.get(p.key).dup ? apart.get(p.key).hint : 'with the accounts you choose', 'vs-pick', { dir: p.root });
   act(SIGN.plus, 'Add account', 'a sign-in, an API key or your own server', 'add-account');
   const add = addWay(pcs);
   if (add) act(navIcon('computers'), add.label, 'Computers', add.act);

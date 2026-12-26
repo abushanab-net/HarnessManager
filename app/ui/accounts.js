@@ -10,6 +10,7 @@ import { routeText, TOOL, PLAN_TOOLS, money, fmtDuration, fmtAbsoluteReset, show
 import { sessionHash, openAttrs } from './sessions.js';
 import { syncOn, nameOf, isRemote, scopeOf, scopeName, scopeItems } from './computers.js';
 import { pageHead, detailHead, seg, plural } from './parts.js';
+import { readVs, vsCan, vsDialog, vsOpen, vsWith } from './vscode.js';
 import { signIn, introFields, introOf, INTRO_NOTE, INTRO_TOOLS } from './add-account.js';
 import { paneOf, selected, paneOpen, rowAttrs, paneHtml, patchPane, drawWithPane } from './pane.js';
 
@@ -614,7 +615,7 @@ const startable = () => (S.state.profiles || []).filter((p) => listedTools(S.sta
 /** Start an account in a folder: a recent project of this account or any folder, optionally without
  * permission prompts, with extra arguments for this terminal only. */
 async function startDialog(name) {
-  const d = await attempt(() => call('detail', { name }));
+  const [d] = await Promise.all([attempt(() => call('detail', { name })), readVs()]);
   if (!d) return;
   const p = d.view, label = p.label;
   const recent = [...new Set(d.sessions.filter((s) => !isRemote(s)).map((s) => s.cwd).filter(Boolean))].slice(0, 6); // (another computer's folders are not here)
@@ -626,8 +627,10 @@ async function startDialog(name) {
     <div class="form-field"><label for="sd-recent">Folder</label><div class="field-row">${recent.length ? `<select id="sd-recent" class="mono" aria-label="Recent folders of this account">${recent.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select>` : ''}<button class="btn-secondary" id="sd-choose">Choose folder…</button></div><span class="mono muted" id="sd-dir" data-testid="sd-dir">${esc(dir || 'No folder chosen')}</span></div>
     ${SKIP[p.harness] ? `<label class="check-row"><input type="checkbox" id="sd-skip" data-testid="sd-skip" ${skipDefault() ? 'checked' : ''}><span>Skip permission prompts (<code class="mono">${SKIP[p.harness]}</code>)</span></label><span class="muted">${esc(p.harness_label)} then runs commands and edits files without asking first. Only for folders you trust.</span>` : ''}
     <div class="form-field"><label for="sd-args">Extra arguments <span class="opt">(optional)</span></label><input class="mono" id="sd-args" placeholder='e.g. --model opus --append-system-prompt "Be brief"' data-testid="sd-args"><span class="muted">Added after the start command, for this terminal only. Separate with spaces; quote values that contain spaces.</span></div>
-    <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="sd-ok" data-testid="sd-ok" ${dir ? '' : 'disabled'}>▶ Open terminal</button></span></div>`, { size: 'sm', label: 'Start in a folder' });
-  const set = (v) => { dir = v; document.getElementById('sd-dir').textContent = v || 'No folder chosen'; document.getElementById('sd-ok').disabled = !v; };
+    <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button>${vsCan(name) ? `<button class="btn-secondary" id="sd-code" title="Opens the folder in VS Code with this account. The options above are for the terminal." data-testid="sd-code" ${dir ? '' : 'disabled'}>${icon('vscode', true)}Open in VS Code</button>` : ''}<button class="btn-primary" id="sd-ok" data-testid="sd-ok" ${dir ? '' : 'disabled'}>▶ Open terminal</button></span></div>`, { size: 'sm', label: 'Start in a folder' });
+  const set = (v) => { dir = v; document.getElementById('sd-dir').textContent = v || 'No folder chosen'; document.getElementById('sd-ok').disabled = !v; if (code) code.disabled = !v; };
+  const code = document.getElementById('sd-code');
+  if (code) code.onclick = () => vsOpen(dir, vsWith(dir, name));
   document.getElementById('sd-choose').onclick = async () => { const v = await pickFolder(); if (v) set(v); };
   const rec = document.getElementById('sd-recent'); if (rec) rec.onchange = () => set(rec.value);
   document.getElementById('sd-ok').onclick = async () => {
@@ -638,22 +641,26 @@ async function startDialog(name) {
 }
 action('start-in-folder', (el) => startDialog(el.dataset.name));
 // the ▾ beside a lane's Start: pick a folder and go, or the full dialog (recent folders, flags, arguments)
-action('start-menu', (el) => openMenu(el, [
+action('start-menu', async (el) => { await readVs(); openMenu(el, [
   { label: 'Choose folder…', testid: 'sm-choose', run: async () => { const dir = await pickFolder(); if (dir) attempt(() => call('start', { name: el.dataset.name, cwd: dir }), `Opened ${acctName(el.dataset.name)} in ${dir}`); } },
   { label: 'Recent folders and options…', testid: 'sm-dialog', run: () => startDialog(el.dataset.name) },
-]));
+  ...(vsCan(el.dataset.name) ? [{ html: `${icon('vscode', true)} Open a folder in VS Code…`, testid: 'sm-code', run: async () => { const dir = await pickFolder(); if (dir) vsDialog(dir, vsWith(dir, el.dataset.name)); } }] : []),
+]); });
 action('sd-acct', (el) => { closeDialog(); startDialog(el.value); });
 
 /** A new session in a project's folder, or in a folder picked here when no project is given, as any account
  * of any tool; the project's latest account comes first. */
-function newInProject(dir, project, preferred) {
+async function newInProject(dir, project, preferred) {
+  await readVs();
   const ps = startable();
   let name = (ps.find((p) => p.name === preferred) || ps[0] || {}).name;
   openDialog(`${dlgHead(project ? 'New session in ' + project : 'New session')}
     <div class="form-field"><label>Folder</label><div class="field-row"><span class="mono" id="np-dir" data-testid="np-dir">${esc(dir || 'No folder chosen')}</span>${project ? '' : `<button class="btn-secondary" id="np-choose" data-testid="np-choose">Choose folder…</button>`}</div></div>
     <div class="form-field"><label>Account</label>${ps.length ? `<div class="chip-group np-accts">${ps.map((p) => `<button class="filter-chip" data-name="${esc(p.name)}" data-testid="np-${esc(p.name)}">${toolIcon(p.harness, 14)} ${esc(p.label)}</button>`).join('')}</div>` : '<span class="muted">No account can start yet: add one, or log one in, on Accounts.</span>'}</div>
     <div id="np-skipw" hidden><label class="check-row"><input type="checkbox" id="np-skip" data-testid="np-skip"><span>Skip permission prompts <code class="mono" id="np-flag"></code></span></label><span class="muted">The tool then runs commands and edits files without asking first. Only for folders you trust.</span></div>
-    <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-primary" id="np-ok" data-testid="np-ok" ${name && dir ? '' : 'disabled'}>▶ Start session</button></span></div>`, { size: 'sm', label: 'New session' });
+    <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button><button class="btn-secondary" id="np-code" title="Opens the folder in VS Code with this account. Skip permission prompts is for the terminal." data-testid="np-code" hidden>${icon('vscode', true)}Open in VS Code</button><button class="btn-primary" id="np-ok" data-testid="np-ok" ${name && dir ? '' : 'disabled'}>▶ Start session</button></span></div>`, { size: 'sm', label: 'New session' });
+  const code = document.getElementById('np-code');
+  code.onclick = () => vsOpen(dir, vsWith(dir, name));
   const pick = (n) => {
     name = n;
     const flag = SKIP[ps.find((x) => x.name === n).harness];
@@ -661,11 +668,13 @@ function newInProject(dir, project, preferred) {
     document.getElementById('np-skipw').hidden = !flag;
     document.getElementById('np-flag').textContent = flag || '';
     document.getElementById('np-skip').checked = skipDefault();
+    code.hidden = !vsCan(n);
+    code.disabled = !dir;
   };
   document.querySelectorAll('.np-accts .filter-chip').forEach((b) => (b.onclick = () => pick(b.dataset.name)));
   if (name) pick(name);
   const choose = document.getElementById('np-choose');
-  if (choose) choose.onclick = async () => { const v = await pickFolder(); if (!v) return; document.getElementById('np-dir').textContent = dir = v; document.getElementById('np-ok').disabled = !name; };
+  if (choose) choose.onclick = async () => { const v = await pickFolder(); if (!v) return; document.getElementById('np-dir').textContent = dir = v; document.getElementById('np-ok').disabled = !name; code.disabled = !name; };
   document.getElementById('np-ok').onclick = async () => {
     const p = ps.find((x) => x.name === name), skip = document.getElementById('np-skip').checked;
     if (await attempt(() => call('start', { name, cwd: dir, args: [], ...(SKIP[p.harness] ? { skip_permissions: skip } : {}) }), `Opened ${p.label} in ${project || dir}`)) closeDialog();

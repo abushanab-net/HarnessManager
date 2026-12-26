@@ -129,7 +129,7 @@ pub fn at_limit(ctx: &Ctx, profile: &str, id: &str, l: &Limit) -> Outcome {
                 // the session may be minutes old and not in the index yet
                 if let Err(e) = crate::index::refresh_profiles(ctx, &reg, &[profile.to_string()], false, None) { crate::log::info(&format!("switch: index of {profile}: {e:#}")); }
                 let next = name(&reg, &to);
-                match crate::transcripts::resume_as(ctx, profile, id, &to, None) {
+                match crate::transcripts::resume_as(ctx, profile, id, &to, None, None) {
                     Ok(_) => {
                         ctx.db.kv_set(&took_key(&to), &now.to_string())?;
                         ctx.db.kv_set(&format!("{}{id}", note_prefix(&to)), &json!({"at": now, "text": format!("Continued from {who}, which reached its limit. This session now runs as {next}.")}).to_string())?;

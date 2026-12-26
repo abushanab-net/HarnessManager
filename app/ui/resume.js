@@ -5,6 +5,7 @@
 
 import { S, call, toast, notice, attempt, changed, acctName, openDialog, closeDialog, dlgHead, action, pickFolder, openMenu } from './core.js';
 import { esc, when, icon } from './lib.js';
+import { vsCan, vsResume } from './vscode.js';
 
 const TOOL = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi', omp: 'Oh My Pi', copilot: 'GitHub Copilot', dsh: 'DeepSeek Harness' };
 
@@ -23,17 +24,21 @@ async function resumeHereDialog(s) {
       <span>Opens as a new session that continues from the ${esc(from)} transcript; the ${esc(from)} copy stays as it is.</span>
       <span class="a-hint">Only the conversation comes across: files changed since, attachments and running shells do not. Pull the branch first.</span>
     </div>
-    <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button><button class="btn primary" id="rh-ok" data-testid="resume-here-ok" ${root ? '' : 'disabled'}>${icon('play', true)}Resume here</button></span></div>`, { label: 'Resume here' });
+    <div class="modal-foot"><span class="acts"><button class="btn" data-act="dialog-close">Cancel</button>${vsCan(s.profile) ? `<button class="btn" id="rh-code" data-testid="resume-here-code" ${root ? '' : 'disabled'}>${icon('vscode', true)}Resume in VS Code</button>` : ''}<button class="btn primary" id="rh-ok" data-testid="resume-here-ok" ${root ? '' : 'disabled'}>${icon('play', true)}Resume here</button></span></div>`, { label: 'Resume here' });
   document.getElementById('rh-pick').onclick = async () => {
     const p = await pickFolder();
     if (!p) return;
     dir = p;
     document.getElementById('rh-dir').textContent = p;
     document.getElementById('rh-ok').disabled = false;
+    if (code) code.disabled = false;
   };
+  const code = document.getElementById('rh-code');
+  // the clone the index knows is the core's to find; a folder chosen here goes with the call
+  const go = (more) => call('session_resume_here', { device: s.device, harness: s.harness, profile: s.profile, id: s.id, ...(dir !== root ? { cwd: dir } : {}), ...more });
+  if (code) code.onclick = () => vsResume((closed) => go({ code: true, closed }));
   document.getElementById('rh-ok').onclick = async () => {
-    // the clone the index knows is the core's to find; a folder chosen here goes with the call
-    const r = await attempt(() => call('session_resume_here', { device: s.device, harness: s.harness, profile: s.profile, id: s.id, ...(dir !== root ? { cwd: dir } : {}) }));
+    const r = await attempt(() => go({}));
     if (!r) return;
     closeDialog();
     toast(r.note || 'Resumed in a new terminal');
@@ -72,32 +77,38 @@ export function resumeAsTargets(profile, harness) {
   return [...of((p) => p.harness === harness && p.name !== profile), ...of((p) => p.harness !== harness && HANDOFF_TO.includes(p.harness))];
 }
 
-async function resumeAs(d, to) {
-  const go = (cwd) => call('session_resume_as', { profile: d.profile, id: d.id, as: to.name, ...(cwd ? { cwd } : {}) });
-  try { await go(); } catch (e) {
+async function resumeAs(d, to, code = false) {
+  const go = (cwd, closed = false) => call('session_resume_as', { profile: d.profile, id: d.id, as: to.name, ...(cwd ? { cwd } : {}), ...(code ? { code, closed } : {}) });
+  let dir, r;
+  if (code) toast('Opening the session in VS Code…');
+  try { r = await go(); } catch (e) {
     const msg = String(e).replace(/^Error: /, '');
     // the session's folder is gone: another one is chosen, then it is tried again
     if (!/choose a folder/.test(msg)) return notice(msg);
-    const dir = await pickFolder();
-    if (!dir || !(await attempt(() => go(dir)))) return;
+    dir = await pickFolder();
+    if (!dir || !(r = await attempt(() => go(dir)))) return;
   }
+  if (code) return vsResume((closed) => go(dir, closed), r);
   toast(`${to.harness === d.harness ? 'Resumed' : 'Continued in ' + (TOOL[to.harness] || to.harness)} as ${to.label || to.name} in a new terminal`);
   changed();
 }
 
+/** Resume in VS Code, with the session's own account; no item when that cannot be (`d`: profile, id, cwd). */
+export const codeItems = (d) => (vsCan(d.profile) ? [{ html: `${icon('vscode', true)} Resume in VS Code`, testid: 'resume-code', run: () => vsResume((closed) => call('resume', { profile: d.profile, id: d.id, cwd: d.cwd, code: true, closed })) }] : []);
+
 /** The ⋯ menu's items for a session of this computer (`d`: profile, id, harness): one per other account of its tool,
- * then, under their own head, the accounts of the other tools it can be handed to. */
-export const resumeAsItems = (d) => resumeAsTargets(d.profile, d.harness).flatMap(({ p, left, cross }, i, all) => [
+ * then, under their own heads, the accounts of the other tools it can be handed to, and those of its tool in VS Code. */
+export const resumeAsItems = (d) => { const all = resumeAsTargets(d.profile, d.harness), code = all.filter((t) => !t.cross && vsCan(t.p.name)); return [...all.flatMap(({ p, left, cross }, i, all) => [
   ...(cross && !(all[i - 1] || {}).cross ? [{ head: 'Continue in another tool' }] : []),
   { html: `${cross ? `${esc(TOOL[p.harness] || p.harness)} as` : 'Resume as'} ${esc(p.label || p.name)}${left != null ? ` <span class="muted">· ${left}% left</span>` : ''}${p.identity && p.identity.needs_login ? ' <span class="muted">· login expired</span>' : ''}`,
     testid: `resume-as-${p.name}`,
     run: () => resumeAs(d, p) },
-]);
+]), ...(code.length ? [{ head: 'With another account in VS Code' }, ...code.map(({ p, left }) => ({ html: `${icon('vscode', true)} Resume as ${esc(p.label || p.name)}${left != null ? ` <span class="muted">· ${left}% left</span>` : ''}`, testid: `code-as-${p.name}`, run: () => resumeAs(d, p, true) }))] : [])]; };
 
-action('resume-as-menu', (el) => openMenu(el, [{ head: 'Resume with another account' }, ...resumeAsItems(el.dataset)]));
+action('resume-as-menu', (el) => { const as = resumeAsItems(el.dataset); openMenu(el, [...codeItems(el.dataset), ...(as.length ? [{ head: 'Resume with another account' }, ...as] : [])]); });
 
-/** A row's Resume, with ▾ beside it for another account or tool when there is one (`s`: a session of this computer). */
-export const resumeSplit = (s, label = 'Resume') => {
-  const go = `<button class="btn sm" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}">${icon('play', true)}${label}</button>`;
-  return resumeAsTargets(s.profile, s.harness).length ? `<span class="a-split">${go}<button class="btn sm" data-act="resume-as-menu" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-harness="${esc(s.harness)}" aria-label="Resume with another account" title="Resume with another account or tool" aria-haspopup="menu" data-testid="resume-as-${esc(s.id)}">${icon('chev', true)}</button></span>` : go;
+/** A row's Resume, with ▾ beside it for VS Code, another account or tool when there is one (`s`: a session of this computer). */
+export const resumeSplit = (s, label = 'Resume', cls = '') => {
+  const go = `<button class="btn sm ${cls}" data-act="resume" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}">${icon('play', true)}${label}</button>`;
+  return resumeAsTargets(s.profile, s.harness).length || vsCan(s.profile) ? `<span class="a-split">${go}<button class="btn sm ${cls}" data-act="resume-as-menu" data-profile="${esc(s.profile)}" data-id="${esc(s.id)}" data-cwd="${esc(s.cwd)}" data-harness="${esc(s.harness)}" aria-label="More ways to resume" title="${vsCan(s.profile) ? 'Resume in VS Code, or with another account or tool' : 'Resume with another account or tool'}" aria-haspopup="menu" data-testid="resume-as-${esc(s.id)}">${icon('chev', true)}</button></span>` : go;
 };

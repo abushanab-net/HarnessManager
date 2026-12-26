@@ -2378,7 +2378,7 @@ try {
     assert.ok(p.steps.includes('Edit apps/longhorn/values-staging.yaml +2 −1') && p.steps.includes('Bash argocd app sync longhorn-staging failed'), 'the last steps, newest last: ' + p.steps);
     assert.ok(/^Project platform-gitops Account claude-main Tool Claude Code Model claude-opus-5-5 Computer .+ Started Today \d\d:\d\d · ended \d\d:\d\d · \d+ m Length \d+ messages? · \S+ tokens Tags/.test(p.kv), 'the facts: ' + p.kv);
     assert.ok(/Pin project platform-gitops/.test(p.pin) && p.tags, 'the project with its Pin project, and the tags with their editor: ' + p.pin);
-    assert.ok(p.failed.includes('Failed step') && p.failed.includes('argocd app sync longhorn-staging') && p.failed.includes('connection closed'), 'the failed step: its command and its error: ' + p.failed);
+    assert.ok(p.failed.includes('Last failed step in this session') && p.failed.includes('argocd app sync longhorn-staging') && p.failed.includes('connection closed'), 'the failed step: its command and its error: ' + p.failed);
     assert.deepEqual([p.acts, p.open], [['Resume', 'Open transcript', 'More'], '#session?profile=claude-main&id=s-main-1'], 'the action for the state with Open transcript and ⋯');
     assert.deepEqual(await paneRules(), { small: [], low: [], wide: false, above: [] }, 'nothing under 12 px, no control under 28 px, nothing wider than the inspector');
     // ⋯ holds what the session page's ⋯ holds, with Export and the tags; Esc closes the menu, not the inspector
@@ -5547,6 +5547,23 @@ description: Bulk skill ${i}
 
   /** The top bar's search emptied: what an earlier test typed into it stays in it from page to page. */
   const clearFind = () => exec("const f = document.getElementById('find'); if (f.value) { f.value = ''; f.dispatchEvent(new Event('input')); }");
+  await test('projects: a project started while another page was open is in the list when the reader comes back', async () => {
+    await nav('#projects?days=all&per=50');
+    await clearFind();
+    await $('[data-testid=project-cards]');
+    await nav('#settings');
+    const at = () => exec("return import('./core.js').then((c) => c.S.usageAt || 0)"), before = await at();
+    const f = path.join(home, '.claude', 'projects', 'p', 's-late.jsonl');
+    write(f, jl([{ type: 'user', sessionId: 's-late', cwd: path.join(home, 'Work', 'latecomer'), timestamp: new Date().toISOString(), message: { role: 'user', content: 'Late session' } }]));
+    try {
+      hrm('index', 'refresh');
+      // the refreshes come and go on Settings, which does not draw from them: one that came after the list opened would bring the project by itself
+      await waitFor(async () => { const t = await at(); return t > before && Date.now() - t > 5000; }, 'the refreshes over, on another page', 40000);
+      await nav('#projects?days=all&per=50');
+      await waitFor(() => exec("return [...document.querySelectorAll('.a-pname')].some((n) => n.textContent === 'latecomer')"), 'the new project in the list', 5000);
+    } finally { fs.rmSync(f, { force: true }); hrm('index', 'refresh'); }
+  });
+
   // (last: its two folders are projects of every later list)
   await test('two projects of one name are told apart: in the Sessions groups, the Project picker and the Projects rows', async () => {
     // two folders named api, neither a repository: nothing but their paths tells them apart
@@ -5976,6 +5993,50 @@ description: Bulk skill ${i}
     const copy = path.join(home, '.claude-' + to, 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'), 's-main-1.jsonl');
     await waitFor(() => readLines(termLog).some((t) => t.cwd === repo && t.args.join(' ') === `run ${to} -- --resume ${copy} --fork-session`), 'resumed as ' + to);
     assert.equal(fs.readFileSync(copy, 'utf8'), fs.readFileSync(path.join(home, '.claude', 'projects', 'p', 's-main-1.jsonl'), 'utf8'), 'the copy is the transcript, the original kept');
+  });
+
+  await test('resume in VS Code: offered beside Resume wherever a session or a folder starts, with its own account or another of its tool, and only while VS Code is here', async () => {
+    const code = path.join(bin, 'code.cmd'), ext = path.join(home, '.vscode', 'extensions', 'extensions.json'), opened = () => readLines(termLog).filter((l) => l.vscode), n = opened().length;
+    const menu = () => exec("return [...document.querySelectorAll('.menu [data-testid]')].map((b) => b.dataset.testid)");
+    try {
+      write(code, '@exit /b 0');
+      write(ext, JSON.stringify([{ identifier: { id: 'anthropic.claude-code' } }]));
+      await nav('#home');
+      await nav('#session?profile=claude-main&id=s-main-1');
+      await hasText('[data-testid=session-title]', 'Longhorn backup target');
+      await click('[data-testid=resume-as]');
+      await $('[data-testid=code-as-work-max]');
+      assert.ok(!(await menu()).includes('resume-code'), 'its own account is logged out, so not with that one');
+      assert.ok(!(await menu()).some((x) => x.startsWith('code-as-codex')), 'the same tool only');
+      await shot('08c-session-resume-vscode');
+      await click('[data-testid=code-as-work-max]');
+      await waitFor(async () => opened().length === n + 1, 'opened as work-max');
+      const o = opened().at(-1);
+      assert.deepEqual([o.vscode.replace(/\\/g, '/').toLowerCase(), path.basename(o.env.CLAUDE_CONFIG_DIR), o.link], [repo.replace(/\\/g, '/').toLowerCase(), '.claude-work-max', 'vscode://anthropic.claude-code/open?session=s-main-1'], 'the folder, the account and the session');
+      assert.ok(fs.existsSync(path.join(home, '.claude-work-max', 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'), 's-main-1.jsonl')), 'the copy is where the extension looks');
+      // the copy's own page: beside Resume, and behind the ⋯
+      await nav('#session?profile=work-max&id=s-main-1');
+      await waitFor(() => exec("return !!document.querySelector('[data-act=terminal-menu][data-profile=work-max]')"), 'its page');
+      await click('[data-act=terminal-menu]');
+      await click('[data-testid=resume-code]');
+      await waitFor(async () => opened().length === n + 2, 'resumed with its own account');
+      assert.equal(opened().at(-1).link, 'vscode://anthropic.claude-code/open?session=s-main-1');
+      await click('[data-testid=session-menu]');
+      await $('.menu [data-testid=resume-code]');
+      await page.keyboard.press('Escape');
+      // a folder: the start dialog of an account
+      await exec("const b = document.createElement('button'); b.id = 'tst'; b.dataset.act = 'project-new'; b.dataset.dir = arguments[0]; b.dataset.name = 'repo'; b.dataset.profile = 'work-max'; document.body.append(b); b.click(); b.remove()", [repo]);
+      await $('[data-testid=np-code]');
+      await shot('08d-new-session-vscode');
+      await click('[data-testid=np-code]');
+      await waitFor(async () => opened().length === n + 3, 'the folder opened');
+      assert.equal(opened().at(-1).link, null, 'a folder alone has no session to open');
+      // a window in the way is said, and asked again once it is closed
+      await exec("window.__asked = []; import('./vscode.js').then((m) => m.vsResume(async (closed) => { window.__asked.push(closed); return { state: closed ? 'opened' : 'already_open', folder: 'C:/x/repo', with: { claude: 'claude-main' } }; })); return true");
+      await hasText('[data-testid=vs-warn]', 'repo is already open in VS Code');
+      await click('[data-testid=vs-again]');
+      await waitFor(async () => JSON.stringify(await exec('return window.__asked')) === '[false,true]', 'asked again as closed');
+    } finally { fs.rmSync(code, { force: true }); fs.rmSync(ext, { force: true }); await nav('#home'); }
   });
 
   await test('account sync: another computer shares the accounts its owner picked; here they are offered, brought by choice, then logged in to one by one; the owner picks what this computer shares', async () => {

@@ -35,10 +35,14 @@ pub fn file_stamp(_: &AppState, _: &Ctx, a: &Value) -> Result<Value> {
     Ok(json!([m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64)]))
 }
 
+/// `code`: resume in VS Code instead of a terminal; `closed`: the owner says the folder's window is closed.
+fn in_code(a: &Value) -> Option<bool> { (a["code"] == true).then(|| a["closed"] == true) }
+
 pub fn resume(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let (profile, id) = (s(a, "profile")?, s(a, "id")?);
     // the folder is the one the session's row names, not one typed: gone, it is left out, where `hrm resume --cwd` is refused
     let cwd = opt(a, "cwd").map(PathBuf::from).filter(|p| p.is_dir());
+    if let Some(closed) = in_code(a) { return service::resume_in_code(ctx, &profile, &id, cwd, closed); }
     service::resume(ctx, &profile, &id, cwd)?;
     Ok(json!(true))
 }
@@ -103,12 +107,12 @@ pub fn session_stats(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { hrm_
 
 // resume here (phase 3): a session from another computer as a fork in this computer's clone
 pub fn session_resume_here(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
-    hrm_core::transcripts::resume_here(ctx, &s(a, "device")?, &s(a, "harness")?, &s(a, "profile")?, &s(a, "id")?, opt(a, "cwd").map(PathBuf::from).as_deref())
+    hrm_core::transcripts::resume_here(ctx, &s(a, "device")?, &s(a, "harness")?, &s(a, "profile")?, &s(a, "id")?, opt(a, "cwd").map(PathBuf::from).as_deref(), in_code(a))
 }
 
 // one of this computer's sessions continued with another account of the same tool
 pub fn session_resume_as(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
-    hrm_core::transcripts::resume_as(ctx, &s(a, "profile")?, &s(a, "id")?, &s(a, "as")?, opt(a, "cwd").map(PathBuf::from).as_deref())
+    hrm_core::transcripts::resume_as(ctx, &s(a, "profile")?, &s(a, "id")?, &s(a, "as")?, opt(a, "cwd").map(PathBuf::from).as_deref(), in_code(a))
 }
 
 // a name in the tool's own record (Claude Code's /rename line, Codex's session index), so the tool shows it too
