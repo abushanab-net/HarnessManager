@@ -169,6 +169,8 @@ pub fn login_terminal(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     Ok(json!(true))
 }
 
+pub fn login_state(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> { Ok(service::login_state(ctx, &s(a, "name")?)) }
+
 pub fn refresh(_: &AppState, ctx: &Ctx, a: &Value) -> Result<Value> {
     let n = service::import_usage(ctx)?;
     let errors = service::refresh_quotas(ctx, a["live"] == true);

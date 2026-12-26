@@ -820,6 +820,66 @@ fn antigravity_profiles_swap_the_single_login() {
     assert_eq!(email_of(&live), "first@gmail.com");
 }
 
+/// Antigravity 1.6.4 keeps its login under another name: an account signed in with it and one saved before it are each
+/// put back under their own, with nothing left under the other.
+#[test]
+fn antigravity_logins_of_both_forms_are_swapped() {
+    let mut e = Env::new();
+    e.extra = vec![("FAKE_EMAIL".into(), "old@gmail.com".into())];
+    e.ok(&["add", "agy-old", "--harness", "agy"]);
+    e.extra = vec![("FAKE_EMAIL".into(), "new@gmail.com".into()), ("FAKE_AGY_UNIFIED".into(), "1".into())];
+    e.ok(&["add", "agy-new", "--harness", "agy"]);
+    e.extra.clear();
+    let (old, new) = (format!("{}-agylive", e.prefix), format!("{}-agylive-unified", e.prefix));
+    let there = |t: &str| hrm_core::secrets::read(t).map(|(_, b)| String::from_utf8(b).unwrap());
+    assert!(there(&old).is_none() && there(&new).unwrap().contains("new@gmail.com"));
+    assert_eq!(e.profile("agy-new")["identity"]["email"], "new@gmail.com");
+    e.ok(&["run", "agy-old"]);
+    assert!(there(&new).is_none() && there(&old).unwrap().contains("old@gmail.com"));
+    e.ok(&["run", "agy-new"]);
+    assert!(there(&old).is_none() && there(&new).unwrap().contains("new@gmail.com"));
+    assert_eq!(e.profile("agy-old")["identity"]["email"], "old@gmail.com");
+}
+
+/// Antigravity stays open after its sign-in, and its window is closed: the login is filed all the same. A window closed
+/// before the sign-in says so, and so does one that could not start it.
+#[test]
+fn an_antigravity_sign_in_is_filed_while_antigravity_is_still_open() {
+    let e = Env::new();
+    e.ok(&["add", "agy-one", "--harness", "agy", "--no-login"]);
+    let ctx = hrm_core::Ctx::open_at(&e.data, &e.home).unwrap();
+    let state = || hrm_core::service::login_state(&ctx, "agy-one")["state"].as_str().unwrap_or("").to_string();
+    let until = |what: &str| {
+        let t0 = std::time::Instant::now();
+        while state() != what { assert!(t0.elapsed() < std::time::Duration::from_secs(20), "waited for {what}, it is {}", state()); std::thread::sleep(std::time::Duration::from_millis(100)); }
+    };
+    let window = |e: &Env, var: &str| KillOnDrop(e.cmd(&["login", "agy-one"]).env(var, "60000").env("FAKE_EMAIL", "first@gmail.com").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+    let consoles = |e: &Env| hrm_core::procs::by_name(&["agy"], Some(&e.bin.join("agy.exe")));
+    // the list of processes is up to two seconds old
+    let open = |e: &Env| {
+        let t0 = std::time::Instant::now();
+        while consoles(e).is_empty() { assert!(t0.elapsed() < std::time::Duration::from_secs(20), "Antigravity is not open"); std::thread::sleep(std::time::Duration::from_millis(50)); }
+    };
+    let close = |e: &Env, w: KillOnDrop| { drop(w); for (pid, _, _) in consoles(e) { let _ = hrm_core::procs::kill(pid); } while !consoles(e).is_empty() { std::thread::sleep(std::time::Duration::from_millis(50)); } };
+
+    let w = window(&e, "FAKE_HOLD_MS");
+    until("waiting");
+    open(&e);
+    close(&e, w);
+    assert_eq!(state(), "closed");
+    assert_eq!(e.profile("agy-one")["identity"]["logged_in"], false);
+
+    let w = window(&e, "FAKE_STAY_MS");
+    until("done");
+    open(&e);
+    assert!(e.fail(&["login", "agy-one"]).contains("Close Antigravity"));
+    let said = hrm_core::service::login_state(&ctx, "agy-one");
+    assert_eq!(said["state"], "failed");
+    assert!(said["message"].as_str().unwrap().contains("Close Antigravity"), "{said}");
+    close(&e, w);
+    assert_eq!(e.profile("agy-one")["identity"]["email"], "first@gmail.com");
+}
+
 /// Two Antigravity accounts signed in, `agy-two` (second@gmail.com) in the slot; and the email in a credential.
 fn two_agy_accounts() -> (Env, String) {
     let mut e = Env::new();

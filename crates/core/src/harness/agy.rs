@@ -16,8 +16,24 @@ use crate::Ctx;
 
 pub struct Agy;
 
-/// Credential Antigravity reads its login from. `HRM_AGY_CRED` lets tests use their own.
+/// Credential Antigravity kept its login in before 1.6.4; that one keeps it in `unified_target`. `HRM_AGY_CRED` lets
+/// tests use their own.
 pub fn live_target() -> String { crate::testenv::var("HRM_AGY_CRED").unwrap_or_else(|| "gemini:antigravity".into()) }
+
+fn unified_target() -> String { format!("{}-unified", live_target()) }
+
+/// The login in Antigravity's slot, by whichever name it is kept: (user, login).
+fn read_live() -> Option<(String, Vec<u8>)> { crate::secrets::read(&unified_target()).or_else(|| crate::secrets::read(&live_target())) }
+
+/// Put a login in the slot by the name its form belongs to, and leave none by the other: it would be another account's.
+fn write_live(user: &str, blob: &[u8]) -> Result<()> {
+    let unified = serde_json::from_slice::<Value>(blob).is_ok_and(|v| v["unified"] == true);
+    let (at, other) = if unified { (unified_target(), live_target()) } else { (live_target(), unified_target()) };
+    crate::secrets::write(&at, user, blob)?;
+    crate::secrets::delete(&other)
+}
+
+fn clear_live() -> Result<()> { crate::secrets::delete(&unified_target())?; crate::secrets::delete(&live_target()) }
 
 fn snapshot_target(profile: &str) -> String { format!("{}:agy:{profile}", crate::secrets::prefix()) }
 
@@ -55,7 +71,11 @@ impl Agy {
 
     pub fn active(&self, ctx: &Ctx) -> Option<String> { ctx.db.kv_get(ACTIVE_KEY).ok().flatten().filter(|s| !s.is_empty() && s != UNOWNED) }
 
-    fn unowned(&self, ctx: &Ctx) -> bool { ctx.db.kv_get(ACTIVE_KEY).ok().flatten().as_deref() == Some(UNOWNED) }
+    /// With the main account the only one, a login in the slot is its own, whichever way it came there.
+    fn unowned(&self, ctx: &Ctx) -> bool {
+        ctx.db.kv_get(ACTIVE_KEY).ok().flatten().as_deref() == Some(UNOWNED)
+            && !ctx.registry().is_ok_and(|r| r.profiles.iter().filter(|p| p.harness == "agy").all(|p| p.main))
+    }
 
     /// Antigravity has one login slot. Swapping it while Antigravity runs would hand the running console the
     /// other account's login, and its token refreshes would be saved under the wrong account.
@@ -114,11 +134,11 @@ impl Agy {
     pub fn owns(&self, ctx: &Ctx, p: &Profile) -> bool { self.owner(ctx).as_deref() == Some(p.name.as_str()) }
 
     /// A login is in Antigravity's slot: without one, running agy would start a sign-in.
-    pub fn signed_in(&self) -> bool { crate::secrets::read(&live_target()).is_some() }
+    pub fn signed_in(&self) -> bool { read_live().is_some() }
 
     /// Save the login currently in Antigravity's slot to the profile that owns it.
     fn save_current(&self, ctx: &Ctx) -> Result<()> {
-        if let (Some(owner), Some((user, blob))) = (self.owner(ctx), crate::secrets::read(&live_target())) {
+        if let (Some(owner), Some((user, blob))) = (self.owner(ctx), read_live()) {
             crate::secrets::write(&snapshot_target(&owner), &user, &blob)?;
         }
         Ok(())
@@ -135,11 +155,11 @@ impl Agy {
         let main = ctx.registry()?.profiles.into_iter().find(|p| p.harness == "agy" && p.main && p.name != name).map(|p| p.name);
         match main.as_ref().and_then(|m| crate::secrets::read(&snapshot_target(m))) {
             Some((user, blob)) => {
-                crate::secrets::write(&live_target(), &user, &blob)?;
+                write_live(&user, &blob)?;
                 ctx.db.kv_set(ACTIVE_KEY, main.as_deref().unwrap_or(""))
             }
             None => {
-                crate::secrets::delete(&live_target())?;
+                clear_live()?;
                 ctx.db.kv_set(ACTIVE_KEY, "")
             }
         }
@@ -152,7 +172,7 @@ impl Agy {
         if self.open(ctx) { bail!("Close Antigravity before signing in: the sign-in replaces the login it is using."); }
         self.end_reading(ctx);
         self.save_current(ctx)?;
-        crate::secrets::delete(&live_target())?;
+        clear_live()?;
         ctx.db.kv_set(ACTIVE_KEY, UNOWNED)
     }
 
@@ -160,7 +180,7 @@ impl Agy {
     pub fn finish_login(&self, ctx: &Ctx, p: &Profile) -> Result<bool> {
         if !can_swap() { return Ok(true); }
         let _slot = slot_lock()?;
-        match crate::secrets::read(&live_target()) {
+        match read_live() {
             Some((user, blob)) => {
                 crate::secrets::write(&snapshot_target(&p.name), &user, &blob)?;
                 ctx.db.kv_set(ACTIVE_KEY, &p.name)?;
@@ -219,7 +239,7 @@ impl Harness for Agy {
     fn dir_prefix(&self) -> &'static str { "agy" }
 
     fn prepare(&self, ctx: &Ctx, p: &Profile) -> Result<()> {
-        if p.main && self.active(ctx).is_none() && !self.unowned(ctx) && crate::secrets::read(&live_target()).is_some() {
+        if p.main && self.active(ctx).is_none() && !self.unowned(ctx) && read_live().is_some() {
             ctx.db.kv_set(ACTIVE_KEY, &p.name)?;
         }
         Ok(())
@@ -235,14 +255,14 @@ impl Harness for Agy {
         };
         self.end_reading(ctx);
         self.save_current(ctx)?;
-        let previous = crate::secrets::read(&live_target());
-        crate::secrets::write(&live_target(), &user, &blob)?;
+        let previous = read_live();
+        write_live(&user, &blob)?;
         // the slot and its owner change together: if the owner cannot be recorded, the old login goes back,
         // so it is never later saved under the wrong account
         if let Err(e) = ctx.db.kv_set(ACTIVE_KEY, &p.name) {
             let _ = match previous {
-                Some((u, b)) => crate::secrets::write(&live_target(), &u, &b),
-                None => crate::secrets::delete(&live_target()),
+                Some((u, b)) => write_live(&u, &b),
+                None => clear_live(),
             };
             return Err(e);
         }
@@ -264,7 +284,7 @@ impl Harness for Agy {
         let saved = crate::secrets::read(&snapshot_target(&p.name));
         // with nothing recorded yet, the login in the slot belongs to the main profile
         let active = self.active(ctx).as_deref() == Some(p.name.as_str()) || (p.main && self.active(ctx).is_none() && !self.unowned(ctx));
-        let blob = if active { crate::secrets::read(&live_target()) } else { saved };
+        let blob = if active { read_live() } else { saved };
         match blob {
             Some((_, b)) => {
                 let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);

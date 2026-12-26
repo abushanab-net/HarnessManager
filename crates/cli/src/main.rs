@@ -1613,21 +1613,52 @@ fn peers_runtime(ctx: Ctx) -> Result<(hrm_core::sync::peer::Runtime, std::sync::
     Ok((rt, std::sync::Arc::new(ctx)))
 }
 
+/// A sign-in, with its course on record for the app's dialog: this window can close before anyone reads it.
 fn login(ctx: &Ctx, name: &str) -> Result<i32> {
-    let reg = ctx.registry()?;
-    let p = reg.get(name)?.clone();
-    let h = harness::of(&p);
-    h.prepare(ctx, &p)?;
-    if p.harness == "agy" { harness::agy::Agy.prepare_login(ctx)?; harness::agy::Agy.starting(ctx)?; }
-    let code = h.login(ctx, &p)?.run()?;
-    if p.harness == "agy" && !harness::agy::Agy.finish_login(ctx, &p)? {
-        eprintln!("Antigravity did not save a login; run `hrm login {name}` again.");
-        return Ok(1);
-    }
-    let id = h.identity(ctx, &p);
+    let p = ctx.registry()?.get(name)?.clone();
+    service::login_mark(ctx, name, "waiting", "")?;
+    let r = login_run(ctx, &p);
+    let (state, why) = match &r { Ok(0) => ("done", String::new()), Ok(_) => ("failed", String::new()), Err(e) => ("failed", format!("{e:#}")) };
+    // a login found while Antigravity still ran is there however Antigravity ended
+    if service::login_state(ctx, name)["state"] != "done" { service::login_mark(ctx, name, state, &why)?; }
+    r
+}
+
+/// Antigravity stays open at its prompt after its sign-in, and its window may just be closed: the login is filed as
+/// soon as it is there.
+fn run_agy_login(ctx: &Ctx, p: &hrm_core::Profile, spec: &hrm_core::launch::LaunchSpec) -> Result<i32> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        // elsewhere its login is its own, and not emptied before a sign-in: there is nothing to file, or to tell a new one by
+        s.spawn(|| while cfg!(windows) && !ended.load(Ordering::Relaxed) {
+            if harness::agy::Agy.signed_in() && harness::agy::Agy.finish_login(ctx, p).unwrap_or(false) && service::login_mark(ctx, &p.name, "done", "").is_ok() { return; }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        });
+        let code = spec.run();
+        ended.store(true, Ordering::Relaxed);
+        code
+    })
+}
+
+fn login_run(ctx: &Ctx, p: &hrm_core::Profile) -> Result<i32> {
+    let name = p.name.as_str();
+    let h = harness::of(p);
+    h.prepare(ctx, p)?;
+    let code = if p.harness == "agy" {
+        harness::agy::Agy.prepare_login(ctx)?;
+        harness::agy::Agy.starting(ctx)?;
+        let code = run_agy_login(ctx, p, &h.login(ctx, p)?)?;
+        if !harness::agy::Agy.finish_login(ctx, p)? {
+            eprintln!("Antigravity did not save a login; run `hrm login {name}` again.");
+            return Ok(1);
+        }
+        code
+    } else { h.login(ctx, p)?.run()? };
+    let id = h.identity(ctx, p);
     if id.logged_in {
         println!("{name} is logged in{}", id.email.map(|e| format!(" as {e}")).unwrap_or_default());
-        if let (Some(want), Some(got)) = (&p.email, &h.identity(ctx, &p).email) {
+        if let (Some(want), Some(got)) = (&p.email, &h.identity(ctx, p).email) {
             if !want.eq_ignore_ascii_case(got) { eprintln!("warning: you entered {want} but logged in as {got}"); }
         }
         return Ok(code);

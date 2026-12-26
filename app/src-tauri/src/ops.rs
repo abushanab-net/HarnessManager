@@ -60,6 +60,7 @@ pub static OPS: &[Op] = &[
     op("login_poll", accounts::login_poll, NO_LOCK),
     op("login_cancel", accounts::login_cancel, NO_LOCK),
     op("login_terminal", accounts::login_terminal, NO_LOCK),
+    op("login_state", accounts::login_state, NO_LOCK),
     op("refresh", accounts::refresh, NO_LOCK),
     op("account_stats", accounts::account_stats, NO_LOCK | NO_CHANGE),
     // account sync: sharing, and bringing what the other computers share

@@ -314,7 +314,10 @@ function draw(sheet) {
   const sel = last.sel, picked = sel ? accts.find((a) => a.id === sel) : null, paned = !!picked && paneOpen('accounts');
   const q = (document.getElementById('find').value || '').toLowerCase();
   const shown = accts.filter((a) => !q || a.id.toLowerCase().includes(q) || a.name.toLowerCase().includes(q) || a.email.toLowerCase().includes(q));
-  const tools = listedTools(st), groups = tools.filter((h) => !acctTool || h.id === acctTool);
+  // a tool without an account is offered by Add account, and takes no room here
+  const tools = listedTools(st).filter((h) => accts.some((a) => a.tool === h.id));
+  if (!tools.some((h) => h.id === acctTool)) acctTool = '';
+  const groups = tools.filter((h) => !acctTool || h.id === acctTool);
   // the status sentence: how many are ready to start, how many are used up until a reset, how many need a login
   const nLogin = accts.filter((a) => a.needsLogin).length, nOut = accts.filter((a) => !a.needsLogin && lockOf(a)).length, nReady = accts.length - nLogin - nOut;
   // ...and the next weekly reset, of any account
@@ -337,8 +340,8 @@ function draw(sheet) {
       return `<section class="tool-group-card" data-key="g-${h.id}" data-testid="group-${h.id}"><button class="tool-group-header" data-act="acct-fold" data-h="${h.id}" aria-expanded="${open}" title="${open ? 'Hide' : 'Show'} the ${esc(h.label)} accounts">
         ${toolIcon(h.id, 18)}<h2>${esc(h.label)}</h2>${list.length ? `<span class="cnt" title="${esc(`${on} logged in · ${plural(consoles, 'console')} open`)}">${plural(list.length, 'account')}</span>` : ''}<span class="chev" aria-hidden="true">${icon(open ? 'chev' : 'right', true)}</span>
         ${list.length ? `<span class="sum"><span ${isFinite(next) ? '' : 'title="No limit window is open"'}>${isFinite(next) ? 'Next reset in ' + fmtDuration(next) : list.some((a) => !a.noPlan) ? 'Next reset —' : 'No plan limits'}</span><span class="use" title="Tokens and their cost at API list prices; Usage has each account's share"><b>${au.of ? fmtTrim(tok) : '—'}</b> tokens · ${cst == null ? '—' : '≈ ' + usd(cst)} ${au.days ? `in ${au.days} days` : 'all time'}</span></span>` : ''}</button>
-        ${!open ? '' : list.length ? list.map((a) => accountRow(a, c)).join('') : `<div class="group-empty"><span>${q ? 'No account matches the search.' : `No ${esc(h.label)} account yet.`}</span>${q ? '' : `<button type="button" class="btn sm quiet" data-act="add-account-for" data-h="${h.id}" data-testid="add-for-${h.id}">${icon('plus', true)}Add one</button>`}</div>`}</section>`;
-    }).join('')}
+        ${!open ? '' : list.length ? list.map((a) => accountRow(a, c)).join('') : `<div class="group-empty"><span>No account matches the search.</span></div>`}</section>`;
+    }).join('') || '<div class="group-empty"><span>No account yet. Add account, above, starts with the tool.</span></div>'}
       ${LEGEND()}</section></div>${
     paned ? paneHtml(...(last.pane = () => acctPane(picked, { st, now, used, pcs, accts }))()) : (last.pane = null, '')}`, 'accounts');
   if (paned) { readDetail(sel, pa.stale); pa.stale = false; }
