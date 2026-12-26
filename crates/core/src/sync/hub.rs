@@ -764,6 +764,9 @@ fn mail_for_me(event: &str, me: &str) -> bool {
 /// new here goes up), a burst of them one round, told to `on_status`. Returns when the socket closes or fails.
 async fn listen(ctx: &Ctx, base: &str, token: &str, ctx_of: &CtxOf, on_status: &OnStatus) -> Result<()> {
     use futures_util::StreamExt;
+    // the socket's TLS takes the process default, and panics without one when two providers are built in (ring comes with
+    // a dependency); set already is fine
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let url = format!("{}/v1/events", base.replacen("http", "ws", 1));
     let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url.as_str())?;
     req.headers_mut().insert("Authorization", format!("Bearer {token}").parse()?);

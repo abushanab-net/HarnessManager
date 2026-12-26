@@ -23,6 +23,11 @@ How it is kept:
 - Switch account at a limit works for Grok: when an account's credits run out, the session continues under the next Grok account with room.
 - Live Claude limits is now Live Claude and Grok limits. It stays as you set it.
 
+### Fixes
+
+- A tool installed while Harness Manager is open can be signed in to and started right away. Before, the sign-in window closed at once until the app was started again.
+- Changes from your other computers arrive through the hub as they happen again. The live connection to an https hub stopped on an error when the app started.
+
 ## 1.32.1 - 2026-12-26
 
 ### Changes

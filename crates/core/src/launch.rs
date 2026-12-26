@@ -83,13 +83,13 @@ pub(crate) fn ignore_ctrl_c() {
 #[cfg(not(windows))]
 pub(crate) fn ignore_ctrl_c() {}
 
-/// Resolve a harness binary: `HRM_BIN_<ID>` (tests point this at the fake harness), else PATH.
+/// Resolve a harness binary: `HRM_BIN_<ID>` (tests point this at the fake harness), else PATH, else the folders its installers use.
 pub fn resolve_program(harness_id: &str, default_name: &str) -> Result<PathBuf> {
     let var = format!("HRM_BIN_{}", harness_id.to_ascii_uppercase());
     if let Some(p) = crate::testenv::var(&var) {
         return Ok(PathBuf::from(p));
     }
-    match which(default_name) {
+    match which(default_name).or_else(|| crate::apps::installed_off_path(harness_id, default_name)) {
         Some(p) => Ok(p),
         None => bail!("{default_name} is not installed or not on PATH"),
     }
