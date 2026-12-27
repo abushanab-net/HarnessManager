@@ -16,6 +16,8 @@ How it is kept:
 
 ## Unreleased
 
+## 1.33.0 - 2026-12-27
+
 ### Changes
 
 - Grok (xAI's Grok Build command line) is a tool like Claude Code and Codex: several accounts side by side, sign-in or API key, any connection through the local router, limits, tokens and cost, sessions and their transcripts, resume with another account or on another computer, handover to another tool, archive and backup, MCP servers, skills and instructions, install and updates.
