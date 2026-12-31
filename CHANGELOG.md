@@ -16,6 +16,8 @@ How it is kept:
 
 ## Unreleased
 
+## 1.34.0 - 2026-12-31
+
 ### Changes
 
 - Projects: after the first pin the latest projects stay one click away, and Choose from all projects… opens a searchable list of every project, where you pin as many as you like. Before, a short menu showed twelve.
