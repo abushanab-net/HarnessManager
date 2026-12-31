@@ -58,6 +58,10 @@ function connection(c, d, me) {
   }
   return [`Through the ${d.transport === 'hub' ? 'hub' : 'folder'}`, ''];
 }
+/** How much of another computer's history is here, while a good part is still to come: a first sync takes hours. */
+const readSoFar = (d) => { const all = d.last_seq || 0, here = Math.min(d.applied_seq || 0, all); return all - here > 500 ? Math.floor((here / all) * 100) : null; };
+/** Another computer with this one's name that is not heard from: most likely this one before it was reinstalled. */
+const namesake = (c, d) => (d.name || '').toLowerCase() === (c.this.name || '').toLowerCase() && !heardOn(d, Date.now());
 function card(c, d, st) {
   const me = d === c.this, now = Date.now(), id = d.id || 'this', running = (d.running || []).length;
   const seen = me || d.connected || (d.last_seen && now - d.last_seen < 60000) ? 'Now' : d.last_seen ? since(now - d.last_seen) : 'Not yet';
@@ -72,6 +76,7 @@ function card(c, d, st) {
     <span class="trunc ${tone}" title="${esc(conn)}"><span class="b-sr">Connection: </span><span data-testid="transport">${esc(conn)}</span></span>
     <span class="pc-run"><b class="${running ? '' : 'dim'}">${running}</b><span class="b-sr"> ${running === 1 ? 'session' : 'sessions'} running</span></span>
     <span class="racts">${!me && d.direct && c.mode === 'off' ? `<button class="btn sm" data-act="computers-now" data-testid="now-${esc(id)}">Sync now</button>` : ''}${menu}</span>
+    ${!me && readSoFar(d) !== null ? `<p class="pc-note" data-testid="reading-${esc(id)}">${icon('refresh', true)}${readSoFar(d)}% of its history is here. The rest, with its latest sessions, comes in as this computer reads it.</p>` : ''}${!me && namesake(c, d) ? `<p class="pc-note" data-testid="namesake-${esc(id)}">${icon('info', true)}It has this computer's name. If it is this computer before it was reinstalled, its sessions and usage stay here under it. This one syncs as a new computer, because the old one's signing key went with the reinstall.</p>` : ''}
     ${!me && d.gap ? `<p class="pc-note warnT" data-testid="gap-${esc(id)}">${icon('alert', true)}${esc(GAP)}</p>` : ''}${!me && HELD[d.mail_held] ? `<p class="pc-note warnT" data-testid="held-${esc(id)}">${icon('alert', true)}${esc(HELD[d.mail_held])}</p>` : ''}</div>`;
 }
 // the ⋯ of a card: Rename… for this computer; Sync now, Edit address… (a paired one) and Forget… for another; Details… for both

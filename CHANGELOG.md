@@ -16,6 +16,17 @@ How it is kept:
 
 ## Unreleased
 
+### Changes
+
+- Projects: after the first pin the latest projects stay one click away, and Choose from all projects… opens a searchable list of every project, where you pin as many as you like. Before, a short menu showed twelve.
+- Computers says how much of another computer's history is here while a first sync still reads it, and marks one that has this computer's name (this computer before it was reinstalled, say). Lists tell two computers of one name apart by when each was last heard.
+
+### Fixes
+
+- Install… on the Apps page lists what fits your system: no bash script on Windows. A way whose package manager (winget, Chocolatey, Scoop, Homebrew, or Node.js for npm) is not on the computer says so and cannot be pressed.
+- Accounts shared on your other computers are offered on a computer that just joined your hub right away, and one you share later within a minute. Before, they waited until every computer's whole history was read, which can take hours.
+- A computer you reinstalled gets the history it had under its name first when it joins your hub again, not after that of all your other computers.
+
 ## 1.33.0 - 2026-12-27
 
 ### Changes

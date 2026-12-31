@@ -7,7 +7,7 @@
 
 import { S, pinsOf, call, view, go, toast, attempt, mutate, changed, pickFolder, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, ic, md, icon, blockMeter } from './lib.js';
-import { computersStatus, syncOn, nameOf, cdot, isRemote } from './computers.js';
+import { computersStatus, syncOn, nameOf, listName, cdot, isRemote } from './computers.js';
 import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets, resumeSplit, codeItems } from './resume.js';
 import { readVs, vsCan } from './vscode.js';
 import { nameEl, area, refreshProjects, tellApart, projectsPage, bestFor } from './projects.js';
@@ -336,7 +336,7 @@ action('s-set', (el) => {
   sq({ [el.dataset.k]: el.dataset.v, ...(el.dataset.k === 'page' ? {} : { page: '' }) });
 });
 // from four other computers on, they are one button that opens a menu with every one of them (the same pc parameter)
-action('s-pc-menu', (el) => { const pcs = S.cache.computers, pc = S.route.params.pc || ''; openMenu(el, pcs.peers.map((x) => ({ html: cdot(pcs, x.id, x.name, 'on') + esc(x.name), on: x.id === pc, testid: 'pc-' + x.id, run: () => sq({ pc: x.id, page: '' }) }))); });
+action('s-pc-menu', (el) => { const pcs = S.cache.computers, pc = S.route.params.pc || ''; openMenu(el, pcs.peers.map((x) => ({ html: cdot(pcs, x.id, x.name, 'on') + esc(listName(pcs, x)), on: x.id === pc, testid: 'pc-' + x.id, run: () => sq({ pc: x.id, page: '' }) }))); });
 // The Project and Tag pickers: what the page's own project rail listed, as two menus. An item is a dot, a name and a
 // count; `sep` draws a line above it, where a new part of the menu starts.
 const pk = (dot, name, count, cls = '') => `<span class="a-pk ${cls}">${dot || '<i></i>'}<span class="a-pkn">${name}</span>${count}</span>`;

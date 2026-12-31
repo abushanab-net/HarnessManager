@@ -284,11 +284,12 @@ function drawPinned(sheet, { list, st, pcs, x, recent: byKey }) {
       ${vsLine(p.root, p.key)}
       <div class="pc-foot">${start}<a class="btn" href="#sessions?project=${encodeURIComponent(p.key)}" data-testid="pc-sessions-${esc(p.key)}">Sessions ${p.sessions}${icon('right', true)}</a><span class="grow"></span><button class="btn sm quiet" data-act="pin-off" data-key="${esc(p.key)}" title="Unpin ${esc(p.name)}. It leaves the shelf; its sessions stay." data-testid="pc-unpin-${esc(p.key)}">${icon('pin', true)}Unpin</button></div></article>`;
   };
-  const quick = !pins.length && rest.length ? `<div class="pj-quick">${rest.slice(0, 5).map((p) => `<button class="btn sm" data-act="pj-pin-one" data-key="${esc(p.key)}" title="${esc(p.root || p.key)}" data-testid="pj-pin-${esc(p.key)}">${icon('pin', true)}${esc(p.name)}</button>`).join('')}</div><p class="small muted">A pinned project also stands on the shelf of Today and Sessions, ready for a new session in its folder.</p><p class="small muted">All projects lists every project with its tokens and cost.</p>` : '';
-  const add = `<div class="pcard-add" data-testid="pin-a-project">${icon('pin')}<b>Pin a project</b><span class="small muted">${rest.length ? `Pick one of the ${plural(rest.length, 'project')} that ran lately, or use Pin project on any session.` : 'Use Pin project on any session to keep its project here.'}</span>${quick || (rest.length ? '<button class="btn sm" data-act="pj-pick" aria-haspopup="menu" data-testid="pj-pick">Choose a project…</button>' : '')}</div>`;
+  // the latest five are one click each, with pins or without; every other one is in the dialog
+  const quick = rest.length ? `<div class="pj-quick">${rest.slice(0, 5).map((p) => `<button class="btn sm" data-act="pj-pin-one" data-key="${esc(p.key)}" title="${esc(p.root || p.key)}" data-testid="pj-pin-${esc(p.key)}">${icon('pin', true)}${esc(p.name)}${apart.get(p.key).dup ? `<span class="muted small">${esc(apart.get(p.key).hint)}</span>` : ''}</button>`).join('')}</div>` : '';
+  const about = !pins.length && rest.length ? `<p class="small muted">A pinned project also stands on the shelf of Today and Sessions, ready for a new session in its folder.</p><p class="small muted">All projects lists every project with its tokens and cost.</p>` : '';
+  const add = `<div class="pcard-add" data-testid="pin-a-project">${icon('pin')}<b>Pin a project</b><span class="small muted">${rest.length ? `Pick one of the ${plural(rest.length, 'project')} that ran lately, or use Pin project on any session.` : 'Use Pin project on any session to keep its project here.'}</span>${quick}<button class="btn sm" data-act="pj-pick" aria-haspopup="dialog" data-testid="pj-pick">Choose from all projects…</button>${about}</div>`;
   patch(sheet, `<div class="page-body pj-page" data-tour="projects">${pageHead('projects', esc(status), `${pjTabs('pinned')}${pseg2(pv.days)}`)}
     ${pins.length ? `<div class="pc-grid" data-testid="pinned-projects">${pins.map(card).join('')}${add}</div>` : `<section class="panel-card empty-state pj-empty" data-testid="pinned-projects">${add}</section>`}</div>`);
-  S.pjRest = rest;
   // the top bar's search (/) narrows the cards to a name or a path
   S.pageFind = (v) => { const q = (v || '').trim().toLowerCase(); for (const c of sheet.querySelectorAll('.pcard')) c.hidden = !!q && !c.dataset.find.includes(q); };
   const f = document.getElementById('find');
@@ -297,7 +298,36 @@ function drawPinned(sheet, { list, st, pcs, x, recent: byKey }) {
 const pseg2 = (cur) => seg('Range', [['7', '7 d'], ['30', '30 d'], ['all', 'All']], cur, (v) => `data-act="pj-days" data-v="${v}" data-testid="pj-days-${v}"`);
 action('pj-pin-one', async (el) => { if (await attempt(() => call('project_pin', { key: el.dataset.key, on: true }), 'Pinned. It is on your shelf.')) render(); });
 action('pj-days', (el) => go('projects', el.dataset.v === '30' ? {} : { days: el.dataset.v }));
-action('pj-pick', (el) => openMenu(el, (S.pjRest || []).slice(0, 12).map((p) => ({ label: p.name, hint: p.root || p.key, testid: 'pj-pick-' + p.key, run: async () => { if (await attempt(() => call('project_pin', { key: p.key, on: true }), 'Pinned. It is on your shelf.')) render(); } }))));
+/** Pin projects: every project there is, whatever the page's range, with a search. A click pins it or takes the pin off,
+ * and the dialog stays for the next one; the page behind it catches up when it closes. */
+action('pj-pick', async () => {
+  let list = (pv.last && pv.last.list) || [], moved = false;
+  openDialog(`${dlgHead('Pin projects')}<div class="form-field"><input id="pp-q" type="search" placeholder="Search by name or path" aria-label="Search the projects" autocomplete="off" data-testid="pp-q"></div>
+    <div class="a-mlist" id="pp-list" data-testid="pp-list"></div>
+    <div class="modal-foot"><span class="acts"><button class="btn primary" data-act="dialog-close" data-testid="pp-done">Done</button></span></div>`, { size: 'sm', label: 'Pin projects', onClose: () => { if (moved) setTimeout(render); } });
+  const box = document.getElementById('pp-list'), q = document.getElementById('pp-q');
+  const draw = () => {
+    const find = q.value.trim().toLowerCase(), apart = tellApart(list), at = document.activeElement && document.activeElement.dataset.key;
+    const hits = list.map((p) => ({ p, where: p.remote || p.root || apart.get(p.key).hint || p.key })).filter(({ p, where }) => `${p.name} ${where} ${p.root || ''}`.toLowerCase().includes(find));
+    box.innerHTML = hits.map(({ p, where }) => `<button type="button" class="a-mopt pp-row ${p.pinned ? 'on' : ''}" aria-pressed="${!!p.pinned}" data-key="${esc(p.key)}" data-testid="pp-${esc(p.key)}">${icon(p.pinned ? 'pinned' : 'pin', true)}<span class="grow"><b class="trunc">${esc(p.name)}</b><span class="small muted trunc" title="${esc(where)}">${esc(where)}</span></span>${p.pinned ? '<span class="pill ok">Pinned</span>' : ''}</button>`).join('')
+      || `<p class="muted small">${list.length ? 'No project has that in its name or path.' : 'Reading projects…'}</p>`;
+    if (at) { const b = [...box.children].find((x) => x.dataset.key === at); if (b) b.focus({ preventScroll: true }); }
+  };
+  q.oninput = draw;
+  box.onclick = async (e) => {
+    const b = e.target.closest('.pp-row'), p = b && list.find((x) => x.key === b.dataset.key);
+    if (!p) return;
+    const on = !p.pinned;
+    if (await attempt(() => call('project_pin', { key: p.key, on }).then(() => true), on ? 'Pinned. It is on your shelf.' : 'Unpinned') === undefined) return;
+    p.pinned = on; moved = true;
+    if (box.isConnected) draw();
+  };
+  draw();
+  q.focus();
+  const all = await attempt(() => call('projects', { days: null }));
+  // what was pinned while they were read stays as it was clicked
+  if (all && box.isConnected) { const was = new Map(list.map((p) => [p.key, p.pinned])); list = all.map((p) => (was.has(p.key) ? { ...p, pinned: was.get(p.key) } : p)); draw(); }
+});
 // a new session in a pinned project: at once with the account the card names, or another from the arrow's menu
 const startIn = (dir, name, profile) => attempt(() => call('start', { name: profile, cwd: dir }), `Opened ${acctName(profile)} in ${name}`);
 action('pj-start', (el) => startIn(el.dataset.dir, el.dataset.name, el.dataset.profile));

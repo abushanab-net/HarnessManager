@@ -49,6 +49,9 @@ export function transportLine(c, d) {
 }
 /** A computer's colour follows its place in the list: this one teal, then sand, iris, amber. */
 export const colorIdx = (c, id) => Math.max(0, computers(c).findIndex((d) => d.id === id)) % 4;
+/** A computer in a list of names: one named as another is told apart by when it was last heard (this computer before it
+ * was reinstalled keeps its name). */
+export const listName = (c, d) => { const n = d.name || d.id; return computers(c).some((o) => o !== d && (o.name || '').toLowerCase() === n.toLowerCase()) ? `${n}, ${d.last_seen ? 'last heard ' + ago(d.last_seen) : 'not heard from yet'}` : n; };
 export const cdot = (c, id, title, cls = '') => `<i class="cdot c${colorIdx(c, id)} ${cls}" title="${esc(title || nameOf(c, id))}"></i>`;
 
 // ---------- All computers · This computer · one other computer, remembered on this computer ----------
@@ -61,7 +64,7 @@ export const setScope = (v) => { try { localStorage.setItem(SCOPE_KEY, v); } cat
 export const scopeOf = (c, v) => (v === 'here' || (c && (c.peers || []).some((d) => d.id === v)) ? v : 'all');
 export const scopeName = (c, v) => (scopeOf(c, v) === 'all' ? 'All computers' : v === 'here' ? 'This computer' : nameOf(c, v));
 /** The menu that picks a scope: every computer, this one, then each other computer by its name. */
-export const scopeItems = (c, cur, set) => [['all', `All computers (${computers(c).length})`], ['here', `This computer (${(c && c.this && c.this.name) || (S.state && S.state.computer) || 'this computer'})`], ...((c && c.peers) || []).map((d) => [d.id, d.name || d.id])]
+export const scopeItems = (c, cur, set) => [['all', `All computers (${computers(c).length})`], ['here', `This computer (${(c && c.this && c.this.name) || (S.state && S.state.computer) || 'this computer'})`], ...((c && c.peers) || []).map((d) => [d.id, listName(c, d)])]
   .map(([v, label]) => ({ label, on: scopeOf(c, cur) === v, testid: 'scope-' + v, run: () => set(v) }));
 action('scope', (el) => { setScope(el.dataset.v); render(); });
 

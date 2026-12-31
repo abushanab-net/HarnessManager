@@ -34,6 +34,8 @@ mod fake {
         pub vaults: Mutex<HashMap<String, (i64, String)>>,
         pub accounts: Mutex<HashMap<String, (i64, String)>>,
         pub transcripts: Mutex<HashMap<String, Vec<u8>>>,
+        /// What was read, in order: "accounts", or the computer whose chunk it was.
+        pub reads: Mutex<Vec<String>>,
         rendezvous: Mutex<HashMap<String, Value>>,
         pub events: tokio::sync::broadcast::Sender<String>,
         pub handle: axum_server::Handle<SocketAddr>,
@@ -115,6 +117,7 @@ mod fake {
 
     async fn chunk(State(s): S, h: HeaderMap, Path((origin, file)): Path<(String, String)>) -> Response {
         if who(&s, &h).is_err() { return StatusCode::UNAUTHORIZED.into_response(); }
+        s.reads.lock().unwrap().push(origin.clone());
         match s.blobs.lock().unwrap().get(&format!("{origin}/{file}")) { Some(b) => (StatusCode::OK, b.clone()).into_response(), None => StatusCode::NOT_FOUND.into_response() }
     }
 
@@ -147,6 +150,7 @@ mod fake {
 
     async fn accounts(State(s): S, h: HeaderMap) -> Response {
         if who(&s, &h).is_err() { return StatusCode::UNAUTHORIZED.into_response(); }
+        s.reads.lock().unwrap().push("accounts".into());
         let m: serde_json::Map<String, Value> = s.accounts.lock().unwrap().iter().map(|(id, (at, blob))| (id.clone(), json!({"at": at, "blob": blob}))).collect();
         Json(Value::Object(m)).into_response()
     }
@@ -197,7 +201,7 @@ mod fake {
     pub fn start(rt: &tokio::runtime::Handle, admin: &str) -> (SocketAddr, Arc<Hub>) {
         let (tx, _) = tokio::sync::broadcast::channel(64);
         let hub = Arc::new(Hub { admin: admin.into(), tokens: Mutex::new(HashMap::new()), devices: Mutex::new(BTreeMap::new()), chunks: Mutex::new(HashMap::new()),
-            blobs: Mutex::new(HashMap::new()), presence: Mutex::new(HashMap::new()), vaults: Mutex::new(HashMap::new()), accounts: Mutex::new(HashMap::new()), transcripts: Mutex::new(HashMap::new()), rendezvous: Mutex::new(HashMap::new()), events: tx, handle: axum_server::Handle::new() });
+            blobs: Mutex::new(HashMap::new()), presence: Mutex::new(HashMap::new()), vaults: Mutex::new(HashMap::new()), accounts: Mutex::new(HashMap::new()), transcripts: Mutex::new(HashMap::new()), reads: Mutex::new(vec![]), rendezvous: Mutex::new(HashMap::new()), events: tx, handle: axum_server::Handle::new() });
         let app = Router::new()
             .route("/v1/join", post(join))
             .route("/v1/devices", get(devices)).route("/v1/devices/{id}", axum::routing::put(put_device).delete(delete_device))
@@ -748,6 +752,56 @@ fn shared_accounts_travel_through_the_hub_sealed() {
     let at = hub.accounts.lock().unwrap()[&a.ctx.settings.device_id].0;
     journal::round(&a.ctx).unwrap();
     assert_eq!(hub.accounts.lock().unwrap()[&a.ctx.settings.device_id].0, at);
+}
+
+/// A computer that joins reads the others' journals for hours: the accounts they share are offered before that, one
+/// shared meanwhile within the minute, and the journal of a computer with its own name (itself before a reinstall) first.
+#[test]
+fn shared_accounts_do_not_wait_for_the_journals_and_the_namesakes_journal_is_read_first() {
+    use crate::sync::accounts;
+    let rt = runtime();
+    let (url, hub) = start_hub(rt.handle(), "admin-secret");
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = joined(t.path(), &url);
+    let share = |name: &str| {
+        let mut reg = a.ctx.registry().unwrap();
+        reg.add_profile(crate::registry::Profile { name: name.into(), label: None, harness: "claude".into(), kind: crate::registry::Kind::Subscription, email: None,
+            main: false, base_url: None, model: None, route: None, daily_cap_usd: None, intro: None, remote_control: false, chrome: false, created_at: 0 }).unwrap();
+        a.ctx.save_registry(&reg).unwrap();
+        accounts::set_shared(&a.ctx, name, true).unwrap();
+        journal::round(&a.ctx).unwrap();
+    };
+    // the offers are matched by name against the accounts here, so the names are this test's own
+    let (first, second) = (format!("early-{}", std::process::id()), format!("later-{}", std::process::id()));
+    for (c, id) in [(&a, "claude:a"), (&b, "claude:b")] { c.ctx.db.insert_usage(&[row(id, 1_000)], &Prices::default()).unwrap(); journal::round(&c.ctx).unwrap(); }
+    share(&first);
+    // B again after a reinstall: a new id, the same name
+    let mut again = Computer { ctx: Ctx::open_at(&t.path().join("B2"), &t.path().join("home-B2")).unwrap() };
+    again.ctx.settings.device_name = "b".into();
+    again.ctx.save_settings().unwrap();
+    again.ctx = join(&again.ctx, &url, "admin-secret").unwrap();
+    ring_enter(&again.ctx, &ring_show(&a.ctx).unwrap()).unwrap();
+    // (the join looked at the hub too; the round's own reads are what counts)
+    hub.reads.lock().unwrap().clear();
+    journal::round(&again.ctx).unwrap();
+    let (ida, idb) = (a.ctx.settings.device_id.clone(), b.ctx.settings.device_id.clone());
+    let mut order: Vec<String> = hub.reads.lock().unwrap().clone();
+    order.dedup();
+    assert_eq!(order, ["accounts".to_string(), idb, ida], "the accounts, then the namesake, then the rest");
+    let offered = || accounts::offered(&again.ctx).unwrap()["accounts"].as_array().unwrap().iter().filter_map(|x| x["name"].as_str().map(String::from)).collect::<Vec<_>>();
+    assert_eq!(offered(), [first.clone()]);
+    // shared while the journals are read: the tick brings it; without such a round it leaves the hub alone
+    share(&second);
+    accounts_tick(&again.ctx).unwrap();
+    assert_eq!(offered(), [first.clone()]);
+    {
+        let _pulling = Pulling::start(&again.ctx.settings.device_id);
+        accounts_tick(&again.ctx).unwrap();
+    }
+    let mut now = offered();
+    now.sort();
+    assert_eq!(now, [first, second]);
+    assert!(!Pulling::now(&again.ctx.settings.device_id));
 }
 
 /// A computer upgraded from 1.15.0 holds a token kept under the computer alone, its hub not recorded. Leaving never

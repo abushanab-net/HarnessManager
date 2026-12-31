@@ -712,15 +712,19 @@ pub fn presence_tick(ctx: &Ctx) -> Result<()> {
         }
         "hub" => {
             if let Err(e) = crate::sync::hub::mail_tick(ctx) { crate::log::warn(&format!("mail: the hub: {e:#}")); }
+            if let Err(e) = crate::sync::hub::accounts_tick(ctx) { crate::log::warn(&format!("accounts: the hub: {e:#}")); }
             crate::sync::hub::push_presence(ctx)
         }
         _ => Ok(()),
     }
 }
 
+/// The other computers. `applied_seq` moves with every chunk, also while a pull that takes hours is under way.
 pub fn peers(ctx: &Ctx) -> Result<Vec<Peer>> {
     ctx.db.read(|c| {
-        let mut st = c.prepare("select device_id, name, os, app_version, last_seen, last_seq, applied_seq, transport, presence, incarnation, address, port, cert_pem, pubkey, paired_at, last_pull, path, connected, relayed_by, last_error, gap, presence_seen, last_good
+        let mut st = c.prepare("select device_id, name, os, app_version, last_seen, last_seq,
+            max(coalesce(applied_seq, 0), coalesce((select seq from cursors2 k where k.device_id = peers.device_id and k.incarnation = peers.incarnation), 0)),
+            transport, presence, incarnation, address, port, cert_pem, pubkey, paired_at, last_pull, path, connected, relayed_by, last_error, gap, presence_seen, last_good
             from peers order by name, device_id")?;
         let s = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<String> { Ok(r.get::<_, Option<String>>(i)?.unwrap_or_default()) };
         let v = st.query_map([], |r| Ok(Peer { id: r.get(0)?, name: s(r, 1)?, os: s(r, 2)?, app_version: s(r, 3)?, last_seen: r.get(4)?, last_seq: r.get::<_, Option<i64>>(5)?.unwrap_or(0),

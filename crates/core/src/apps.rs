@@ -67,7 +67,7 @@ const CODEX: Installer = Installer {
 };
 const OPENCODE: Installer = Installer {
     win_dirs: &[("USERPROFILE", r".opencode\bin"), ("USERPROFILE", r".local\bin")], unix_dirs: &["~/.opencode/bin", "~/.local/bin"],
-    // the script is bash only: on Windows it needs Git Bash or MSYS
+    // the script is bash only, so Windows has the package managers
     win_install: "", unix_install: "curl -fsSL https://opencode.ai/v2/install | bash",
     site: "https://opencode.ai/docs/",
     npm: &["@opencode/cli", "opencode-ai"], winget: "", brew: "opencode", scoop: "opencode", choco: "opencode",
@@ -137,9 +137,10 @@ pub struct Copy {
     pub runs: bool,
 }
 
-/// A way to install a tool that this computer can run now.
+/// A way to install or update a tool on this system. `missing`: the program it needs that is not on this computer; it
+/// cannot run until that is installed.
 #[derive(Debug, Clone, Serialize)]
-pub struct Method { pub id: String, pub label: String, pub command: String }
+pub struct Method { pub id: String, pub label: String, pub command: String, pub missing: Option<String> }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppInfo {
@@ -156,7 +157,7 @@ pub struct AppInfo {
     pub copies: Vec<Copy>,
     /// The command Update runs for the copy that runs, and what it does.
     pub update: Option<Method>,
-    /// Ways to install it that this computer can run now, the vendor's own first.
+    /// Ways to install it on this system: those that can run now first, the vendor's own at the top.
     pub install: Vec<Method>,
 }
 
@@ -253,7 +254,7 @@ fn ps(cmd: &str) -> String { format!("powershell -NoProfile -ExecutionPolicy Byp
 
 /// What Update runs for a copy, by how it was installed.
 fn update_method(id: &str, ins: &Installer, c: &Copy) -> Option<Method> {
-    let m = |id: &str, label: &str, command: String| Some(Method { id: id.into(), label: label.into(), command });
+    let m = |id: &str, label: &str, command: String| Some(Method { id: id.into(), label: label.into(), command, missing: missing(id, &on_path) });
     let native_cmd = if cfg!(windows) { if ins.win_install.is_empty() { String::new() } else { ps(ins.win_install) } } else { ins.unix_install.to_string() };
     match c.kind {
         Kind::Npm => m("npm", "Update with npm", format!("npm install -g {}@latest", c.package.as_ref()?)),
@@ -283,19 +284,49 @@ fn update_method(id: &str, ins: &Installer, c: &Copy) -> Option<Method> {
     }
 }
 
-/// The ways this computer can install the tool now: the vendor's own first, then the package managers on PATH.
-fn install_methods(ins: &Installer) -> Vec<Method> {
-    let mut v = vec![];
-    let has = |name: &str| which(name).is_some() || (cfg!(windows) && which(&format!("{name}.cmd")).is_some());
-    if cfg!(windows) && !ins.win_install.is_empty() { v.push(Method { id: "native".into(), label: "The vendor's installer".into(), command: ps(ins.win_install) }); }
-    if !cfg!(windows) && !ins.unix_install.is_empty() { v.push(Method { id: "native".into(), label: "The vendor's installer".into(), command: ins.unix_install.into() }); }
-    if cfg!(windows) && ins.win_install.is_empty() && !ins.unix_install.is_empty() && has("bash") { v.push(Method { id: "native".into(), label: "The vendor's installer (in Git Bash)".into(), command: format!("bash -lc {}", q(ins.unix_install)) }); }
-    if cfg!(windows) && !ins.winget.is_empty() && has("winget") { v.push(Method { id: "winget".into(), label: "winget".into(), command: format!("winget install {}", ins.winget) }); }
-    if !cfg!(windows) && !ins.brew.is_empty() && has("brew") { v.push(Method { id: "brew".into(), label: "Homebrew".into(), command: format!("brew install {}", ins.brew) }); }
-    if cfg!(windows) && !ins.scoop.is_empty() && has("scoop") { v.push(Method { id: "scoop".into(), label: "Scoop".into(), command: format!("scoop install {}", ins.scoop) }); }
-    if cfg!(windows) && !ins.choco.is_empty() && has("choco") { v.push(Method { id: "choco".into(), label: "Chocolatey".into(), command: format!("choco install {} -y", ins.choco) }); }
-    if let Some(p) = ins.npm.first() { if has("npm") { v.push(Method { id: "npm".into(), label: "npm".into(), command: format!("npm install -g {p}@latest") }); } }
+/// What a package manager's command needs on PATH, by the method's id, and the name to say when it is not there. npm
+/// runs on Node.js and comes with it. The vendor's installer needs only what the system has.
+fn needs(method: &str) -> Option<(&'static [&'static str], &'static str)> {
+    Some(match method {
+        "winget" => (&["winget"], "winget"),
+        "brew" => (&["brew"], "Homebrew"),
+        "scoop" => (&["scoop"], "Scoop"),
+        "choco" => (&["choco"], "Chocolatey"),
+        "npm" => (&["node", "npm"], "Node.js (it brings npm)"),
+        _ => return None,
+    })
+}
+
+/// The program `method` needs that is not on this computer (`has` says which are); None when it can run.
+fn missing(method: &str, has: &dyn Fn(&str) -> bool) -> Option<String> {
+    let (programs, name) = needs(method)?;
+    (!programs.iter().all(|p| has(p))).then(|| name.to_string())
+}
+
+fn on_path(name: &str) -> bool { which(name).is_some() || (cfg!(windows) && which(&format!("{name}.cmd")).is_some()) }
+
+/// The ways to install the tool on this system: the vendor's own first, then the package managers; those whose package
+/// manager is not here come last, each with what it needs. A vendor's bash script is not one of them on Windows: the
+/// `bash` on PATH there is often the WSL launcher, which fails or installs into Linux.
+fn install_methods(ins: &Installer, has: &dyn Fn(&str) -> bool) -> Vec<Method> {
+    let (win, npm) = (cfg!(windows), ins.npm.first().copied().unwrap_or(""));
+    let native = if win { if ins.win_install.is_empty() { String::new() } else { ps(ins.win_install) } } else { ins.unix_install.to_string() };
+    let mut v: Vec<Method> = [
+        (!native.is_empty(), "native", "The vendor's installer", native.clone()),
+        (win && !ins.winget.is_empty(), "winget", "winget", format!("winget install {}", ins.winget)),
+        (!win && !ins.brew.is_empty(), "brew", "Homebrew", format!("brew install {}", ins.brew)),
+        (win && !ins.scoop.is_empty(), "scoop", "Scoop", format!("scoop install {}", ins.scoop)),
+        (win && !ins.choco.is_empty(), "choco", "Chocolatey", format!("choco install {} -y", ins.choco)),
+        (!npm.is_empty(), "npm", "npm", format!("npm install -g {npm}@latest")),
+    ].into_iter().filter(|m| m.0).map(|(_, id, label, command)| Method { id: id.into(), label: label.into(), command, missing: missing(id, has) }).collect();
+    v.sort_by_key(|m| m.missing.is_some());
     v
+}
+
+/// Refuses a method whose package manager is not here, with what to do about it.
+fn runnable(m: &Method) -> Result<()> {
+    if let Some(n) = &m.missing { bail!("{} needs {n}, which was not found on this computer. Install it, restart Harness Manager, then try again", m.command); }
+    Ok(())
 }
 
 pub fn list() -> Vec<AppInfo> {
@@ -334,7 +365,7 @@ pub fn list() -> Vec<AppInfo> {
                 download: ins.map(|i| i.site.to_string()),
                 auto_updates: ins.map(|i| i.auto_updates).unwrap_or(false),
                 copies, update,
-                install: ins.map(install_methods).unwrap_or_default(),
+                install: ins.map(|i| install_methods(i, &on_path)).unwrap_or_default(),
             }
         })).collect();
         jobs.into_iter().filter_map(|j| j.join().ok()).collect()
@@ -437,6 +468,7 @@ pub fn update(id: &str) -> Result<String> {
         (_, false) => a.install.first().cloned().ok_or_else(|| anyhow::anyhow!("{} cannot be installed from here; get it from {}", a.label, a.download.as_deref().unwrap_or("its website")))?,
         _ => bail!("{} cannot be updated from here; get it from {}", a.label, a.download.as_deref().unwrap_or("its website")),
     };
+    runnable(&m)?;
     open_shell(&m.command)?;
     Ok(m.command)
 }
@@ -445,6 +477,7 @@ pub fn update(id: &str) -> Result<String> {
 pub fn install(id: &str, method: &str) -> Result<String> {
     let a = list().into_iter().find(|a| a.id == id).ok_or_else(|| anyhow::anyhow!("unknown tool {id}"))?;
     let m = a.install.iter().find(|m| m.id == method).ok_or_else(|| anyhow::anyhow!("{} cannot be installed with {method} on this computer", a.label))?;
+    runnable(m)?;
     open_shell(&m.command)?;
     Ok(m.command.clone())
 }
@@ -586,7 +619,7 @@ mod tests {
         assert_eq!(cmd("claude", &CLAUDE, c(Kind::Native, r"C:\u\claude.exe", None)), "\"C:\\u\\claude.exe\" update");
         assert_eq!(cmd("opencode", &OPENCODE, c(Kind::Scoop, "x", None)), "scoop update opencode");
         assert_eq!(cmd("pi", &PI, c(Kind::Npm, "x", Some("@mariozechner/pi-coding-agent"))), "npm install -g @mariozechner/pi-coding-agent@latest", "an older Pi package name updates in place");
-        assert_eq!(install_methods(&OMP).iter().map(|m| m.id.as_str()).filter(|i| *i != "npm").count(), 0, "Oh My Pi installs with npm only");
+        assert_eq!(install_methods(&OMP, &|_| true).iter().map(|m| m.id.as_str()).filter(|i| *i != "npm").count(), 0, "Oh My Pi installs with npm only");
         // Codex has no update command: the installer runs again; Antigravity's refuses an existing file, so it is put aside first
         let codex = cmd("codex", &CODEX, c(Kind::Native, "x", None));
         assert!(codex.contains("chatgpt.com/codex/install"), "{codex}");
@@ -595,6 +628,29 @@ mod tests {
         assert!(agy.contains("antigravity.google/cli/install"), "{agy}");
         let pi = cmd("pi", &PI, c(Kind::Native, r"C:\u\.local\bin\pi.cmd", None));
         if cfg!(windows) { assert!(pi.contains("pi.dev/install.ps1"), "a standalone Pi on Windows runs the installer again: {pi}"); } else { assert_eq!(pi, "\"C:\\u\\.local\\bin\\pi.cmd\" update", "a standalone Pi runs its own updater"); }
+    }
+
+    #[test]
+    fn install_methods_fit_the_system_and_say_what_is_missing() {
+        let ids = |ins: &Installer, here: &[&str]| install_methods(ins, &|p| here.contains(&p)).into_iter().map(|m| (m.id, m.missing)).collect::<Vec<_>>();
+        let (yes, no) = (|i: &str| (i.to_string(), None::<String>), |i: &str, n: &str| (i.to_string(), Some(n.to_string())));
+        let node = "Node.js (it brings npm)";
+        if cfg!(windows) {
+            // bash on PATH (the WSL launcher, say) changes nothing: no bash script on Windows
+            assert_eq!(ids(&OPENCODE, &["bash", "node", "npm", "choco"]), [yes("choco"), yes("npm"), no("scoop", "Scoop")]);
+            assert_eq!(ids(&OPENCODE, &["bash"]), [no("scoop", "Scoop"), no("choco", "Chocolatey"), no("npm", node)]);
+            assert_eq!(ids(&CLAUDE, &[]), [yes("native"), no("winget", "winget"), no("npm", node)]);
+            for ins in [&CLAUDE, &CODEX, &OPENCODE, &AGY, &PI, &OMP, &COPILOT, &DSH, &GROK] {
+                assert!(install_methods(ins, &|_| true).iter().all(|m| !m.command.contains("bash") && !m.command.contains("curl")));
+            }
+        } else {
+            assert_eq!(ids(&OPENCODE, &["brew"]), [yes("native"), yes("brew"), no("npm", node)]);
+            assert!(install_methods(&CLAUDE, &|_| true).iter().all(|m| !m.command.contains("powershell")));
+        }
+        // npm's files without Node.js run nothing
+        assert_eq!(ids(&OMP, &["npm"]), [no("npm", node)]);
+        assert!(runnable(&install_methods(&OMP, &|_| false)[0]).unwrap_err().to_string().contains("needs Node.js"));
+        assert!(runnable(&install_methods(&OMP, &|_| true)[0]).is_ok());
     }
 
     #[test]

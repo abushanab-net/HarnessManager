@@ -2671,6 +2671,58 @@ try {
     }
   });
 
+  await test('Projects: with a project pinned, the others are still there to pin: the latest as buttons, every one in a dialog with a search that stays open', async () => {
+    const all = () => exec("return import('./core.js').then((c) => c.call('projects', { days: null }))");
+    const tid = (t) => `[data-testid="${t.replace(/\\/g, '\\\\')}"]`; // a folder's key is its path
+    const pin = (key, on) => exec("return import('./core.js').then((c) => c.call('project_pin', { key: arguments[0], on: arguments[1] }))", [key, on]);
+    // three projects of this test's own, beside whatever ran before
+    const dirs = ['pin-one', 'pin-two', 'pin-three'].map((d) => path.join(home, 'Work', d));
+    const files = dirs.map((dir, i) => {
+      fs.mkdirSync(dir, { recursive: true });
+      const f = path.join(home, '.claude', 'projects', 'p', `s-pin-${i}.jsonl`);
+      write(f, jl([{ type: 'user', sessionId: `s-pin-${i}`, cwd: dir, timestamp: new Date().toISOString(), message: { role: 'user', content: `Pin session ${i}` } }]));
+      return f;
+    });
+    hrm('index', 'refresh');
+    const list = await all(), was = list.filter((p) => p.pinned).map((p) => p.key);
+    const [one, two, three] = dirs.map((d) => list.find((p) => p.name === path.basename(d)));
+    try {
+      assert.ok(one && two && three, 'the three are projects: ' + list.map((p) => p.name).join(', '));
+      for (const k of was) await pin(k, false);
+      await pin(one.key, true);
+      await nav('#home');
+      await nav('#projects?days=all');
+      await $(tid('pcard-' + one.key));
+      assert.ok(await exec("return document.querySelectorAll('[data-testid=pin-a-project] [data-act=pj-pin-one]').length") >= 2, 'the latest others, one click each');
+      await shot('projects-pin-another');
+      await click('[data-testid=pj-pick]');
+      const rows = () => exec("return [...document.querySelectorAll('[data-testid=pp-list] .pp-row')].map((b) => [b.dataset.key, b.getAttribute('aria-pressed')])");
+      await waitFor(async () => (await rows()).length === list.length, 'every project is listed');
+      assert.deepEqual((await rows()).filter(([, on]) => on === 'true').map(([k]) => k), [one.key], 'the pinned one says so');
+      await shot('projects-pin-dialog');
+      await page.fill('[data-testid=pp-q]', 'no-such-project-anywhere');
+      await waitFor(async () => (await rows()).length === 0, 'the search narrows the list');
+      await page.fill('[data-testid=pp-q]', two.name);
+      await waitFor(async () => (await rows()).some(([k]) => k === two.key), 'found by its name');
+      await click(tid('pp-' + two.key));
+      await waitFor(async () => (await rows()).some(([k, on]) => k === two.key && on === 'true'), 'pinned, and the dialog is still open');
+      await page.fill('[data-testid=pp-q]', '');
+      await click(tid('pp-' + three.key));
+      await waitFor(async () => (await rows()).filter(([, on]) => on === 'true').length === 3, 'and one more');
+      await click(tid('pp-' + three.key));
+      await waitFor(async () => (await rows()).filter(([, on]) => on === 'true').length === 2, 'a second click takes the pin off');
+      await click('[data-testid=pp-done]');
+      await $(tid('pcard-' + two.key));
+      assert.deepEqual((await all()).filter((p) => p.pinned).map((p) => p.key).sort(), [one.key, two.key].sort());
+    } finally {
+      for (const p of await all()) if (!!p.pinned !== was.includes(p.key)) await pin(p.key, was.includes(p.key));
+      for (const f of files) fs.rmSync(f, { force: true });
+      for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+      hrm('index', 'refresh');
+      await nav('#home');
+    }
+  });
+
   await test('families: a Claude session\'s sub-agents sit under it and fold; its page shows the Family; a sub-agent names its parent and its sibling; Detach and Move under a session', async () => {
     const dir = path.join(home, '.claude', 'projects', 'p'), id = 'fam-parent-1';
     const t0 = new Date(Date.now() - 600000).toISOString(), t1 = new Date(Date.now() - 300000).toISOString(), t2 = new Date(Date.now() - 200000).toISOString();
@@ -4242,6 +4294,55 @@ description: Bulk skill ${i}
       await hasText('#notice-text', 'not confirmed');
       assert.ok(!(await text('#notice-text')).includes('still lists'), await text('#notice-text'));
     } finally { await exec('if (window.__hubReal) { window.__TAURI__.core = window.__hubReal; window.__hubReal = null; } window.__hubSaid = null;'); }
+  });
+
+  await test('computers: one with this computer\'s name that is not heard from is told apart, and a history still being read says how much is here', async () => {
+    const day = 86400000;
+    await exec(`const t = window.__TAURI__; window.__core = t.core;
+      const pc = (id, name, seen, applied) => ({ id, name, os: 'windows', app_version: '1.33.0', last_seen: seen, last_seq: 10000, applied_seq: applied, transport: 'hub', running: [], connected: false, gap: null });
+      t.core = { ...t.core, invoke: (cmd, a, o) => window.__core.invoke(cmd, a, o).then((r) => (a && a.op === 'computers_status' ? { ...r, mode: 'hub', hub: { ...r.hub, joined: true, ring: true, url: 'https://hub.example' },
+        peers: [pc('main-1', 'MAINPC', Date.now(), 9300), pc('old-1', r.this.name.toLowerCase(), Date.now() - ${8 * day}, 10000)] } : r)) };`);
+    try {
+      await nav('#home');
+      await nav('#computers');
+      await hasText('[data-testid=reading-main-1]', '93% of its history is here');
+      await hasText('[data-testid=namesake-old-1]', 'before it was reinstalled');
+      assert.deepEqual(await exec("return ['namesake-main-1', 'reading-old-1'].filter((t) => document.querySelector(`[data-testid=${t}]`))"), [], 'each note only where it holds');
+      const names = await exec("return import('./computers.js').then((m) => m.computersStatus().then((c) => m.scopeItems(c, 'all', () => {}).map((i) => i.label)))");
+      assert.equal(names[2], 'MAINPC');
+      assert.match(names[3], /, last heard 8 d.* ago$/, 'the two of one name are told apart in a list');
+      await shot('computers-namesake');
+    } finally { await exec('window.__TAURI__.core = window.__core'); await nav('#home'); }
+  });
+
+  await test('apps: Install… lists the ways that fit Windows, and one whose package manager is missing says so and cannot be pressed', async () => {
+    const real = (await exec("return import('./core.js').then((c) => c.call('apps'))")).apps;
+    const ways = real.flatMap((a) => a.install);
+    assert.ok(ways.length && ways.every((m) => !/\bbash\b/.test(m.command)), 'no bash script on Windows: ' + ways.map((m) => m.command).join(' | '));
+    if (process.env.HRM_E2E_ONLY) console.log('     ' + real.find((a) => a.id === 'claude').install.concat(real.find((a) => a.id === 'opencode').install).map((m) => `${m.id}: ${m.missing || 'can run'}`).join(', '));
+    // one tool not installed, with one way that runs and one that does not, then with none
+    const mock = (install) => exec(`const t = window.__TAURI__; window.__core = window.__core2 || t.core; window.__core2 = window.__core;
+      t.core = { ...window.__core, invoke: (cmd, a, o) => window.__core.invoke(cmd, a, o).then((r) => (a && a.op === 'apps' ? { ...r, apps: r.apps.map((x) => (x.id === 'opencode' ? { ...x, path: null, version: null, copies: [], update: null, install: ${JSON.stringify(install)} } : x)) } : r)) };`);
+    const npm = { id: 'npm', label: 'npm', command: 'npm install -g @opencode/cli@latest', missing: null }, choco = { id: 'choco', label: 'Chocolatey', command: 'choco install opencode -y', missing: 'Chocolatey' };
+    const off = (id) => exec('return document.querySelector(`[data-testid=method-${arguments[0]}] button`).disabled', [id]);
+    try {
+      await mock([npm, choco]);
+      await nav('#home');
+      await nav('#apps');
+      await click('[data-testid=app-install-opencode]');
+      await hasText('[data-testid=method-choco]', 'Cannot run: Chocolatey was not found on this computer.');
+      assert.deepEqual([await off('npm'), await off('choco')], [false, true]);
+      await shot('apps-install-missing');
+      await click('.modal-foot [data-act=dialog-close]');
+      await dialogGone();
+      await mock([choco]);
+      await nav('#home');
+      await nav('#apps');
+      await click('[data-testid=app-install-opencode]');
+      await hasText('.modal-card', 'None of these can run yet.');
+      await click('.modal-foot [data-act=dialog-close]');
+      await dialogGone();
+    } finally { await exec('window.__TAURI__.core = window.__core2 || window.__TAURI__.core; window.__core2 = null;'); await nav('#home'); }
   });
 
   await test('phones (needs the phone operations): Pair a phone… shows the core\'s own QR code and six digits, and Cancel ends the pairing', async () => {
