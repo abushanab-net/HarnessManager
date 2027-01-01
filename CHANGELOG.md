@@ -16,12 +16,13 @@ How it is kept:
 
 ## Unreleased
 
-## 1.34.0 - 2026-12-31
+## 1.34.0 - 2027-01-01
 
 ### Changes
 
+- A first sync shows how far it is: Computers has a bar with each computer's share and about how long is left, the computer button at the top shows a ring and the same in its menu, and Sessions says when a history is still coming in, so you know why a recent session is not there yet.
 - Projects: after the first pin the latest projects stay one click away, and Choose from all projects… opens a searchable list of every project, where you pin as many as you like. Before, a short menu showed twelve.
-- Computers says how much of another computer's history is here while a first sync still reads it, and marks one that has this computer's name (this computer before it was reinstalled, say). Lists tell two computers of one name apart by when each was last heard.
+- Computers marks another computer that has this computer's name (this computer before it was reinstalled, say). Lists tell two computers of one name apart by when each was last heard.
 
 ### Fixes
 

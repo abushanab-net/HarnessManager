@@ -11,6 +11,7 @@
 
 import { S, call, action, render, go, openMenu, openDialog, closeDialog, dlgHead, toast, notice, changed, confirmDialog, pickFolder, mutate, redrawLive, shown } from './core.js';
 import { esc, dur, icon } from './lib.js';
+import { trackSync, syncing, closeSync, syncHint, syncMenuHead, drawSync } from './sync-progress.js';
 
 const OFF = { mode: 'off', folder: '', this: null, peers: [], last_run: null, error: null };
 const unknownOp = (e) => /unknown operation/i.test(String(e));
@@ -22,6 +23,7 @@ export async function computersStatus() {
   c = { ...OFF, ...c, peers: c.peers || [], at: Date.now() };
   c.this = { id: '', name: (S.state && S.state.computer) || 'this computer', ...(c.this || {}) };
   S.cache.computers = c;
+  trackSync(c);
   redrawLive();
   drawChip(c); // every fresh read redraws the chip, so a page's own read never leaves it behind a stale one
   return c;
@@ -74,6 +76,7 @@ const ago = (t) => (Date.now() - t < 60000 ? 'just now' : dur(Date.now() - t) + 
  *  on hover), dimmed when not heard from within three minutes, then "N computers" for a screen reader, with the last
  *  sync round on hover; hidden with sync off. The menu says each computer's state in words. */
 function drawChip(c) {
+  drawSync();
   const el = document.getElementById('pcs');
   if (!el) return;
   el.hidden = !syncOn(c);
@@ -90,8 +93,8 @@ action('computer-menu', async (el) => {
   const now = Date.now(), n = (d) => (d.running || []).length, runs = (d) => (n(d) ? `, ${n(d)} running` : '');
   const add = addWay(c), mine = (S.state ? S.state.profiles.reduce((s, p) => s + p.running.length, 0) : 0);
   const row = (d, here) => ({ html: `${icon(here ? 'monitor' : 'laptop')}<span class="trunc">${esc(d.name)}</span>`, testid: here ? 'pcm-this' : 'pcm-' + d.id,
-    hint: here ? `this computer${mine ? `, ${mine} running` : ''}` : heardOn(d, now) ? 'online' + runs(d) : d.last_seen ? 'last heard ' + ago(d.last_seen) : 'not heard from yet', run: () => go('computers') });
-  openMenu(el, [{ head: 'Your computers' }, row(c.this, true), ...c.peers.map((d) => row(d, false)), { sep: true },
+    hint: here ? `this computer${mine ? `, ${mine} running` : ''}` : syncHint(d.id) || (heardOn(d, now) ? 'online' + runs(d) : d.last_seen ? 'last heard ' + ago(d.last_seen) : 'not heard from yet'), run: () => go('computers') });
+  openMenu(el, [...(syncing() ? [{ top: syncMenuHead() }] : []), { head: 'Your computers' }, row(c.this, true), ...c.peers.map((d) => row(d, false)), { sep: true },
     ...(syncOn(c) ? [{ html: icon('refresh') + 'Sync now', hint: c.last_run ? 'synced ' + ago(c.last_run) : 'not synced yet', testid: 'pcm-sync', run: () => press('computers-now') }] : []),
     ...(add ? [{ html: icon('plus') + add.label, testid: 'pcm-pair', run: () => press(add.act) }] : []),
     { html: icon('settings') + 'Computers and sync…', testid: 'pcm-page', run: () => go('computers') }]);
@@ -99,13 +102,15 @@ action('computer-menu', async (el) => {
 
 // after a page is drawn, and once a minute: the status the page read, or a fresh one
 document.addEventListener('rendered', () => { const c = S.cache.computers; (c && Date.now() - c.at < 5000 ? Promise.resolve(c) : computersStatus()).then(drawChip).catch(() => {}); });
-// every 10 s while the direct connection is on or a peer is connected (presence arrives every 10 s), else once a minute;
+action('sync-close', () => { closeSync(); render(); });
+// every 10 s while the direct connection is on, a peer is connected (presence arrives every 10 s) or a history is read, else once a minute;
 // a 'presence' event lets a page redraw what moved (Running now, the computer cards) without drawing itself again
 let tick = 0;
-const live = () => !!((S.state && S.state.settings && S.state.settings.direct_connection) || (S.cache.computers || OFF).peers.some((p) => p.connected));
+const live = () => !!(syncing() || (S.state && S.state.settings && S.state.settings.direct_connection) || (S.cache.computers || OFF).peers.some((p) => p.connected));
 setInterval(async () => {
   if (!(await shown()) || (++tick % 6 && !live())) return;
-  computersStatus().then((c) => { drawChip(c); if (live()) document.dispatchEvent(new CustomEvent('presence', { detail: c })); }).catch(() => {});
+  const was = live(); // the look that finds the last history read is drawn too
+  computersStatus().then((c) => { drawChip(c); if (was || live()) document.dispatchEvent(new CustomEvent('presence', { detail: c })); }).catch(() => {});
 }, 10000);
 
 // ---------- the dialogs' parts, as the reference draws them ----------

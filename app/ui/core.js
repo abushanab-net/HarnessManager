@@ -530,8 +530,8 @@ export function openMenu(anchor, items) {
   m.className = 'menu';
   m.setAttribute('role', 'menu');
   // an item may carry its own html (an icon or a dot before the label), a testid, `on` for the current choice and a
-  // `hint` at its right (a fact about it, in plain words); { head } is a line that names the items under it, { sep } a groove
-  m.innerHTML = items.map((it, i) => (it.head ? `<div class="mh">${esc(it.head)}</div>` : it.sep ? '<div class="groove" role="separator"></div>'
+  // `hint` at its right (a fact about it, in plain words); { head } is a line that names the items under it, { top } html above them all, { sep } a groove
+  m.innerHTML = items.map((it, i) => (it.top ? it.top : it.head ? `<div class="mh">${esc(it.head)}</div>` : it.sep ? '<div class="groove" role="separator"></div>'
     : `<button type="button" role="menuitem" data-i="${i}" class="${it.danger ? 'danger' : ''} ${it.on ? 'on' : ''}" ${it.on ? 'aria-current="true"' : ''} ${it.testid ? `data-testid="${esc(it.testid)}"` : ''}>${it.html || esc(it.label)}${it.hint ? `<span class="h">${esc(it.hint)}</span>` : ''}</button>`)).join('');
   document.body.appendChild(m);
   menuEl = m; menuAnchor = anchor;

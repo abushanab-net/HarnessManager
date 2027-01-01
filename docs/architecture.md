@@ -512,7 +512,8 @@ one running (`selfupdate::since`), and the window shows them once.
 - `index.html` loads `app.js`, which imports one module per page: `home.js` (Today), `sessions.js`,
   `projects.js` (the list of projects, a view of Sessions), `accounts.js` (Accounts and Usage), `add-account.js` (Add account's three steps and the sign-in), `computers-page.js`, `mcp.js`, `skills.js`, `prompts.js`, `routing.js`,
   `apps.js`, `cli.js`, `settings.js`; plus `computers.js` (the top bar's computer switcher and the pairing, hub and recovery-key
-  dialogs), `guide.js` (the page tour), `restore.js` and `resume.js` (their dialogs), `palette.js` (the command
+  dialogs), `sync-progress.js` (how far the other computers' histories are read: the card on Computers, the ring on the
+  computer button, the strip over Sessions), `guide.js` (the page tour), `restore.js` and `resume.js` (their dialogs), `palette.js` (the command
   palette on `Ctrl K`) `shelf.js` (the pinned projects shelf of Today and Sessions) and `pane.js` (the detail pane of Accounts;
   Sessions draws its inspector inside its page). The rail has six destinations (Today, Sessions, Accounts, Usage,
   Library, Settings); `mcp.js`, `skills.js`, `prompts.js`, `apps.js` and `routing.js` draw Library's tabs, and the
