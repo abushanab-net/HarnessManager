@@ -8,6 +8,7 @@
 import { S, call, view, toast, attempt, mutate, changed, openDialog, closeDialog, dlgHead, confirmDialog, action, render, pickFolder, loadState, patch, dialogOpen, keyStore, openMenu, asSaved } from './core.js';
 import { esc, dur, icon } from './lib.js';
 import { computersStatus, syncOn, directOn, addWay, pairDialog, computers, colorIdx, heardOn, transportLine, nameOf, WAYS, GRANTS, PLATFORM, inviteDialog, ringEnterDialog, ringShowAgain, afterJoin, hubLeave, hubStartOverDialog, keysOnDialog, vaultShowAgain, vaultRotate, vaultListDialog } from './computers.js';
+import { syncCard as progressCard, syncCell, stepOf } from './sync-progress.js';
 import { info, row, toggle } from './settings.js';
 import { crumbHead, plural, pill } from './parts.js';
 
@@ -39,6 +40,7 @@ view('computers', async (sheet) => {
   patch(sheet, `<div class="page-body b-page" data-b-page="computers">
     ${crumbHead('computers', ['#settings', 'Settings'], 'Computers and sync', status, `${phones ? `<button class="btn" data-act="phone-pair" data-testid="phone-pair-head">${icon('phone')}Pair a phone…</button>` : ''}${add ? `<button class="btn tonal" data-act="${add.act}" data-testid="${add.act === 'pair' ? 'pair' : 'add'}-head">${icon('plus')}${add.label}</button>` : ''}`)}
     ${c.error ? `<div role="alert" class="notice-bar warn" data-testid="sync-error">${icon('alert')}<span>${esc(c.error)}</span></div>` : ''}
+    ${progressCard((st.account_sync && st.account_sync.offered) || 0)}
     <section class="card panel-card pctab" style="--cols: ${COLS}" aria-label="Computers" data-testid="computer-cards"><div class="thead" aria-hidden="true">${['Computer', 'System', 'App version', 'Last seen', 'Connection', 'Running', ''].map((h) => `<span>${h}</span>`).join('')}</div>${computers(c).map((d) => card(c, d, st)).join('')}
       ${(c.forgotten || []).map((d) => `<p class="pc-note" data-testid="forgotten-${esc(d.id)}">Forgotten: <b>${esc(d.name || d.id)}</b>. Nothing is taken from it. <button class="btn sm" data-act="computers-remember" data-id="${esc(d.id)}" data-name="${esc(d.name || d.id)}">Let it back…</button></p>`).join('')}</section>
     ${phones ? phonesCard(phones) : ''}
@@ -58,6 +60,11 @@ function connection(c, d, me) {
   }
   return [`Through the ${d.transport === 'hub' ? 'hub' : 'folder'}`, ''];
 }
+/** How much of another computer's history is here, while a good part is still to come and nothing reads it now (the
+ *  card over the table shows one that is read). */
+const readSoFar = (d) => { const all = d.last_seq || 0, here = Math.min(d.applied_seq || 0, all); return all - here > 500 ? Math.floor((here / all) * 100) : null; };
+/** Another computer with this one's name that is not heard from: most likely this one before it was reinstalled. */
+const namesake = (c, d) => (d.name || '').toLowerCase() === (c.this.name || '').toLowerCase() && !heardOn(d, Date.now());
 function card(c, d, st) {
   const me = d === c.this, now = Date.now(), id = d.id || 'this', running = (d.running || []).length;
   const seen = me || d.connected || (d.last_seen && now - d.last_seen < 60000) ? 'Now' : d.last_seen ? since(now - d.last_seen) : 'Not yet';
@@ -69,9 +76,10 @@ function card(c, d, st) {
   return `<div class="trow pc" role="group" aria-label="${esc(d.name)}" data-key="computer-${esc(id)}" data-testid="computer-${esc(id)}">
     <span class="pc-who"><i class="pc-dot c${colorIdx(c, d.id)}"></i><b class="pc-n trunc" title="${esc(d.name)}">${esc(d.name)}</b>${me ? pill(icon('check', true) + 'This computer', 'ok') : ''}</span>
     ${fact('System', os ? esc(os) : none)}${fact('App version', ver ? esc(ver) : none)}${fact('Last seen', esc(seen))}
-    <span class="trunc ${tone}" title="${esc(conn)}"><span class="b-sr">Connection: </span><span data-testid="transport">${esc(conn)}</span></span>
+    ${!me && syncCell(d.id) ? `<span title="${esc(conn)}"><span class="b-sr">Connection: ${esc(conn)}. </span>${syncCell(d.id)}</span>` : `<span class="trunc ${tone}" title="${esc(conn)}"><span class="b-sr">Connection: </span><span data-testid="transport">${esc(conn)}</span></span>`}
     <span class="pc-run"><b class="${running ? '' : 'dim'}">${running}</b><span class="b-sr"> ${running === 1 ? 'session' : 'sessions'} running</span></span>
     <span class="racts">${!me && d.direct && c.mode === 'off' ? `<button class="btn sm" data-act="computers-now" data-testid="now-${esc(id)}">Sync now</button>` : ''}${menu}</span>
+    ${!me && readSoFar(d) !== null && !stepOf(d.id) ? `<p class="pc-note" data-testid="reading-${esc(id)}">${icon('refresh', true)}${readSoFar(d)}% of its history is here. The rest, with its latest sessions, comes with a later sync.</p>` : ''}${!me && namesake(c, d) ? `<p class="pc-note" data-testid="namesake-${esc(id)}">${icon('monitor', true)}It has this computer's name. If it is this computer before it was reinstalled, its sessions and usage stay here under it. This one syncs as a new computer, because the old one's signing key went with the reinstall.</p>` : ''}
     ${!me && d.gap ? `<p class="pc-note warnT" data-testid="gap-${esc(id)}">${icon('alert', true)}${esc(GAP)}</p>` : ''}${!me && HELD[d.mail_held] ? `<p class="pc-note warnT" data-testid="held-${esc(id)}">${icon('alert', true)}${esc(HELD[d.mail_held])}</p>` : ''}</div>`;
 }
 // the ⋯ of a card: Rename… for this computer; Sync now, Edit address… (a paired one) and Forget… for another; Details… for both

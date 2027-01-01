@@ -91,7 +91,9 @@ action('app-update', async (el) => {
 action('app-install', (el) => {
   const a = (S.cache.apps || []).find((x) => x.id === el.dataset.id);
   if (!a) return;
-  openDialog(`${dlgHead('Install ' + a.label)}${a.install.map((m) => `<div class="account-session"><div><b>${esc(m.label)}</b><div class="mono b-command">${esc(m.command)}</div></div><button class="btn sm tonal" data-act="app-install-method" data-id="${a.id}" data-m="${esc(m.id)}">Use method</button></div>`).join('')}
+  // a way whose package manager is not here stays in the list, with what it needs, and cannot be pressed
+  openDialog(`${dlgHead('Install ' + a.label)}${a.install.map((m) => `<div class="account-session" data-testid="method-${esc(m.id)}"><div><b>${esc(m.label)}</b><div class="mono b-command">${esc(m.command)}</div>${m.missing ? `<div class="small warnT">Cannot run: ${esc(m.missing)} was not found on this computer.</div>` : ''}</div><button class="btn sm tonal" data-act="app-install-method" data-id="${a.id}" data-m="${esc(m.id)}" ${m.missing ? `disabled title="Install ${esc(m.missing)} first, then restart Harness Manager"` : ''}>${m.missing ? 'Not available' : 'Use method'}</button></div>`).join('')}
+    ${a.install.every((m) => m.missing) && a.download ? `<p class="small">None of these can run yet. <button class="btn sm" data-act="app-site" data-url="${esc(a.download)}">Open its website</button></p>` : ''}
     <div class="modal-foot"><span class="acts"><button class="btn-secondary" data-act="dialog-close">Cancel</button></span></div>`, { size: 'sm', label: 'Install ' + a.label });
 });
 action('app-install-method', async (el) => { closeDialog(); runIn(await attempt(() => call('app_install', { id: el.dataset.id, method: el.dataset.m })), el.dataset.id, null); });

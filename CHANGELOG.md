@@ -16,6 +16,20 @@ How it is kept:
 
 ## Unreleased
 
+## 1.34.0 - 2027-01-01
+
+### Changes
+
+- A first sync shows how far it is: Computers has a bar with each computer's share and about how long is left, the computer button at the top shows a ring and the same in its menu, and Sessions says when a history is still coming in, so you know why a recent session is not there yet.
+- Projects: after the first pin the latest projects stay one click away, and Choose from all projects… opens a searchable list of every project, where you pin as many as you like. Before, a short menu showed twelve.
+- Computers marks another computer that has this computer's name (this computer before it was reinstalled, say). Lists tell two computers of one name apart by when each was last heard.
+
+### Fixes
+
+- Install… on the Apps page lists what fits your system: no bash script on Windows. A way whose package manager (winget, Chocolatey, Scoop, Homebrew, or Node.js for npm) is not on the computer says so and cannot be pressed.
+- Accounts shared on your other computers are offered on a computer that just joined your hub right away, and one you share later within a minute. Before, they waited until every computer's whole history was read, which can take hours.
+- A computer you reinstalled gets the history it had under its name first when it joins your hub again, not after that of all your other computers.
+
 ## 1.33.0 - 2026-12-27
 
 ### Changes

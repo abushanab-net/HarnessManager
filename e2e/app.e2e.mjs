@@ -2671,6 +2671,58 @@ try {
     }
   });
 
+  await test('Projects: with a project pinned, the others are still there to pin: the latest as buttons, every one in a dialog with a search that stays open', async () => {
+    const all = () => exec("return import('./core.js').then((c) => c.call('projects', { days: null }))");
+    const tid = (t) => `[data-testid="${t.replace(/\\/g, '\\\\')}"]`; // a folder's key is its path
+    const pin = (key, on) => exec("return import('./core.js').then((c) => c.call('project_pin', { key: arguments[0], on: arguments[1] }))", [key, on]);
+    // three projects of this test's own, beside whatever ran before
+    const dirs = ['pin-one', 'pin-two', 'pin-three'].map((d) => path.join(home, 'Work', d));
+    const files = dirs.map((dir, i) => {
+      fs.mkdirSync(dir, { recursive: true });
+      const f = path.join(home, '.claude', 'projects', 'p', `s-pin-${i}.jsonl`);
+      write(f, jl([{ type: 'user', sessionId: `s-pin-${i}`, cwd: dir, timestamp: new Date().toISOString(), message: { role: 'user', content: `Pin session ${i}` } }]));
+      return f;
+    });
+    hrm('index', 'refresh');
+    const list = await all(), was = list.filter((p) => p.pinned).map((p) => p.key);
+    const [one, two, three] = dirs.map((d) => list.find((p) => p.name === path.basename(d)));
+    try {
+      assert.ok(one && two && three, 'the three are projects: ' + list.map((p) => p.name).join(', '));
+      for (const k of was) await pin(k, false);
+      await pin(one.key, true);
+      await nav('#home');
+      await nav('#projects?days=all');
+      await $(tid('pcard-' + one.key));
+      assert.ok(await exec("return document.querySelectorAll('[data-testid=pin-a-project] [data-act=pj-pin-one]').length") >= 2, 'the latest others, one click each');
+      await shot('projects-pin-another');
+      await click('[data-testid=pj-pick]');
+      const rows = () => exec("return [...document.querySelectorAll('[data-testid=pp-list] .pp-row')].map((b) => [b.dataset.key, b.getAttribute('aria-pressed')])");
+      await waitFor(async () => (await rows()).length === list.length, 'every project is listed');
+      assert.deepEqual((await rows()).filter(([, on]) => on === 'true').map(([k]) => k), [one.key], 'the pinned one says so');
+      await shot('projects-pin-dialog');
+      await page.fill('[data-testid=pp-q]', 'no-such-project-anywhere');
+      await waitFor(async () => (await rows()).length === 0, 'the search narrows the list');
+      await page.fill('[data-testid=pp-q]', two.name);
+      await waitFor(async () => (await rows()).some(([k]) => k === two.key), 'found by its name');
+      await click(tid('pp-' + two.key));
+      await waitFor(async () => (await rows()).some(([k, on]) => k === two.key && on === 'true'), 'pinned, and the dialog is still open');
+      await page.fill('[data-testid=pp-q]', '');
+      await click(tid('pp-' + three.key));
+      await waitFor(async () => (await rows()).filter(([, on]) => on === 'true').length === 3, 'and one more');
+      await click(tid('pp-' + three.key));
+      await waitFor(async () => (await rows()).filter(([, on]) => on === 'true').length === 2, 'a second click takes the pin off');
+      await click('[data-testid=pp-done]');
+      await $(tid('pcard-' + two.key));
+      assert.deepEqual((await all()).filter((p) => p.pinned).map((p) => p.key).sort(), [one.key, two.key].sort());
+    } finally {
+      for (const p of await all()) if (!!p.pinned !== was.includes(p.key)) await pin(p.key, was.includes(p.key));
+      for (const f of files) fs.rmSync(f, { force: true });
+      for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+      hrm('index', 'refresh');
+      await nav('#home');
+    }
+  });
+
   await test('families: a Claude session\'s sub-agents sit under it and fold; its page shows the Family; a sub-agent names its parent and its sibling; Detach and Move under a session', async () => {
     const dir = path.join(home, '.claude', 'projects', 'p'), id = 'fam-parent-1';
     const t0 = new Date(Date.now() - 600000).toISOString(), t1 = new Date(Date.now() - 300000).toISOString(), t2 = new Date(Date.now() - 200000).toISOString();
@@ -4244,6 +4296,134 @@ description: Bulk skill ${i}
     } finally { await exec('if (window.__hubReal) { window.__TAURI__.core = window.__hubReal; window.__hubReal = null; } window.__hubSaid = null;'); }
   });
 
+  await test('computers: one with this computer\'s name that is not heard from is told apart, and a history still being read says how much is here', async () => {
+    const day = 86400000;
+    await exec(`const t = window.__TAURI__; window.__core = t.core;
+      const pc = (id, name, seen, applied) => ({ id, name, os: 'windows', app_version: '1.33.0', last_seen: seen, last_seq: 10000, applied_seq: applied, transport: 'hub', running: [], connected: false, gap: null });
+      t.core = { ...t.core, invoke: (cmd, a, o) => window.__core.invoke(cmd, a, o).then((r) => (a && a.op === 'computers_status' ? { ...r, mode: 'hub', hub: { ...r.hub, joined: true, ring: true, url: 'https://hub.example' },
+        peers: [pc('main-1', 'MAINPC', Date.now(), 9300), pc('old-1', r.this.name.toLowerCase(), Date.now() - ${8 * day}, 10000)] } : r)) };`);
+    try {
+      await nav('#home');
+      await nav('#computers');
+      await hasText('[data-testid=reading-main-1]', '93% of its history is here');
+      await hasText('[data-testid=namesake-old-1]', 'before it was reinstalled');
+      assert.deepEqual(await exec("return ['namesake-main-1', 'reading-old-1'].filter((t) => document.querySelector(`[data-testid=${t}]`))"), [], 'each note only where it holds');
+      const names = await exec("return import('./computers.js').then((m) => m.computersStatus().then((c) => m.scopeItems(c, 'all', () => {}).map((i) => i.label)))");
+      assert.equal(names[2], 'MAINPC');
+      assert.match(names[3], /, last heard 8 d.* ago$/, 'the two of one name are told apart in a list');
+      await shot('computers-namesake');
+    } finally { await exec('window.__TAURI__.core = window.__core'); await nav('#home'); }
+  });
+
+  await test('apps: Install… lists the ways that fit Windows, and one whose package manager is missing says so and cannot be pressed', async () => {
+    const real = (await exec("return import('./core.js').then((c) => c.call('apps'))")).apps;
+    const ways = real.flatMap((a) => a.install);
+    assert.ok(ways.length && ways.every((m) => !/\bbash\b/.test(m.command)), 'no bash script on Windows: ' + ways.map((m) => m.command).join(' | '));
+    if (process.env.HRM_E2E_ONLY) console.log('     ' + real.find((a) => a.id === 'claude').install.concat(real.find((a) => a.id === 'opencode').install).map((m) => `${m.id}: ${m.missing || 'can run'}`).join(', '));
+    // one tool not installed, with one way that runs and one that does not, then with none
+    const mock = (install) => exec(`const t = window.__TAURI__; window.__core = window.__core2 || t.core; window.__core2 = window.__core;
+      t.core = { ...window.__core, invoke: (cmd, a, o) => window.__core.invoke(cmd, a, o).then((r) => (a && a.op === 'apps' ? { ...r, apps: r.apps.map((x) => (x.id === 'opencode' ? { ...x, path: null, version: null, copies: [], update: null, install: ${JSON.stringify(install)} } : x)) } : r)) };`);
+    const npm = { id: 'npm', label: 'npm', command: 'npm install -g @opencode/cli@latest', missing: null }, choco = { id: 'choco', label: 'Chocolatey', command: 'choco install opencode -y', missing: 'Chocolatey' };
+    const off = (id) => exec('return document.querySelector(`[data-testid=method-${arguments[0]}] button`).disabled', [id]);
+    try {
+      await mock([npm, choco]);
+      await nav('#home');
+      await nav('#apps');
+      await click('[data-testid=app-install-opencode]');
+      await hasText('[data-testid=method-choco]', 'Cannot run: Chocolatey was not found on this computer.');
+      assert.deepEqual([await off('npm'), await off('choco')], [false, true]);
+      await shot('apps-install-missing');
+      await click('.modal-foot [data-act=dialog-close]');
+      await dialogGone();
+      await mock([choco]);
+      await nav('#home');
+      await nav('#apps');
+      await click('[data-testid=app-install-opencode]');
+      await hasText('.modal-card', 'None of these can run yet.');
+      await click('.modal-foot [data-act=dialog-close]');
+      await dialogGone();
+    } finally { await exec('window.__TAURI__.core = window.__core2 || window.__TAURI__.core; window.__core2 = null;'); await nav('#home'); }
+  });
+
+  await test('a first sync shows how far it is: the card and the column of Computers, the ring and menu of the computer button, the strip on Sessions; then it is done', async () => {
+    // the run itself, on a clock of its own
+    const told = await exec(`return import('./sync-progress.js').then((m) => {
+      const p = (id, last, applied, more) => ({ id, name: id, last_seq: last, applied_seq: applied, ...more }), out = [], min = 60000;
+      const at = (t, c) => { const r = m.trackSync({ reading: null, error: null, ...c }, t * min); out.push(r && { state: r.state, pct: r.pct, left: r.left === null ? null : Math.round(r.left / min), text: m.leftText(r), first: r.first }); };
+      m.closeSync();
+      at(0, { peers: [p('a', 1000, 600)], reading: 'a' });                                 // an everyday sync
+      at(0, { peers: [p('a', 100000, 0)] });                                               // behind, but nothing reads it
+      at(0, { peers: [p('a', 100000, 0, { error: 'update' })], reading: 'a' });            // waits for an update of this one
+      at(1, { peers: [p('a', 100000, 0), p('b', 100000, 0)], reading: 'a' });
+      at(2, { peers: [p('a', 100000, 10000), p('b', 100000, 0)], reading: 'a' });
+      at(4, { peers: [p('a', 100000, 30000), p('b', 100000, 0)], reading: 'a' });
+      at(5, { peers: [p('a', 200000, 30000), p('b', 100000, 0)], reading: 'a' });          // more arrived there: never back
+      at(6, { peers: [p('a', 100000, 40000), p('b', 100000, 0)], error: 'the hub' });
+      at(7, { peers: [p('a', 100000, 99990), p('b', 100000, 99900)] });
+      at(8, { peers: [p('a', 100000, 100000), p('b', 100000, 100000)] });
+      m.closeSync(); at(9, { peers: [p('a', 100000, 100000)] });
+      at(10, { peers: [p('a', 100000, 90000)], reading: 'a' }); at(11, { peers: [p('a', 100000, 100000)] }); // a catch-up
+      at(20, { peers: [p('a', 100000, 10)], reading: 'a' }); at(22, { peers: [p('a', 100000, 10)] }); at(24, { peers: [p('a', 100000, 10)] }); // no one reads on
+      m.closeSync();
+      return out;
+    })`);
+    assert.deepEqual(told.slice(0, 3), [null, null, null], 'nothing for an everyday sync, for one nobody reads, or one that waits for an update');
+    assert.deepEqual(told[3], { state: 'reading', pct: 0, left: null, text: 'Working out the time left', first: true });
+    assert.deepEqual(told.slice(4, 6).map((r) => [r.pct, r.left]), [[5, null], [15, 17]], 'no time in the first two minutes');
+    assert.equal(told[6].pct, 15, 'the percentage waits, it does not go back');
+    assert.deepEqual([told[7].state, told[7].pct, told[7].text], ['paused', 20, 'Paused']);
+    assert.deepEqual(told.slice(8, 11).map((r) => r && [r.state, r.pct]), [['done', 100], ['done', 100], null]);
+    assert.deepEqual([told[11].first, told[12]], [false, null], 'a catch-up ends without a word');
+    assert.deepEqual([told[13].state, told[14].state, told[15]], ['reading', 'reading', null], 'one that nobody reads on is not waited for');
+
+    // the same in the window, the status of the core replaced
+    await exec(`const t = window.__TAURI__; window.__core = t.core; window.__sync = { main: 0, old: 720000, reading: 'old-1', error: null };
+      const pc = (id, name, last, applied) => ({ id, name, os: 'windows', app_version: '1.34.0', last_seen: Date.now() - 600000, last_seq: last, applied_seq: applied, transport: 'hub', running: [], connected: false, gap: null });
+      t.core = { ...t.core, invoke: (cmd, a, o) => window.__core.invoke(cmd, a, o).then((r) => (a && a.op === 'computers_status' ? { ...r, mode: 'hub', reading: window.__sync.reading, error: window.__sync.error, hub: { ...r.hub, joined: true, ring: true, url: 'https://hub.example' },
+        peers: [pc('main-1', 'MAINPC', 1000000, window.__sync.main), pc('old-1', 'OLD-PC', 1000000, window.__sync.old), pc('tiny-1', 'NOTEBOOK', 300, 300)] } : r)) };`);
+    const now = async (s) => { await exec('Object.assign(window.__sync, arguments[0])', [s]); await nav('#home'); await nav('#computers'); await drawn(); };
+    const gone = (id) => exec('return !document.querySelector(`[data-testid=${arguments[0]}]`)', [id]);
+    try {
+      await now({});
+      await hasText('[data-testid=sync-card]', 'First sync');
+      assert.equal(await text('[data-testid=sync-pct]'), '36%');
+      await hasText('[data-testid=sync-step-old-1]', '720,000 of 1,000,000');
+      await hasText('[data-testid=sync-step-main-1]', 'Waiting its turn');
+      assert.equal(await exec("return document.querySelector('.sy-steps').firstElementChild.dataset.testid"), 'sync-step-old-1', 'the one read now stands before the one that waits');
+      assert.ok(await gone('sync-step-tiny-1'), 'a computer that is all here is not in the card');
+      await hasText('[data-testid=sync-cell-old-1]', 'Reading, 72%');
+      await hasText('[data-testid=computer-tiny-1]', 'Through the hub');
+      assert.ok(await gone('reading-old-1'), 'not said twice');
+      assert.equal(await exec("const r = document.querySelector('.sy-rail'); return [r.getAttribute('role'), r.getAttribute('aria-valuenow')].join()"), 'progressbar,36');
+      assert.ok(await exec("const b = document.getElementById('computer'); return b.querySelector('.sy-ring').getBoundingClientRect().width > 10 && !b.querySelector('.pc-ic').getBoundingClientRect().width"), 'the ring stands for the icon');
+      await shot('sync-progress-computers');
+      await click('#computer');
+      await hasText('[data-testid=pcm-progress]', 'First sync, 36%');
+      await hasText('[data-testid=pcm-old-1]', '72% here');
+      await hasText('[data-testid=pcm-main-1]', 'waiting');
+      await shot('sync-progress-menu');
+      await page.keyboard.press('Escape');
+      await nav('#sessions'); await drawn();
+      await hasText('[data-testid=sync-strip]', 'The history of OLD-PC is still coming in');
+      await shot('sync-progress-sessions');
+      // the strip follows the next look at the status without the page being drawn again
+      await exec("window.__sync.reading = null; window.__sync.error = 'the hub did not answer'; return import('./computers.js').then((m) => m.computersStatus()).then(() => null)");
+      await hasText('[data-testid=sync-strip]', 'Sync is paused at 36%');
+      await click('[data-testid=sync-see]');
+      await hasText('[data-testid=sync-left]', 'Paused');
+      await hasText('[data-testid=sync-cell-old-1]', 'Paused at 72%');
+      await shot('sync-progress-paused');
+      await now({ main: 1000000, old: 1000000, reading: null, error: null });
+      await hasText('[data-testid=sync-card]', '100%');
+      assert.ok(await gone('sync-cell-old-1') && await exec("return document.getElementById('pc-sync').hidden"), 'the column and the button are as ever');
+      await shot('sync-progress-done');
+      await click('[data-testid=sync-close]');
+      await waitFor(() => gone('sync-card'), 'the card closed');
+      await nav('#sessions'); await drawn();
+      assert.ok(await gone('sync-strip'));
+    } finally { await exec("window.__TAURI__.core = window.__core; return import('./sync-progress.js').then((m) => { m.closeSync(); m.drawSync(); })"); await nav('#home'); }
+  });
+
   await test('phones (needs the phone operations): Pair a phone… shows the core\'s own QR code and six digits, and Cancel ends the pairing', async () => {
     await nav('#home');
     await nav('#computers');
@@ -5178,6 +5358,8 @@ description: Bulk skill ${i}
     assert.equal(await exec("return document.getElementById('pf-email').value"), 'typed@example.com', 'what was typed is still in the field');
     await click('[data-act=save-email]');
     await waitFor(() => JSON.parse(hrm('list', '--json')).find((p) => p.name === name).expected_email === 'typed@example.com', 'the typed email saved');
+    // (the page draws the saved value a moment after it is on the disk: what is typed next comes after that)
+    await waitFor(() => exec("return document.getElementById('pf-email').defaultValue === 'typed@example.com'"), 'the page drawn with the saved email');
     // a save of one field keeps what was typed in another and not saved yet
     await page.fill('#pf-email', 'second@example.com');
     await click('[data-testid=rename-save]');

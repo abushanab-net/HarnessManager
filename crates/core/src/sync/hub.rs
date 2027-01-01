@@ -601,7 +601,8 @@ fn exchange(ctx: &Ctx) -> Result<()> {
     }
     note(ctx, "hub:last_push");
     if n > 0 { crate::log::info(&format!("hub: {n} chunks pushed")); }
-    // every other computer on the hub: its record, then its journal
+    // every other computer on the hub: the record of each first, then what is small, then the journals. A computer that
+    // just joined reads the others' journals for hours, and no computer, account or key waits for that
     let devices = hub.get_json("/v1/devices")?.unwrap_or(json!([]));
     let list: Vec<Value> = match &devices { Value::Array(a) => a.clone(), Value::Object(o) => o.values().cloned().collect(), _ => vec![] };
     let src = Sealed { hub: &hub, key: &key, me: &me };
@@ -610,6 +611,7 @@ fn exchange(ctx: &Ctx) -> Result<()> {
     if ids.contains(&me.as_str()) {
         journal::back_on_hub(ctx, &hub.base, &list.iter().map(|d| split_device(d).0).collect::<Vec<_>>())?;
     }
+    let mut known: Vec<(bool, String)> = vec![];
     for d in &list {
         let (rec, seen, last_seq) = split_device(d);
         let Some(id) = rec["id"].as_str().map(String::from).filter(|i| *i != me && !i.contains(['/', '\\'])) else { continue };
@@ -620,14 +622,42 @@ fn exchange(ctx: &Ctx) -> Result<()> {
             c.execute("update peers set transport='hub', last_seen=max(coalesce(?1, 0), coalesce(last_seen, 0)), last_seq=max(coalesce(?2, 0), coalesce(last_seq, 0)) where device_id=?3", params![seen, last_seq, id])?;
             Ok(())
         })?;
-        if let Err(e) = journal::pull_noted(ctx, &src, &id) { crate::log::warn(&format!("hub: pulling {id}: {e:#}")); }
+        known.push((!rec["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&ctx.settings.device_name)), id));
     }
-    journal::take_presence(ctx, &src)?;
     if ctx.settings.sync_keys { if let Err(e) = vault_round(ctx, &hub) { crate::log::warn(&format!("key sync: the hub: {e:#}")); } }
     if let Err(e) = accounts_round(ctx, &hub, &key) { crate::log::warn(&format!("accounts: the hub: {e:#}")); }
+    // one with this computer's name is most likely this computer before it was reinstalled: its history comes first
+    known.sort_by_key(|(other, _)| *other);
+    {
+        let _pulling = Pulling::start(&me);
+        for (_, id) in &known {
+            if let Err(e) = journal::pull_noted(ctx, &src, id) { crate::log::warn(&format!("hub: pulling {id}: {e:#}")); }
+        }
+    }
+    journal::take_presence(ctx, &src)?;
     if let Err(e) = mail_round(ctx, &hub, &key) { crate::log::warn(&format!("mail: the hub: {e:#}")); }
     note(ctx, "hub:last_pull");
     Ok(())
+}
+
+/// The computers (one, but in tests) whose round takes the others' journals now, in this process.
+static PULLING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+struct Pulling(String);
+impl Pulling {
+    fn list() -> std::sync::MutexGuard<'static, Vec<String>> { PULLING.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn start(me: &str) -> Pulling { Pulling::list().push(me.into()); Pulling(me.into()) }
+    fn now(me: &str) -> bool { Pulling::list().iter().any(|d| d == me) }
+}
+impl Drop for Pulling {
+    fn drop(&mut self) { let mut l = Pulling::list(); if let Some(i) = l.iter().position(|d| *d == self.0) { l.remove(i); } }
+}
+
+/// The minute's tick while a round takes the journals: an account shared on another computer meanwhile is offered
+/// here within the minute, not when the last journal is in. Without such a round, the rounds see to it.
+pub fn accounts_tick(ctx: &Ctx) -> Result<()> {
+    if !Pulling::now(&ctx.settings.device_id) { return Ok(()); }
+    let hub = Hub::open(ctx)?;
+    accounts_round(ctx, &hub, &sealing_key(ctx, &hub)?)
 }
 
 /// Key sync on the hub: this computer's sealed snapshot up when it changed (each write is an event to every

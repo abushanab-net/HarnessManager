@@ -412,6 +412,7 @@ fn note_gap(ctx: &Ctx, id: &str, inc: &str, from: i64, to: i64) -> Result<()> {
 /// Returns the sequence applied up to.
 pub fn apply_manifest(ctx: &Ctx, id: &str, man: &Value, read: &dyn Fn(&str) -> Result<Vec<u8>>) -> Result<i64> {
     if !store::safe_origin(id) { bail!("{id} is not a computer's id"); }
+    let _reading = Reading::start(&ctx.settings.device_id, id);
     let inc = man["incarnation"].as_str().context("manifest without incarnation")?;
     let pubkey = pubkey_of(ctx, id)?;
     let aliases = ctx.registry().map(|r| r.projects).unwrap_or_default();
@@ -472,6 +473,20 @@ pub fn apply_manifest(ctx: &Ctx, id: &str, man: &Value, read: &dyn Fn(&str) -> R
     // said on that computer's card while it waits, and taken off once a chunk is read through again (after the update)
     ctx.db.with(|c| { c.execute("update peers set last_error = case when ?1 then ?2 else '' end where device_id = ?3 and (?1 or (?4 and last_error = ?2))", params![newer, UPDATE_HERE, id, through])?; Ok(()) })?;
     Ok(cur)
+}
+
+/// Whose journal is being taken now, for the progress the app shows: (this computer, the other one). In memory: a read
+/// that was cut off leaves nothing behind.
+static READING: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+struct Reading(String, String);
+impl Reading {
+    fn list() -> std::sync::MutexGuard<'static, Vec<(String, String)>> { READING.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn start(me: &str, id: &str) -> Reading { Reading::list().push((me.into(), id.into())); Reading(me.into(), id.into()) }
+    /// The computer whose journal `me` takes now, in this process.
+    fn now(me: &str) -> Option<String> { Reading::list().iter().rev().find(|r| r.0 == me).map(|r| r.1.clone()) }
+}
+impl Drop for Reading {
+    fn drop(&mut self) { let mut l = Reading::list(); if let Some(i) = l.iter().rposition(|r| r.0 == self.0 && r.1 == self.1) { l.remove(i); } }
 }
 
 /// Where another computer's journal and presence are read: the sync folder, a paired computer or the hub.
@@ -712,15 +727,19 @@ pub fn presence_tick(ctx: &Ctx) -> Result<()> {
         }
         "hub" => {
             if let Err(e) = crate::sync::hub::mail_tick(ctx) { crate::log::warn(&format!("mail: the hub: {e:#}")); }
+            if let Err(e) = crate::sync::hub::accounts_tick(ctx) { crate::log::warn(&format!("accounts: the hub: {e:#}")); }
             crate::sync::hub::push_presence(ctx)
         }
         _ => Ok(()),
     }
 }
 
+/// The other computers. `applied_seq` moves with every chunk, also while a pull that takes hours is under way.
 pub fn peers(ctx: &Ctx) -> Result<Vec<Peer>> {
     ctx.db.read(|c| {
-        let mut st = c.prepare("select device_id, name, os, app_version, last_seen, last_seq, applied_seq, transport, presence, incarnation, address, port, cert_pem, pubkey, paired_at, last_pull, path, connected, relayed_by, last_error, gap, presence_seen, last_good
+        let mut st = c.prepare("select device_id, name, os, app_version, last_seen, last_seq,
+            max(coalesce(applied_seq, 0), coalesce((select seq from cursors2 k where k.device_id = peers.device_id and k.incarnation = peers.incarnation), 0)),
+            transport, presence, incarnation, address, port, cert_pem, pubkey, paired_at, last_pull, path, connected, relayed_by, last_error, gap, presence_seen, last_good
             from peers order by name, device_id")?;
         let s = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<String> { Ok(r.get::<_, Option<String>>(i)?.unwrap_or_default()) };
         let v = st.query_map([], |r| Ok(Peer { id: r.get(0)?, name: s(r, 1)?, os: s(r, 2)?, app_version: s(r, 3)?, last_seen: r.get(4)?, last_seq: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
@@ -763,7 +782,7 @@ pub fn status(ctx: &Ctx) -> Result<Value> {
         "address": p.address, "path": p.path, "connected": p.connected.map(|t| now - t < CONNECTED_MS).unwrap_or(false), "last_pull": p.last_pull, "paired_at": p.paired_at,
         "relayed_by": p.relayed_by, "direct": !p.cert_pem.is_empty(), "mail_held": crate::mail::held_in_folder(ctx, &p.id), "error": p.last_error, "gap": if p.gap.is_object() { json!({"from": p.gap["from"], "to": p.gap["to"]}) } else { Value::Null }})).collect();
     let gone: Vec<Value> = ctx.db.read(|c| { let v = c.prepare("select device_id, name, at from forgotten order by name, device_id")?.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)?})))?.collect::<rusqlite::Result<_>>()?; Ok(v) })?;
-    Ok(json!({"forgotten": gone, "mode": s.sync_mode, "folder": s.sync_folder, "direct_connection": s.direct_connection,
+    Ok(json!({"reading": Reading::now(&s.device_id), "forgotten": gone, "mode": s.sync_mode, "folder": s.sync_folder, "direct_connection": s.direct_connection,
         "this": {"id": s.device_id, "name": s.device_name, "incarnation": s.incarnation, "last_seq": last_seq, "published_seq": published, "port": s.listen_port, "pubkey": identity::pubkey(ctx), "pairing": pairing},
         "last_run": last["at"], "error": last["error"], "peers": peers, "folder_sealed": crate::sync::sealed::status(ctx), "hub": crate::sync::hub::status(ctx), "keys": crate::sync::vault::status(ctx)}))
 }
@@ -1885,6 +1904,19 @@ mod tests {
         assert!(learn_device(&ctx, "peer-1", &record("LAPTOP-4", "i2", now_ms())).unwrap());
         assert_eq!(kept().0, "LAPTOP-4");
         let _ = crate::secrets::delete(&identity::target(&ctx.settings.device_id));
+    }
+
+    #[test]
+    fn the_status_names_the_computer_whose_journal_is_read_while_it_is_read() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::open_at(&t.path().join("B"), &t.path().join("home")).unwrap();
+        let reading = || status(&ctx).unwrap()["reading"].clone();
+        assert_eq!(reading(), Value::Null);
+        let seen = std::cell::RefCell::new(vec![]);
+        let man = json!({"incarnation": "i1", "chunks": [{"file": "1-5.jsonl.zst", "from": 1, "to": 5, "sha256": "x"}]});
+        // the read fails, as one does when the hub is gone: nothing stays behind
+        apply_manifest(&ctx, "peer-1", &man, &|_| { seen.borrow_mut().push(reading()); bail!("gone") }).unwrap();
+        assert_eq!((seen.into_inner(), reading()), (vec![json!("peer-1")], Value::Null));
     }
 
     #[test]

@@ -7,7 +7,8 @@
 
 import { S, pinsOf, call, view, go, toast, attempt, mutate, changed, pickFolder, acctName, acctEmail, openDialog, closeDialog, dlgHead, openMenu, action, render, saveFile, patch, drawPins, loadState, shown, needsMark, needsGroupMark, runOf, clearNotice } from './core.js';
 import { esc, fmt, hm, when, dur, toolIcon, ic, md, icon, blockMeter } from './lib.js';
-import { computersStatus, syncOn, nameOf, cdot, isRemote } from './computers.js';
+import { computersStatus, syncOn, nameOf, listName, cdot, isRemote } from './computers.js';
+import { syncStrip } from './sync-progress.js';
 import { resumeData, reasonShort, canResume, resumeAsItems, resumeAsTargets, resumeSplit, codeItems } from './resume.js';
 import { readVs, vsCan } from './vscode.js';
 import { nameEl, area, refreshProjects, tellApart, projectsPage, bestFor } from './projects.js';
@@ -319,7 +320,7 @@ function draw(sheet) {
     ${groups.length ? groups.map(grp).join('') : running.length && !live ? '' : `<div class="a-empty">No sessions match.<button class="btn sm" data-act="s-clear">Clear filters</button></div>`}
     ${total > PER ? `<div class="a-pager" data-testid="s-pager"><button class="btn sm icon" data-act="s-set" data-k="page" data-v="${page - 1}" ${page === 0 ? 'disabled' : ''} aria-label="Previous page" data-testid="page-prev">‹</button><span>${page * PER + 1}–${Math.min(total, (page + 1) * PER)} of ${total}</span><button class="btn sm icon" data-act="s-set" data-k="page" data-v="${page + 1}" ${(page + 1) * PER >= total ? 'disabled' : ''} aria-label="Next page" data-testid="page-next">›</button></div>` : ''}`;
   const insp = paned ? inspHtml(...(picked ? paneParts(picked, pcs) : ['Session', `<div class="a-ihead"><span class="pill">Session</span><span class="grow"></span>${paneX}</div><p class="pane-note" data-testid="pane-rest">${pn.key === sel && pn.gone ? 'This session is not in the list, and its transcript could not be read.' : 'Reading the session…'}</p>`])) : '';
-  drawWithPane(sheet, `<div class="page-body a-page" data-tour="sessions">${cur ? '<a class="filter-chip back-chip" href="#projects" data-testid="back-projects">← Projects</a>' : ''}${pageHead('sessions', status, toolSeg)}${shelf}<div class="a-work ${paned ? '' : 'one'}">
+  drawWithPane(sheet, `<div class="page-body a-page" data-tour="sessions">${cur ? '<a class="filter-chip back-chip" href="#projects" data-testid="back-projects">← Projects</a>' : ''}${pageHead('sessions', status, toolSeg)}${shelf}<div id="sync-strip-at" data-key="sync-strip" role="status">${syncStrip()}</div><div class="a-work ${paned ? '' : 'one'}">
       <section class="a-grp a-list" data-pane-list aria-label="Sessions" tabindex="-1">${fbar}${phead}<div class="a-smain ${sync ? '' : 'nopc'} ${paned ? 'paned' : ''}" data-tour="groups">${cols}${body}</div></section>${insp}</div></div>`, 'sessions:' + last.key);
   if (paned) followPane(sel, picked, pcs);
   // the top bar's search is the index's: a pause in typing asks for the matching sessions
@@ -336,7 +337,7 @@ action('s-set', (el) => {
   sq({ [el.dataset.k]: el.dataset.v, ...(el.dataset.k === 'page' ? {} : { page: '' }) });
 });
 // from four other computers on, they are one button that opens a menu with every one of them (the same pc parameter)
-action('s-pc-menu', (el) => { const pcs = S.cache.computers, pc = S.route.params.pc || ''; openMenu(el, pcs.peers.map((x) => ({ html: cdot(pcs, x.id, x.name, 'on') + esc(x.name), on: x.id === pc, testid: 'pc-' + x.id, run: () => sq({ pc: x.id, page: '' }) }))); });
+action('s-pc-menu', (el) => { const pcs = S.cache.computers, pc = S.route.params.pc || ''; openMenu(el, pcs.peers.map((x) => ({ html: cdot(pcs, x.id, x.name, 'on') + esc(listName(pcs, x)), on: x.id === pc, testid: 'pc-' + x.id, run: () => sq({ pc: x.id, page: '' }) }))); });
 // The Project and Tag pickers: what the page's own project rail listed, as two menus. An item is a dot, a name and a
 // count; `sep` draws a line above it, where a new part of the menu starts.
 const pk = (dot, name, count, cls = '') => `<span class="a-pk ${cls}">${dot || '<i></i>'}<span class="a-pkn">${name}</span>${count}</span>`;
